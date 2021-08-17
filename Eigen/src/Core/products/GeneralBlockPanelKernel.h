@@ -1320,7 +1320,7 @@ struct last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, 
         SRhsPacketQuarter b0;
         straits.loadLhsUnaligned(blB, a0);
         straits.loadRhs(blA, b0);
-        straits.madd(a0, b0, c0, fix<0>);
+        straits.madd(a0, b0, c0, internal::FixedInt<0>());
         blB += SwappedTraits::LhsProgress / 4;
         blA += 1;
       }
@@ -1370,9 +1370,9 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
       traits.updateRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
 
     const auto& rhs = select_rhs<GEBPTraits>(rhs_panel, 0);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], internal::FixedInt<lane>());
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], internal::FixedInt<lane>());
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], internal::FixedInt<lane>());
 
     gebp_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, blB, rhs_offset, A, rhs_panel, C);
   }
@@ -2059,18 +2059,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-            micro_panel(fix<3>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<3>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-          micro_panel(fix<3>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<3>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-          micro_panel(fix<3>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<3>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2084,18 +2084,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-            micro_panel(fix<2>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<2>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-          micro_panel(fix<2>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<2>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-          micro_panel(fix<2>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<2>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2107,14 +2107,14 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
     for (Index i = peeled_mc2; i < peeled_mc1; i += LhsProgress) {
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
-          micro_panel(fix<1>, fix<8>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<8>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
-        micro_panel(fix<1>, fix<4>, traits, i, j2);
+        micro_panel(internal::FixedInt<1>(), internal::FixedInt<4>(), traits, i, j2);
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
-        micro_panel(fix<1>, fix<1>, traits, i, j2);
+        micro_panel(internal::FixedInt<1>(), internal::FixedInt<1>(), traits, i, j2);
       }
     }
   } else EIGEN_IF_CONSTEXPR (mr == 1 * Traits::LhsProgress) {
@@ -2126,18 +2126,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-            micro_panel(fix<1>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<1>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-          micro_panel(fix<1>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-          micro_panel(fix<1>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2289,15 +2289,15 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadRhsQuad(blA + 0 * spk, B_0);
             straits.loadRhsQuad(blA + 1 * spk, B_1);
-            straits.madd(A0, B_0, C0, fix<0>);
-            straits.madd(A1, B_1, C1, fix<0>);
+            straits.madd(A0, B_0, C0, internal::FixedInt<0>());
+            straits.madd(A1, B_1, C1, internal::FixedInt<0>());
 
             straits.loadLhsUnaligned(blB + 2 * SwappedTraits::LhsProgress, A0);
             straits.loadLhsUnaligned(blB + 3 * SwappedTraits::LhsProgress, A1);
             straits.loadRhsQuad(blA + 2 * spk, B_0);
             straits.loadRhsQuad(blA + 3 * spk, B_1);
-            straits.madd(A0, B_0, C2, fix<0>);
-            straits.madd(A1, B_1, C3, fix<0>);
+            straits.madd(A0, B_0, C2, internal::FixedInt<0>());
+            straits.madd(A1, B_1, C3, internal::FixedInt<0>());
 
             blB += 4 * SwappedTraits::LhsProgress;
             blA += 4 * spk;
@@ -2309,7 +2309,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadLhsUnaligned(blB, A0);
             straits.loadRhsQuad(blA, B_0);
-            straits.madd(A0, B_0, C0, fix<0>);
+            straits.madd(A0, B_0, C0, internal::FixedInt<0>());
 
             blB += SwappedTraits::LhsProgress;
             blA += spk;
@@ -2335,7 +2335,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.loadLhsUnaligned(blB, a0);
               straits.loadRhs(blA, b0);
               SAccPacketHalf c0 = predux_half(C0);
-              straits.madd(a0, b0, c0, fix<0>);
+              straits.madd(a0, b0, c0, internal::FixedInt<0>());
               straits.acc(c0, alphav, R);
             } else {
               straits.acc(predux_half(C0), alphav, R);

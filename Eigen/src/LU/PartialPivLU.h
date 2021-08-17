@@ -498,7 +498,7 @@ struct generic_partial_lu_impl {
           ++nb_transpositions;
         }
 
-        lu.col(k).tail(fix<RRows>(rrows)) /= lu.coeff(k, k);
+        lu.col(k).tail(internal::VariableAndFixedInt<RRows>(rrows)) /= lu.coeff(k, k);
       } else if (first_zero_pivot == -1) {
         // the pivot is exactly zero, we record the index of the first pivot which is exactly 0,
         // and continue the factorization such we still have P A = L U
@@ -507,8 +507,10 @@ struct generic_partial_lu_impl {
 
       // Skip the trailing update for rectangular panels with no remaining columns.
       if (rrows > 0 && rcols > 0)
-        lu.bottomRightCorner(fix<RRows>(rrows), fix<RCols>(rcols)).noalias() -=
-            lu.col(k).tail(fix<RRows>(rrows)) * lu.row(k).tail(fix<RCols>(rcols));
+        lu.bottomRightCorner(internal::VariableAndFixedInt<RRows>(rrows),
+                             internal::VariableAndFixedInt<RCols>(rcols))
+            .noalias() -= lu.col(k).tail(internal::VariableAndFixedInt<RRows>(rrows)) *
+                          lu.row(k).tail(internal::VariableAndFixedInt<RCols>(rcols));
     }
 
     // special handling of the last entry
