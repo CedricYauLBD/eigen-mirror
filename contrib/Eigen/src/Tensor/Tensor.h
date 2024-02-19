@@ -92,7 +92,9 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     static constexpr bool is_array =
         std::is_base_of<array<Index, static_cast<std::size_t>(NumIndices)>, CustomIndices>::value;
     static constexpr bool is_int = NumTraits<CustomIndices>::IsInteger;
-    static constexpr bool value = is_array | is_int;
+    static constexpr bool is_TensorIndex =
+        std::is_base_of<TensorIndexBase, internal::remove_all_t<CustomIndices>>::value;
+    static constexpr bool value = is_array | is_int | is_TensorIndex;
   };
 
  public:
@@ -228,6 +230,9 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     return operator()(array<Index, static_cast<std::size_t>(NumIndices)>{
         {firstIndex, secondIndex, static_cast<Index>(otherIndices)...}});
   }
+
+  // Einstein notation
+  using TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexType_> >::operator();
 
   // normal indices
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator()(

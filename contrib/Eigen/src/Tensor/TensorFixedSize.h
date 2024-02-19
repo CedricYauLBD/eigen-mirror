@@ -165,6 +165,9 @@ class TensorFixedSize : public TensorBase<TensorFixedSize<Scalar_, Dimensions_, 
     return operator()(array<Index, NumIndices>{{firstIndex, static_cast<Index>(otherIndices)...}});
   }
 
+  // Einstein notation
+  using TensorBase<TensorFixedSize<Scalar_, Dimensions_, Options_, IndexType> >::operator();
+
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator()(const array<Index, NumIndices>& indices) {
     eigen_assert(checkIndexRange(indices));
     return coeffRef(indices);
