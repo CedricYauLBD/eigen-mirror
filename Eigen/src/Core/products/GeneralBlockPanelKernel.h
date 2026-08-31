@@ -1270,7 +1270,7 @@ struct last_row_process_16_packets {
   using SResPacket = typename SwappedTraits::ResPacket;
   using SAccPacket = typename SwappedTraits::AccPacket;
 
-  EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits, const LhsScalar* blA,
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits, const LhsScalar* blA,
                                       const RhsScalar* blB, Index depth, const Index endk, Index i, Index j2,
                                       ResScalar alpha, SAccPacket& C0, bool overwrite = false) const {
     EIGEN_UNUSED_VARIABLE(overwrite);
