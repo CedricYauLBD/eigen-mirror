@@ -551,13 +551,8 @@ struct typed_allocator<T, Align, true> {
 
 template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void check_size_for_overflow(std::size_t size) {
-// #if defined(EIGEN_GPU_COMPILE_PHASE)
-//   EIGEN_STATIC_ASSERT(false, THIS_EIGEN_OPERATION_REQUIRES_DYNAMIC_ALLOCATION_WHICH_IS_NOT_SUPPORTED_ON_DEVICE);
-//   // throw_std_bad_alloc();
-// #else
   constexpr std::size_t max_elements = (std::numeric_limits<std::ptrdiff_t>::max)() / sizeof(T);
   if (size > max_elements) throw_std_bad_alloc();
-// #endif
 }
 
 template <typename Size>

@@ -793,8 +793,7 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b,
-                                                         AccPacketType& c, LaneIdType) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, LaneIdType) {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     c = cj.pmadd(a, b, c);
@@ -1352,7 +1351,7 @@ struct gebp_kernel {
 
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
-  EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res, const LhsScalar* blockA,
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res, const LhsScalar* blockA,
                                                  const RhsScalar* blockB, Index rows, Index depth, Index cols,
                                                  ResScalar alpha, Index strideA, Index strideB, Index offsetA,
                                                  Index offsetB) const;

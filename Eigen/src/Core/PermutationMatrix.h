@@ -145,18 +145,6 @@ class PermutationBase : public EigenBase<Derived> {
     return derived();
   }
 
-  #ifndef EIGEN_PARSED_BY_DOXYGEN
-  /** This is a special case of the templated operator=. Its purpose is to
-    * prevent a default operator= from hiding the templated operator=.
-    */
-  EIGEN_DEVICE_FUNC
-  Derived& operator=(const PermutationBase& other)
-  {
-    indices() = other.indices();
-    return derived();
-  }
-  #endif
-
   /** \returns the number of rows */
   inline EIGEN_DEVICE_FUNC Index rows() const { return Index(indices().size()); }
 
@@ -316,7 +304,7 @@ class PermutationBase : public EigenBase<Derived> {
    */
   template <typename Other>
   friend EIGEN_DEVICE_FUNC inline PlainPermutationType operator*(const InverseImpl<Other, PermutationStorage>& other,
-                                               const PermutationBase& perm) {
+                                                                 const PermutationBase& perm) {
     return PlainPermutationType(internal::PermPermProduct, other.eval(), perm);
   }
 
@@ -698,15 +686,16 @@ class InverseImpl<PermutationType, PermutationStorage> : public EigenBase<Invers
   /** \returns the matrix with the inverse permutation applied to the columns.
    */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC friend const Product<OtherDerived, InverseType, DefaultProduct> operator*(const MatrixBase<OtherDerived>& matrix,
-                                                                            const InverseType& trPerm) {
+  EIGEN_DEVICE_FUNC friend const Product<OtherDerived, InverseType, DefaultProduct> operator*(
+      const MatrixBase<OtherDerived>& matrix, const InverseType& trPerm) {
     return Product<OtherDerived, InverseType, DefaultProduct>(matrix.derived(), trPerm.derived());
   }
 
   /** \returns the matrix with the inverse permutation applied to the rows.
    */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC const Product<InverseType, OtherDerived, DefaultProduct> operator*(const MatrixBase<OtherDerived>& matrix) const {
+  EIGEN_DEVICE_FUNC const Product<InverseType, OtherDerived, DefaultProduct> operator*(
+      const MatrixBase<OtherDerived>& matrix) const {
     return Product<InverseType, OtherDerived, DefaultProduct>(derived(), matrix.derived());
   }
 
