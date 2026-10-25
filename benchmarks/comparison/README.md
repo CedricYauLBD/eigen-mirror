@@ -8,14 +8,15 @@ pages under <https://libeigen.gitlab.io/benchmarks/> are drawn from the result f
 produces.
 
 Operations, one `bench_<op>_compare.cpp` each, keyed by the BLAS/LAPACK routine they compare against:
-AXPY, DOT and NRM2 (level 1), GEMV, SYMV, TRMV and TRSV (level 2), GEMM, TRSM and SYRK (level 3),
-POTRF, POTRS, GETRF, GETRS, GEQRF, GEQP3, SYEV, GESDD and GEEV (LAPACK; eigenvectors and the thin
-singular vectors included). A complex SYMV, SYRK or SYEV is the Hermitian `?hemv`, `?herk` or
-`?heev`. POTRS and GETRS time the solve alone, from a factorization made outside the timed region.
-DOT is real-only: the Fortran convention for returning a complex function value differs between
-library builds. NRM2 is `stableNorm()`, which like `?nrm2` does not overflow in the sum of squares;
-NORM is `norm()`, which can, against the same `?nrm2`. Benchmark names are
-`OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f64/m:256/n:256/k:256`.
+AXPY, DOT and NRM2 (level 1), GEMV, SYMV, TRMV and TRSV (level 2), GEMM, TRSM, TRMM, SYMM and SYRK
+(level 3), POTRF, POTRS, PSTRF (against Eigen's LDLT, which pivots on the same diagonal), SYTRF
+(against BunchKaufman), GETRF, GETRS, GEQRF, GEQP3, GELS, SYEV, GESDD and GEEV (LAPACK; eigenvectors
+and the thin singular vectors included). A complex SYMV, SYMM, SYRK, SYTRF or SYEV is the Hermitian
+`?hemv`, `?hemm`, `?herk`, `?hetrf` or `?heev`. POTRS and GETRS time the solve alone, from a
+factorization made outside the timed region. DOT is real-only: the Fortran convention for returning
+a complex function value differs between library builds. NRM2 is `stableNorm()`, which like `?nrm2`
+does not overflow in the sum of squares; NORM is `norm()`, which can, against the same `?nrm2`.
+Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f64/m:256/n:256/k:256`.
 
 ## Producing the data for a new machine
 
