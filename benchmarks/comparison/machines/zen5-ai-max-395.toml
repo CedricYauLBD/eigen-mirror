@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # AMD Ryzen AI MAX+ 395 (Zen 5, Strix Halo) under WSL2. Read off the machine on
-# 2026-09-09; every arm below was configured, built and smoke-run there.
+# 2026-09-09 and again on 2026-10-25 after its upgrade to Ubuntu 26.04 (GCC 15.2);
+# every arm below was configured, built and smoke-run there.
 
 id = "zen5-ai-max-395"
 display_name = "AMD Ryzen AI MAX+ 395 (16C/32T, Zen 5), WSL2 on Windows"
@@ -32,7 +33,7 @@ flags = ["-mavx2", "-mfma"]
 [isa."x86-64-avx512"]
 flags = ["-mavx512dq", "-mfma"]
 
-# Ubuntu 24.04 libopenblas-dev 0.3.26. The link-time libopenblas.so is the
+# Ubuntu 26.04 libopenblas-dev 0.3.32. The link-time libopenblas.so is the
 # pthread build and the run-time libopenblas.so.0 the OpenMP build; the binary
 # loads the latter and its openblas_get_config() string is what the result records.
 [arms.openblas]
@@ -46,7 +47,7 @@ cmake_options = ["-DEIGEN_BENCH_REFERENCE=mkl", "-DCMAKE_LIBRARY_PATH=/opt/intel
 thread_env = { MKL_NUM_THREADS = "{threads}", MKL_DYNAMIC = "FALSE" }
 
 # AOCL 5.2.0 under /opt/AMD/aocl. LAPACK is libflame.so, which needs the
-# multithreaded libblis-mt, libaoclutils and LLVM's libomp; the BLAS arm is
+# multithreaded libblis-mt, libaoclutils and LLVM's libomp (Ubuntu's llvm-21); the BLAS arm is
 # libblis-mt too so that one BLIS is loaded, and the rpath is DT_RPATH because
 # a RUNPATH does not reach libflame's transitive libomp.
 [arms.aocl]
@@ -54,12 +55,12 @@ cmake_options = [
     "-DEIGEN_BENCH_REFERENCE=aocl",
     "-DCMAKE_LIBRARY_PATH=/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64",
     "-DBLAS_LIBRARIES=/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64/libblis-mt.so",
-    "-DLAPACK_LIBRARIES=/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64/libflame.so;/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64/libaoclutils.so;/usr/lib/llvm-18/lib/libomp.so",
-    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags,-rpath,/usr/lib/llvm-18/lib",
+    "-DLAPACK_LIBRARIES=/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64/libflame.so;/opt/AMD/aocl/aocl-linux-aocc-5.2.0/aocc/lib_LP64/libaoclutils.so;/usr/lib/llvm-21/lib/libomp.so",
+    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags,-rpath,/usr/lib/llvm-21/lib",
 ]
 thread_env = { BLIS_NUM_THREADS = "{threads}", OMP_NUM_THREADS = "{threads}" }
 
-# Ubuntu's libblas3 / liblapack3 3.12.0 by path: the unqualified libblas.so is
+# Ubuntu's libblas3 / liblapack3 3.12.1 by path: the unqualified libblas.so is
 # an update-alternatives symlink that OpenBLAS has captured on this host. A
 # floor and a correctness oracle, hours rather than minutes on the large sizes.
 [arms.netlib]
@@ -67,6 +68,6 @@ cmake_options = [
     "-DEIGEN_BENCH_REFERENCE=netlib",
     "-DBLAS_LIBRARIES=/usr/lib/x86_64-linux-gnu/blas/libblas.so.3",
     "-DLAPACK_LIBRARIES=/usr/lib/x86_64-linux-gnu/lapack/liblapack.so.3",
-    "-DEIGEN_BENCH_REFERENCE_VERSION=Netlib LAPACK 3.12.0 (reference BLAS)",
+    "-DEIGEN_BENCH_REFERENCE_VERSION=Netlib LAPACK 3.12.1 (reference BLAS)",
 ]
 thread_env = { }
