@@ -112,6 +112,20 @@ double trsmFlops(Index m, Index n) {
   return flopScale<Scalar>() * dm * (dm + 1.0) / 2.0 * static_cast<double>(n);
 }
 
+// Triangular matrix product with the m-by-m triangle on the left and n columns:
+// the same m*(m+1)/2 multiply-add pairs per column as the solve.
+template <typename Scalar>
+double trmmFlops(Index m, Index n) {
+  return trsmFlops<Scalar>(m, n);
+}
+
+// Symmetric (Hermitian) m-by-m matrix on the left times an m-by-n matrix: the
+// work of the general product of the same shape.
+template <typename Scalar>
+double symmFlops(Index m, Index n) {
+  return gemmFlops<Scalar>(m, n, m);
+}
+
 // Rank-k update of one triangle of an n-by-n matrix from an n-by-k factor:
 // k multiply-add pairs for each of the n*(n+1)/2 stored entries.
 template <typename Scalar>
@@ -163,6 +177,17 @@ template <typename Scalar>
 double potrsFlops(Index n, Index nrhs) {
   const double dn = static_cast<double>(n);
   return complexFactor<Scalar>() * static_cast<double>(nrhs) * 2.0 * dn * dn;
+}
+
+// Least squares through QR (DGELS, m >= n, nrhs right-hand sides): the
+// factorization, Q^H applied to the right-hand sides (LAWN 41, DORMQR with
+// k = n reflectors: 4*m*n*nrhs - 2*n^2*nrhs) and the triangular solve
+// (n^2*nrhs).
+template <typename Scalar>
+double gelsFlops(Index m, Index n, Index nrhs) {
+  const double dm = static_cast<double>(m);
+  const double dn = static_cast<double>(n);
+  return geqrfFlops<Scalar>(m, n) + complexFactor<Scalar>() * static_cast<double>(nrhs) * (4.0 * dm * dn - dn * dn);
 }
 
 // The counts below are the textbook figures for the classical algorithms
