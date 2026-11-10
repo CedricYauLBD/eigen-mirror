@@ -22,6 +22,20 @@ namespace Eigen {
 template <typename MatrixType_>
 class EigenSolver;
 
+// GCC 10 and 11 record on each vzeroupper the SSE registers live across it. Post-reload GCSE can extend a live range
+// across a vzeroupper without updating that record, and cprop_hardreg then deletes a copy that reads the unrecorded
+// register (#3196). GCC 12 dropped the record in the fix for https://gcc.gnu.org/bugzilla/show_bug.cgi?id=82735.
+// Compile RealSchur::splitOffTwoRows out of line without that pass; to protect other code, build with
+// -fno-gcse-after-reload. GCC warns (-Wattributes) on a noinline definition that follows an implicitly inline
+// constexpr declaration, so there the helper is not constexpr.
+#if EIGEN_GNUC_STRICT_AT_LEAST(10, 0, 0) && EIGEN_GNUC_STRICT_LESS_THAN(12, 0, 0) && defined(__AVX__)
+#define EIGEN_REALSCHUR_SPLIT_INLINE EIGEN_DONT_INLINE __attribute__((optimize("no-gcse-after-reload")))
+#define EIGEN_REALSCHUR_SPLIT_CONSTEXPR
+#else
+#define EIGEN_REALSCHUR_SPLIT_INLINE inline
+#define EIGEN_REALSCHUR_SPLIT_CONSTEXPR constexpr
+#endif
+
 /** \eigenvalues_module \ingroup Eigenvalues_Module
  *
  *
@@ -92,7 +106,7 @@ class RealSchur {
    *
    * \sa compute() for an example.
    */
-  explicit RealSchur(Index size = RowsAtCompileTime == Dynamic ? 1 : RowsAtCompileTime)
+  constexpr explicit RealSchur(Index size = RowsAtCompileTime == Dynamic ? 1 : RowsAtCompileTime)
       : m_matT(size, size),
         m_matU(size, size),
         m_workspaceVector(size),
@@ -113,7 +127,7 @@ class RealSchur {
    * Output: \verbinclude RealSchur_RealSchur_MatrixType.out
    */
   template <typename InputType>
-  explicit RealSchur(const EigenBase<InputType>& matrix, bool computeU = true)
+  constexpr explicit RealSchur(const EigenBase<InputType>& matrix, bool computeU = true)
       : m_matT(matrix.rows(), matrix.cols()),
         m_matU(matrix.rows(), matrix.cols()),
         m_workspaceVector(matrix.rows()),
@@ -141,7 +155,7 @@ class RealSchur {
    * This overload is only available for Ref<>; owning matrix types use the constructor taking a const input.
    */
   template <typename InputType, bool IsRef = internal::is_ref<MatrixType>::value, std::enable_if_t<IsRef, int> = 0>
-  explicit RealSchur(EigenBase<InputType>& matrix, bool computeU = true) : RealSchur(StoreOnly(), matrix) {
+  constexpr explicit RealSchur(EigenBase<InputType>& matrix, bool computeU = true) : RealSchur(StoreOnly(), matrix) {
     compute(m_matT, computeU);
   }
 
@@ -156,7 +170,7 @@ class RealSchur {
    *
    * \sa RealSchur(const MatrixType&, bool) for an example
    */
-  const MatrixUType& matrixU() const {
+  constexpr const MatrixUType& matrixU() const {
     eigen_assert(m_isInitialized && "RealSchur is not initialized.");
     eigen_assert(m_matUisUptodate && "The matrix U has not been computed during the RealSchur decomposition.");
     return m_matU;
@@ -172,7 +186,7 @@ class RealSchur {
    *
    * \sa RealSchur(const MatrixType&, bool) for an example
    */
-  const MatrixType& matrixT() const {
+  constexpr const MatrixType& matrixT() const {
     eigen_assert(m_isInitialized && "RealSchur is not initialized.");
     return m_matT;
   }
@@ -202,7 +216,7 @@ class RealSchur {
    * \sa compute(const MatrixType&, bool, Index)
    */
   template <typename InputType>
-  RealSchur& compute(const EigenBase<InputType>& matrix, bool computeU = true);
+  constexpr RealSchur& compute(const EigenBase<InputType>& matrix, bool computeU = true);
 
   /** \brief Computes Schur decomposition of a Hessenberg matrix H = Z T Z^T
    *  \param[in] matrixH Matrix in Hessenberg form H
@@ -227,7 +241,8 @@ class RealSchur {
    * \sa compute(const MatrixType&, bool)
    */
   template <typename HessMatrixType, typename OrthMatrixType>
-  RealSchur& computeFromHessenberg(const HessMatrixType& matrixH, const OrthMatrixType& matrixQ, bool computeU);
+  constexpr RealSchur& computeFromHessenberg(const HessMatrixType& matrixH, const OrthMatrixType& matrixQ,
+                                             bool computeU);
 
   /** \brief Reorders the diagonal blocks of the Schur form so that a selected set of eigenvalues comes first
    *
@@ -276,13 +291,13 @@ class RealSchur {
    * \endcode
    */
   template <typename SelectType>
-  Index reorder(const SelectType& select);
+  constexpr Index reorder(const SelectType& select);
 
   /** \brief Reports whether previous computation was successful.
    *
    * \returns \c Success if computation was successful, \c NoConvergence otherwise.
    */
-  ComputationInfo info() const {
+  constexpr ComputationInfo info() const {
     eigen_assert(m_isInitialized && "RealSchur is not initialized.");
     return m_info;
   }
@@ -292,29 +307,33 @@ class RealSchur {
    * If not specified by the user, the maximum number of iterations is m_maxIterationsPerRow times the size
    * of the matrix.
    */
-  RealSchur& setMaxIterations(Index maxIters) {
+  constexpr RealSchur& setMaxIterations(Index maxIters) {
     m_maxIters = maxIters;
     return *this;
   }
 
   /** \brief Returns the maximum number of iterations. */
-  Index getMaxIterations() const { return m_maxIters; }
+  constexpr Index getMaxIterations() const { return m_maxIters; }
 
   /** \brief Maximum number of iterations per row.
    *
    * If not otherwise specified, the maximum number of iterations is this number times the size of the
    * matrix. It is currently set to 40.
    */
-  static const int m_maxIterationsPerRow = 40;
+  static constexpr int m_maxIterationsPerRow = 40;
 
  private:
+  // Eigen's algorithm, which a LAPACKE specialization of compute() runs in constant evaluation.
+  template <typename InputType>
+  constexpr RealSchur& computeGeneric(const EigenBase<InputType>& matrix, bool computeU);
+
   // EigenSolver computes the eigenvectors of T and back-transforms U within this storage.
   friend class EigenSolver<MatrixType>;
 
   // Stores or binds the matrix without decomposing it. The tag comes first to keep RealSchur(matrix, {}) unambiguous.
   struct StoreOnly {};
   template <typename InputType>
-  RealSchur(StoreOnly, InputType& matrix)
+  constexpr RealSchur(StoreOnly, InputType& matrix)
       : m_matT(matrix.derived()),
         m_matU(matrix.rows(), matrix.cols()),
         m_workspaceVector(matrix.rows()),
@@ -323,13 +342,13 @@ class RealSchur {
         m_maxIters(-1) {}
 
   // Whether eps * maxCoeff is subnormal.
-  static bool isTiny(const Scalar& maxCoeff) {
+  static constexpr bool isTiny(const Scalar& maxCoeff) {
     return maxCoeff < Scalar(internal::min_or_zero<Scalar>() / NumTraits<Scalar>::epsilon());
   }
 
   // Brings a matrix whose largest coefficient is tiny to about 1.
   template <typename TMatrix>
-  static internal::safe_scaling_factors<Scalar> scaleIfTiny(TMatrix& matrix, const Scalar& maxCoeff) {
+  static constexpr internal::safe_scaling_factors<Scalar> scaleIfTiny(TMatrix& matrix, const Scalar& maxCoeff) {
     return isTiny(maxCoeff) ? internal::safe_scaling<Scalar>::scale_in_place(matrix, maxCoeff)
                             : internal::safe_scaling_factors<Scalar>();
   }
@@ -348,48 +367,56 @@ class RealSchur {
   Index m_maxIters;
 
   template <typename TMatrix>
-  EIGEN_DONT_INLINE RealSchur& computeFromHessenbergInPlace(TMatrix& matT, bool computeU);
+  constexpr RealSchur& computeFromHessenbergInPlace(TMatrix& matT, bool computeU);
   using Vector3s = Matrix<Scalar, 3, 1>;
 
   using WorkspaceMatrix = Matrix<Scalar, Dynamic, Dynamic, MatrixType::IsRowMajor ? RowMajor : ColMajor>;
 
-  bool usePaddedWorkspace(Index size) const;
+  constexpr bool usePaddedWorkspace(Index size) const;
   template <typename TMatrix>
-  RealSchur& computeInPlace(TMatrix& matT, bool computeU);
+  constexpr RealSchur& computeInPlace(TMatrix& matT, bool computeU);
   template <typename TMatrix>
-  Scalar computeNormOfT(TMatrix& matT);
+  constexpr Scalar computeNormOfT(TMatrix& matT);
   template <typename TMatrix>
-  Index findSmallSubdiagEntry(TMatrix& matT, Index iu, const Scalar& considerAsZero);
+  constexpr Index findSmallSubdiagEntry(TMatrix& matT, Index iu, const Scalar& considerAsZero);
   template <typename TMatrix>
-  void splitOffTwoRows(TMatrix& matT, Index iu, bool computeU, const Scalar& exshift);
+  EIGEN_REALSCHUR_SPLIT_CONSTEXPR void splitOffTwoRows(TMatrix& matT, Index iu, bool computeU, const Scalar& exshift);
   template <typename TMatrix>
-  void computeShift(TMatrix& matT, Index iu, Index iter, Scalar& exshift, Vector3s& shiftInfo);
+  constexpr void computeShift(TMatrix& matT, Index iu, Index iter, Scalar& exshift, Vector3s& shiftInfo);
   template <typename TMatrix>
-  void initFrancisQRStep(TMatrix& matT, Index il, Index iu, const Vector3s& shiftInfo, Index& im,
-                         Vector3s& firstHouseholderVector);
+  constexpr void initFrancisQRStep(TMatrix& matT, Index il, Index iu, const Vector3s& shiftInfo, Index& im,
+                                   Vector3s& firstHouseholderVector);
   template <typename TMatrix>
-  void performFrancisQRStep(TMatrix& matT, Index il, Index im, Index iu, bool computeU,
-                            const Vector3s& firstHouseholderVector, Scalar* workspace);
+  EIGEN_CONSTEXPR20 void performFrancisQRStep(TMatrix& matT, Index il, Index im, Index iu, bool computeU,
+                                              const Vector3s& firstHouseholderVector, Scalar* workspace);
 
-  Index diagonalBlockStart(Index k) const;
-  Index diagonalBlockSize(Index k) const;
-  ComplexScalar blockEigenvalue(Index k) const;
-  bool swapAdjacentBlocks(Index k, const Scalar& largest);
-  void moveBlockUp(Index k, Index& leading, const Scalar& largest);
-  void applyRotation(Index k, const JacobiRotation<Scalar>& rotation);
-  void splitRealPair(Index k);
-  void splitRoundedPairs(const Scalar& maxCoeff);
-  static JacobiRotation<Scalar> equalDiagonalRotation(const Matrix<Scalar, 2, 2>& block);
-  bool solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q, Matrix<Scalar, 4, 2>& solution) const;
+  constexpr Index diagonalBlockStart(Index k) const;
+  constexpr Index diagonalBlockSize(Index k) const;
+  constexpr ComplexScalar blockEigenvalue(Index k) const;
+  constexpr bool swapAdjacentBlocks(Index k, const Scalar& largest);
+  constexpr void moveBlockUp(Index k, Index& leading, const Scalar& largest);
+  constexpr void applyRotation(Index k, const JacobiRotation<Scalar>& rotation);
+  constexpr void splitRealPair(Index k);
+  constexpr void splitRoundedPairs(const Scalar& maxCoeff);
+  static constexpr JacobiRotation<Scalar> equalDiagonalRotation(const Matrix<Scalar, 2, 2>& block);
+  constexpr bool solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q,
+                                       Matrix<Scalar, 4, 2>& solution) const;
   template <typename TMatrix, typename ReflectorType>
-  static void applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
+  static constexpr void applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
   template <typename TMatrix, typename ReflectorType>
-  static void applyReflectorOnTheRight(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
+  static constexpr void applyReflectorOnTheRight(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
 };
 
 template <typename MatrixType>
 template <typename InputType>
-RealSchur<MatrixType>& RealSchur<MatrixType>::compute(const EigenBase<InputType>& matrix, bool computeU) {
+constexpr RealSchur<MatrixType>& RealSchur<MatrixType>::compute(const EigenBase<InputType>& matrix, bool computeU) {
+  return computeGeneric(matrix, computeU);
+}
+
+template <typename MatrixType>
+template <typename InputType>
+constexpr RealSchur<MatrixType>& RealSchur<MatrixType>::computeGeneric(const EigenBase<InputType>& matrix,
+                                                                       bool computeU) {
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
   const Index size = matrix.rows();
   if (usePaddedWorkspace(size)) {
@@ -405,7 +432,7 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::compute(const EigenBase<InputType>
 }
 
 template <typename MatrixType>
-bool RealSchur<MatrixType>::usePaddedWorkspace(Index size) const {
+constexpr bool RealSchur<MatrixType>::usePaddedWorkspace(Index size) const {
   // Short reflectors traverse the outer dimension. Strides divisible by 1 KiB concentrate those accesses in
   // very few cache sets. A Ref may already have a suitable stride; owning matrices resize to size-by-size.
   const Index stride = internal::is_ref<MatrixType>::value ? m_matT.outerStride() : size;
@@ -421,7 +448,7 @@ bool RealSchur<MatrixType>::usePaddedWorkspace(Index size) const {
 /** \internal Reduces matT in place and writes the rescaled Schur form to m_matT. */
 template <typename MatrixType>
 template <typename TMatrix>
-RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool computeU) {
+constexpr RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool computeU) {
   const Index n = matT.rows();
   EIGEN_INTERNAL_ASSERT_SQUARE(matT);
 
@@ -463,8 +490,9 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool
 }
 template <typename MatrixType>
 template <typename HessMatrixType, typename OrthMatrixType>
-RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenberg(const HessMatrixType& matrixH,
-                                                                    const OrthMatrixType& matrixQ, bool computeU) {
+constexpr RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenberg(const HessMatrixType& matrixH,
+                                                                              const OrthMatrixType& matrixQ,
+                                                                              bool computeU) {
   const Index size = matrixH.rows();
   m_workspaceVector.resize(size);
   if (usePaddedWorkspace(size)) {
@@ -484,7 +512,7 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenberg(const HessMa
 
 template <typename MatrixType>
 template <typename SelectType>
-Index RealSchur<MatrixType>::reorder(const SelectType& select) {
+constexpr Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   eigen_assert(m_isInitialized && "RealSchur is not initialized.");
   eigen_assert(m_info == Success && "RealSchur::reorder requires a successful decomposition.");
   const Index n = m_matT.rows();
@@ -534,7 +562,7 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
 /** \internal Moves the diagonal block at row \p k up to row \p leading, and adds its size to \p leading if it gets
  * there. No coefficient of the swapped blocks may exceed \p largest. */
 template <typename MatrixType>
-void RealSchur<MatrixType>::moveBlockUp(Index k, Index& leading, const Scalar& largest) {
+constexpr void RealSchur<MatrixType>::moveBlockUp(Index k, Index& leading, const Scalar& largest) {
   const Index size = diagonalBlockSize(k);
   while (k > leading) {
     const Index previous = diagonalBlockStart(k - 1);
@@ -553,19 +581,19 @@ void RealSchur<MatrixType>::moveBlockUp(Index k, Index& leading, const Scalar& l
 
 /** \internal Returns the index of the first row of the diagonal block that contains row \p k. */
 template <typename MatrixType>
-Index RealSchur<MatrixType>::diagonalBlockStart(Index k) const {
+constexpr Index RealSchur<MatrixType>::diagonalBlockStart(Index k) const {
   return (k > 0 && !numext::is_exactly_zero_no_flush(m_matT.coeff(k, k - 1))) ? k - 1 : k;
 }
 
 /** \internal Returns 2 when row \p k starts a 2x2 block holding a complex pair, and 1 otherwise. */
 template <typename MatrixType>
-Index RealSchur<MatrixType>::diagonalBlockSize(Index k) const {
+constexpr Index RealSchur<MatrixType>::diagonalBlockSize(Index k) const {
   return (k + 1 < m_matT.rows() && !numext::is_exactly_zero_no_flush(m_matT.coeff(k + 1, k))) ? 2 : 1;
 }
 
 /** \internal Returns the eigenvalue of the block starting at row \p k whose imaginary part is non-negative. */
 template <typename MatrixType>
-typename RealSchur<MatrixType>::ComplexScalar RealSchur<MatrixType>::blockEigenvalue(Index k) const {
+constexpr typename RealSchur<MatrixType>::ComplexScalar RealSchur<MatrixType>::blockEigenvalue(Index k) const {
   if (diagonalBlockSize(k) == 1) return ComplexScalar(m_matT.coeff(k, k), Scalar(0));
   // Scale before squaring: the discriminant of a finite block can overflow to infinity or underflow to zero, and then
   // select sees a wrong eigenvalue (or none at all).
@@ -585,7 +613,7 @@ typename RealSchur<MatrixType>::ComplexScalar RealSchur<MatrixType>::blockEigenv
 /** \internal Applies the similarity \f$ T \leftarrow G^T T G \f$, which makes the diagonal block of rows \p k and
  * \p k+1 upper triangular, and accumulates it in U. */
 template <typename MatrixType>
-void RealSchur<MatrixType>::applyRotation(Index k, const JacobiRotation<Scalar>& rotation) {
+constexpr void RealSchur<MatrixType>::applyRotation(Index k, const JacobiRotation<Scalar>& rotation) {
   m_matT.block(k, k, 2, m_matT.cols() - k).applyOnTheLeft(0, 1, rotation.adjoint());
   m_matT.block(0, k, k + 2, 2).applyOnTheRight(0, 1, rotation);
   m_matT.coeffRef(k + 1, k) = Scalar(0);
@@ -595,7 +623,7 @@ void RealSchur<MatrixType>::applyRotation(Index k, const JacobiRotation<Scalar>&
 /** \internal Makes the 2x2 block at row \p k triangular if rounding has left it with two real eigenvalues. LAPACK's
  * xLAEXC does so through xLANV2. */
 template <typename MatrixType>
-void RealSchur<MatrixType>::splitRealPair(Index k) {
+constexpr void RealSchur<MatrixType>::splitRealPair(Index k) {
   if (diagonalBlockSize(k) == 1) return;
   Matrix<Scalar, 2, 2> block = m_matT.template block<2, 2>(k, k);
   internal::safe_scaling<Scalar>::scale_in_place(block, internal::safe_scaling<Scalar>::max_abs_component(block));
@@ -618,7 +646,7 @@ void RealSchur<MatrixType>::splitRealPair(Index k) {
  * of denorm_min. The other 2x2 blocks come back unchanged, so one pass is enough. \p maxCoeff is the largest
  * coefficient before the rounding. */
 template <typename MatrixType>
-void RealSchur<MatrixType>::splitRoundedPairs(const Scalar& maxCoeff) {
+constexpr void RealSchur<MatrixType>::splitRoundedPairs(const Scalar& maxCoeff) {
   // Rounding needs a coefficient below min, and deflation keeps none below eps^2 ||T|| on the subdiagonal.
   const Scalar eps = NumTraits<Scalar>::epsilon();
   if (m_info != Success || !(maxCoeff < Scalar(internal::min_or_zero<Scalar>() / eps / eps))) return;
@@ -634,8 +662,8 @@ void RealSchur<MatrixType>::splitRoundedPairs(const Scalar& maxCoeff) {
  * fails only if a pivot is exactly zero. A tiny one does not mean that the swap is unstable, which the caller checks.
  */
 template <typename MatrixType>
-bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q,
-                                                  Matrix<Scalar, 4, 2>& solution) const {
+constexpr bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q,
+                                                            Matrix<Scalar, 4, 2>& solution) const {
   const Index dim = p * q;
   Matrix<Scalar, 4, 4> system = Matrix<Scalar, 4, 4>::Zero();
   Matrix<Scalar, 4, 1> rightHandSide = Matrix<Scalar, 4, 1>::Zero();
@@ -688,7 +716,8 @@ bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& bl
  * of it and the form is preserved without revisiting the zeros. */
 template <typename MatrixType>
 template <typename TMatrix, typename ReflectorType>
-void RealSchur<MatrixType>::applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector) {
+constexpr void RealSchur<MatrixType>::applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m,
+                                                              const ReflectorType& reflector) {
   const Scalar squaredNorm = reflector.head(m).squaredNorm();
   if (numext::is_exactly_zero(squaredNorm)) return;
   for (Index col = k; col < matrix.cols(); ++col) {
@@ -701,8 +730,8 @@ void RealSchur<MatrixType>::applyReflectorOnTheLeft(TMatrix& matrix, Index k, In
 /** \internal Multiplies columns k..k+m-1 of \p matrix on the right by the reflector \f$ I - 2 v v^T / (v^T v) \f$. */
 template <typename MatrixType>
 template <typename TMatrix, typename ReflectorType>
-void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, Index m,
-                                                     const ReflectorType& reflector) {
+constexpr void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, Index m,
+                                                               const ReflectorType& reflector) {
   const Scalar squaredNorm = reflector.head(m).squaredNorm();
   if (numext::is_exactly_zero(squaredNorm)) return;
   for (Index row = 0; row < matrix.rows(); ++row) {
@@ -716,7 +745,7 @@ void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, I
  *
  * With \f$ B = [a, b; c, d] \f$, its angle satisfies \f$ \tan 2 \theta = (a - d) / (b + c) \f$. */
 template <typename MatrixType>
-JacobiRotation<typename RealSchur<MatrixType>::Scalar> RealSchur<MatrixType>::equalDiagonalRotation(
+constexpr JacobiRotation<typename RealSchur<MatrixType>::Scalar> RealSchur<MatrixType>::equalDiagonalRotation(
     const Matrix<Scalar, 2, 2>& block) {
   JacobiRotation<Scalar> rotation(Scalar(1), Scalar(0));
   Scalar scale = block.cwiseAbs().maxCoeff();
@@ -744,7 +773,7 @@ JacobiRotation<typename RealSchur<MatrixType>::Scalar> RealSchur<MatrixType>::eq
  * J. W. Demmel, "On swapping diagonal blocks in real Schur form", Linear Algebra Appl. 186 (1993), 73-95). A 2x2 block
  * far from normal would often miss that bound, so each one is first rotated to equal diagonal entries. */
 template <typename MatrixType>
-bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k, const Scalar& largest) {
+constexpr bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k, const Scalar& largest) {
   const Index p = diagonalBlockSize(k);
   const Index q = diagonalBlockSize(k + p);
   const Index m = p + q;
@@ -870,77 +899,79 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k, const Scalar& largest) {
 
 template <typename MatrixType>
 template <typename TMatrix>
-RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenbergInPlace(TMatrix& matT, bool computeU) {
-  Index maxIters = m_maxIters;
-  if (maxIters == -1) maxIters = m_maxIterationsPerRow * matT.rows();
-  Scalar* workspace = m_workspaceVector.data();
+constexpr RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenbergInPlace(TMatrix& matT, bool computeU) {
+  return internal::noinline_invoke([&]() -> RealSchur& {
+    Index maxIters = m_maxIters;
+    if (maxIters == -1) maxIters = m_maxIterationsPerRow * matT.rows();
+    Scalar* workspace = m_workspaceVector.data();
 
-  // The matrix matT is divided in three parts.
-  // Rows 0,...,il-1 are decoupled from the rest because matT(il,il-1) is zero.
-  // Rows il,...,iu is the part we are working on (the active window).
-  // Rows iu+1,...,end are already brought in triangular form.
-  Index iu = matT.cols() - 1;
-  Index iter = 0;       // iteration count for current eigenvalue
-  Index totalIter = 0;  // iteration count for whole matrix
-  Scalar exshift(0);    // sum of exceptional shifts
-  Scalar norm = computeNormOfT(matT);
-  // sub-diagonal entries smaller than considerAsZero will be treated as zero.
-  // We use eps^2 to enable more precision in small eigenvalues.
-  Scalar considerAsZero =
-      numext::maxi<Scalar>(norm * numext::abs2(NumTraits<Scalar>::epsilon()), internal::min_or_zero<Scalar>());
+    // The matrix matT is divided in three parts.
+    // Rows 0,...,il-1 are decoupled from the rest because matT(il,il-1) is zero.
+    // Rows il,...,iu is the part we are working on (the active window).
+    // Rows iu+1,...,end are already brought in triangular form.
+    Index iu = matT.cols() - 1;
+    Index iter = 0;       // iteration count for current eigenvalue
+    Index totalIter = 0;  // iteration count for whole matrix
+    Scalar exshift(0);    // sum of exceptional shifts
+    Scalar norm = computeNormOfT(matT);
+    // sub-diagonal entries smaller than considerAsZero will be treated as zero.
+    // We use eps^2 to enable more precision in small eigenvalues.
+    Scalar considerAsZero =
+        numext::maxi<Scalar>(norm * numext::abs2(NumTraits<Scalar>::epsilon()), internal::min_or_zero<Scalar>());
 
-  if (!numext::is_exactly_zero(norm)) {
-    while (iu >= 0) {
-      Index il = findSmallSubdiagEntry(matT, iu, considerAsZero);
+    if (!numext::is_exactly_zero(norm)) {
+      while (iu >= 0) {
+        Index il = findSmallSubdiagEntry(matT, iu, considerAsZero);
 
-      // Check for convergence
-      if (il == iu)  // One root found
-      {
-        matT.coeffRef(iu, iu) = matT.coeff(iu, iu) + exshift;
-        if (iu > 0) matT.coeffRef(iu, iu - 1) = Scalar(0);
-        iu--;
-        iter = 0;
-      } else if (il == iu - 1)  // Two roots found
-      {
-        splitOffTwoRows(matT, iu, computeU, exshift);
-        iu -= 2;
-        iter = 0;
-      } else  // No convergence yet
-      {
-        // The firstHouseholderVector vector has to be initialized to something to get rid of a silly GCC warning (-O1
-        // -Wall -DNDEBUG )
-        Vector3s firstHouseholderVector = Vector3s::Zero(), shiftInfo;
-        computeShift(matT, iu, iter, exshift, shiftInfo);
-        iter = iter + 1;
-        totalIter = totalIter + 1;
-        if (totalIter > maxIters) break;
-        Index im;
-        initFrancisQRStep(matT, il, iu, shiftInfo, im, firstHouseholderVector);
-        performFrancisQRStep(matT, il, im, iu, computeU, firstHouseholderVector, workspace);
+        // Check for convergence
+        if (il == iu)  // One root found
+        {
+          matT.coeffRef(iu, iu) = matT.coeff(iu, iu) + exshift;
+          if (iu > 0) matT.coeffRef(iu, iu - 1) = Scalar(0);
+          iu--;
+          iter = 0;
+        } else if (il == iu - 1)  // Two roots found
+        {
+          splitOffTwoRows(matT, iu, computeU, exshift);
+          iu -= 2;
+          iter = 0;
+        } else  // No convergence yet
+        {
+          // The firstHouseholderVector vector has to be initialized to something to get rid of a silly GCC warning (-O1
+          // -Wall -DNDEBUG )
+          Vector3s firstHouseholderVector = Vector3s::Zero(), shiftInfo;
+          computeShift(matT, iu, iter, exshift, shiftInfo);
+          iter = iter + 1;
+          totalIter = totalIter + 1;
+          if (totalIter > maxIters) break;
+          Index im = 0;
+          initFrancisQRStep(matT, il, iu, shiftInfo, im, firstHouseholderVector);
+          performFrancisQRStep(matT, il, im, iu, computeU, firstHouseholderVector, workspace);
+        }
       }
     }
-  }
-  if (totalIter <= maxIters)
-    m_info = Success;
-  else
-    m_info = NoConvergence;
+    if (totalIter <= maxIters)
+      m_info = Success;
+    else
+      m_info = NoConvergence;
 
-  m_isInitialized = true;
-  m_matUisUptodate = computeU;
-  return *this;
+    m_isInitialized = true;
+    m_matUisUptodate = computeU;
+    return *this;
+  });
 }
 
 /** \internal Computes and returns vector L1 norm of T */
 template <typename MatrixType>
 template <typename TMatrix>
-inline typename MatrixType::Scalar RealSchur<MatrixType>::computeNormOfT(TMatrix& matT) {
+constexpr typename MatrixType::Scalar RealSchur<MatrixType>::computeNormOfT(TMatrix& matT) {
   return internal::hessenberg_abs_sum<Upper>(matT);
 }
 
 /** \internal Look for single small sub-diagonal element and returns its index */
 template <typename MatrixType>
 template <typename TMatrix>
-inline Index RealSchur<MatrixType>::findSmallSubdiagEntry(TMatrix& matT, Index iu, const Scalar& considerAsZero) {
+constexpr Index RealSchur<MatrixType>::findSmallSubdiagEntry(TMatrix& matT, Index iu, const Scalar& considerAsZero) {
   Index res = iu;
   while (res > 0) {
     Scalar s = numext::abs(matT.coeff(res - 1, res - 1)) + numext::abs(matT.coeff(res, res));
@@ -953,21 +984,11 @@ inline Index RealSchur<MatrixType>::findSmallSubdiagEntry(TMatrix& matT, Index i
   return res;
 }
 
-// GCC 10 and 11 record on each vzeroupper the SSE registers live across it. Post-reload GCSE can extend a live range
-// across a vzeroupper without updating that record, and cprop_hardreg then deletes a copy that reads the unrecorded
-// register (#3196). GCC 12 dropped the record in the fix for https://gcc.gnu.org/bugzilla/show_bug.cgi?id=82735.
-// Compile this helper out of line without that pass; to protect other code, build with -fno-gcse-after-reload.
-#if EIGEN_GNUC_STRICT_AT_LEAST(10, 0, 0) && EIGEN_GNUC_STRICT_LESS_THAN(12, 0, 0) && defined(__AVX__)
-#define EIGEN_REALSCHUR_SPLIT_INLINE EIGEN_DONT_INLINE __attribute__((optimize("no-gcse-after-reload")))
-#else
-#define EIGEN_REALSCHUR_SPLIT_INLINE inline
-#endif
-
 /** \internal Update T given that rows iu-1 and iu decouple from the rest. */
 template <typename MatrixType>
 template <typename TMatrix>
-EIGEN_REALSCHUR_SPLIT_INLINE void RealSchur<MatrixType>::splitOffTwoRows(TMatrix& matT, Index iu, bool computeU,
-                                                                         const Scalar& exshift) {
+EIGEN_REALSCHUR_SPLIT_INLINE EIGEN_REALSCHUR_SPLIT_CONSTEXPR void RealSchur<MatrixType>::splitOffTwoRows(
+    TMatrix& matT, Index iu, bool computeU, const Scalar& exshift) {
   const Index size = matT.cols();
 
   // The eigenvalues of the 2x2 matrix [a b; c d] are
@@ -996,12 +1017,13 @@ EIGEN_REALSCHUR_SPLIT_INLINE void RealSchur<MatrixType>::splitOffTwoRows(TMatrix
 }
 
 #undef EIGEN_REALSCHUR_SPLIT_INLINE
+#undef EIGEN_REALSCHUR_SPLIT_CONSTEXPR
 
 /** \internal Form shift in shiftInfo, and update exshift if an exceptional shift is performed. */
 template <typename MatrixType>
 template <typename TMatrix>
-inline void RealSchur<MatrixType>::computeShift(TMatrix& matT, Index iu, Index iter, Scalar& exshift,
-                                                Vector3s& shiftInfo) {
+constexpr void RealSchur<MatrixType>::computeShift(TMatrix& matT, Index iu, Index iter, Scalar& exshift,
+                                                   Vector3s& shiftInfo) {
   shiftInfo.coeffRef(0) = matT.coeff(iu, iu);
   shiftInfo.coeffRef(1) = matT.coeff(iu - 1, iu - 1);
   shiftInfo.coeffRef(2) = matT.coeff(iu, iu - 1) * matT.coeff(iu - 1, iu);
@@ -1036,8 +1058,8 @@ inline void RealSchur<MatrixType>::computeShift(TMatrix& matT, Index iu, Index i
 /** \internal Compute index im at which Francis QR step starts and the first Householder vector. */
 template <typename MatrixType>
 template <typename TMatrix>
-inline void RealSchur<MatrixType>::initFrancisQRStep(TMatrix& matT, Index il, Index iu, const Vector3s& shiftInfo,
-                                                     Index& im, Vector3s& firstHouseholderVector) {
+constexpr void RealSchur<MatrixType>::initFrancisQRStep(TMatrix& matT, Index il, Index iu, const Vector3s& shiftInfo,
+                                                        Index& im, Vector3s& firstHouseholderVector) {
   Vector3s& v = firstHouseholderVector;  // alias to save typing
 
   for (im = iu - 2; im >= il; --im) {
@@ -1060,8 +1082,10 @@ inline void RealSchur<MatrixType>::initFrancisQRStep(TMatrix& matT, Index il, In
 /** \internal Perform a Francis QR step involving rows il:iu and columns im:iu. */
 template <typename MatrixType>
 template <typename TMatrix>
-inline void RealSchur<MatrixType>::performFrancisQRStep(TMatrix& matT, Index il, Index im, Index iu, bool computeU,
-                                                        const Vector3s& firstHouseholderVector, Scalar* workspace) {
+EIGEN_CONSTEXPR20 void RealSchur<MatrixType>::performFrancisQRStep(TMatrix& matT, Index il, Index im, Index iu,
+                                                                   bool computeU,
+                                                                   const Vector3s& firstHouseholderVector,
+                                                                   Scalar* workspace) {
   eigen_assert(im >= il);
   eigen_assert(im <= iu - 2);
 
@@ -1090,7 +1114,7 @@ inline void RealSchur<MatrixType>::performFrancisQRStep(TMatrix& matT, Index il,
       else
         v = matT.template block<3, 1>(k, k - 1);
 
-      Scalar tau, beta;
+      Scalar tau{}, beta{};
       Matrix<Scalar, 2, 1> ess;
       v.makeHouseholder(ess, tau, beta);
 
@@ -1136,7 +1160,7 @@ inline void RealSchur<MatrixType>::performFrancisQRStep(TMatrix& matT, Index il,
   }
 
   Matrix<Scalar, 2, 1> v = matT.template block<2, 1>(iu - 1, iu - 2);
-  Scalar tau, beta;
+  Scalar tau{}, beta{};
   Matrix<Scalar, 1, 1> ess;
   v.makeHouseholder(ess, tau, beta);
 

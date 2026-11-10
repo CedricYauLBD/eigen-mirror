@@ -89,10 +89,10 @@ class TridiagonalEigenSolver {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
 
   /** \brief Default constructor. Call compute() before querying any result. */
-  TridiagonalEigenSolver() = default;
+  constexpr TridiagonalEigenSolver() = default;
 
   /** \brief Constructor pre-allocating room for the full spectrum of a matrix of dimension \a size. */
-  explicit TridiagonalEigenSolver(Index size)
+  explicit constexpr TridiagonalEigenSolver(Index size)
       : m_eivalues(size), m_eivec(size, size), m_diag(size), m_subdiag(size > 1 ? size - 1 : 0) {}
 
   /** \brief Constructor; computes the eigendecomposition of the given tridiagonal matrix.
@@ -100,8 +100,9 @@ class TridiagonalEigenSolver {
    * Equivalent to default construction followed by compute(\a diag, \a subdiag, \a options, \a range).
    */
   template <typename DiagType, typename SubdiagType>
-  TridiagonalEigenSolver(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
-                         int options = ComputeEigenvectors, const EigenvalueRange& range = EigenvalueRange::all())
+  constexpr TridiagonalEigenSolver(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
+                                   int options = ComputeEigenvectors,
+                                   const EigenvalueRange& range = EigenvalueRange::all())
       : TridiagonalEigenSolver() {
     compute(diag, subdiag, options, range);
   }
@@ -120,9 +121,9 @@ class TridiagonalEigenSolver {
    * is #ComputeEigenvectors and the input is finite -- by computeEigenvectors().
    */
   template <typename DiagType, typename SubdiagType>
-  TridiagonalEigenSolver& compute(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
-                                  int options = ComputeEigenvectors,
-                                  const EigenvalueRange& range = EigenvalueRange::all()) {
+  constexpr TridiagonalEigenSolver& compute(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
+                                            int options = ComputeEigenvectors,
+                                            const EigenvalueRange& range = EigenvalueRange::all()) {
     eigen_assert((options & ~EigVecMask) == 0 && (options & EigVecMask) != EigVecMask && "invalid option parameter");
     computeEigenvalues(diag, subdiag, range);
     if (m_info != NoConvergence && (options & ComputeEigenvectors) == ComputeEigenvectors) computeEigenvectors();
@@ -144,8 +145,9 @@ class TridiagonalEigenSolver {
    * computeEigenvectors() -- and need never be computed if they turn out not to be required.
    */
   template <typename DiagType, typename SubdiagType>
-  TridiagonalEigenSolver& computeEigenvalues(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
-                                             const EigenvalueRange& range = EigenvalueRange::all());
+  constexpr TridiagonalEigenSolver& computeEigenvalues(const MatrixBase<DiagType>& diag,
+                                                       const MatrixBase<SubdiagType>& subdiag,
+                                                       const EigenvalueRange& range = EigenvalueRange::all());
 
   /** \brief Computes eigenvectors for the eigenvalues of the preceding compute step, by inverse
    * iteration.
@@ -165,7 +167,7 @@ class TridiagonalEigenSolver {
    *
    * \pre A computeEigenvalues() (or compute()) call whose info() is not \c NoConvergence.
    */
-  TridiagonalEigenSolver& computeEigenvectors() {
+  constexpr TridiagonalEigenSolver& computeEigenvectors() {
     eigen_assert(m_isInitialized && "TridiagonalEigenSolver is not initialized.");
     eigen_assert(m_info != NoConvergence &&
                  "computeEigenvectors() requires a preceding eigenvalue computation of a finite matrix");
@@ -216,8 +218,9 @@ class TridiagonalEigenSolver {
    * \sa computeEigenvalues(), eigenvectors()
    */
   template <typename DiagType, typename SubdiagType, typename EivalsType>
-  TridiagonalEigenSolver& computeEigenvectors(const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
-                                              const MatrixBase<EivalsType>& eigenvalues);
+  constexpr TridiagonalEigenSolver& computeEigenvectors(const MatrixBase<DiagType>& diag,
+                                                        const MatrixBase<SubdiagType>& subdiag,
+                                                        const MatrixBase<EivalsType>& eigenvalues);
 
   /** \brief Returns the computed eigenvalues, in non-decreasing order.
    *
@@ -227,7 +230,7 @@ class TridiagonalEigenSolver {
    * vector shorter than the matrix dimension. Eigenvalues are repeated according to their
    * algebraic multiplicity.
    */
-  const VectorType& eigenvalues() const {
+  constexpr const VectorType& eigenvalues() const {
     eigen_assert(m_isInitialized && "TridiagonalEigenSolver is not initialized.");
     return m_eivalues;
   }
@@ -240,7 +243,7 @@ class TridiagonalEigenSolver {
    * Column \c j of the returned \c n x \c m matrix is a unit-norm eigenvector of \f$ T \f$ for
    * eigenvalues()(j); the columns are mutually orthonormal.
    */
-  const MatrixType& eigenvectors() const {
+  constexpr const MatrixType& eigenvectors() const {
     eigen_assert(m_isInitialized && "TridiagonalEigenSolver is not initialized.");
     eigen_assert(m_eigenvectorsOk && "The eigenvectors have not been computed.");
     return m_eivec;
@@ -255,7 +258,7 @@ class TridiagonalEigenSolver {
    *   error bound, about \f$ eps \|T\| \f$. eigenvalues() then holds an infinity; the finite eigenvalues and all
    *   eigenvectors are as accurate as with \c Success.
    */
-  ComputationInfo info() const {
+  constexpr ComputationInfo info() const {
     eigen_assert(m_isInitialized && "TridiagonalEigenSolver is not initialized.");
     return m_info;
   }
@@ -273,7 +276,7 @@ class TridiagonalEigenSolver {
   // The solver works on m_scale * T. Eigenvalues, row sums and shifts are at most about 3 max |T_ij|, so they can
   // overflow only for max |T_ij| > highest / 4. m_scale is then 1/4 (exact for entries of at least 4 min()), and 1
   // otherwise.
-  void setScale() {
+  constexpr void setScale() {
     const ComputeScalar threshold = NumTraits<ComputeScalar>::highest() / ComputeScalar(4);
     const bool large = (m_diag.template cast<ComputeScalar>().array().abs() > threshold).any() ||
                        (m_subdiag.template cast<ComputeScalar>().array().abs() > threshold).any();
@@ -281,21 +284,21 @@ class TridiagonalEigenSolver {
   }
 
   // m_scale * v. There is no multiplication by 1, which would flush subnormal entries under FTZ/DAZ.
-  ComputeVectorType scaled(const VectorType& v) const {
+  constexpr ComputeVectorType scaled(const VectorType& v) const {
     ComputeVectorType result = v.template cast<ComputeScalar>();
     if (m_scale != ComputeScalar(1)) result *= m_scale;
     return result;
   }
 
   // The matrix to compute the eigenvectors in: eivec itself, or workspace if Scalar is narrower than ComputeScalar.
-  static ComputeMatrixType& computeMatrix(ComputeMatrixType& eivec, ComputeMatrixType&) { return eivec; }
+  static constexpr ComputeMatrixType& computeMatrix(ComputeMatrixType& eivec, ComputeMatrixType&) { return eivec; }
   template <typename NarrowMatrixType>
-  static ComputeMatrixType& computeMatrix(NarrowMatrixType& eivec, ComputeMatrixType& workspace) {
+  static constexpr ComputeMatrixType& computeMatrix(NarrowMatrixType& eivec, ComputeMatrixType& workspace) {
     workspace.resize(eivec.rows(), eivec.cols());
     return workspace;
   }
 
-  void computeEigenvectorsImpl();
+  constexpr void computeEigenvectorsImpl();
 
   VectorType m_eivalues;
   MatrixType m_eivec;
@@ -319,7 +322,7 @@ class TridiagonalEigenSolver {
 
 template <typename Scalar_>
 template <typename DiagType, typename SubdiagType>
-TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenvalues(
+constexpr TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenvalues(
     const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag, const EigenvalueRange& range) {
   static_assert(internal::is_same<typename DiagType::Scalar, Scalar>::value &&
                     internal::is_same<typename SubdiagType::Scalar, Scalar>::value,
@@ -376,7 +379,7 @@ TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenva
 
 template <typename Scalar_>
 template <typename DiagType, typename SubdiagType, typename EivalsType>
-TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenvectors(
+constexpr TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenvectors(
     const MatrixBase<DiagType>& diag, const MatrixBase<SubdiagType>& subdiag,
     const MatrixBase<EivalsType>& eigenvalues) {
   static_assert(internal::is_same<typename DiagType::Scalar, Scalar>::value &&
@@ -412,7 +415,7 @@ TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenve
 }
 
 template <typename Scalar_>
-void TridiagonalEigenSolver<Scalar_>::computeEigenvectorsImpl() {
+constexpr void TridiagonalEigenSolver<Scalar_>::computeEigenvectorsImpl() {
   const Index n = m_diag.size();
   const Index m = m_eivalues.size();
   m_eivec.resize(n, m);

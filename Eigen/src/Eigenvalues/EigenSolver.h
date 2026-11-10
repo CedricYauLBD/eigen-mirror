@@ -120,7 +120,7 @@ class EigenSolver {
    *
    * \sa compute() for an example.
    */
-  EigenSolver() : m_eivalues(), m_isInitialized(false), m_eigenvectorsOk(false), m_realSchur(), m_tmp() {}
+  constexpr EigenSolver() : m_eivalues(), m_isInitialized(false), m_eigenvectorsOk(false), m_realSchur(), m_tmp() {}
 
   /** \brief Default constructor with memory preallocation
    *
@@ -128,7 +128,7 @@ class EigenSolver {
    * according to the specified problem \a size.
    * \sa EigenSolver()
    */
-  explicit EigenSolver(Index size)
+  constexpr explicit EigenSolver(Index size)
       : m_eivalues(size), m_isInitialized(false), m_eigenvectorsOk(false), m_realSchur(size), m_tmp(size) {}
 
   /** \brief Constructor; computes eigendecomposition of given matrix.
@@ -147,7 +147,7 @@ class EigenSolver {
    * \sa compute()
    */
   template <typename InputType>
-  explicit EigenSolver(const EigenBase<InputType>& matrix, bool computeEigenvectors = true)
+  constexpr explicit EigenSolver(const EigenBase<InputType>& matrix, bool computeEigenvectors = true)
       : EigenSolver(matrix.cols()) {
     compute(matrix.derived(), computeEigenvectors);
   }
@@ -156,7 +156,7 @@ class EigenSolver {
    * Pass #EigenvaluesOnly or #ComputeEigenvectors as \p option.
    */
   template <typename InputType, typename Option, internal::enable_if_eigensolver_option_t<Option> = 0>
-  explicit EigenSolver(const EigenBase<InputType>& matrix, Option option)
+  constexpr explicit EigenSolver(const EigenBase<InputType>& matrix, Option option)
       : EigenSolver(matrix, internal::requests_eigenvectors(option)) {}
 
   /** \brief Constructor for \link InplaceDecomposition inplace decomposition \endlink
@@ -171,7 +171,7 @@ class EigenSolver {
    * EigenSolver(const EigenBase<InputType>&, bool).
    */
   template <typename InputType>
-  explicit EigenSolver(EigenBase<InputType>& matrix, bool computeEigenvectors = true)
+  constexpr explicit EigenSolver(EigenBase<InputType>& matrix, bool computeEigenvectors = true)
       : m_eivalues(matrix.cols()),
         m_isInitialized(false),
         m_eigenvectorsOk(false),
@@ -185,7 +185,7 @@ class EigenSolver {
    * Pass #EigenvaluesOnly or #ComputeEigenvectors as \p option.
    */
   template <typename InputType, typename Option, internal::enable_if_eigensolver_option_t<Option> = 0>
-  explicit EigenSolver(EigenBase<InputType>& matrix, Option option)
+  constexpr explicit EigenSolver(EigenBase<InputType>& matrix, Option option)
       : EigenSolver(matrix, internal::requests_eigenvectors(option)) {}
 
   /** \brief Returns the eigenvectors of given matrix.
@@ -209,7 +209,7 @@ class EigenSolver {
    *
    * \sa eigenvalues(), pseudoEigenvectors()
    */
-  EigenvectorsType eigenvectors() const;
+  constexpr EigenvectorsType eigenvectors() const;
 
   /** \brief Returns the pseudo-eigenvectors of given matrix.
    *
@@ -230,7 +230,7 @@ class EigenSolver {
    *
    * \sa pseudoEigenvalueMatrix(), eigenvectors()
    */
-  const PlainMatrixType& pseudoEigenvectors() const {
+  constexpr const PlainMatrixType& pseudoEigenvectors() const {
     eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
     eigen_assert(m_eigenvectorsOk && "The eigenvectors have not been computed together with the eigenvalues.");
     return m_realSchur.m_matU;
@@ -254,7 +254,7 @@ class EigenSolver {
    *
    * \sa pseudoEigenvectors() for an example, eigenvalues()
    */
-  PlainMatrixType pseudoEigenvalueMatrix() const;
+  constexpr PlainMatrixType pseudoEigenvalueMatrix() const;
 
   /** \brief Returns the eigenvalues of given matrix.
    *
@@ -274,7 +274,7 @@ class EigenSolver {
    * \sa eigenvectors(), pseudoEigenvalueMatrix(),
    *     MatrixBase::eigenvalues()
    */
-  const EigenvalueType& eigenvalues() const {
+  constexpr const EigenvalueType& eigenvalues() const {
     eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
     return m_eivalues;
   }
@@ -307,40 +307,40 @@ class EigenSolver {
    * Output: \verbinclude EigenSolver_compute.out
    */
   template <typename InputType>
-  EigenSolver& compute(const EigenBase<InputType>& matrix, bool computeEigenvectors = true);
+  constexpr EigenSolver& compute(const EigenBase<InputType>& matrix, bool computeEigenvectors = true);
 
   /** \overload
    * Pass #EigenvaluesOnly or #ComputeEigenvectors as \p option.
    */
   template <typename InputType, typename Option, internal::enable_if_eigensolver_option_t<Option> = 0>
-  EigenSolver& compute(const EigenBase<InputType>& matrix, Option option) {
+  constexpr EigenSolver& compute(const EigenBase<InputType>& matrix, Option option) {
     return compute(matrix, internal::requests_eigenvectors(option));
   }
 
   /** \returns NumericalIssue if the input contains INF or NaN values or overflow occurred, NoConvergence if the Schur
    * decomposition did not converge within the maximum number of iterations, and Success otherwise.
    */
-  ComputationInfo info() const {
+  constexpr ComputationInfo info() const {
     eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
     return m_info;
   }
 
   /** \brief Sets the maximum number of iterations allowed. */
-  EigenSolver& setMaxIterations(Index maxIters) {
+  constexpr EigenSolver& setMaxIterations(Index maxIters) {
     m_realSchur.setMaxIterations(maxIters);
     return *this;
   }
 
   /** \brief Returns the maximum number of iterations. */
-  Index getMaxIterations() const { return m_realSchur.getMaxIterations(); }
+  constexpr Index getMaxIterations() const { return m_realSchur.getMaxIterations(); }
 
  private:
-  EigenSolver& computeInStorage(bool computeEigenvectors);
-  void computeFromSchur(bool computeEigenvectors);
-  void doComputeEigenvectors();
+  constexpr EigenSolver& computeInStorage(bool computeEigenvectors);
+  constexpr void computeFromSchur(bool computeEigenvectors);
+  constexpr void doComputeEigenvectors();
 
  protected:
-  static void check_template_parameters() {
+  static constexpr void check_template_parameters() {
     EIGEN_STATIC_ASSERT_NON_INTEGER(Scalar);
     EIGEN_STATIC_ASSERT(!NumTraits<Scalar>::IsComplex, NUMERIC_TYPE_MUST_BE_REAL);
   }
@@ -358,7 +358,7 @@ class EigenSolver {
 };
 
 template <typename MatrixType>
-typename EigenSolver<MatrixType>::PlainMatrixType EigenSolver<MatrixType>::pseudoEigenvalueMatrix() const {
+constexpr typename EigenSolver<MatrixType>::PlainMatrixType EigenSolver<MatrixType>::pseudoEigenvalueMatrix() const {
   eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
   const Index n = m_eivalues.rows();
   PlainMatrixType matD = PlainMatrixType::Zero(n, n);
@@ -383,7 +383,7 @@ typename EigenSolver<MatrixType>::PlainMatrixType EigenSolver<MatrixType>::pseud
 }
 
 template <typename MatrixType>
-typename EigenSolver<MatrixType>::EigenvectorsType EigenSolver<MatrixType>::eigenvectors() const {
+constexpr typename EigenSolver<MatrixType>::EigenvectorsType EigenSolver<MatrixType>::eigenvectors() const {
   eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
   eigen_assert(m_eigenvectorsOk && "The eigenvectors have not been computed together with the eigenvalues.");
   const PlainMatrixType& eivec = m_realSchur.m_matU;
@@ -410,8 +410,8 @@ typename EigenSolver<MatrixType>::EigenvectorsType EigenSolver<MatrixType>::eige
 
 template <typename MatrixType>
 template <typename InputType>
-EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputType>& matrix,
-                                                          bool computeEigenvectors) {
+constexpr EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputType>& matrix,
+                                                                    bool computeEigenvectors) {
   check_template_parameters();
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
@@ -421,7 +421,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputT
 
 /** \internal Computes the eigendecomposition of the matrix stored in m_realSchur.m_matT. */
 template <typename MatrixType>
-EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeEigenvectors) {
+constexpr EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeEigenvectors) {
   MatrixType& matT = m_realSchur.m_matT;
   // As in LAPACK's xGEEV, only the eigenvalues of a tiny matrix are scaled back: rounding T to multiples of denorm_min
   // can turn a complex pair into a real one, and the eigenvectors do not depend on the scale.
@@ -445,7 +445,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeE
 /** \internal Computes the eigenvalues, and the eigenvectors when requested, from the Schur decomposition held by
  * m_realSchur. */
 template <typename MatrixType>
-void EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
+constexpr void EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
   m_info = m_realSchur.info();
 
   if (m_info == Success) {
@@ -464,7 +464,7 @@ void EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
         ++i;
       } else {
         Scalar p = Scalar(0.5) * (matT.coeff(i, i) - matT.coeff(i + 1, i + 1));
-        Scalar z;
+        Scalar z{};
         // Compute z = sqrt(abs(p * p + matT.coeff(i+1, i) * matT.coeff(i, i+1)));
         // without overflow
         {
@@ -512,7 +512,7 @@ void EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
 }
 
 template <typename MatrixType>
-void EigenSolver<MatrixType>::doComputeEigenvectors() {
+constexpr void EigenSolver<MatrixType>::doComputeEigenvectors() {
   // Back-substitution stores the eigenvectors of T over T itself; the back-transformation then turns U into the
   // pseudo-eigenvectors in place, column by column from the last one.
   MatrixType& matT = m_realSchur.m_matT;
@@ -571,8 +571,10 @@ void EigenSolver<MatrixType>::doComputeEigenvectors() {
             // |r / divisor| > max would overflow the component. The column is determined up to a factor, so scale
             // the components computed so far, and r with them, by f = |divisor| / |r| to make |x_i| = 1. The scaled
             // r is sign(r) |divisor| by construction; assign it, since r *= f gives 0 when f underflows (a subnormal
-            // divisor) and the column would be zeroed.
-            if (numext::abs(r) > numext::abs(divisor) * NumTraits<Scalar>::highest() && (numext::isfinite)(r)) {
+            // divisor) and the column would be zeroed. Only |divisor| < 1 can overflow, and testing it first keeps
+            // |divisor| * max finite.
+            if (numext::abs(divisor) < Scalar(1) &&
+                numext::abs(r) > numext::abs(divisor) * NumTraits<Scalar>::highest() && (numext::isfinite)(r)) {
               const Scalar f = numext::abs(divisor) / numext::abs(r);
               matT.col(n).tail(size - i - 1) *= f;
               r = r < Scalar(0) ? -numext::abs(divisor) : numext::abs(divisor);
