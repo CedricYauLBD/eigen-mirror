@@ -46,7 +46,7 @@ struct sparse_scratch_allocator {
 // The entries [begin, end) of inner vector j of a matrix with compressed access. A sparse vector stores no outer
 // indices.
 template <typename Mat>
-EIGEN_ALWAYS_INLINE void sparse_inner_range(const Mat& mat, Index j, Index& begin, Index& end) {
+EIGEN_ALWAYS_INLINE constexpr void sparse_inner_range(const Mat& mat, Index j, Index& begin, Index& end) {
   const auto* outer = mat.outerIndexPtr();
   const auto* innerNnz = mat.innerNonZeroPtr();
   begin = outer ? convert_index<Index>(outer[j]) : 0;
@@ -56,7 +56,7 @@ EIGEN_ALWAYS_INLINE void sparse_inner_range(const Mat& mat, Index j, Index& begi
 }
 
 template <typename Lhs, typename Rhs, typename Dest, typename Alpha>
-void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, true_type) {
+constexpr void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, true_type) {
   if (numext::is_exactly_zero(alpha)) return;
   evaluator<Lhs> lhsEval(lhs);
   evaluator<Rhs> rhsEval(rhs);
@@ -67,7 +67,7 @@ void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const A
 }
 
 template <typename Lhs, typename Rhs, typename Dest, typename Alpha>
-void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, false_type) {
+constexpr void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, false_type) {
   if (numext::is_exactly_zero(alpha)) return;
   evaluator<Lhs> lhsEval(lhs);
   evaluator<Rhs> rhsEval(rhs);
@@ -101,8 +101,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsEval = evaluator<Lhs>;
   using ResScalar = typename Res::Scalar;
 
-  static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                  const typename Res::Scalar& alpha) {
+  static constexpr void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                            const typename Res::Scalar& alpha) {
     // Nothing to add for an empty inner dimension. A Block without rows has data() == nullptr but a non-zero
     // outerStride(), so the column pointer below would be a non-zero offset to a null pointer.
     if (rhs.rows() == 0) return;
@@ -110,66 +110,64 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
-                      Index n, std::true_type /* has_compressed_access */) {
+  static constexpr void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const ResScalar& alpha, Index n, std::true_type /* has_compressed_access */) {
     for (Index c = 0; c < rhs.cols(); ++c) {
       runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
     }
   }
 
   template <typename RhsT>
-  static void runColImpl(const SparseLhsType& lhs, const RhsT& rhs, DenseResType& res, const ResScalar& alpha, Index n,
-                         Index c, std::true_type) {
+  static constexpr void runColImpl(const SparseLhsType& lhs, const RhsT& rhs, DenseResType& res, const ResScalar& alpha,
+                                   Index n, Index c, std::true_type) {
     const Lhs& mat = lhs;
-    const auto* vals = mat.valuePtr();
-    const auto* inds = mat.innerIndexPtr();
     // The fast rhs pointer path requires unit inner stride (common case: VectorXd, contiguous matrix column).
     if (rhs.innerStride() == 1) {
       const auto* x = rhs.data() + c * rhs.outerStride();
 #ifdef EIGEN_HAS_OPENMP
-      Index threads = Eigen::nbThreads();
-      if (threads > 1 && mat.nonZeros() > 20000) {
-#pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
-        for (Index i = 0; i < n; ++i) {
-          Index k, end;
-          sparse_inner_range(mat, i, k, end);
-          ResScalar sum0(0), sum1(0);
-          for (; k < end; ++k) {
-            sum0 += vals[k] * x[inds[k]];
-            ++k;
-            if (k < end) {
-              sum1 += vals[k] * x[inds[k]];
-            }
-          }
-          res.coeffRef(i, c) += alpha * (sum0 + sum1);
-        }
-      } else
+      if (!is_constant_evaluated() && runColImplParallel(mat, x, res, alpha, n, c)) return;
 #endif
-      {
-        for (Index i = 0; i < n; ++i) {
-          Index k, end;
-          sparse_inner_range(mat, i, k, end);
-          // Two independent accumulators to break the dependency chain
-          ResScalar sum0(0), sum1(0);
-          for (; k < end; ++k) {
-            sum0 += vals[k] * x[inds[k]];
-            ++k;
-            if (k < end) {
-              sum1 += vals[k] * x[inds[k]];
-            }
-          }
-          res.coeffRef(i, c) += alpha * (sum0 + sum1);
-        }
-      }
+      for (Index i = 0; i < n; ++i) res.coeffRef(i, c) += alpha * rowDot(mat, x, i);
     } else {
       runColImpl(lhs, rhs, res, alpha, n, c, std::false_type());
     }
   }
 
+#ifdef EIGEN_HAS_OPENMP
+  // OpenMP directives may not appear in a constexpr function. Returns whether the work was large enough to thread.
+  template <typename XScalar>
+  static bool runColImplParallel(const Lhs& mat, const XScalar* x, DenseResType& res, const ResScalar& alpha, Index n,
+                                 Index c) {
+    Index threads = Eigen::nbThreads();
+    if (threads <= 1 || mat.nonZeros() <= 20000) return false;
+#pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
+    for (Index i = 0; i < n; ++i) res.coeffRef(i, c) += alpha * rowDot(mat, x, i);
+    return true;
+  }
+#endif
+
+  // Row i of mat times x, with two independent accumulators to break the dependency chain.
+  template <typename XScalar>
+  static EIGEN_STRONG_INLINE constexpr ResScalar rowDot(const Lhs& mat, const XScalar* x, Index i) {
+    const auto* vals = mat.valuePtr();
+    const auto* inds = mat.innerIndexPtr();
+    Index k, end;
+    sparse_inner_range(mat, i, k, end);
+    ResScalar sum0(0), sum1(0);
+    for (; k < end; ++k) {
+      sum0 += vals[k] * x[inds[k]];
+      ++k;
+      if (k < end) {
+        sum1 += vals[k] * x[inds[k]];
+      }
+    }
+    return sum0 + sum1;
+  }
+
   // Use fall-back path without direct access to rhs.
   template <typename RhsT>
-  static void runColImpl(const SparseLhsType& lhs, const RhsT& rhs, DenseResType& res, const ResScalar& alpha, Index n,
-                         Index c, std::false_type) {
+  static constexpr void runColImpl(const SparseLhsType& lhs, const RhsT& rhs, DenseResType& res, const ResScalar& alpha,
+                                   Index n, Index c, std::false_type) {
     const Lhs& mat = lhs;
     const auto* vals = mat.valuePtr();
     const auto* inds = mat.innerIndexPtr();
@@ -190,28 +188,34 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   // Iterator fallback path
-  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
-                      Index n, std::false_type /* has_compressed_access */) {
+  static constexpr void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const ResScalar& alpha, Index n, std::false_type /* has_compressed_access */) {
     LhsEval lhsEval(lhs);
 #ifdef EIGEN_HAS_OPENMP
-    Index threads = Eigen::nbThreads();
-    // Decided once, not per column: the estimate of an inner panel of an expression walks all of its entries.
-    if (threads > 1 && lhsEval.nonZerosEstimate() > 20000) {
-      for (Index c = 0; c < rhs.cols(); ++c) {
-#pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
-        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
-      }
-    } else
+    if (!is_constant_evaluated() && runColsParallel(lhsEval, rhs, res, alpha, n)) return;
 #endif
-    {
-      for (Index c = 0; c < rhs.cols(); ++c) {
-        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
-      }
+    for (Index c = 0; c < rhs.cols(); ++c) {
+      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
     }
   }
 
-  static void processRow(const LhsEval& lhsEval, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
-                         Index i, Index col) {
+#ifdef EIGEN_HAS_OPENMP
+  // OpenMP directives may not appear in a constexpr function. Returns whether the work was large enough to thread.
+  static bool runColsParallel(const LhsEval& lhsEval, const DenseRhsType& rhs, DenseResType& res,
+                              const ResScalar& alpha, Index n) {
+    Index threads = Eigen::nbThreads();
+    // Decided once, not per column: the estimate of an inner panel of an expression walks all of its entries.
+    if (threads <= 1 || lhsEval.nonZerosEstimate() <= 20000) return false;
+    for (Index c = 0; c < rhs.cols(); ++c) {
+#pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
+      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+    }
+    return true;
+  }
+#endif
+
+  static constexpr void processRow(const LhsEval& lhsEval, const DenseRhsType& rhs, DenseResType& res,
+                                   const ResScalar& alpha, Index i, Index col) {
     ResScalar tmp_a(0);
     ResScalar tmp_b(0);
     for (LhsInnerIterator it(lhsEval, i); it; ++it) {
@@ -234,13 +238,14 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsEval = evaluator<Lhs>;
   using LhsInnerIterator = typename LhsEval::InnerIterator;
 
-  static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha) {
+  static constexpr void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                            const AlphaType& alpha) {
     runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::true_type /* has_compressed_access */) {
+  static constexpr void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const AlphaType& alpha, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -257,129 +262,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
         // host-thread safety (see below), so it is only available where thread_local is
         // usable; under EIGEN_AVOID_THREAD_LOCAL fall through to the serial scatter.
 #if defined(EIGEN_HAS_OPENMP) && !defined(EIGEN_AVOID_THREAD_LOCAL)
-        using ResScalar = typename Res::Scalar;
-        const Index m = res.rows();
-        const Index threads = Eigen::nbThreads();
-        // Sparse vectors don't store outer indices.
-        const auto* outer = mat.outerIndexPtr();
-        // Per-thread scratch + reduction: the natural per-column partition would
-        // race on the output (writes to y[inds[k]] are scattered across rows),
-        // so each thread accumulates into its own m-sized output buffer and the
-        // results are summed at the end. Activated above the same 20000-nnz
-        // threshold as the RowMajor kernel, plus a second gate on per-thread
-        // scratch size: `threads * m` scalars are touched by the reduction,
-        // and on tall / very-sparse matrices that can dwarf the SpMV cost --
-        // require avg nnz per row >= threads so the reduction can't dominate.
-        // `outer` is null for SparseVector lhs; the nnz-balanced partition needs
-        // the outer-index array, so fall back to the serial scatter below.
-        // The gate divides rather than forming `threads * m`, which can overflow
-        // Index. Where it holds, `threads * m <= nonZeros()`, so the `t * m`
-        // scratch offsets below fit in Index as well.
-        if (outer && threads > 1 && mat.nonZeros() > 20000 && mat.nonZeros() / threads >= m) {
-          // Per-calling-thread persistent scratch (per template instantiation).
-          // Grows monotonically; reused across calls. The buffer is left at
-          // all-zeros after each call by folding the zero-out into the reduction
-          // step, which avoids a separate init pass on every SpMV. `thread_local`
-          // is required: two unrelated host threads concurrently calling
-          // y = A*x would otherwise race on this static buffer (and a reallocating
-          // grow on one would dangle the other's scratch_ptr).
-          // sparse_scratch_allocator: aligned to alignof(ResScalar) in every language mode (e.g.
-          // AutoDiffScalar<Vector4d> with AVX is over-aligned).
-          thread_local static std::vector<ResScalar, sparse_scratch_allocator<ResScalar>> scratch_buf;
-          const std::size_t need = static_cast<std::size_t>(threads) * static_cast<std::size_t>(m);
-          if (scratch_buf.size() < need) scratch_buf.assign(need, ResScalar(0));
-          ResScalar* scratch_ptr = scratch_buf.data();
-          // nnz-balanced column partition: each thread t owns the contiguous
-          // column range [part[t], part[t+1]). Deterministic mapping of j to
-          // thread (required for bit-reproducible reduction below) AND
-          // nnz-balanced load (dynamic scheduling would balance but break
-          // determinism; static round-robin would be deterministic but
-          // imbalanced on skewed matrices).
-          std::vector<Index> part(static_cast<std::size_t>(threads) + 1);
-          part[threads] = n;
-          part[0] = 0;
-          // Targets are monotonically increasing in t, so each lower_bound starts
-          // from the previous result; total work is O(T + log n) rather than
-          // T * log n.
-          const StorageIndex* const part_last = outer + n + 1;
-          const StorageIndex* part_lo = outer;
-          // target = (t * nnz) / threads, stepped incrementally so that neither `t * nnz` nor
-          // `t * nnz_rem` is formed: rem = (t * nnz_rem) mod threads.
-          const Index nnz_quot = mat.nonZeros() / threads, nnz_rem = mat.nonZeros() % threads;
-          Index target = 0, rem = 0;
-          for (Index t = 1; t < threads; ++t) {
-            target += nnz_quot;
-            if (rem >= threads - nnz_rem) {
-              rem -= threads - nnz_rem;
-              ++target;
-            } else {
-              rem += nnz_rem;
-            }
-            part_lo = std::lower_bound(part_lo, part_last, StorageIndex(target));
-            part[t] = part_lo - outer;
-          }
-          // rhs can be a lazy expression whose functors must not run concurrently: evaluate it here, on the
-          // calling thread. The Ref binds existing storage in place, whatever its strides.
-          const Ref<const typename Rhs::PlainObject, 0, Stride<Dynamic, Dynamic>> rhs_ref(rhs);
-          for (Index c = 0; c < rhs.cols(); ++c) {
-            typename Res::Scalar* y = res.data() + c * res.outerStride();
-#pragma omp parallel for schedule(static, 1) num_threads(threads)
-            for (Index t = 0; t < threads; ++t) {
-              ResScalar* yt = scratch_ptr + t * m;
-              const Index j_lo = part[t], j_hi = part[t + 1];
-              for (Index j = j_lo; j < j_hi; ++j) {
-                typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha *
-                                                                                                 rhs_ref.coeff(j, c));
-                Index start, end;
-                sparse_inner_range(mat, j, start, end);
-                Index k = start;
-                for (; k + 3 < end; k += 4) {
-                  yt[inds[k]] += vals[k] * rhs_j;
-                  yt[inds[k + 1]] += vals[k + 1] * rhs_j;
-                  yt[inds[k + 2]] += vals[k + 2] * rhs_j;
-                  yt[inds[k + 3]] += vals[k + 3] * rhs_j;
-                }
-                for (; k < end; ++k) yt[inds[k]] += vals[k] * rhs_j;
-              }
-            }
-            // Reduce per-thread buffers into y AND zero them, so the next call
-            // doesn't have to re-init. Process rows in cache-resident blocks: the
-            // natural [t*m+i] scratch layout makes the cross-thread read for a
-            // single row a stride-m gather (one cache line per thread, ~threads*m
-            // bytes apart, unvectorizable). Blocking lets each thread's stripe be
-            // swept as a unit-stride, vectorizable stream into a small per-block
-            // accumulator. Each thread owns a contiguous range of row blocks
-            // (static schedule) so the zero stores stay independent, and the
-            // accumulator is summed in the exact t = 0..threads-1 order, keeping
-            // the result bit-identical to the scalar reduction it replaces. The
-            // accumulator is on the stack of every thread of the team, so its length
-            // is capped by EIGEN_STACK_ALLOCATION_LIMIT (and is at least 1); the
-            // length does not change the result. A limit of 0 means no limit, but
-            // the stacks of the team are not the caller's to size: cap at 128 KB.
-            constexpr std::size_t kStackReduceBytes =
-                EIGEN_STACK_ALLOCATION_LIMIT == 0 ? std::size_t(131072) : std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
-            constexpr Index kReduceBlock =
-                numext::maxi(Index(1), Index(numext::mini(std::size_t(512), kStackReduceBytes / sizeof(ResScalar))));
-#pragma omp parallel for schedule(static) num_threads(threads)
-            for (Index i0 = 0; i0 < m; i0 += kReduceBlock) {
-              const Index i1 = numext::mini(i0 + kReduceBlock, m);
-              const Index len = i1 - i0;
-              // alignas may not weaken the alignment of an over-aligned scalar.
-              alignas(alignof(ResScalar) > EIGEN_MAX_STATIC_ALIGN_BYTES ? alignof(ResScalar)
-                                                                        : EIGEN_MAX_STATIC_ALIGN_BYTES)
-                  ResScalar acc[kReduceBlock];
-              for (Index ii = 0; ii < len; ++ii) acc[ii] = ResScalar(0);
-              for (Index t = 0; t < threads; ++t) {
-                ResScalar* row = scratch_ptr + t * m + i0;
-                for (Index ii = 0; ii < len; ++ii) {
-                  acc[ii] += row[ii];
-                  row[ii] = ResScalar(0);
-                }
-              }
-              for (Index ii = 0; ii < len; ++ii) y[i0 + ii] += acc[ii];
-            }
-          }
-        } else
+        if (!is_constant_evaluated() && runThreadedScatter(lhs, rhs, res, alpha)) return;
 #endif
         {
           for (Index c = 0; c < rhs.cols(); ++c) {
@@ -414,9 +297,144 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     }
   }
 
+#if defined(EIGEN_HAS_OPENMP) && !defined(EIGEN_AVOID_THREAD_LOCAL)
+  // The threaded scatter+reduce path for a contiguous ColMajor result, kept out of the constexpr runImpl(), where
+  // OpenMP directives and thread_local variables may not appear. Returns whether the work was large enough to thread.
+  static bool runThreadedScatter(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                 const AlphaType& alpha) {
+    using LhsScalar = typename Lhs::Scalar;
+    using StorageIndex = typename Lhs::StorageIndex;
+    const Lhs& mat = lhs;
+    const LhsScalar* vals = mat.valuePtr();
+    const StorageIndex* inds = mat.innerIndexPtr();
+    // Sparse vectors don't store outer indices.
+    const auto* outer = mat.outerIndexPtr();
+    const Index n = lhs.outerSize();
+    using ResScalar = typename Res::Scalar;
+    const Index m = res.rows();
+    const Index threads = Eigen::nbThreads();
+    // Per-thread scratch + reduction: the natural per-column partition would
+    // race on the output (writes to y[inds[k]] are scattered across rows),
+    // so each thread accumulates into its own m-sized output buffer and the
+    // results are summed at the end. Activated above the same 20000-nnz
+    // threshold as the RowMajor kernel, plus a second gate on per-thread
+    // scratch size: `threads * m` scalars are touched by the reduction,
+    // and on tall / very-sparse matrices that can dwarf the SpMV cost --
+    // require avg nnz per row >= threads so the reduction can't dominate.
+    // `outer` is null for SparseVector lhs; the nnz-balanced partition needs
+    // the outer-index array, so fall back to the serial scatter below.
+    // The gate divides rather than forming `threads * m`, which can overflow
+    // Index. Where it holds, `threads * m <= nonZeros()`, so the `t * m`
+    // scratch offsets below fit in Index as well.
+    if (!(outer && threads > 1 && mat.nonZeros() > 20000 && mat.nonZeros() / threads >= m)) return false;
+    // Per-calling-thread persistent scratch (per template instantiation).
+    // Grows monotonically; reused across calls. The buffer is left at
+    // all-zeros after each call by folding the zero-out into the reduction
+    // step, which avoids a separate init pass on every SpMV. `thread_local`
+    // is required: two unrelated host threads concurrently calling
+    // y = A*x would otherwise race on this static buffer (and a reallocating
+    // grow on one would dangle the other's scratch_ptr).
+    // sparse_scratch_allocator: aligned to alignof(ResScalar) in every language mode (e.g.
+    // AutoDiffScalar<Vector4d> with AVX is over-aligned).
+    thread_local static std::vector<ResScalar, sparse_scratch_allocator<ResScalar>> scratch_buf;
+    const std::size_t need = static_cast<std::size_t>(threads) * static_cast<std::size_t>(m);
+    if (scratch_buf.size() < need) scratch_buf.assign(need, ResScalar(0));
+    ResScalar* scratch_ptr = scratch_buf.data();
+    // nnz-balanced column partition: each thread t owns the contiguous
+    // column range [part[t], part[t+1]). Deterministic mapping of j to
+    // thread (required for bit-reproducible reduction below) AND
+    // nnz-balanced load (dynamic scheduling would balance but break
+    // determinism; static round-robin would be deterministic but
+    // imbalanced on skewed matrices).
+    std::vector<Index> part(static_cast<std::size_t>(threads) + 1);
+    part[threads] = n;
+    part[0] = 0;
+    // Targets are monotonically increasing in t, so each lower_bound starts
+    // from the previous result; total work is O(T + log n) rather than
+    // T * log n.
+    const StorageIndex* const part_last = outer + n + 1;
+    const StorageIndex* part_lo = outer;
+    // target = (t * nnz) / threads, stepped incrementally so that neither `t * nnz` nor
+    // `t * nnz_rem` is formed: rem = (t * nnz_rem) mod threads.
+    const Index nnz_quot = mat.nonZeros() / threads, nnz_rem = mat.nonZeros() % threads;
+    Index target = 0, rem = 0;
+    for (Index t = 1; t < threads; ++t) {
+      target += nnz_quot;
+      if (rem >= threads - nnz_rem) {
+        rem -= threads - nnz_rem;
+        ++target;
+      } else {
+        rem += nnz_rem;
+      }
+      part_lo = std::lower_bound(part_lo, part_last, StorageIndex(target));
+      part[t] = part_lo - outer;
+    }
+    // rhs can be a lazy expression whose functors must not run concurrently: evaluate it here, on the
+    // calling thread. The Ref binds existing storage in place, whatever its strides.
+    const Ref<const typename Rhs::PlainObject, 0, Stride<Dynamic, Dynamic>> rhs_ref(rhs);
+    for (Index c = 0; c < rhs.cols(); ++c) {
+      typename Res::Scalar* y = res.data() + c * res.outerStride();
+#pragma omp parallel for schedule(static, 1) num_threads(threads)
+      for (Index t = 0; t < threads; ++t) {
+        ResScalar* yt = scratch_ptr + t * m;
+        const Index j_lo = part[t], j_hi = part[t + 1];
+        for (Index j = j_lo; j < j_hi; ++j) {
+          typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha * rhs_ref.coeff(j, c));
+          Index start, end;
+          sparse_inner_range(mat, j, start, end);
+          Index k = start;
+          for (; k + 3 < end; k += 4) {
+            yt[inds[k]] += vals[k] * rhs_j;
+            yt[inds[k + 1]] += vals[k + 1] * rhs_j;
+            yt[inds[k + 2]] += vals[k + 2] * rhs_j;
+            yt[inds[k + 3]] += vals[k + 3] * rhs_j;
+          }
+          for (; k < end; ++k) yt[inds[k]] += vals[k] * rhs_j;
+        }
+      }
+      // Reduce per-thread buffers into y AND zero them, so the next call
+      // doesn't have to re-init. Process rows in cache-resident blocks: the
+      // natural [t*m+i] scratch layout makes the cross-thread read for a
+      // single row a stride-m gather (one cache line per thread, ~threads*m
+      // bytes apart, unvectorizable). Blocking lets each thread's stripe be
+      // swept as a unit-stride, vectorizable stream into a small per-block
+      // accumulator. Each thread owns a contiguous range of row blocks
+      // (static schedule) so the zero stores stay independent, and the
+      // accumulator is summed in the exact t = 0..threads-1 order, keeping
+      // the result bit-identical to the scalar reduction it replaces. The
+      // accumulator is on the stack of every thread of the team, so its length
+      // is capped by EIGEN_STACK_ALLOCATION_LIMIT (and is at least 1); the
+      // length does not change the result. A limit of 0 means no limit, but
+      // the stacks of the team are not the caller's to size: cap at 128 KB.
+      constexpr std::size_t kStackReduceBytes =
+          EIGEN_STACK_ALLOCATION_LIMIT == 0 ? std::size_t(131072) : std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+      constexpr Index kReduceBlock =
+          numext::maxi(Index(1), Index(numext::mini(std::size_t(512), kStackReduceBytes / sizeof(ResScalar))));
+#pragma omp parallel for schedule(static) num_threads(threads)
+      for (Index i0 = 0; i0 < m; i0 += kReduceBlock) {
+        const Index i1 = numext::mini(i0 + kReduceBlock, m);
+        const Index len = i1 - i0;
+        // alignas may not weaken the alignment of an over-aligned scalar.
+        alignas(alignof(ResScalar) > EIGEN_MAX_STATIC_ALIGN_BYTES ? alignof(ResScalar) : EIGEN_MAX_STATIC_ALIGN_BYTES)
+            ResScalar acc[kReduceBlock];
+        for (Index ii = 0; ii < len; ++ii) acc[ii] = ResScalar(0);
+        for (Index t = 0; t < threads; ++t) {
+          ResScalar* row = scratch_ptr + t * m + i0;
+          for (Index ii = 0; ii < len; ++ii) {
+            acc[ii] += row[ii];
+            row[ii] = ResScalar(0);
+          }
+        }
+        for (Index ii = 0; ii < len; ++ii) y[i0 + ii] += acc[ii];
+      }
+    }
+    return true;
+  }
+#endif
+
   // Iterator-based fallback
-  static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::false_type /* has_compressed_access */) {
+  static constexpr void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const AlphaType& alpha, std::false_type /* has_compressed_access */) {
     LhsEval lhsEval(lhs);
     for (Index c = 0; c < rhs.cols(); ++c) {
       for (Index j = 0; j < lhs.outerSize(); ++j) {
@@ -439,29 +457,36 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   static constexpr bool IsCompressedLhs = has_compressed_access<Lhs>::value;
 
-  static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                  const typename Res::Scalar& alpha) {
+  static constexpr void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                            const typename Res::Scalar& alpha) {
     Index n = lhs.rows();
     LhsEval lhsEval(lhs);
 
 #ifdef EIGEN_HAS_OPENMP
+    if (!is_constant_evaluated() && runParallel(lhsEval, lhs, rhs, res, alpha, n)) return;
+#endif
+    for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
+  }
+
+#ifdef EIGEN_HAS_OPENMP
+  // OpenMP directives may not appear in a constexpr function. Returns whether the work was large enough to thread.
+  static bool runParallel(const LhsEval& lhsEval, const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                          const typename Res::Scalar& alpha, Index n) {
     Index threads = Eigen::nbThreads();
     // This 20000 threshold has been found experimentally on 2D and 3D Poisson problems.
     // It basically represents the minimal amount of work to be done to be worth it.
     // The estimate can be as large as the largest Index, so the test divides rather than multiplies.
-    if (threads > 1 && rhs.cols() > 0 && lhsEval.nonZerosEstimate() > 20000 / rhs.cols()) {
+    if (threads <= 1 || rhs.cols() == 0 || lhsEval.nonZerosEstimate() <= 20000 / rhs.cols()) return false;
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
-    } else
-#endif
-    {
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
-    }
+    for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
+    return true;
   }
+#endif
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void processRow(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::true_type /* has_compressed_access */) {
+  static constexpr void processRow(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs,
+                                   Res& res, const typename Res::Scalar& alpha, Index i,
+                                   std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -473,8 +498,9 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     for (Index k = start; k < end; ++k) res_i.matrix() += (alpha * vals[k]) * rhs.row(convert_index<Index>(inds[k]));
   }
 
-  static void processRow(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::false_type /* has_compressed_access */) {
+  static constexpr void processRow(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs,
+                                   Res& res, const typename Res::Scalar& alpha, Index i,
+                                   std::false_type /* has_compressed_access */) {
     typename Res::RowXpr res_i(res.row(i));
     for (LhsInnerIterator it(lhsEval, i); it; ++it)
       res_i.matrix() += (alpha * it.value()) * rhs.row(convert_index<Index>(it.index()));
@@ -490,14 +516,14 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using Res = internal::remove_all_t<DenseResType>;
   using LhsInnerIterator = typename evaluator<Lhs>::InnerIterator;
 
-  static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                  const typename Res::Scalar& alpha) {
+  static constexpr void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                            const typename Res::Scalar& alpha) {
     runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::true_type /* has_compressed_access */) {
+  static constexpr void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const typename Res::Scalar& alpha, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -511,8 +537,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     }
   }
 
-  static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::false_type /* has_compressed_access */) {
+  static constexpr void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                const typename Res::Scalar& alpha, std::false_type /* has_compressed_access */) {
     evaluator<Lhs> lhsEval(lhs);
     for (Index j = 0; j < lhs.outerSize(); ++j) {
       typename Rhs::ConstRowXpr rhs_j(rhs.row(j));
@@ -523,8 +549,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 };
 
 template <typename SparseLhsType, typename DenseRhsType, typename DenseResType, typename AlphaType>
-inline void sparse_time_dense_product(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                                      const AlphaType& alpha) {
+constexpr void sparse_time_dense_product(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
+                                         const AlphaType& alpha) {
   sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType, AlphaType>::run(lhs, rhs, res, alpha);
 }
 
@@ -538,7 +564,7 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, DenseShape, ProductType>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     using LhsNested = typename nested_eval<Lhs, ((Rhs::Flags & RowMajorBit) == 0) ? 1 : Rhs::ColsAtCompileTime>::type;
     using RhsNested = typename nested_eval<Rhs, ((Lhs::Flags & RowMajorBit) == 0) ? 1 : Dynamic>::type;
     LhsNested lhsNested(lhs);
@@ -549,12 +575,12 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, DenseShape, ProductType>
 
  private:
   template <typename Dest, typename NestedLhs, typename NestedRhs>
-  static void run(Dest& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, true_type) {
+  static constexpr void run(Dest& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, true_type) {
     internal::sparse_time_dense_product(lhs, rhs, dst, alpha);
   }
 
   template <typename Dest, typename NestedLhs, typename NestedRhs>
-  static void run(Dest& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, false_type) {
+  static constexpr void run(Dest& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, false_type) {
     ordered_sparse_dense_add(dst, lhs, rhs, alpha, true_type());
   }
 };
@@ -569,7 +595,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, SparseShape, ProductType>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dst>
-  static void scaleAndAddTo(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     using LhsNested = typename nested_eval<Lhs, ((Rhs::Flags & RowMajorBit) == 0) ? Dynamic : 1>::type;
     using RhsNested =
         typename nested_eval<Rhs, ((Lhs::Flags & RowMajorBit) == RowMajorBit) ? 1 : Lhs::RowsAtCompileTime>::type;
@@ -582,14 +608,14 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, SparseShape, ProductType>
 
  private:
   template <typename Dst, typename NestedLhs, typename NestedRhs>
-  static void run(Dst& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, true_type) {
+  static constexpr void run(Dst& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, true_type) {
     // Transposition reverses coefficient multiplication, so this needs commutative scalars.
     Transpose<Dst> dstT(dst);
     internal::sparse_time_dense_product(rhs.transpose(), lhs.transpose(), dstT, alpha);
   }
 
   template <typename Dst, typename NestedLhs, typename NestedRhs>
-  static void run(Dst& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, false_type) {
+  static constexpr void run(Dst& dst, const NestedLhs& lhs, const NestedRhs& rhs, const Scalar& alpha, false_type) {
     ordered_sparse_dense_add(dst, lhs, rhs, alpha, false_type());
   }
 };
@@ -652,23 +678,23 @@ struct sparse_dense_outer_product_evaluator {
 
   class InnerIterator : public LhsIterator {
    public:
-    InnerIterator(const sparse_dense_outer_product_evaluator& xprEval, Index outer)
+    constexpr InnerIterator(const sparse_dense_outer_product_evaluator& xprEval, Index outer)
         : LhsIterator(xprEval.m_lhsXprImpl, 0),
           m_outer(outer),
           m_empty(false),
           m_factor(get(xprEval.m_rhsXprImpl, outer, typename internal::traits<ActualRhs>::StorageKind())) {}
 
-    EIGEN_STRONG_INLINE Index outer() const { return m_outer; }
-    EIGEN_STRONG_INLINE Index row() const { return NeedToTranspose ? m_outer : LhsIterator::index(); }
-    EIGEN_STRONG_INLINE Index col() const { return NeedToTranspose ? LhsIterator::index() : m_outer; }
+    EIGEN_STRONG_INLINE constexpr Index outer() const { return m_outer; }
+    EIGEN_STRONG_INLINE constexpr Index row() const { return NeedToTranspose ? m_outer : LhsIterator::index(); }
+    EIGEN_STRONG_INLINE constexpr Index col() const { return NeedToTranspose ? LhsIterator::index() : m_outer; }
 
-    EIGEN_STRONG_INLINE Scalar value() const { return ProductOp()(LhsIterator::value(), m_factor); }
-    EIGEN_STRONG_INLINE operator bool() const { return LhsIterator::operator bool() && (!m_empty); }
+    EIGEN_STRONG_INLINE constexpr Scalar value() const { return ProductOp()(LhsIterator::value(), m_factor); }
+    EIGEN_STRONG_INLINE constexpr operator bool() const { return LhsIterator::operator bool() && (!m_empty); }
 
    protected:
-    FactorScalar get(const RhsEval& rhs, Index outer, Dense = Dense()) const { return rhs.coeff(outer); }
+    constexpr FactorScalar get(const RhsEval& rhs, Index outer, Dense = Dense()) const { return rhs.coeff(outer); }
 
-    FactorScalar get(const RhsEval& rhs, Index outer, Sparse = Sparse()) {
+    constexpr FactorScalar get(const RhsEval& rhs, Index outer, Sparse = Sparse()) {
       typename RhsEval::InnerIterator it(rhs, outer);
       if (it && it.index() == 0 && it.value() != FactorScalar(0)) return it.value();
       m_empty = true;
@@ -680,20 +706,20 @@ struct sparse_dense_outer_product_evaluator {
     FactorScalar m_factor;
   };
 
-  sparse_dense_outer_product_evaluator(const Lhs1& lhs, const ActualRhs& rhs)
+  constexpr sparse_dense_outer_product_evaluator(const Lhs1& lhs, const ActualRhs& rhs)
       : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
   // transpose case
-  sparse_dense_outer_product_evaluator(const ActualRhs& rhs, const Lhs1& lhs)
+  constexpr sparse_dense_outer_product_evaluator(const ActualRhs& rhs, const Lhs1& lhs)
       : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
   // One entry per pair of entries of the two vectors, saturated at the largest Index: the product is not materialized,
   // so it can have more entries than an Index counts.
-  Index nonZerosEstimate() const {
+  constexpr Index nonZerosEstimate() const {
     const Index lhsEntries = entriesEstimate(m_lhsXprImpl, m_lhs, has_nonzeros_estimate<LhsEval>());
     const Index rhsEntries = entriesEstimate(m_rhsXprImpl, m_rhs, has_nonzeros_estimate<RhsEval>());
     return lhsEntries != 0 && rhsEntries > NumTraits<Index>::highest() / lhsEntries ? NumTraits<Index>::highest()
@@ -702,12 +728,12 @@ struct sparse_dense_outer_product_evaluator {
 
  protected:
   template <typename Eval, typename Xpr>
-  static Index entriesEstimate(const Eval& eval, const Xpr&, std::true_type) {
+  static constexpr Index entriesEstimate(const Eval& eval, const Xpr&, std::true_type) {
     return eval.nonZerosEstimate();
   }
   // A dense vector, or a sparse view of one, has no estimate: every coefficient counts as an entry.
   template <typename Eval, typename Xpr>
-  static Index entriesEstimate(const Eval&, const Xpr& xpr, std::false_type) {
+  static constexpr Index entriesEstimate(const Eval&, const Xpr& xpr, std::false_type) {
     return xpr.size();
   }
 
@@ -728,7 +754,7 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, Sparse
   using XprType = Product<Lhs, Rhs>;
   using PlainObject = typename XprType::PlainObject;
 
-  explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
+  constexpr explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
 };
 
 template <typename Lhs, typename Rhs>
@@ -739,7 +765,7 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, DenseS
   using XprType = Product<Lhs, Rhs>;
   using PlainObject = typename XprType::PlainObject;
 
-  explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
+  constexpr explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
 };
 
 // A sparse vector times a dense triangular or self-adjoint view of compile-time depth 1 (a single-row view of dynamic
@@ -753,18 +779,18 @@ struct sparse_dense_view_outer_product_evaluator : evaluator<typename Product<Lh
 
   static constexpr unsigned int Flags = Base::Flags | EvalBeforeNestingBit;
 
-  explicit sparse_dense_view_outer_product_evaluator(const XprType& xpr)
+  constexpr explicit sparse_dense_view_outer_product_evaluator(const XprType& xpr)
       : m_result(dense_operand(xpr.lhs()) * dense_operand(xpr.rhs())) {
     internal::construct_at<Base>(this, m_result);
   }
 
  protected:
   template <typename Derived>
-  static typename Derived::DenseMatrixType dense_operand(const TriangularBase<Derived>& view) {
+  static constexpr typename Derived::DenseMatrixType dense_operand(const TriangularBase<Derived>& view) {
     return typename Derived::DenseMatrixType(view.derived());
   }
   template <typename Derived>
-  static const Derived& dense_operand(const SparseMatrixBase<Derived>& sparse) {
+  static constexpr const Derived& dense_operand(const SparseMatrixBase<Derived>& sparse) {
     return sparse.derived();
   }
 
@@ -775,13 +801,13 @@ struct sparse_dense_view_outer_product_evaluator : evaluator<typename Product<Lh
   template <typename Lhs, typename Rhs>                                                              \
   struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, SparseShape, VIEW_SHAPE> \
       : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
-    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+    constexpr explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                               \
         : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
   };                                                                                                 \
   template <typename Lhs, typename Rhs>                                                              \
   struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, VIEW_SHAPE, SparseShape> \
       : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
-    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+    constexpr explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                               \
         : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
   };
 
