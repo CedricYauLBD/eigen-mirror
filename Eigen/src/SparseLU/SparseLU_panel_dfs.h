@@ -41,8 +41,8 @@ namespace internal {
 template <typename IndexVector>
 struct panel_dfs_traits {
   using StorageIndex = typename IndexVector::Scalar;
-  panel_dfs_traits(Index jcol, StorageIndex* marker) : m_jcol(jcol), m_marker(marker) {}
-  bool update_segrep(Index krep, StorageIndex jj) {
+  constexpr panel_dfs_traits(Index jcol, StorageIndex* marker) : m_jcol(jcol), m_marker(marker) {}
+  constexpr bool update_segrep(Index krep, StorageIndex jj) {
     if (m_marker[krep] < m_jcol) {
       m_marker[krep] = jj;
       return true;
@@ -50,7 +50,7 @@ struct panel_dfs_traits {
     return false;
   }
   // panel_lsub has room for all m rows of every panel column: nothing to expand, so dfs_kernel() cannot fail here.
-  Index mem_expand(IndexVector& /*glu.lsub*/, Index /*nextl*/, Index /*chmark*/) { return 0; }
+  constexpr Index mem_expand(IndexVector& /*glu.lsub*/, Index /*nextl*/, Index /*chmark*/) { return 0; }
   enum { ExpandMem = false };
   Index m_jcol;
   StorageIndex* m_marker;
@@ -58,11 +58,12 @@ struct panel_dfs_traits {
 
 template <typename Scalar, typename StorageIndex>
 template <typename Traits>
-Index SparseLUImpl<Scalar, StorageIndex>::dfs_kernel(const StorageIndex jj, IndexVector& perm_r, Index& nseg,
-                                                     IndexVector& panel_lsub, IndexVector& segrep,
-                                                     Ref<IndexVector> repfnz_col, IndexVector& xprune,
-                                                     Ref<IndexVector> marker, IndexVector& parent, IndexVector& xplore,
-                                                     GlobalLU_t& glu, Index& nextl_col, Index krow, Traits& traits) {
+constexpr Index SparseLUImpl<Scalar, StorageIndex>::dfs_kernel(const StorageIndex jj, IndexVector& perm_r, Index& nseg,
+                                                               IndexVector& panel_lsub, IndexVector& segrep,
+                                                               Ref<IndexVector> repfnz_col, IndexVector& xprune,
+                                                               Ref<IndexVector> marker, IndexVector& parent,
+                                                               IndexVector& xplore, GlobalLU_t& glu, Index& nextl_col,
+                                                               Index krow, Traits& traits) {
   StorageIndex kmark = marker(krow);
 
   // For each unmarked krow of jj
@@ -94,7 +95,7 @@ Index SparseLUImpl<Scalar, StorageIndex>::dfs_kernel(const StorageIndex jj, Inde
       StorageIndex xdfs = glu.xlsub(krep);
       Index maxdfs = xprune(krep);
 
-      StorageIndex kpar;
+      StorageIndex kpar = 0;
       do {
         // For each unmarked kchild of krep
         while (xdfs < maxdfs) {
@@ -196,12 +197,11 @@ Index SparseLUImpl<Scalar, StorageIndex>::dfs_kernel(const StorageIndex jj, Inde
  */
 
 template <typename Scalar, typename StorageIndex>
-void SparseLUImpl<Scalar, StorageIndex>::panel_dfs(const Index m, const Index w, const Index jcol, MatrixType& A,
-                                                   IndexVector& perm_r, Index& nseg, ScalarVector& dense,
-                                                   IndexVector& panel_lsub, IndexVector& segrep, IndexVector& repfnz,
-                                                   IndexVector& xprune, IndexVector& marker, IndexVector& parent,
-                                                   IndexVector& xplore, GlobalLU_t& glu) {
-  Index nextl_col;  // Next available position in panel_lsub[*,jj]
+constexpr void SparseLUImpl<Scalar, StorageIndex>::panel_dfs(
+    const Index m, const Index w, const Index jcol, MatrixType& A, IndexVector& perm_r, Index& nseg,
+    ScalarVector& dense, IndexVector& panel_lsub, IndexVector& segrep, IndexVector& repfnz, IndexVector& xprune,
+    IndexVector& marker, IndexVector& parent, IndexVector& xplore, GlobalLU_t& glu) {
+  Index nextl_col = 0;  // Next available position in panel_lsub[*,jj]
 
   // Initialize pointers
   VectorBlock<IndexVector> marker1(marker, m, m);
