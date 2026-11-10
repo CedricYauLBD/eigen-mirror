@@ -46,7 +46,7 @@ namespace internal {
 
 template <typename Scalar>
 struct lgamma_default_impl {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(const Scalar) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(const Scalar) {
     EIGEN_STATIC_ASSERT((!std::is_same<Scalar, Scalar>::value), THIS_TYPE_IS_NOT_SUPPORTED)
     return Scalar(0);
   }
@@ -55,6 +55,90 @@ struct lgamma_default_impl {
 template <typename Scalar>
 struct lgamma_impl
     : special_function_overload_or<special_function_overloads::lgamma_fn, lgamma_default_impl<Scalar>, Scalar> {};
+
+// lgamma(2 + z) for |z| <= 1/2 from its Taylor series,
+//   lgamma(2 + z) = (1 - gamma) z + sum_{k>=2} (-1)^k (zeta(k) - 1) / k z^k,
+// whose terms shrink like 4^-k; through k = 28 the remainder is below 2^-60.
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T lgamma_near_two(const T& z) {
+  const T series =
+      T(0.322467033424113218236) +
+      z * (T(-0.0673523010531980951332) +
+           z * (T(0.020580808427784547879) +
+                z * (T(-0.00738555102867398526627) +
+                     z * (T(0.00289051033074152328575) +
+                          z * (T(-0.00119275391170326097711) +
+                               z * (T(0.000509669524743042422336) +
+                                    z * (T(-0.000223154758453579379761) +
+                                         z * (T(0.0000994575127818085337146) +
+                                              z * (T(-0.0000449262367381331417002) +
+                                                   z * (T(0.0000205072127756706915532) +
+                                                        z * (T(-0.00000943948827526839590399) +
+                                                             z * (T(0.00000437486678990748780418) +
+                                                                  z * (T(-0.00000203921575380136623678) +
+                                                                       z * (T(0.000000955141213040741983286) +
+                                                                            z * (T(-0.000000449246919876456604329) +
+                                                                                 z * (T(0.000000212071848055546658692) +
+                                                                                      z * (T(-0.000000100432248239680996087) +
+                                                                                           z * (T(0.0000000476981016936398056576) +
+                                                                                                z * (T(-0.0000000227110946089431649103) +
+                                                                                                     z * (T(0.0000000108386592148969540911) +
+                                                                                                          z * (T(-0.00000000518347504197004665512) +
+                                                                                                               z * (T(0.00000000248367454380247831719) +
+                                                                                                                    z * (T(-0.00000000119214014058609120744) +
+                                                                                                                         z * (T(0.000000000573136724167886201333) +
+                                                                                                                              z * (T(-0.000000000275952288512423314518) +
+                                                                                                                                   z * (T(0.000000000133047643742444894815)))))))))))))))))))))))))));
+  // 1 - Euler's constant
+  return z * (T(0.4227843350984671393934879) + z * series);
+}
+
+// lgamma for constant evaluation, which cannot call the C library:
+//   x < 1/2:      lgamma(x) = log(pi / |sin(pi x)|) - lgamma(1 - x);
+//   x < 5/2:      lgamma(x) = lgamma(2 + (x - 2)), or lgamma(2 + (x - 1)) - log(x) below 3/2;
+//   x < 8:        lgamma(x) = lgamma(x - n) + log((x - 1) ... (x - n)) with x - n in [3/2, 5/2);
+//   otherwise:    Stirling's series (Abramowitz and Stegun 6.1.40) through B_14, whose remainder is below 1e-16
+//                 relative to lgamma(x) for x >= 8.
+// Every shift of x by an integer is exact, so near the zeros at 1 and 2 the error stays relative.
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T lgamma_constant_evaluated(T x) {
+  if ((numext::isnan)(x)) return x;
+  if ((numext::isinf)(x)) return NumTraits<T>::infinity();
+  const T floorX = numext::floor(x);
+  if (x <= T(0) && floorX == x) return NumTraits<T>::infinity();
+  if (x < T(0.5)) {
+    // |sin(pi x)| = sin(pi s) with s = |x - round(x)| in [0, 1/2], which is exact, so the argument of sin stays below
+    // pi / 2. log(pi / sin(pi s)) = -log(s) + (pi s)^2 / 6 + O((pi s)^4), whose remainder is below eps for
+    // pi s < eps^(1/4), and which stays finite for subnormal s.
+    const T s = numext::abs(x - numext::round(x));
+    const T pi = T(EIGEN_PI);
+    const T ps = pi * s;
+    const T logReflection = ps < numext::sqrt(numext::sqrt(NumTraits<T>::epsilon()))
+                                ? ps * ps / T(6) - numext::log(s)
+                                : numext::log(pi / numext::sin(ps));
+    return logReflection - lgamma_constant_evaluated(T(1) - x);
+  }
+  if (x < T(1.5)) return lgamma_near_two(x - T(1)) - numext::log(x);
+  if (x < T(8)) {
+    T product = T(1);
+    while (x >= T(2.5)) {
+      x -= T(1);
+      product *= x;
+    }
+    return lgamma_near_two(x - T(2)) + numext::log(product);
+  }
+  const T inv = T(1) / x;
+  const T inv2 = inv * inv;
+  const T series =
+      inv * (T(1) / T(12) +
+             inv2 * (T(-1) / T(360) +
+                     inv2 * (T(1) / T(1260) +
+                             inv2 * (T(-1) / T(1680) + inv2 * (T(1) / T(1188) + inv2 * (T(-691) / T(360360) +
+                                                                                        inv2 * (T(1) / T(156))))))));
+  // log(2 pi) / 2
+  const T halfLog2Pi = T(0.918938533204672741780329736406);
+  return (x - T(0.5)) * numext::log(x) - x + halfLog2Pi + series;
+}
 
 // Since glibc 2.19
 #if defined(__GLIBC__) && ((__GLIBC__ >= 2 && __GLIBC_MINOR__ >= 19) || __GLIBC__ > 2) && \
@@ -70,10 +154,11 @@ struct lgamma_impl
 
 template <>
 struct lgamma_impl<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float run(float x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float run(float x) {
+    if (is_constant_evaluated()) return float(lgamma_constant_evaluated(double(x)));
 #if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__) && defined(EIGEN_HAS_LGAMMA_R) && \
     !defined(__APPLE__)
-    int dummy;
+    int dummy = 0;
     return ::lgammaf_r(x, &dummy);
 #elif defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::lgamma(x);
@@ -85,10 +170,11 @@ struct lgamma_impl<float> {
 
 template <>
 struct lgamma_impl<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double run(double x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double run(double x) {
+    if (is_constant_evaluated()) return lgamma_constant_evaluated(x);
 #if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__) && defined(EIGEN_HAS_LGAMMA_R) && \
     !defined(__APPLE__)
-    int dummy;
+    int dummy = 0;
     return ::lgamma_r(x, &dummy);
 #elif defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::lgamma(x);
@@ -102,9 +188,11 @@ struct lgamma_impl<double> {
 #ifndef EIGEN_GPU_COMPILE_PHASE
 template <>
 struct lgamma_impl<long double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE long double run(long double x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr long double run(long double x) {
+    // The Stirling series of lgamma_constant_evaluated stops at a remainder of 1e-16 relative: double accuracy.
+    if (is_constant_evaluated()) return lgamma_constant_evaluated(x);
 #if !defined(__SYCL_DEVICE_ONLY__) && defined(EIGEN_HAS_LGAMMA_R) && !defined(__APPLE__)
-    int dummy;
+    int dummy = 0;
     return ::lgammal_r(x, &dummy);
 #elif defined(EIGEN_SYCL_DEVICE_ONLY)
     return static_cast<long double>(cl::sycl::lgamma(static_cast<double>(x)));
@@ -138,18 +226,17 @@ template <typename Scalar>
 struct digamma_impl_maybe_poly {
   EIGEN_STATIC_ASSERT((std::is_same<Scalar, Scalar>::value == false), THIS_TYPE_IS_NOT_SUPPORTED)
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(const Scalar) { return Scalar(0); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(const Scalar) { return Scalar(0); }
 };
 
 template <>
 struct digamma_impl_maybe_poly<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float run(const float s) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float run(const float s) {
     constexpr float A[] = {-4.16666666666666666667E-3f, 3.96825396825396825397E-3f, -8.33333333333333333333E-3f,
                            8.33333333333333333333E-2f};
 
-    float z;
     if (s < 1.0e8f) {
-      z = 1.0f / (s * s);
+      const float z = 1.0f / (s * s);
       return z * internal::ppolevl<float, 3>::run(z, A);
     } else
       return 0.0f;
@@ -158,14 +245,13 @@ struct digamma_impl_maybe_poly<float> {
 
 template <>
 struct digamma_impl_maybe_poly<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double run(const double s) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double run(const double s) {
     constexpr double A[] = {8.33333333333333333333E-2,  -2.10927960927960927961E-2, 7.57575757575757575758E-3,
                             -4.16666666666666666667E-3, 3.96825396825396825397E-3,  -8.33333333333333333333E-3,
                             8.33333333333333333333E-2};
 
-    double z;
     if (s < 1.0e17) {
-      z = 1.0 / (s * s);
+      const double z = 1.0 / (s * s);
       return z * internal::ppolevl<double, 6>::run(z, A);
     } else
       return 0.0;
@@ -174,7 +260,7 @@ struct digamma_impl_maybe_poly<double> {
 
 template <typename Scalar>
 struct digamma_default_impl {
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar x) {
     /*
      *
      *     Psi (digamma) function (modified for Eigen)
@@ -232,7 +318,7 @@ struct digamma_default_impl {
      * psi singularity    x integer <=0      INFINITY
      */
 
-    Scalar p, q, nz, s, w, y;
+    Scalar p{}, q{}, nz{}, s{}, w{}, y{};
     bool negative = false;
 
     const Scalar nan = NumTraits<Scalar>::quiet_NaN();
@@ -303,12 +389,12 @@ struct has_erfc : has_special_function_overload<special_function_overloads::erfc
 template <typename Scalar>
 struct generic_fast_erfc {
   template <typename T>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T run(const T& x_in);
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T run(const T& x_in);
 };
 
 template <>
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erfc<float>::run(const T& x_in) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_fast_erfc<float>::run(const T& x_in) {
   constexpr float kClamp = 11.0f;
   const T x = pmin<PropagateNaN>(pmax<PropagateNaN>(x_in, pset1<T>(-kClamp)), pset1<T>(kClamp));
 
@@ -361,7 +447,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erfc<float>::run(const T& x
 //
 // PRECONDITION: x2 <= 1.
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T erf_over_x_double_small(const T& x2) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T erf_over_x_double_small(const T& x2) {
   // erf(x)/x =  S(x^2) / T(x^2), x^2 <= 1.
   //
   // Coefficients for S and T generated with Rminimax command:
@@ -391,7 +477,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T erf_over_x_double_small(const T& x2) {
 //
 // PRECONDITION: 1 < x < 28.
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T erfc_double_large(const T& x, const T& x2) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T erfc_double_large(const T& x, const T& x2) {
   constexpr double gamma[] = {1.5252844933226974316088642158462107545346952974796295166015625e-04,
                               1.0909912393738931124520519233556115068495273590087890625000000e-02,
                               1.0628604636755033252537572252549580298364162445068359375000000e-01,
@@ -431,7 +517,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T erfc_double_large(const T& x, const T& x
 
 template <>
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erfc<double>::run(const T& x_in) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_fast_erfc<double>::run(const T& x_in) {
   // Clamp x to [-28:28] beyond which erfc(x) is either two or zero (below the underflow threshold).
   // This avoids having to deal with twoprod(x,x) producing NaN for sufficiently large x.
   constexpr double kClamp = 28.0;
@@ -454,7 +540,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erfc<double>::run(const T& 
 template <typename T>
 struct erfc_impl {
   using Scalar = typename unpacket_traits<T>::type;
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run(const T& x) { return run_impl(x, std::is_same<T, Scalar>()); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run(const T& x) {
+    return run_impl(x, std::is_same<T, Scalar>());
+  }
 
  private:
   // Packets of float/double: vectorized rational approximation.
@@ -464,18 +552,18 @@ struct erfc_impl {
   // Any other scalar type: defer to an erfc found by argument-dependent lookup
   // (or std::erfc), keeping custom scalars on their own implementation instead
   // of the float/double-tuned polynomials.
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_impl(const T& x, std::true_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_impl(const T& x, std::true_type) {
     EIGEN_STATIC_ASSERT_NON_INTEGER(T)
     return run_scalar(x, has_erfc<T>());
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_scalar(const T& x, std::true_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_scalar(const T& x, std::true_type) {
     return special_function_overloads::erfc_fn::call<T>(x);
   }
   // Reject the type here instead of letting overload resolution fail inside the
   // call above: the approximations in this file are tuned for float and double
   // and are not valid for an arbitrary scalar, so a scalar type that wants erfc
   // has to supply it.
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_scalar(const T& x, std::false_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_scalar(const T& x, std::false_type) {
     EIGEN_STATIC_ASSERT(has_erfc<T>::value, SCALAR_TYPE_MUST_PROVIDE_AN_ERFC_OVERLOAD_FOUND_BY_ADL_OR_IN_NAMESPACE_STD)
     return x;
   }
@@ -483,7 +571,7 @@ struct erfc_impl {
 
 template <>
 struct erfc_impl<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float run(const float x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float run(const float x) {
 #if defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::erfc(x);
 #else
@@ -494,7 +582,7 @@ struct erfc_impl<float> {
 
 template <>
 struct erfc_impl<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double run(const double x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double run(const double x) {
 #if defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::erfc(x);
 #else
@@ -510,7 +598,7 @@ struct erfc_impl<double> {
 template <typename Scalar>
 struct generic_fast_erf {
   template <typename T>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T run(const T& x_in);
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T run(const T& x_in);
 };
 
 /** \internal \returns the error function of \a a (coeff-wise)
@@ -521,7 +609,7 @@ struct generic_fast_erf {
 */
 template <>
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erf<float>::run(const T& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_fast_erf<float>::run(const T& x) {
   // The monomial coefficients of the numerator polynomial (odd).
   constexpr float alpha[] = {2.123732201653183437883853912353515625e-06f, 2.861979592125862836837768554687500000e-04f,
                              3.658048342913389205932617187500000000e-03f, 5.243302136659622192382812500000000000e-02f,
@@ -551,7 +639,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erf<float>::run(const T& x)
 
 template <>
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erf<double>::run(const T& x_in) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_fast_erf<double>::run(const T& x_in) {
   // Clamp x to [-28:28] beyond which erf(x) is ±1 within double precision.
   // This avoids NaN from twoprod and exp operations for infinite inputs.
   constexpr double kClamp = 28.0;
@@ -573,7 +661,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_fast_erf<double>::run(const T& x
 template <typename T>
 struct erf_impl {
   using Scalar = typename unpacket_traits<T>::type;
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run(const T& x) { return run_impl(x, std::is_same<T, Scalar>()); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run(const T& x) {
+    return run_impl(x, std::is_same<T, Scalar>());
+  }
 
  private:
   // Packets of float/double: vectorized rational approximation.
@@ -583,18 +673,18 @@ struct erf_impl {
   // Any other scalar type: defer to an erf found by argument-dependent lookup
   // (or std::erf), keeping custom scalars on their own implementation instead
   // of the float/double-tuned polynomials.
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_impl(const T& x, std::true_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_impl(const T& x, std::true_type) {
     EIGEN_STATIC_ASSERT_NON_INTEGER(T)
     return run_scalar(x, has_erf<T>());
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_scalar(const T& x, std::true_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_scalar(const T& x, std::true_type) {
     return special_function_overloads::erf_fn::call<T>(x);
   }
   // Reject the type here instead of letting overload resolution fail inside the
   // call above: the approximations in this file are tuned for float and double
   // and are not valid for an arbitrary scalar, so a scalar type that wants erf
   // has to supply it.
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE T run_scalar(const T& x, std::false_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr T run_scalar(const T& x, std::false_type) {
     EIGEN_STATIC_ASSERT(has_erf<T>::value, SCALAR_TYPE_MUST_PROVIDE_AN_ERF_OVERLOAD_FOUND_BY_ADL_OR_IN_NAMESPACE_STD)
     return x;
   }
@@ -602,7 +692,7 @@ struct erf_impl {
 
 template <>
 struct erf_impl<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float run(const float x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float run(const float x) {
 #if defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::erf(x);
 #else
@@ -613,7 +703,7 @@ struct erf_impl<float> {
 
 template <>
 struct erf_impl<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double run(const double x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double run(const double x) {
 #if defined(EIGEN_SYCL_DEVICE_ONLY)
     return cl::sycl::erf(x);
 #else
@@ -691,13 +781,13 @@ struct flipsign_impl<T, false> {
 
 template <typename T>
 struct flipsign_impl<T, true> {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T run(const T& should_flipsign, const T& x) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T run(const T& should_flipsign, const T& x) {
     return should_flipsign == T(0) ? x : -x;
   }
 };
 
 template <typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T flipsign(const T& should_flipsign, const T& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T flipsign(const T& should_flipsign, const T& x) {
   return flipsign_impl<T>::run(should_flipsign, x);
 }
 
@@ -713,7 +803,9 @@ struct ndtri_negative_infinity_impl<T, false> {
 
 template <typename T>
 struct ndtri_negative_infinity_impl<T, true> {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T run(const T& positive_infinity) { return -positive_infinity; }
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T run(const T& positive_infinity) {
+    return -positive_infinity;
+  }
 };
 
 // We split this computation in to two so that in the scalar path
@@ -721,7 +813,7 @@ struct ndtri_negative_infinity_impl<T, true> {
 // being an if statement.)
 
 template <typename T, typename ScalarType>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_gt_exp_neg_two(const T& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_ndtri_gt_exp_neg_two(const T& b) {
   const ScalarType p0[] = {ScalarType(-5.99633501014107895267e1), ScalarType(9.80010754185999661536e1),
                            ScalarType(-5.66762857469070293439e1), ScalarType(1.39312609387279679503e1),
                            ScalarType(-1.23916583867381258016e0)};
@@ -736,7 +828,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_gt_exp_neg_two(const T& b)
                            ScalarType(-1.18331621121330003142e0)};
   const T sqrt2pi = pset1<T>(ScalarType(2.50662827463100050242e0));
   const T half = pset1<T>(ScalarType(0.5));
-  T c, c2, ndtri_gt_exp_neg_two;
+  T c{}, c2{}, ndtri_gt_exp_neg_two{};
 
   c = psub(b, half);
   c2 = pmul(c, c);
@@ -746,7 +838,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_gt_exp_neg_two(const T& b)
 }
 
 template <typename T, typename ScalarType>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_lt_exp_neg_two(const T& b, const T& should_flipsign) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T generic_ndtri_lt_exp_neg_two(const T& b, const T& should_flipsign) {
   /* Approximation for interval z = sqrt(-2 log a ) between 2 and 8
    * i.e., a between exp(-2) = .135 and exp(-32) = 1.27e-14.
    */
@@ -783,7 +875,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_lt_exp_neg_two(const T& b,
                            ScalarType(6.79019408009981274425e-9)};
   const T eight = pset1<T>(ScalarType(8.0));
   const T neg_two = pset1<T>(ScalarType(-2));
-  T x, x0, correction, z;
+  T x{}, x0{}, correction{}, z{};
 
   x = psqrt(pmul(neg_two, plog(b)));
   x0 = psub(x, pdiv(plog(x), x));
@@ -795,7 +887,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T generic_ndtri_lt_exp_neg_two(const T& b,
 }
 
 template <typename T, typename ScalarType>
-EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T generic_ndtri(const T& a) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr T generic_ndtri(const T& a) {
   const T maxnum = pinf<T>();
   const T neg_maxnum = ndtri_negative_infinity_impl<T>::run(maxnum);
 
@@ -803,20 +895,21 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T generic_ndtri(const T& a) {
   const T one = pset1<T>(ScalarType(1));
   // exp(-2)
   const T exp_neg_two = pset1<T>(ScalarType(0.13533528323661269189));
-  T b, ndtri, should_flipsign;
 
-  should_flipsign = pcmp_le(a, psub(one, exp_neg_two));
-  b = pselect(should_flipsign, a, psub(one, a));
+  const T should_flipsign = pcmp_le(a, psub(one, exp_neg_two));
+  const T b = pselect(should_flipsign, a, psub(one, a));
 
-  ndtri = pselect(pcmp_lt(exp_neg_two, b), generic_ndtri_gt_exp_neg_two<T, ScalarType>(b),
-                  generic_ndtri_lt_exp_neg_two<T, ScalarType>(b, should_flipsign));
+  const T ndtri = pselect(pcmp_lt(exp_neg_two, b), generic_ndtri_gt_exp_neg_two<T, ScalarType>(b),
+                          generic_ndtri_lt_exp_neg_two<T, ScalarType>(b, should_flipsign));
 
   return pselect(pcmp_eq(a, zero), neg_maxnum, pselect(pcmp_eq(one, a), maxnum, ndtri));
 }
 
 template <typename Scalar>
 struct ndtri_default_impl {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(const Scalar x) { return generic_ndtri<Scalar, Scalar>(x); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(const Scalar x) {
+    return generic_ndtri<Scalar, Scalar>(x);
+  }
 };
 
 template <typename Scalar>
@@ -830,15 +923,15 @@ struct ndtri_impl
 // NOTE: cephes_helper is also used to implement zeta
 template <typename Scalar>
 struct cephes_helper {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar machep() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar machep() {
     eigen_assert(false && "machep not supported for this type");
     return 0.0;
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar big() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar big() {
     eigen_assert(false && "big not supported for this type");
     return 0.0;
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar biginv() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar biginv() {
     eigen_assert(false && "biginv not supported for this type");
     return 0.0;
   }
@@ -846,14 +939,14 @@ struct cephes_helper {
 
 template <>
 struct cephes_helper<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float machep() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float machep() {
     return NumTraits<float>::epsilon() / 2;  // 1.0 - machep == 1.0
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float big() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float big() {
     // use epsneg (1.0 - epsneg == 1.0)
     return 1.0f / (NumTraits<float>::epsilon() / 2);
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float biginv() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr float biginv() {
     // epsneg
     return machep();
   }
@@ -861,11 +954,11 @@ struct cephes_helper<float> {
 
 template <>
 struct cephes_helper<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double machep() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double machep() {
     return NumTraits<double>::epsilon() / 2;  // 1.0 - machep == 1.0
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double big() { return 1.0 / NumTraits<double>::epsilon(); }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double biginv() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double big() { return 1.0 / NumTraits<double>::epsilon(); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr double biginv() {
     // inverse of eps
     return NumTraits<double>::epsilon();
   }
@@ -874,7 +967,7 @@ struct cephes_helper<double> {
 enum IgammaComputationMode { VALUE, DERIVATIVE, SAMPLE_DERIVATIVE };
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar main_igamma_term(Scalar a, Scalar x) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar main_igamma_term(Scalar a, Scalar x) {
   /* Compute  x**a * exp(-x) / gamma(a)  */
   Scalar logax = a * numext::log(x) - x - lgamma_impl<Scalar>::run(a);
   if (logax < -numext::log(NumTraits<Scalar>::highest()) ||
@@ -888,7 +981,7 @@ EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar main_igamma_term(Scalar a, S
 /* Clamp a probability to [0, 1], passing NaN through: numext::maxi(0, NaN) is 0, which would turn a failed
  * evaluation into a confident answer. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar igamma_clamp_to_unit_interval(Scalar r) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar igamma_clamp_to_unit_interval(Scalar r) {
   return (numext::isnan)(r) ? r : numext::mini(Scalar(1), numext::maxi(Scalar(0), r));
 }
 
@@ -905,7 +998,7 @@ EIGEN_DEVICE_FUNC constexpr int igamma_num_iterations() {
 /* log1p(d) - d for |d| < 1/4, with s = d / (2 + d), so that log1p(d) = 2 atanh(s):
  *   log1p(d) - d = -d s + 2 (s^3 / 3 + s^5 / 5 + ...),   |s| < 1/7: the tail past s^21 / 21 is below 2^-60 relative. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static Scalar igamma_log1p_minus_d(Scalar d) {
+EIGEN_DEVICE_FUNC static constexpr Scalar igamma_log1p_minus_d(Scalar d) {
   const Scalar s = d / (Scalar(2) + d);
   const Scalar s2 = s * s;
   Scalar power = s * s2;
@@ -937,12 +1030,12 @@ EIGEN_DEVICE_FUNC static Scalar igamma_log1p_minus_d(Scalar d) {
  * <= 8, t = (x - a) / sqrt(a), against mpfr_gamma_inc, 0.7 of 2 (log(a) / 2 + t^2 + 2) epsilon. It takes no iterations
  * and is accurate near x = a for every a, where the continued fraction and the series need ~ sqrt(a) of them. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool igamma_use_temme(Scalar a) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool igamma_use_temme(Scalar a) {
   return (numext::isfinite)(a) && a >= (sizeof(Scalar) == 4 ? Scalar(1e4) : Scalar(1e5));
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static void igamma_temme(Scalar a, Scalar x, Scalar* p, Scalar* q) {
+EIGEN_DEVICE_FUNC static constexpr void igamma_temme(Scalar a, Scalar x, Scalar* p, Scalar* q) {
   const Scalar zero = 0, one = 1, half = Scalar(0.5);
   const Scalar d = (x - a) / a;
   // |d| >= 1/4 gives |eta| >= 0.23. The series for log1p(d) - d needs |d| < 1/4.
@@ -992,7 +1085,7 @@ EIGEN_DEVICE_FUNC static void igamma_temme(Scalar a, Scalar x, Scalar* p, Scalar
  * exceeds the limit 2000 of igamma_num_iterations for a >~ 5e4 (double) and 1.2e5 (float). The limit is 1.25 times
  * that, but at most 1e5. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static int igamma_series_num_iterations(Scalar a) {
+EIGEN_DEVICE_FUNC static constexpr int igamma_series_num_iterations(Scalar a) {
   const Scalar n = Scalar(1.25) * numext::sqrt(-Scalar(2) * a * numext::log(cephes_helper<Scalar>::machep()));
   return !(n > Scalar(2000)) ? 2000 : n > Scalar(100000) ? 100000 : static_cast<int>(n);
 }
@@ -1005,7 +1098,7 @@ EIGEN_DEVICE_FUNC static int igamma_series_num_iterations(Scalar a) {
  * For d <= -1/4 (x <= 3a/4), 1 + d = x / a is formed by the division, not as 1 + d, which has the absolute error eps
  * and so the relative error eps / (1 + d) for x << a. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static Scalar main_igamma_term_stirling(Scalar a, Scalar x) {
+EIGEN_DEVICE_FUNC static constexpr Scalar main_igamma_term_stirling(Scalar a, Scalar x) {
   const Scalar d = (x - a) / a;
   Scalar log1pmx;
   if (d >= Scalar(0.25)) {
@@ -1027,7 +1120,7 @@ EIGEN_DEVICE_FUNC static Scalar main_igamma_term_stirling(Scalar a, Scalar x) {
  * The ordinary main term has the absolute error eps a log(a) in its exponent: better for a <~ 1500 (double),
  * a <~ 16 (float), worse above, and meaningless for a >~ 1 / eps. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool igamma_use_stirling_main_term(Scalar a) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool igamma_use_stirling_main_term(Scalar a) {
   return Scalar(360) * NumTraits<Scalar>::epsilon() * a * a * a >= Scalar(1);
 }
 
@@ -1047,7 +1140,7 @@ EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool igamma_use_stirling_main_term(
  * the returned value is meaningless; igammac_cf_impl returns NaN. igamma and igammac use igamma_temme from a = 1e5
  * (double), 1e4 (float), so this band is not reached through them. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static Scalar igammac_cf_lentz(Scalar a, Scalar x, bool* converged) {
+EIGEN_DEVICE_FUNC static constexpr Scalar igammac_cf_lentz(Scalar a, Scalar x, bool* converged) {
   const Scalar one = 1;
   const Scalar tiny = (numext::numeric_limits<Scalar>::min)();
   const Scalar machep = cephes_helper<Scalar>::machep();
@@ -1085,7 +1178,7 @@ struct igammac_cf_impl {
    *   x >= 1
    *   x >= a
    */
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar a, Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar a, Scalar x) {
     const Scalar zero = 0;
     const Scalar one = 1;
     const Scalar two = 2;
@@ -1102,7 +1195,7 @@ struct igammac_cf_impl {
       // x > 1 / min (8.5e37 in float, 4.5e307 in double), where Lentz's method clamps it and does not converge.
       const Scalar ax_stirling = main_igamma_term_stirling<Scalar>(a, x);
       if (ax_stirling == zero) return zero;
-      bool converged;
+      bool converged = false;
       const Scalar h = igammac_cf_lentz<Scalar>(a, x, &converged);
       // Unconverged only in the band documented at igammac_cf_lentz, where igamma_temme is used instead. The recurrence
       // and the ordinary main term are wrong there (values above 1, or float igammac(1e8, 1e8) = 1.25e-4 for a true
@@ -1218,7 +1311,7 @@ struct igamma_series_impl {
    *   a > 0
    *   !(x > 1 && x > a)
    */
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar a, Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar a, Scalar x) {
     const Scalar zero = 0;
     const Scalar one = 1;
     const Scalar machep = cephes_helper<Scalar>::machep();
@@ -1288,7 +1381,7 @@ struct igamma_series_impl {
 
 template <typename Scalar>
 struct igammac_default_impl {
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar a, Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar a, Scalar x) {
     /*  igamc()
      *
      *	Incomplete gamma integral (modified for Eigen)
@@ -1383,7 +1476,7 @@ struct igammac_impl : special_function_overload_or<special_function_overloads::i
 
 template <typename Scalar, IgammaComputationMode mode>
 struct igamma_generic_impl {
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar a, Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar a, Scalar x) {
     /* Depending on the mode, returns
      * - VALUE: incomplete Gamma function igamma(a, x)
      * - DERIVATIVE: derivative of incomplete Gamma function d/da igamma(a, x)
@@ -1578,13 +1671,13 @@ template <typename Scalar>
 struct zeta_impl_series {
   EIGEN_STATIC_ASSERT((std::is_same<Scalar, Scalar>::value == false), THIS_TYPE_IS_NOT_SUPPORTED)
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(const Scalar) { return Scalar(0); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(const Scalar) { return Scalar(0); }
 };
 
 template <>
 struct zeta_impl_series<float> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(float& a, float& b, float& s, const float x, const float machep,
-                                                        const float inv_scale) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool run(float& a, float& b, float& s, const float x,
+                                                                  const float machep, const float inv_scale) {
     int i = 0;
     while ((i < 9) || (a <= 9.0f)) {
       i += 1;
@@ -1601,8 +1694,8 @@ struct zeta_impl_series<float> {
 
 template <>
 struct zeta_impl_series<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(double& a, double& b, double& s, const double x,
-                                                        const double machep, const double inv_scale) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool run(double& a, double& b, double& s, const double x,
+                                                                  const double machep, const double inv_scale) {
     int i = 0;
     while ((i < 9) || (a <= 9.0)) {
       i += 1;
@@ -1623,9 +1716,9 @@ struct zeta_default_impl {
    * multiplied by scale^x where inv_scale = 1 / scale. Every term (k + q)^-x is computed as (inv_scale (k + q))^-x,
    * which does not underflow when scale is of the size of q, so scale = q gives a result of order 1 where zeta(x, q)
    * itself underflows. */
-  EIGEN_DEVICE_FUNC static Scalar sum(Scalar x, Scalar q, Scalar inv_scale) {
-    int i;
-    Scalar a, b, k, s, t, w;
+  EIGEN_DEVICE_FUNC static constexpr Scalar sum(Scalar x, Scalar q, Scalar inv_scale) {
+    int i = 0;
+    Scalar a{}, b{}, k{}, s{}, t{}, w{};
 
     const Scalar A[] = {
         Scalar(12.0),
@@ -1687,7 +1780,7 @@ struct zeta_default_impl {
 
   /* zeta(x, q) = exp(log(sum(x, q, 1 / q)) - x log(q)), for q >= 1. The terms are scaled to ~ 1 and the sum to
    * ~ q / (x - 1), which is finite for x >= 2 and q <= max / 16; 1 / q is then also normal under flush to zero. */
-  EIGEN_DEVICE_FUNC static Scalar log_domain_sum_scaled_by_q(Scalar x, Scalar q) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar log_domain_sum_scaled_by_q(Scalar x, Scalar q) {
     return numext::exp(numext::log(sum(x, q, Scalar(1) / q)) - x * numext::log(q));
   }
 
@@ -1697,7 +1790,7 @@ struct zeta_default_impl {
    *   zeta(x, q) = exp(log(sum(x, q, exp(e / x))) + e).
    * The relative error is ~ eps (x - 1) log(q). Where e < log(denorm_min) - 6, x - 1 > 1 and the sum is < 64, so zeta
    * rounds to 0; returning it there also avoids exp(e / x) ~ 1 / q, which is subnormal or flushed to zero. */
-  EIGEN_DEVICE_FUNC static Scalar log_domain_sum_rescaled(Scalar x, Scalar q) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar log_domain_sum_rescaled(Scalar x, Scalar q) {
     const Scalar log_q = numext::log(q);
     const Scalar q_c = numext::mini(q, Scalar(1) / (Scalar(16) * (numext::numeric_limits<Scalar>::min)()));
     const Scalar e = (numext::log(q_c) - log_q) - (x - Scalar(1)) * log_q;
@@ -1713,7 +1806,7 @@ struct zeta_default_impl {
    * that is the scaling by 1 / q; otherwise the rescaled form, since the sum ~ q / (x - 1) of the first overflows for
    * x - 1 < 1/16 and its 1 / q is subnormal, or flushed to zero, for q > max / 16. q^-x < min is x log(q) > -log(min);
    * this also excludes q = 1. */
-  EIGEN_DEVICE_FUNC static Scalar sum_without_underflow(Scalar x, Scalar q) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar sum_without_underflow(Scalar x, Scalar q) {
     if (q >= Scalar(1) && !(numext::isinf)(x)) {
       const Scalar log_q = numext::log(q);
       const Scalar x_log_q = x * log_q;
@@ -1728,7 +1821,7 @@ struct zeta_default_impl {
     return sum(x, q, Scalar(1));
   }
 
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar x, Scalar q) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar x, Scalar q) {
     /*							zeta.c
      *
      *	Riemann zeta function of two arguments
@@ -1790,7 +1883,7 @@ struct zeta_default_impl {
      *
      */
 
-    Scalar p, r;
+    Scalar p{}, r{};
 
     const Scalar maxnum = NumTraits<Scalar>::infinity();
     const Scalar zero = Scalar(0.0), half = Scalar(0.5), one = Scalar(1.0);
@@ -1842,7 +1935,7 @@ struct zeta_impl
 
 template <typename Scalar>
 struct polygamma_default_impl {
-  EIGEN_DEVICE_FUNC static Scalar run(Scalar n, Scalar x) {
+  EIGEN_DEVICE_FUNC static constexpr Scalar run(Scalar n, Scalar x) {
     Scalar zero = 0.0, one = 1.0;
     Scalar nplus = n + one;
     const Scalar nan = NumTraits<Scalar>::quiet_NaN();
@@ -1899,7 +1992,7 @@ struct polygamma_impl : special_function_overload_or<special_function_overloads:
 
 template <typename Scalar>
 struct betainc_default_impl {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(Scalar, Scalar, Scalar) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(Scalar, Scalar, Scalar) {
     EIGEN_STATIC_ASSERT((!std::is_same<Scalar, Scalar>::value), THIS_TYPE_IS_NOT_SUPPORTED)
     /*	betaincf.c
      *
@@ -1986,7 +2079,8 @@ struct incbeta_cfe {
                       THIS_TYPE_IS_NOT_SUPPORTED)
 
   // xc is 1 - x: for x close to 1 it cannot be recovered from x, so the caller may supply it.
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(Scalar a, Scalar b, Scalar x, Scalar xc, bool small_branch) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Scalar run(Scalar a, Scalar b, Scalar x, Scalar xc,
+                                                                    bool small_branch) {
     const Scalar big = cephes_helper<Scalar>::big();
     const Scalar machep = cephes_helper<Scalar>::machep();
     const Scalar biginv = cephes_helper<Scalar>::biginv();
@@ -1995,10 +2089,10 @@ struct incbeta_cfe {
     const Scalar one = 1;
     const Scalar two = 2;
 
-    Scalar xk, pk, pkm1, pkm2, qk, qkm1, qkm2;
-    Scalar k1, k2, k3, k4, k5, k6, k7, k8, k26update;
-    Scalar ans;
-    int n;
+    Scalar xk{}, pk{}, pkm1{}, pkm2{}, qk{}, qkm1{}, qkm2{};
+    Scalar k1{}, k2{}, k3{}, k4{}, k5{}, k6{}, k7{}, k8{}, k26update{};
+    Scalar ans{};
+    int n = 0;
 
     constexpr int num_iters = (std::is_same<Scalar, float>::value) ? 100 : 300;
     const Scalar thresh = (std::is_same<Scalar, float>::value) ? machep : Scalar(3) * machep;
@@ -2086,6 +2180,14 @@ struct incbeta_cfe {
   }
 };
 
+// These call numext::log and numext::exp, which constant-evaluate only where the compiler folds the C library
+// call; under CUDA they call the device library instead.
+#if defined(EIGEN_GPUCC)
+#define EIGEN_BETAINC_CONSTEXPR
+#else
+#define EIGEN_BETAINC_CONSTEXPR constexpr
+#endif
+
 /* log(Gamma(a + b) / (Gamma(a) Gamma(b))) is evaluated as lgamma(a + b) - lgamma(a) - lgamma(b), whose error is about
  * eps M (log M - 1) for M = max(a, b), the rounding of lgamma(M), which the caller's exp() turns into relative error.
  * Where that reaches ~0.1, i.e. M >= 1 / (64 eps) (1.3e5 in float, 7e13 in double), the result is garbage and
@@ -2094,7 +2196,7 @@ struct incbeta_cfe {
  * same a + b, and the Stirling form is not systematically better there. The callers apply this only where 1 - x
  * rounds to 1, the inputs that otherwise hang; every other input keeps the original arithmetic. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool betainc_use_stirling_ratio(Scalar a, Scalar b) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool betainc_use_stirling_ratio(Scalar a, Scalar b) {
   const Scalar big = numext::maxi(a, b);
   return big * NumTraits<Scalar>::epsilon() >= Scalar(1.0 / 64) && Scalar(4) * numext::mini(a, b) <= big;
 }
@@ -2103,7 +2205,7 @@ EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool betainc_use_stirling_ratio(Sca
  *   lgamma(L) - lgamma(M) = m log M + (L - 1/2) log1p(m / M) - m + (1/12)(1/L - 1/M) - (1/360)(1/L^3 - 1/M^3) + O(M^-5)
  * and the remaining term is -lgamma(m). */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar betainc_stirling_ratio(Scalar a, Scalar b) {
+EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE EIGEN_BETAINC_CONSTEXPR Scalar betainc_stirling_ratio(Scalar a, Scalar b) {
   const Scalar M = numext::maxi(a, b);
   const Scalar m = numext::mini(a, b);
   const Scalar sum = M + m;
@@ -2122,8 +2224,8 @@ struct betainc_helper {};
 template <>
 struct betainc_helper<float> {
   /* Core implementation, assumes a large (> 1.0) */
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float incbsa(float aa, float bb, float xx) {
-    float ans, a, b, t, x, onemx, xc, logx;
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE EIGEN_BETAINC_CONSTEXPR float incbsa(float aa, float bb, float xx) {
+    float ans = 0, a = 0, b = 0, t = 0, x = 0, onemx = 0, xc = 0, logx = 0;
     bool reversed_a_b = false;
 
     onemx = 1.0f - xx;
@@ -2181,9 +2283,10 @@ struct betainc_helper<float> {
     return t;
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE float incbps(float a, float b, float x, float xc, float logx,
-                                                            float logxc, bool xc_rounds_to_one) {
-    float t, u, y, s;
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE EIGEN_BETAINC_CONSTEXPR float incbps(float a, float b, float x, float xc,
+                                                                                    float logx, float logxc,
+                                                                                    bool xc_rounds_to_one) {
+    float t = 0, u = 0, y = 0, s = 0;
     const float machep = cephes_helper<float>::machep();
 
     y = a * logx + (b - 1.0f) * logxc - numext::log(a);
@@ -2216,9 +2319,9 @@ struct betainc_helper<float> {
 
 template <>
 struct betainc_impl<float> {
-  EIGEN_DEVICE_FUNC static float run(float a, float b, float x) {
+  EIGEN_DEVICE_FUNC static EIGEN_BETAINC_CONSTEXPR float run(float a, float b, float x) {
     const float nan = NumTraits<float>::quiet_NaN();
-    float ans, t;
+    float ans = 0, t = 0;
 
     if ((numext::isnan)(a) || (numext::isnan)(b) || (numext::isnan)(x)) return nan;
     if (a == 0.0f && b == 0.0f) return nan;
@@ -2250,10 +2353,10 @@ struct betainc_impl<float> {
 
 template <>
 struct betainc_helper<double> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE double incbps(double a, double b, double x) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE EIGEN_BETAINC_CONSTEXPR double incbps(double a, double b, double x) {
     const double machep = cephes_helper<double>::machep();
 
-    double s, t, u, v, n, t1, z, ai;
+    double s = 0, t = 0, u = 0, v = 0, n = 0, t1 = 0, z = 0, ai = 0;
 
     ai = 1.0 / a;
     u = (1.0 - b) * x;
@@ -2293,10 +2396,10 @@ struct betainc_helper<double> {
 
 template <>
 struct betainc_impl<double> {
-  EIGEN_DEVICE_FUNC static double run(double aa, double bb, double xx) {
+  EIGEN_DEVICE_FUNC static EIGEN_BETAINC_CONSTEXPR double run(double aa, double bb, double xx) {
     const double nan = NumTraits<double>::quiet_NaN();
     const double machep = cephes_helper<double>::machep();
-    double a, b, t, x, xc, w, y;
+    double a = 0, b = 0, t = 0, x = 0, xc = 0, w = 0, y = 0;
     bool reversed_a_b = false;
 
     if ((numext::isnan)(aa) || (numext::isnan)(bb) || (numext::isnan)(xx)) return nan;
@@ -2390,73 +2493,75 @@ struct betainc_impl<double> {
   }
 };
 
+#undef EIGEN_BETAINC_CONSTEXPR
+
 }  // end namespace internal
 
 namespace numext {
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto lgamma(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(lgamma, Scalar)::run(x)) {
+EIGEN_DEVICE_FUNC constexpr auto lgamma(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(lgamma, Scalar)::run(x)) {
   return EIGEN_MATHFUNC_IMPL(lgamma, Scalar)::run(x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto digamma(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(digamma, Scalar)::run(x)) {
+EIGEN_DEVICE_FUNC constexpr auto digamma(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(digamma, Scalar)::run(x)) {
   return EIGEN_MATHFUNC_IMPL(digamma, Scalar)::run(x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto zeta(const Scalar& x, const Scalar& q)
+EIGEN_DEVICE_FUNC constexpr auto zeta(const Scalar& x, const Scalar& q)
     -> decltype(EIGEN_MATHFUNC_IMPL(zeta, Scalar)::run(x, q)) {
   return EIGEN_MATHFUNC_IMPL(zeta, Scalar)::run(x, q);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto polygamma(const Scalar& n, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto polygamma(const Scalar& n, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(polygamma, Scalar)::run(n, x)) {
   return EIGEN_MATHFUNC_IMPL(polygamma, Scalar)::run(n, x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto erf(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(erf, Scalar)::run(x)) {
+EIGEN_DEVICE_FUNC constexpr auto erf(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(erf, Scalar)::run(x)) {
   return EIGEN_MATHFUNC_IMPL(erf, Scalar)::run(x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto erfc(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(erfc, Scalar)::run(x)) {
+EIGEN_DEVICE_FUNC constexpr auto erfc(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(erfc, Scalar)::run(x)) {
   return EIGEN_MATHFUNC_IMPL(erfc, Scalar)::run(x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto ndtri(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(ndtri, Scalar)::run(x)) {
+EIGEN_DEVICE_FUNC constexpr auto ndtri(const Scalar& x) -> decltype(EIGEN_MATHFUNC_IMPL(ndtri, Scalar)::run(x)) {
   return EIGEN_MATHFUNC_IMPL(ndtri, Scalar)::run(x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto igamma(const Scalar& a, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto igamma(const Scalar& a, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(igamma, Scalar)::run(a, x)) {
   return EIGEN_MATHFUNC_IMPL(igamma, Scalar)::run(a, x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto igamma_der_a(const Scalar& a, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto igamma_der_a(const Scalar& a, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(igamma_der_a, Scalar)::run(a, x)) {
   return EIGEN_MATHFUNC_IMPL(igamma_der_a, Scalar)::run(a, x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto gamma_sample_der_alpha(const Scalar& a, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto gamma_sample_der_alpha(const Scalar& a, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(gamma_sample_der_alpha, Scalar)::run(a, x)) {
   return EIGEN_MATHFUNC_IMPL(gamma_sample_der_alpha, Scalar)::run(a, x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto igammac(const Scalar& a, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto igammac(const Scalar& a, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(igammac, Scalar)::run(a, x)) {
   return EIGEN_MATHFUNC_IMPL(igammac, Scalar)::run(a, x);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC inline auto betainc(const Scalar& a, const Scalar& b, const Scalar& x)
+EIGEN_DEVICE_FUNC constexpr auto betainc(const Scalar& a, const Scalar& b, const Scalar& x)
     -> decltype(EIGEN_MATHFUNC_IMPL(betainc, Scalar)::run(a, b, x)) {
   return EIGEN_MATHFUNC_IMPL(betainc, Scalar)::run(a, b, x);
 }
