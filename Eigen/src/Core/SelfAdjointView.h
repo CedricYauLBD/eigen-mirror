@@ -347,9 +347,9 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
 
   /////////// Cholesky module ///////////
 
-  LLT<PlainObject, CholeskyUpLo> llt() const;
-  LDLT<PlainObject, CholeskyUpLo> ldlt() const;
-  BunchKaufman<PlainObject, CholeskyUpLo> bunchKaufman() const;
+  constexpr LLT<PlainObject, CholeskyUpLo> llt() const;
+  constexpr LDLT<PlainObject, CholeskyUpLo> ldlt() const;
+  constexpr BunchKaufman<PlainObject, CholeskyUpLo> bunchKaufman() const;
 
   /////////// Eigenvalue module ///////////
 

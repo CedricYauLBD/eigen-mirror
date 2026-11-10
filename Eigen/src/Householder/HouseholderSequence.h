@@ -88,7 +88,8 @@ template <typename VectorsType, typename CoeffsType, int Side>
 struct hseq_side_dependent_impl {
   using EssentialVectorType = Block<const VectorsType, Dynamic, 1>;
   using HouseholderSequenceType = HouseholderSequence<VectorsType, CoeffsType, OnTheLeft>;
-  static EIGEN_DEVICE_FUNC inline const EssentialVectorType essentialVector(const HouseholderSequenceType& h, Index k) {
+  static EIGEN_DEVICE_FUNC constexpr const EssentialVectorType essentialVector(const HouseholderSequenceType& h,
+                                                                               Index k) {
     Index start = k + 1 + h.m_shift;
     return Block<const VectorsType, Dynamic, 1>(h.m_vectors, start, k, h.rows() - start, 1);
   }
@@ -98,7 +99,7 @@ template <typename VectorsType, typename CoeffsType>
 struct hseq_side_dependent_impl<VectorsType, CoeffsType, OnTheRight> {
   using EssentialVectorType = Transpose<Block<const VectorsType, 1, Dynamic>>;
   using HouseholderSequenceType = HouseholderSequence<VectorsType, CoeffsType, OnTheRight>;
-  static inline const EssentialVectorType essentialVector(const HouseholderSequenceType& h, Index k) {
+  static constexpr const EssentialVectorType essentialVector(const HouseholderSequenceType& h, Index k) {
     Index start = k + 1 + h.m_shift;
     return Block<const VectorsType, 1, Dynamic>(h.m_vectors, k, start, 1, h.rows() - start).transpose();
   }
@@ -126,12 +127,12 @@ struct permutation_type_as_matrix_type {
 // assignment kernel does not convert scalars, so a promoted result evaluates the operand and casts it, as the dense
 // product casts its operand.
 template <typename ResultType, typename OtherDerived>
-std::enable_if_t<std::is_same<typename ResultType::Scalar, typename OtherDerived::Scalar>::value>
+constexpr std::enable_if_t<std::is_same<typename ResultType::Scalar, typename OtherDerived::Scalar>::value>
 assign_householder_operand(ResultType& res, const EigenBase<OtherDerived>& other) {
   res = other.derived();
 }
 template <typename ResultType, typename OtherDerived>
-std::enable_if_t<!std::is_same<typename ResultType::Scalar, typename OtherDerived::Scalar>::value>
+constexpr std::enable_if_t<!std::is_same<typename ResultType::Scalar, typename OtherDerived::Scalar>::value>
 assign_householder_operand(ResultType& res, const EigenBase<OtherDerived>& other) {
   res = other.derived().toDenseMatrix().template cast<typename ResultType::Scalar>();
 }
@@ -152,12 +153,14 @@ struct hseq_real_part_type {
 // The address of the first coefficient of the storage that m views, through any stride; null if m has none.
 template <typename T, bool = has_direct_access<typename blas_traits<T>::ExtractType_>::value>
 struct hseq_storage {
-  EIGEN_DEVICE_FUNC static const typename T::Scalar* run(const T& m) { return blas_traits<T>::extract(m).data(); }
+  EIGEN_DEVICE_FUNC static constexpr const typename T::Scalar* run(const T& m) {
+    return blas_traits<T>::extract(m).data();
+  }
 };
 
 template <typename T>
 struct hseq_storage<T, false> {
-  EIGEN_DEVICE_FUNC static const typename T::Scalar* run(const T&) { return nullptr; }
+  EIGEN_DEVICE_FUNC static constexpr const typename T::Scalar* run(const T&) { return nullptr; }
 };
 
 }  // end namespace internal
@@ -214,11 +217,11 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *
    * \sa setLength(), setShift()
    */
-  EIGEN_DEVICE_FUNC HouseholderSequence(const VectorsType& v, const CoeffsType& h)
+  EIGEN_DEVICE_FUNC constexpr HouseholderSequence(const VectorsType& v, const CoeffsType& h)
       : m_vectors(v), m_coeffs(h), m_reverse(false), m_length(v.diagonalSize()), m_shift(0) {}
 
   /** \brief Copy constructor. */
-  EIGEN_DEVICE_FUNC HouseholderSequence(const HouseholderSequence& other)
+  EIGEN_DEVICE_FUNC constexpr HouseholderSequence(const HouseholderSequence& other)
       : m_vectors(other.m_vectors),
         m_coeffs(other.m_coeffs),
         m_reverse(other.m_reverse),
@@ -253,13 +256,13 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *
    * \sa setShift(), shift()
    */
-  EIGEN_DEVICE_FUNC const EssentialVectorType essentialVector(Index k) const {
+  EIGEN_DEVICE_FUNC constexpr const EssentialVectorType essentialVector(Index k) const {
     eigen_assert(k >= 0 && k < m_length);
     return internal::hseq_side_dependent_impl<VectorsType, CoeffsType, Side>::essentialVector(*this, k);
   }
 
   /** \brief %Transpose of the Householder sequence. */
-  TransposeReturnType transpose() const {
+  constexpr TransposeReturnType transpose() const {
     return TransposeReturnType(m_vectors.conjugate(), m_coeffs)
         .setReverseFlag(!m_reverse)
         .setLength(m_length)
@@ -267,7 +270,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
   /** \brief Complex conjugate of the Householder sequence. */
-  ConjugateReturnType conjugate() const {
+  constexpr ConjugateReturnType conjugate() const {
     return ConjugateReturnType(m_vectors.conjugate(), m_coeffs.conjugate())
         .setReverseFlag(m_reverse)
         .setLength(m_length)
@@ -281,13 +284,14 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *          the defaults of the two-argument constructor, that is, not reversed, full length and zero shift.
    */
   template <bool Cond>
-  EIGEN_DEVICE_FUNC inline std::conditional_t<Cond, ConjugateReturnType, ConstHouseholderSequence> conjugateIf() const {
+  EIGEN_DEVICE_FUNC constexpr std::conditional_t<Cond, ConjugateReturnType, ConstHouseholderSequence> conjugateIf()
+      const {
     using ReturnType = std::conditional_t<Cond, ConjugateReturnType, ConstHouseholderSequence>;
     return ReturnType(m_vectors.template conjugateIf<Cond>(), m_coeffs.template conjugateIf<Cond>());
   }
 
   /** \brief Adjoint (conjugate transpose) of the Householder sequence. */
-  AdjointReturnType adjoint() const {
+  constexpr AdjointReturnType adjoint() const {
     return AdjointReturnType(m_vectors, m_coeffs.conjugate())
         .setReverseFlag(!m_reverse)
         .setLength(m_length)
@@ -295,11 +299,11 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
   /** \brief Inverse of the Householder sequence (equals the adjoint). */
-  AdjointReturnType inverse() const { return adjoint(); }
+  constexpr AdjointReturnType inverse() const { return adjoint(); }
 
   /** \internal */
   template <typename DestType>
-  inline EIGEN_DEVICE_FUNC void evalTo(DestType& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void evalTo(DestType& dst) const {
     Matrix<Scalar, DestType::RowsAtCompileTime, 1, AutoAlign | ColMajor, DestType::MaxRowsAtCompileTime, 1> workspace(
         rows());
     evalTo(dst, workspace);
@@ -307,21 +311,21 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
   /** \internal */
   template <typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC void evalTo(Dest& dst, Workspace& workspace) const {
+  EIGEN_DEVICE_FUNC constexpr void evalTo(Dest& dst, Workspace& workspace) const {
     evalToImpl(dst, workspace, internal::hseq_applies_to_complex_parts<Scalar, Dest>());
   }
 
  private:
   /** \internal A real sequence evaluated into a complex matrix is evaluated into a real matrix first. */
   template <typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC void evalToImpl(Dest& dst, Workspace&, std::true_type) const {
+  EIGEN_DEVICE_FUNC constexpr void evalToImpl(Dest& dst, Workspace&, std::true_type) const {
     typename internal::hseq_real_part_type<Scalar, Dest>::type real_dst;
     evalTo(real_dst);
     dst = real_dst.template cast<typename Dest::Scalar>();
   }
 
   template <typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC void evalToImpl(Dest& dst, Workspace& workspace, std::false_type) const {
+  EIGEN_DEVICE_FUNC constexpr void evalToImpl(Dest& dst, Workspace& workspace, std::false_type) const {
     workspace.resize(rows());
     Index vecs = m_length;
     // Whether the reflectors that the loops below read are stored in dst, which the evaluation overwrites.
@@ -385,14 +389,14 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
  public:
   /** \internal \a InputIsLowerTriangular promises that every coefficient of \a dst above the diagonal is zero. */
   template <bool InputIsLowerTriangular = false, typename Dest>
-  inline void applyThisOnTheRight(Dest& dst) const {
+  constexpr void applyThisOnTheRight(Dest& dst) const {
     Matrix<Scalar, 1, Dest::RowsAtCompileTime, RowMajor, 1, Dest::MaxRowsAtCompileTime> workspace(dst.rows());
     applyThisOnTheRight<InputIsLowerTriangular>(dst, workspace);
   }
 
   /** \internal */
   template <bool InputIsLowerTriangular = false, typename Dest, typename Workspace>
-  inline void applyThisOnTheRight(Dest& dst, Workspace& workspace) const {
+  constexpr void applyThisOnTheRight(Dest& dst, Workspace& workspace) const {
     applyThisOnTheRightImpl<InputIsLowerTriangular>(dst, workspace,
                                                     internal::hseq_applies_to_complex_parts<Scalar, Dest>());
   }
@@ -400,7 +404,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
  private:
   /** \internal A real sequence applied to a complex matrix acts on its real and imaginary parts separately. */
   template <bool InputIsLowerTriangular, typename Dest, typename Workspace>
-  void applyThisOnTheRightImpl(Dest& dst, Workspace&, std::true_type) const {
+  constexpr void applyThisOnTheRightImpl(Dest& dst, Workspace&, std::true_type) const {
     typename internal::hseq_real_part_type<Scalar, Dest>::type part = dst.real();
     applyThisOnTheRight<InputIsLowerTriangular>(part);
     dst.real() = part;
@@ -410,7 +414,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
   template <bool InputIsLowerTriangular, typename Dest, typename Workspace>
-  void applyThisOnTheRightImpl(Dest& dst, Workspace& workspace, std::false_type) const {
+  constexpr void applyThisOnTheRightImpl(Dest& dst, Workspace& workspace, std::false_type) const {
     constexpr bool kMayBeSingleRow = Dest::RowsAtCompileTime == 1 || Dest::RowsAtCompileTime == Dynamic;
     // In the forward order H_0 comes first and fills every row.
     const bool skipsZeroRows = InputIsLowerTriangular && m_reverse;
@@ -444,7 +448,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
   // Whether the products H_k * (... * I) that evaluate the sequence into Dest pay for block reflectors.
   template <typename Dest>
-  EIGEN_DEVICE_FUNC bool evaluatesWithBlocksOnTheLeft() const {
+  EIGEN_DEVICE_FUNC constexpr bool evaluatesWithBlocksOnTheLeft() const {
     // Strictly more than the minimum: a dense Q of exactly that length measured faster from single reflectors
     // (48 x 48 std::complex<double>, SSE4.2).
     return m_length > internal::block_householder_min_length_on_the_left<Scalar>() &&
@@ -455,7 +459,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // H_{n-1} * (... * (H_0 * I)) fills. With r = m_length / rows it takes 2 (3 - 3 r + r^2) / (3 (2 - r)) of the
   // operations: 1 as r -> 0, 2/3 at r = 1. A block costs more per operation on the right, which measured faster from
   // r = 1/2 on.
-  EIGEN_DEVICE_FUNC bool evaluatesOnTheRight(bool blocksOnTheLeft) const {
+  EIGEN_DEVICE_FUNC constexpr bool evaluatesOnTheRight(bool blocksOnTheLeft) const {
     return m_reverse && (!blocksOnTheLeft || 2 * m_length >= rows() - m_shift);
   }
 
@@ -463,13 +467,14 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // EIGEN_STACK_ALLOCATION_LIMIT, whatever workspace the caller supplied for single reflectors, and device code cannot
   // call them.
   template <typename Dest>
-  EIGEN_DEVICE_FUNC static bool blockReflectorsMayAllocate(Index length) {
+  EIGEN_DEVICE_FUNC static constexpr bool blockReflectorsMayAllocate(Index length) {
 #if defined(EIGEN_NO_MALLOC) || defined(EIGEN_GPU_COMPILE_PHASE)
     EIGEN_UNUSED_VARIABLE(length);
     return false;
 #else
 #ifdef EIGEN_RUNTIME_NO_MALLOC
-    if (!internal::is_malloc_allowed() || !internal::is_free_allowed()) return false;
+    if (!internal::is_constant_evaluated() && (!internal::is_malloc_allowed() || !internal::is_free_allowed()))
+      return false;
 #endif
     return Dest::MaxSizeAtCompileTime == Dynamic || length > Index(BlockSize);
 #endif
@@ -478,7 +483,9 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // Width of the block reflectors that apply the first length reflectors on the right of a matrix with dstRows rows,
   // or 0 to apply them one at a time. The width leaves at least two blocks.
   template <bool SkipsZeroRows, typename Dest>
-  Index rightBlockSize(Index dstRows, Index length) const {
+  constexpr Index rightBlockSize(Index dstRows, Index length) const {
+    // The block reflectors call the triangular product kernels, which constant evaluation cannot run.
+    if (internal::is_constant_evaluated()) return 0;
     if (!blockReflectorsMayAllocate<Dest>(length)) return 0;
     if (SkipsZeroRows) {
       // Measured on square matrices with SSE4.2, where level 3 is no faster than level 2 per multiply-add, NEON, AVX2
@@ -510,7 +517,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // m_reverse and dst(i, j) = 0 for i < j: those columns then vanish above row s when dst * H_{n-1} * ... * H_0 reaches
   // H_k, so H_k changes the corner dst(s:, s:) only, and nothing if s >= dst.rows().
   template <bool SkipsZeroRows, typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC void applyReflectorsOnTheRight(Dest& dst, Workspace& workspace) const {
+  EIGEN_DEVICE_FUNC constexpr void applyReflectorsOnTheRight(Dest& dst, Workspace& workspace) const {
     using SubDst = std::conditional_t<SkipsZeroRows, Block<Dest, Dynamic, Dynamic>, typename Dest::ColsBlockXpr>;
     eigen_internal_assert(!SkipsZeroRows || m_reverse);
     const Index length =
@@ -567,21 +574,21 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
  public:
   /** \internal */
   template <typename Dest>
-  inline void applyThisOnTheLeft(Dest& dst, bool inputIsIdentity = false) const {
+  constexpr void applyThisOnTheLeft(Dest& dst, bool inputIsIdentity = false) const {
     Matrix<Scalar, 1, Dest::ColsAtCompileTime, RowMajor, 1, Dest::MaxColsAtCompileTime> workspace;
     applyThisOnTheLeft(dst, workspace, inputIsIdentity);
   }
 
   /** \internal */
   template <typename Dest, typename Workspace>
-  inline void applyThisOnTheLeft(Dest& dst, Workspace& workspace, bool inputIsIdentity = false) const {
+  constexpr void applyThisOnTheLeft(Dest& dst, Workspace& workspace, bool inputIsIdentity = false) const {
     applyThisOnTheLeftImpl(dst, workspace, inputIsIdentity, internal::hseq_applies_to_complex_parts<Scalar, Dest>());
   }
 
  private:
   /** \internal A real sequence applied to a complex matrix acts on its real and imaginary parts separately. */
   template <typename Dest, typename Workspace>
-  void applyThisOnTheLeftImpl(Dest& dst, Workspace&, bool inputIsIdentity, std::true_type) const {
+  constexpr void applyThisOnTheLeftImpl(Dest& dst, Workspace&, bool inputIsIdentity, std::true_type) const {
     typename internal::hseq_real_part_type<Scalar, Dest>::type part = dst.real();
     applyThisOnTheLeft(part, inputIsIdentity);
     dst.real() = part;
@@ -593,7 +600,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // The full dimensions bound every block, including the trailing corners of an identity destination.
   // Reject ineligible shapes before computing a width, which divides by sqrt(8 * cols).
   template <typename Dest>
-  EIGEN_DEVICE_FUNC Index leftBlockSize(Index cols) const {
+  EIGEN_DEVICE_FUNC constexpr Index leftBlockSize(Index cols) const {
     if (m_length < internal::block_householder_min_length_on_the_left<Scalar>()) return 0;
     if (!internal::use_block_householder_on_the_left<Scalar>(m_length, rows() - m_shift, cols)) return 0;
     if (!blockReflectorsMayAllocate<Dest>(m_length)) return 0;
@@ -601,14 +608,16 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
   // On an identity destination the individual reflectors reach dstRows - bs + 1, ..., dstRows columns.
-  EIGEN_DEVICE_FUNC static bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) {
+  EIGEN_DEVICE_FUNC static constexpr bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols,
+                                                            bool dstIsIdentity) {
     return internal::use_block_householder_on_the_left<Scalar>(bs, dstRows, dstIsIdentity ? dstRows - bs / 2 : dstCols);
   }
 
   // Applies reflectors k, ..., k + bs - 1 to the last dstRows rows of dst as one block reflector. Out of line:
   // inlined, it costs the loop over single reflectors in the caller its registers.
   template <typename Dest>
-  EIGEN_DONT_INLINE void applyBlockOnTheLeft(Dest& dst, bool dstIsIdentity, Index k, Index bs, Index dstRows) const {
+  EIGEN_DONT_INLINE constexpr void applyBlockOnTheLeft(Dest& dst, bool dstIsIdentity, Index k, Index bs,
+                                                       Index dstRows) const {
     const Index start = k + m_shift;
     using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
     SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
@@ -626,7 +635,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
   template <typename Dest, typename Workspace>
-  inline void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
+  constexpr void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
     if (inputIsIdentity && m_reverse) inputIsIdentity = false;
     const Index blockSize = leftBlockSize<Dest>(dst.cols());
     Index bs = 0;
@@ -664,7 +673,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    * and \f$ M \f$ is the matrix \p other.
    */
   template <typename OtherDerived>
-  typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
+  constexpr typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
       const MatrixBase<OtherDerived>& other) const {
     typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type res(
         other.template cast<typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::ResultScalar>());
@@ -679,7 +688,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    * evaluated and its columns are scaled in place.
    */
   template <typename OtherDerived>
-  typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
+  constexpr typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
       const DiagonalBase<OtherDerived>& other) const {
     using ResultType = typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type;
     // Test m_reverse first: a forward sequence does not need the block width.
@@ -698,7 +707,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    * evaluated into a dense matrix and multiplied as such.
    */
   template <typename OtherDerived>
-  typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
+  constexpr typename internal::matrix_type_times_scalar_type<Scalar, OtherDerived>::Type operator*(
       const TriangularBase<OtherDerived>& other) const {
     constexpr bool kUpperTriangular =
         (int(OtherDerived::Mode) & (int(Upper) | int(Lower) | int(SelfAdjoint))) == int(Upper);
@@ -712,7 +721,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    * place. The result takes the sequence's scalar type.
    */
   template <typename OtherDerived>
-  typename internal::permutation_type_as_matrix_type<Scalar, OtherDerived>::Type operator*(
+  constexpr typename internal::permutation_type_as_matrix_type<Scalar, OtherDerived>::Type operator*(
       const PermutationBase<OtherDerived>& other) const {
     using ResultType = typename internal::permutation_type_as_matrix_type<Scalar, OtherDerived>::Type;
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, other);
@@ -724,7 +733,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
   /** \brief Computes the product of a Householder sequence with the inverse of a permutation matrix. */
   template <typename OtherDerived>
-  typename internal::permutation_type_as_matrix_type<Scalar, Inverse<OtherDerived>>::Type operator*(
+  constexpr typename internal::permutation_type_as_matrix_type<Scalar, Inverse<OtherDerived>>::Type operator*(
       const InverseImpl<OtherDerived, PermutationStorage>& other) const {
     using ResultType = typename internal::permutation_type_as_matrix_type<Scalar, Inverse<OtherDerived>>::Type;
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, other);
@@ -741,7 +750,8 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // valid for any square input that vanishes below the diagonal: a diagonal or upper triangular matrix as much as
   // the identity. Other inputs take the full path.
   template <typename ResultType, typename OtherDerived>
-  ResultType applyToUpperTriangularOnTheLeft(const EigenBase<OtherDerived>& other, bool upperTriangular) const {
+  constexpr ResultType applyToUpperTriangularOnTheLeft(const EigenBase<OtherDerived>& other,
+                                                       bool upperTriangular) const {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, other);
     ResultType res;
     internal::assign_householder_operand(res, other);
@@ -759,7 +769,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *
    * \sa length()
    */
-  EIGEN_DEVICE_FUNC HouseholderSequence& setLength(Index length) {
+  EIGEN_DEVICE_FUNC constexpr HouseholderSequence& setLength(Index length) {
     m_length = length;
     return *this;
   }
@@ -775,16 +785,16 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *
    * \sa shift()
    */
-  EIGEN_DEVICE_FUNC HouseholderSequence& setShift(Index shift) {
+  EIGEN_DEVICE_FUNC constexpr HouseholderSequence& setShift(Index shift) {
     m_shift = shift;
     return *this;
   }
 
-  EIGEN_DEVICE_FUNC Index length() const {
+  EIGEN_DEVICE_FUNC constexpr Index length() const {
     return m_length;
   } /**< \brief Returns the length of the Householder sequence. */
 
-  EIGEN_DEVICE_FUNC Index shift() const {
+  EIGEN_DEVICE_FUNC constexpr Index shift() const {
     return m_shift;
   } /**< \brief Returns the shift of the Householder sequence. */
 
@@ -803,12 +813,12 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
    *
    * \sa reverseFlag(), transpose(), adjoint()
    */
-  HouseholderSequence& setReverseFlag(bool reverse) {
+  constexpr HouseholderSequence& setReverseFlag(bool reverse) {
     m_reverse = reverse;
     return *this;
   }
 
-  bool reverseFlag() const { return m_reverse; } /**< \internal \brief Returns the reverse flag. */
+  constexpr bool reverseFlag() const { return m_reverse; } /**< \internal \brief Returns the reverse flag. */
 
   typename VectorsType::Nested m_vectors;
   typename CoeffsType::Nested m_coeffs;
@@ -827,8 +837,8 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
  * Householder sequence represented by \p h.
  */
 template <typename OtherDerived, typename VectorsType, typename CoeffsType, int Side>
-typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type operator*(
-    const MatrixBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
+constexpr typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type
+operator*(const MatrixBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
   typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type res(
       other.template cast<typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived,
                                                                            false>::ResultScalar>());
@@ -841,8 +851,8 @@ typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, O
  * \f$ DH \f$ is \f$ H \f$ with its rows scaled: the sequence is evaluated and scaled in place.
  */
 template <typename OtherDerived, typename VectorsType, typename CoeffsType, int Side>
-typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type operator*(
-    const DiagonalBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
+constexpr typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type
+operator*(const DiagonalBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
   using ResultType =
       typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type;
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(other, h);
@@ -860,8 +870,8 @@ typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, O
  * rows of the matrix that are still zero in the columns each reflection acts on.
  */
 template <typename OtherDerived, typename VectorsType, typename CoeffsType, int Side>
-typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type operator*(
-    const TriangularBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
+constexpr typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type
+operator*(const TriangularBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
   using ResultType =
       typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type;
   constexpr bool kLowerTriangular =
@@ -878,8 +888,8 @@ typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, O
  * The result takes the sequence's scalar type.
  */
 template <typename OtherDerived, typename VectorsType, typename CoeffsType, int Side>
-typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, OtherDerived>::Type operator*(
-    const PermutationBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
+constexpr typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, OtherDerived>::Type
+operator*(const PermutationBase<OtherDerived>& other, const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
   using ResultType =
       typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, OtherDerived>::Type;
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(other, h);
@@ -891,9 +901,9 @@ typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar,
 
 /** \brief Computes the product of the inverse of a permutation matrix with a Householder sequence. */
 template <typename OtherDerived, typename VectorsType, typename CoeffsType, int Side>
-typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, Inverse<OtherDerived>>::Type operator*(
-    const InverseImpl<OtherDerived, PermutationStorage>& other,
-    const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
+constexpr typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, Inverse<OtherDerived>>::Type
+operator*(const InverseImpl<OtherDerived, PermutationStorage>& other,
+          const HouseholderSequence<VectorsType, CoeffsType, Side>& h) {
   using ResultType =
       typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar, Inverse<OtherDerived>>::Type;
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(other, h);
@@ -908,7 +918,7 @@ typename internal::permutation_type_as_matrix_type<typename VectorsType::Scalar,
  * \returns A HouseholderSequence constructed from the specified arguments.
  */
 template <typename VectorsType, typename CoeffsType>
-HouseholderSequence<VectorsType, CoeffsType> householderSequence(const VectorsType& v, const CoeffsType& h) {
+constexpr HouseholderSequence<VectorsType, CoeffsType> householderSequence(const VectorsType& v, const CoeffsType& h) {
   return HouseholderSequence<VectorsType, CoeffsType, OnTheLeft>(v, h);
 }
 
@@ -920,8 +930,8 @@ HouseholderSequence<VectorsType, CoeffsType> householderSequence(const VectorsTy
  * the constructed HouseholderSequence is set to OnTheRight, instead of the default OnTheLeft.
  */
 template <typename VectorsType, typename CoeffsType>
-HouseholderSequence<VectorsType, CoeffsType, OnTheRight> rightHouseholderSequence(const VectorsType& v,
-                                                                                  const CoeffsType& h) {
+constexpr HouseholderSequence<VectorsType, CoeffsType, OnTheRight> rightHouseholderSequence(const VectorsType& v,
+                                                                                            const CoeffsType& h) {
   return HouseholderSequence<VectorsType, CoeffsType, OnTheRight>(v, h);
 }
 
