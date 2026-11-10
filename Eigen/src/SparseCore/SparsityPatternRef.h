@@ -88,7 +88,7 @@ constexpr SparsityPatternRef<StorageIndex> make_col_major_pattern_ref(
  * Callers test a sum as \c count > limit - offset before adding, so the sum itself never overflows.
  */
 template <typename StorageIndex>
-StorageIndex pattern_offset_limit() {
+constexpr StorageIndex pattern_offset_limit() {
   using WideIndex = std::common_type_t<Index, StorageIndex>;
   return static_cast<StorageIndex>(
       numext::mini<WideIndex>(WideIndex(NumTraits<StorageIndex>::highest()), WideIndex(NumTraits<Index>::highest())));
