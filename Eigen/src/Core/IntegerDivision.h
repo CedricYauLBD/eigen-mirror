@@ -75,14 +75,20 @@ EIGEN_DEVICE_FUNC constexpr std::make_unsigned_t<T> unsigned_abs(const T& x) {
 
 // floor(a b / 2^64).
 template <typename Unsigned, std::enable_if_t<sizeof(Unsigned) == 8, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned umulhi(Unsigned a, Unsigned b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned umulhi(Unsigned a, Unsigned b) {
+#if defined(EIGEN_GPU_COMPILE_PHASE) || defined(EIGEN_SYCL_DEVICE_ONLY) || \
+    (EIGEN_COMP_MSVC && (EIGEN_ARCH_x86_64 || EIGEN_ARCH_ARM64))
+  if (!is_constant_evaluated()) {
 #if defined(EIGEN_GPU_COMPILE_PHASE)
-  return __umul64hi(a, b);
+    return __umul64hi(a, b);
 #elif defined(EIGEN_SYCL_DEVICE_ONLY)
-  return cl::sycl::mul_hi(static_cast<uint64_t>(a), static_cast<uint64_t>(b));
-#elif EIGEN_COMP_MSVC && (EIGEN_ARCH_x86_64 || EIGEN_ARCH_ARM64)
-  return __umulh(a, b);
-#elif EIGEN_HAS_BUILTIN_INT128
+    return cl::sycl::mul_hi(static_cast<uint64_t>(a), static_cast<uint64_t>(b));
+#else
+    return __umulh(a, b);
+#endif
+  }
+#endif
+#if EIGEN_HAS_BUILTIN_INT128 && !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(EIGEN_SYCL_DEVICE_ONLY)
   return static_cast<Unsigned>((static_cast<__uint128_t>(a) * b) >> 64);
 #else
   // Hacker's Delight, 2nd ed., Fig. 8-2: with 32-bit digits, u and w stay below 2^64.
@@ -95,11 +101,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned umulhi(Unsigned a, Unsigned b) {
 
 // floor(r 2^k / d) for r < d, which fits in k bits.
 template <typename Unsigned, std::enable_if_t<(sizeof(Unsigned) < 8), int> = 0>
-EIGEN_DEVICE_FUNC Unsigned div_shifted(Unsigned r, Unsigned d) {
+EIGEN_DEVICE_FUNC constexpr Unsigned div_shifted(Unsigned r, Unsigned d) {
   return static_cast<Unsigned>((static_cast<uint64_t>(r) << (CHAR_BIT * sizeof(Unsigned))) / d);
 }
 template <typename Unsigned, std::enable_if_t<sizeof(Unsigned) == 8, int> = 0>
-EIGEN_DEVICE_FUNC Unsigned div_shifted(Unsigned r, Unsigned d) {
+EIGEN_DEVICE_FUNC constexpr Unsigned div_shifted(Unsigned r, Unsigned d) {
 #if EIGEN_HAS_BUILTIN_INT128 && !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
   return static_cast<Unsigned>((static_cast<__uint128_t>(r) << 64) / d);
 #else
@@ -130,14 +136,14 @@ using double_width_t = std::conditional_t<(sizeof(Unsigned) < 4), uint32_t, uint
 
 // floor(a b / 2^k) for k < 64.
 template <typename Unsigned, std::enable_if_t<(sizeof(Unsigned) < 8), int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned umulhi(Unsigned a, Unsigned b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned umulhi(Unsigned a, Unsigned b) {
   using Wide = double_width_t<Unsigned>;
   return static_cast<Unsigned>((static_cast<Wide>(a) * b) >> (CHAR_BIT * sizeof(Unsigned)));
 }
 
 // floor((a b + c) / 2^64), which fits in 64 bits for a, b, c < 2^64.
 template <typename Unsigned, std::enable_if_t<sizeof(Unsigned) == 8, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned umuladdhi(Unsigned a, Unsigned b, Unsigned c) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned umuladdhi(Unsigned a, Unsigned b, Unsigned c) {
 #if EIGEN_HAS_BUILTIN_INT128 && !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
   return static_cast<Unsigned>((static_cast<__uint128_t>(a) * b + c) >> 64);
 #else
@@ -149,17 +155,18 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned umuladdhi(Unsigned a, Unsigned b,
 // floor(a / d) for the constants of d computed by params. Below 64 bits one shift of the whole sum: compilers that
 // vectorize this keep the lanes wide until the end, where narrowing to the high half first costs more shuffles.
 template <typename Unsigned, std::enable_if_t<(sizeof(Unsigned) < 8), int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned udiv(Unsigned a, Unsigned magic, Unsigned addend, int shift) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned udiv(Unsigned a, Unsigned magic, Unsigned addend, int shift) {
   using Wide = double_width_t<Unsigned>;
   return static_cast<Unsigned>((static_cast<Wide>(a) * static_cast<Wide>(magic) + static_cast<Wide>(addend)) >>
                                (CHAR_BIT * sizeof(Unsigned) + shift));
 }
 template <typename Unsigned, std::enable_if_t<sizeof(Unsigned) == 8 && use_multiply_add<Unsigned>::value, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned udiv(Unsigned a, Unsigned magic, Unsigned addend, int shift) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned udiv(Unsigned a, Unsigned magic, Unsigned addend, int shift) {
   return umuladdhi(a, magic, addend) >> shift;
 }
 template <typename Unsigned, std::enable_if_t<!use_multiply_add<Unsigned>::value, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Unsigned udiv(Unsigned a, Unsigned magic, Unsigned /*addend*/, int shift) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Unsigned udiv(Unsigned a, Unsigned magic, Unsigned /*addend*/,
+                                                              int shift) {
   Unsigned t = umulhi(a, magic);
   int shift1 = shift > 0 ? 1 : 0;
   return (t + ((a - t) >> shift1)) >> (shift - shift1);
@@ -174,7 +181,7 @@ struct params<Unsigned, true> {
   static constexpr int kBits = CHAR_BIT * sizeof(Unsigned);
 
   template <typename UnsignedDivisor>
-  EIGEN_DEVICE_FUNC explicit params(UnsignedDivisor d) : magic(0), addend(0), shift(0) {
+  EIGEN_DEVICE_FUNC constexpr explicit params(UnsignedDivisor d) : magic(0), addend(0), shift(0) {
     eigen_assert(d != 0 && "IntDivider: division by zero");
     // A wider divisor type can hold d >= 2^k, which keeps the defaults above.
     if (d <= static_cast<UnsignedDivisor>(NumTraits<Unsigned>::highest())) {
@@ -210,7 +217,7 @@ struct params<Unsigned, false> {
   static constexpr int kBits = CHAR_BIT * sizeof(Unsigned);
 
   template <typename UnsignedDivisor>
-  EIGEN_DEVICE_FUNC explicit params(UnsignedDivisor d) : magic(1), addend(0), shift(kBits) {
+  EIGEN_DEVICE_FUNC constexpr explicit params(UnsignedDivisor d) : magic(1), addend(0), shift(kBits) {
     eigen_assert(d != 0 && "IntDivider: division by zero");
     // A wider divisor type can hold d >= 2^k, which keeps the defaults above.
     if (d <= static_cast<UnsignedDivisor>(NumTraits<Unsigned>::highest())) {
@@ -237,7 +244,7 @@ struct signed_params {
   static constexpr int kBits = CHAR_BIT * sizeof(Scalar);
 
   template <typename UnsignedDivisor>
-  EIGEN_DEVICE_FUNC explicit signed_params(UnsignedDivisor d) {
+  EIGEN_DEVICE_FUNC constexpr explicit signed_params(UnsignedDivisor d) : magic(0), shift(0), total_shift(0) {
     eigen_assert(d != 0 && "IntDivider: division by zero");
     using Unsigned = std::make_unsigned_t<Scalar>;
     // Only a wider divisor type can hold d > 2^k - 1; 2^k gives the same quotients, all 0.
@@ -260,7 +267,8 @@ struct signed_params {
 // Multiply the magnitude and shift the whole product instead. The masks avoid a select, which mispredicts on random
 // signs.
 template <typename Scalar, std::enable_if_t<sizeof(Scalar) == 4, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar sdiv(Scalar a, uint32_t magic, int total_shift, Scalar divisor_sign) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar sdiv(Scalar a, uint32_t magic, int total_shift,
+                                                            Scalar divisor_sign) {
   uint32_t a_sign = static_cast<uint32_t>(a >> 31);
   uint32_t abs_a = (static_cast<uint32_t>(a) ^ a_sign) - a_sign;
   uint32_t quotient = static_cast<uint32_t>((static_cast<uint64_t>(abs_a) * magic) >> total_shift);
@@ -268,7 +276,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar sdiv(Scalar a, uint32_t magic, int 
   return static_cast<Scalar>((quotient ^ sign) - sign);
 }
 template <typename Scalar, std::enable_if_t<(sizeof(Scalar) < 4), int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar sdiv(Scalar a, uint32_t magic, int total_shift, Scalar divisor_sign) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar sdiv(Scalar a, uint32_t magic, int total_shift,
+                                                            Scalar divisor_sign) {
   using Unsigned = std::make_unsigned_t<Scalar>;
   int32_t wide = static_cast<int32_t>(a);
   int32_t product = static_cast<int32_t>(static_cast<uint32_t>(wide) * magic);
@@ -333,11 +342,11 @@ struct scalar_int_div_op : int_div::params<Scalar> {
   using result_type = Scalar;
 
   template <typename Divisor>
-  EIGEN_DEVICE_FUNC explicit scalar_int_div_op(const Divisor& d) : Base(int_div::unsigned_abs(d)) {
+  EIGEN_DEVICE_FUNC constexpr explicit scalar_int_div_op(const Divisor& d) : Base(int_div::unsigned_abs(d)) {
     eigen_assert(!int_div::is_negative(d) && "IntDivider: an unsigned numerator needs a positive divisor");
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(const Scalar& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar operator()(const Scalar& a) const {
     return int_div::udiv(a, this->magic, this->addend, this->shift);
   }
   template <typename Packet>
@@ -354,13 +363,13 @@ struct scalar_int_div_op<Scalar, true, false> : int_div::params<std::make_unsign
   using result_type = Scalar;
 
   template <typename Divisor>
-  EIGEN_DEVICE_FUNC explicit scalar_int_div_op(const Divisor& d)
+  EIGEN_DEVICE_FUNC constexpr explicit scalar_int_div_op(const Divisor& d)
       : Base(int_div::unsigned_abs(d)), divisor_sign(int_div::is_negative(d) ? Scalar(-1) : Scalar(0)) {}
 
   // q = (|q| ^ s) - s for the mask s = -[q < 0]: a select here compiles to a mispredicted branch with some
   // compilers (GCC 12 for AArch64) when numerator signs are random. The conversion back to Scalar is modular; only
   // lowest() / -1 wraps.
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(const Scalar& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar operator()(const Scalar& a) const {
     Unsigned abs_quotient = int_div::udiv(int_div::unsigned_abs(a), this->magic, this->addend, this->shift);
     Unsigned quotient_sign = (Unsigned(0) - Unsigned(a < 0)) ^ static_cast<Unsigned>(divisor_sign);
     return static_cast<Scalar>((abs_quotient ^ quotient_sign) - quotient_sign);
@@ -380,10 +389,10 @@ struct scalar_int_div_op<Scalar, true, true> : int_div::signed_params<Scalar> {
   using result_type = Scalar;
 
   template <typename Divisor>
-  EIGEN_DEVICE_FUNC explicit scalar_int_div_op(const Divisor& d)
+  EIGEN_DEVICE_FUNC constexpr explicit scalar_int_div_op(const Divisor& d)
       : Base(int_div::unsigned_abs(d)), divisor_sign(int_div::is_negative(d) ? Scalar(-1) : Scalar(0)) {}
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(const Scalar& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar operator()(const Scalar& a) const {
     return int_div::sdiv(a, this->magic, this->total_shift, divisor_sign);
   }
   template <typename Packet>
@@ -453,18 +462,18 @@ class IntDivider {
   using Functor = internal::scalar_int_div_op<Scalar>;
 
   /** Default constructor: divides by 1 until compute() sets another divisor. */
-  EIGEN_DEVICE_FUNC IntDivider() : m_functor(Scalar(1)) {}
+  EIGEN_DEVICE_FUNC constexpr IntDivider() : m_functor(Scalar(1)) {}
 
   /** Precomputes the division by \a divisor. */
   template <typename Divisor>
-  EIGEN_DEVICE_FUNC explicit IntDivider(const Divisor& divisor) : m_functor(divisor) {
+  EIGEN_DEVICE_FUNC constexpr explicit IntDivider(const Divisor& divisor) : m_functor(divisor) {
     EIGEN_STATIC_ASSERT((std::is_integral<Divisor>::value && !std::is_same<Divisor, bool>::value),
                         THE_DIVISOR_TYPE_MUST_BE_A_BUILT_IN_INTEGER)
   }
 
   /** Precomputes the division by \a divisor, replacing the previous divisor. \returns a reference to \c *this. */
   template <typename Divisor>
-  EIGEN_DEVICE_FUNC IntDivider& compute(const Divisor& divisor) {
+  EIGEN_DEVICE_FUNC constexpr IntDivider& compute(const Divisor& divisor) {
     EIGEN_STATIC_ASSERT((std::is_integral<Divisor>::value && !std::is_same<Divisor, bool>::value),
                         THE_DIVISOR_TYPE_MUST_BE_A_BUILT_IN_INTEGER)
     m_functor = Functor(divisor);
@@ -472,11 +481,13 @@ class IntDivider {
   }
 
   /** \returns \a numerator divided by the divisor, truncated toward zero. */
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar divide(const Scalar& numerator) const { return m_functor(numerator); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar divide(const Scalar& numerator) const {
+    return m_functor(numerator);
+  }
 
   /** \returns an expression of the coefficient-wise quotients of \a numerators by the divisor. */
   template <typename Derived>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CwiseUnaryOp<Functor, const Derived> divide(
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CwiseUnaryOp<Functor, const Derived> divide(
       const DenseBase<Derived>& numerators) const {
     EIGEN_STATIC_ASSERT(
         (std::is_same<typename Derived::Scalar, Scalar>::value),
@@ -485,7 +496,7 @@ class IntDivider {
   }
 
   /** \returns the functor that divides one numerator. */
-  EIGEN_DEVICE_FUNC const Functor& functor() const { return m_functor; }
+  EIGEN_DEVICE_FUNC constexpr const Functor& functor() const { return m_functor; }
 
  private:
   Functor m_functor;
@@ -495,7 +506,8 @@ class IntDivider {
  *
  * \a numerator is an integer no wider than the wider of \c Scalar and \c int, and converts to \c Scalar first. */
 template <typename Numerator, typename Scalar, std::enable_if_t<std::is_arithmetic<Numerator>::value, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator/(const Numerator& numerator, const IntDivider<Scalar>& divider) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar operator/(const Numerator& numerator,
+                                                                 const IntDivider<Scalar>& divider) {
   // Conversions would truncate these silently: 7.5 / IntDivider<int>(2) == 3, (1LL << 40) / IntDivider<int>(1) == 0.
   // int stays allowed for literals and integer promotion.
   EIGEN_STATIC_ASSERT(
@@ -507,7 +519,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator/(const Numerator& numerato
 /** \relates IntDivider Divides \a numerator by the divisor of \a divider, truncated toward zero.
  * \returns a reference to \a numerator. */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator/=(Scalar& numerator, const IntDivider<Scalar>& divider) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar& operator/=(Scalar& numerator,
+                                                                   const IntDivider<Scalar>& divider) {
   numerator = divider.divide(numerator);
   return numerator;
 }
@@ -515,8 +528,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator/=(Scalar& numerator, cons
 /** \relates IntDivider \returns an expression of the coefficient-wise quotients of \a numerators by the divisor of
  * \a divider. */
 template <typename Derived, typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CwiseUnaryOp<internal::scalar_int_div_op<Scalar>, const Derived> operator/(
-    const DenseBase<Derived>& numerators, const IntDivider<Scalar>& divider) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CwiseUnaryOp<internal::scalar_int_div_op<Scalar>, const Derived>
+operator/(const DenseBase<Derived>& numerators, const IntDivider<Scalar>& divider) {
   return divider.divide(numerators);
 }
 
