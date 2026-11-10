@@ -50,7 +50,7 @@ inline Scalar random() {
 
 // PCG-XSH-RS: minimal, fast, high-quality 32-bit PRNG.
 // Shared step function used by both core Random and TensorRandom.
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE unsigned pcg_xsh_rs_step(uint64_t* state, uint64_t increment) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr unsigned pcg_xsh_rs_step(uint64_t* state, uint64_t increment) {
   uint64_t current = *state;
   *state = current * 6364136223846793005ULL + (increment | 1);
   return static_cast<unsigned>((current ^ (current >> 22)) >> (22 + (current >> 61)));
