@@ -62,7 +62,7 @@ solve_sparse_through_dense_panels(const Decomposition& dec, const Rhs& rhs, Dest
  * call this before they modify their state, so that a solver that holds a factorization keeps it.
  */
 template <typename StorageIndex>
-void check_sparse_solver_size_for_overflow(Index rows, Index cols) {
+constexpr void check_sparse_solver_size_for_overflow(Index rows, Index cols) {
   // StorageIndex can be wider than Index (long long with a 32-bit Index), so compare in the wider of the two.
   using WideIndex = std::common_type_t<Index, StorageIndex>;
   const WideIndex highest = NumTraits<StorageIndex>::highest();
