@@ -606,8 +606,15 @@ EIGEN_DEVICE_FUNC constexpr bool check_implication(bool a, bool b) { return !a |
 // Without --expt-relaxed-constexpr, nvcc cannot call the std:: function in device code: its result is undefined there.
 EIGEN_DEVICE_FUNC constexpr bool is_constant_evaluated() noexcept { return __builtin_is_constant_evaluated(); }
 #else
-using std::is_constant_evaluated;
+// Wrapped rather than re-exported: GCC flags a direct call in a function that is constexpr only in newer modes
+// (EIGEN_CONSTEXPR20/23) as always false (-Wtautological-compare), although the guard is needed in those modes.
+constexpr bool is_constant_evaluated() noexcept { return std::is_constant_evaluated(); }
 #endif
+#elif EIGEN_HAS_BUILTIN(__builtin_is_constant_evaluated) || (EIGEN_COMP_MSVC_STRICT && EIGEN_COMP_MSVC >= 1925) || \
+    ((EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_MINGW) && EIGEN_COMP_GNUC >= 900)
+// The builtin that std::is_constant_evaluated wraps is available in every language mode; MSVC and GCC 9 lack
+// __has_builtin.
+EIGEN_DEVICE_FUNC constexpr bool is_constant_evaluated() noexcept { return __builtin_is_constant_evaluated(); }
 #else
 EIGEN_DEVICE_FUNC constexpr bool is_constant_evaluated() { return false; }
 #endif

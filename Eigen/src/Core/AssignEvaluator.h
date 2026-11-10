@@ -462,13 +462,12 @@ template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar&, std::false_type) {}
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar& x, std::true_type) {
-  // internal::is_constant_evaluated() is always false before C++20.
-  if (__builtin_is_constant_evaluated()) return;
+  if (internal::is_constant_evaluated()) return;
   EIGEN_OPTIMIZATION_BARRIER(x)
 }
 template <typename Real>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(std::complex<Real>& x, std::true_type) {
-  if (__builtin_is_constant_evaluated()) return;
+  if (internal::is_constant_evaluated()) return;
   Real re = numext::real_ref(x);
   EIGEN_OPTIMIZATION_BARRIER(re)
   numext::real_ref(x) = re;
@@ -486,12 +485,10 @@ template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
 struct dense_assignment_loop {
   // Always inlined so the loop lands in the caller that owns the evaluators (see the slice traversal).
   EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE constexpr void run(Kernel& kernel) {
-#ifdef __cpp_lib_is_constant_evaluated
     if (internal::is_constant_evaluated())
       dense_assignment_loop_impl<Kernel, Traversal == AllAtOnceTraversal ? AllAtOnceTraversal : DefaultTraversal,
                                  NoUnrolling>::run(kernel);
     else
-#endif
 #if EIGEN_GCC15_FMADDSUB_BUG
         EIGEN_IF_CONSTEXPR (Kernel::AffectedByGcc15Bug && !Kernel::AssignmentTraits::Vectorized &&
                             !Kernel::IsolateCoeffs::value)

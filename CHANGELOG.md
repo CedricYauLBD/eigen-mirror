@@ -118,6 +118,7 @@ Bug fixes:
 Breaking changes:
 - `PartialPivLU` of complex matrices chooses the pivot with the largest `|Re x| + |Im x|`, as LAPACK's `xGETRF` does, instead of the largest `|x|`, so that permutations and factors can differ from those of earlier versions. The multipliers are bounded by `sqrt(2)` instead of 1 [!3950]
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
+- Eigen requires GCC 9, Clang 9, Apple Clang 12 or MSVC 19.25 (Visual Studio 2019 16.5) or later: constant evaluation relies on `__builtin_is_constant_evaluated`, which GCC 9, Clang 9 and MSVC 19.25 introduced [!1713]
 - `PaStiXSupport` now requires PaStiX 6.x; version 5 is no longer supported. `FindPASTIX.cmake` uses pkg-config metadata
   instead of dependency-selection components. Removed the unused `FindBLASEXT`, `FindHWLOC`, `FindSCOTCH` and
   `FindPTSCOTCH` modules. Renamed `FindMetis.cmake` to `FindMETIS.cmake` to match `find_package(METIS)` [#2256, !3467]
