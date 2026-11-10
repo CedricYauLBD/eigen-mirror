@@ -27,7 +27,7 @@ namespace internal {
  * rows fill whole packets. Blocks wider than 48 measured no faster.
  */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC Index block_householder_width(double target) {
+EIGEN_DEVICE_FUNC constexpr Index block_householder_width(double target) {
   constexpr Index kPacketSize = packet_traits<Scalar>::size;
   const Index kWidths[] = {8, 16, 24, 32, 48};
   Index width = kPacketSize;
@@ -47,7 +47,7 @@ EIGEN_DEVICE_FUNC Index block_householder_width(double target) {
  * to the work of applying a block, and each block streams the destination once: b ~ sqrt(cols) balances the two.
  */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC Index block_householder_width_on_the_left(Index cols) {
+EIGEN_DEVICE_FUNC constexpr Index block_householder_width_on_the_left(Index cols) {
   return block_householder_width<Scalar>(numext::sqrt(8.0 * double(cols)));
 }
 
@@ -79,7 +79,7 @@ EIGEN_DEVICE_FUNC constexpr Index block_householder_min_length_on_the_left() {
  * passes leave the cache, and from 48 columns on at any size.
  */
 template <typename Scalar>
-EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index rows, Index cols) {
+EIGEN_DEVICE_FUNC constexpr bool use_block_householder_on_the_left(Index nbVecs, Index rows, Index cols) {
   constexpr Index kMinVecs = 4;
   constexpr Index kMinCols = 8;
   constexpr Index kWideCols = 48;
@@ -95,10 +95,10 @@ EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index row
  */
 template <typename XprType, bool HasDirectAccess = has_direct_access<XprType>::value>
 struct block_householder_view {
-  static auto columnSegment(const XprType& xpr, Index col, Index startRow, Index size) {
+  static constexpr auto columnSegment(const XprType& xpr, Index col, Index startRow, Index size) {
     return xpr.col(col).segment(startRow, size);
   }
-  static auto block(const XprType& xpr, Index startRow, Index startCol, Index rows, Index cols) {
+  static constexpr auto block(const XprType& xpr, Index startRow, Index startCol, Index rows, Index cols) {
     return xpr.block(startRow, startCol, rows, cols);
   }
 };
@@ -114,11 +114,11 @@ struct block_householder_view<XprType, true> {
   using BlockType =
       Map<const Matrix<Scalar, Dynamic, Dynamic, XprType::IsRowMajor ? RowMajor : ColMajor>, 0, BlockStride>;
 
-  static ColumnSegment columnSegment(const XprType& xpr, Index col, Index startRow, Index size) {
+  static constexpr ColumnSegment columnSegment(const XprType& xpr, Index col, Index startRow, Index size) {
     return ColumnSegment(&xpr.coeffRef(startRow, col), size,
                          ColumnStride(XprType::IsRowMajor ? xpr.outerStride() : xpr.innerStride()));
   }
-  static BlockType block(const XprType& xpr, Index startRow, Index startCol, Index rows, Index cols) {
+  static constexpr BlockType block(const XprType& xpr, Index startRow, Index startCol, Index rows, Index cols) {
     return BlockType(&xpr.coeffRef(startRow, startCol), rows, cols, BlockStride(xpr.outerStride(), xpr.innerStride()));
   }
 };
@@ -128,9 +128,9 @@ struct block_householder_view<XprType, true> {
  * \a vectors. \a workspace holds vectors.cols() scalars.
  */
 template <typename TriangularFactorType, typename VectorsType, typename CoeffsType>
-void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
-                                              const CoeffsType& hCoeffs,
-                                              typename TriangularFactorType::Scalar* workspace) {
+constexpr void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
+                                                        const CoeffsType& hCoeffs,
+                                                        typename TriangularFactorType::Scalar* workspace) {
   using Scalar = typename TriangularFactorType::Scalar;
   using RowVector = Matrix<Scalar, 1, Dynamic>;
   using VectorsView = block_householder_view<VectorsType>;
@@ -166,8 +166,8 @@ void make_block_householder_triangular_factor(TriangularFactorType& triFactor, c
 
 /** \internal */
 template <typename TriangularFactorType, typename VectorsType, typename CoeffsType>
-void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
-                                              const CoeffsType& hCoeffs) {
+constexpr void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
+                                                        const CoeffsType& hCoeffs) {
   Matrix<typename TriangularFactorType::Scalar, 1, TriangularFactorType::ColsAtCompileTime, RowMajor, 1,
          TriangularFactorType::MaxColsAtCompileTime>
       workspace(vectors.cols());
@@ -191,8 +191,9 @@ EIGEN_DIAGNOSTICS_OFF(disable : 4789, ignored "-Warray-bounds")
 
 // Out of line, so that the stack buffer is released when each block is done.
 template <typename MatrixType, typename VectorsType, typename CoeffsType>
-EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vectors,
-                                                           const CoeffsType& hCoeffs, bool forward) {
+EIGEN_DONT_INLINE EIGEN_CONSTEXPR20 void apply_block_householder_on_the_left(MatrixType& mat,
+                                                                             const VectorsType& vectors,
+                                                                             const CoeffsType& hCoeffs, bool forward) {
   using Scalar = typename MatrixType::Scalar;
   using TFactorType = Matrix<Scalar, VectorsType::ColsAtCompileTime, VectorsType::ColsAtCompileTime, RowMajor>;
   using ProductType =
@@ -268,8 +269,8 @@ EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, cons
  * otherwise perform         mat = mat * H2 * H1 * H0
  */
 template <typename MatrixType, typename VectorsType, typename CoeffsType>
-void apply_block_householder_on_the_right(MatrixType& mat, const VectorsType& vectors, const CoeffsType& hCoeffs,
-                                          bool forward) {
+constexpr void apply_block_householder_on_the_right(MatrixType& mat, const VectorsType& vectors,
+                                                    const CoeffsType& hCoeffs, bool forward) {
   enum { TFactorSize = VectorsType::ColsAtCompileTime };
   const Index nbVecs = vectors.cols();
   const Index nbBelow = vectors.rows() - nbVecs;
