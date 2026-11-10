@@ -135,7 +135,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * The default constructor is useful in cases in which the user intends to
    * perform decompositions via BDCSVD::compute(const MatrixType&).
    */
-  BDCSVD() : m_numIters(0) {}
+  constexpr BDCSVD() : m_numIters(0) {}
 
   /** \brief Default Constructor with memory preallocation
    *
@@ -143,7 +143,9 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * according to the specified problem size and \a Options template parameter.
    * \sa BDCSVD()
    */
-  BDCSVD(Index rows, Index cols) : m_numIters(0) { allocate(rows, cols, internal::get_computation_options(Options)); }
+  constexpr BDCSVD(Index rows, Index cols) : m_numIters(0) {
+    allocate(rows, cols, internal::get_computation_options(Options));
+  }
 
   /** \brief Default Constructor with memory preallocation
    *
@@ -162,7 +164,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * be specified in the \a Options template parameter.
    */
   EIGEN_DEPRECATED_WITH_REASON("Options should be specified using the class template parameter.")
-  BDCSVD(Index rows, Index cols, unsigned int computationOptions) : m_numIters(0) {
+  constexpr BDCSVD(Index rows, Index cols, unsigned int computationOptions) : m_numIters(0) {
     internal::check_svd_options_assertions<MatrixType, Options>(computationOptions, rows, cols);
     allocate(rows, cols, computationOptions);
   }
@@ -173,7 +175,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * \param matrix the matrix to decompose
    */
   template <typename Derived>
-  BDCSVD(const MatrixBase<Derived>& matrix) : m_numIters(0) {
+  constexpr BDCSVD(const MatrixBase<Derived>& matrix) : m_numIters(0) {
     compute_impl(matrix, internal::get_computation_options(Options));
   }
 
@@ -187,7 +189,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * \param superdiagonal the superdiagonal entries of the bidiagonal matrix
    */
   template <typename DerivedD, typename DerivedE>
-  BDCSVD(const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal) : m_numIters(0) {
+  constexpr BDCSVD(const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal) : m_numIters(0) {
     compute_bidiagonal_impl(diagonal, superdiagonal, internal::get_computation_options(Options));
   }
 
@@ -205,7 +207,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    */
   template <typename Derived>
   EIGEN_DEPRECATED_WITH_REASON("Options should be specified using the class template parameter.")
-  BDCSVD(const MatrixBase<Derived>& matrix, unsigned int computationOptions) : m_numIters(0) {
+  constexpr BDCSVD(const MatrixBase<Derived>& matrix, unsigned int computationOptions) : m_numIters(0) {
     internal::check_svd_options_assertions<MatrixType, Options>(computationOptions, matrix.rows(), matrix.cols());
     compute_impl(matrix, computationOptions);
   }
@@ -216,7 +218,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * \param matrix the matrix to decompose
    */
   template <typename Derived>
-  BDCSVD& compute(const MatrixBase<Derived>& matrix) {
+  constexpr BDCSVD& compute(const MatrixBase<Derived>& matrix) {
     return compute_impl(matrix, m_computationOptions);
   }
 
@@ -231,7 +233,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    */
   template <typename Derived>
   EIGEN_DEPRECATED_WITH_REASON("Options should be specified using the class template parameter.")
-  BDCSVD& compute(const MatrixBase<Derived>& matrix, unsigned int computationOptions) {
+  constexpr BDCSVD& compute(const MatrixBase<Derived>& matrix, unsigned int computationOptions) {
     internal::check_svd_options_assertions<MatrixType, Options>(computationOptions, matrix.rows(), matrix.cols());
     return compute_impl(matrix, computationOptions);
   }
@@ -246,7 +248,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * \param superdiagonal the superdiagonal entries of the bidiagonal matrix
    */
   template <typename DerivedD, typename DerivedE>
-  BDCSVD& compute(const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal) {
+  constexpr BDCSVD& compute(const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal) {
     return compute_bidiagonal_impl(diagonal, superdiagonal, m_computationOptions);
   }
 
@@ -256,7 +258,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
    * bidiagonal matrix with fewer than \a s columns. \a s must be at least 3. With \a s below 9, rank() and solve()
    * need a threshold above the default one; see the class documentation.
    */
-  void setSwitchSize(int s) {
+  constexpr void setSwitchSize(int s) {
     eigen_assert(s >= 3 && "BDCSVD the size of the algo switch has to be at least 3.");
     if (s == m_impl.algoSwap() && s == m_directJacobiSize) return;
     m_impl.setAlgoSwap(s);
@@ -267,53 +269,55 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
 
  private:
   template <typename Derived>
-  BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions);
+  constexpr BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions);
   template <typename Derived>
-  BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions, internal::true_type);
+  constexpr BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions,
+                                 internal::true_type);
   template <typename Derived>
-  BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions, internal::false_type);
+  constexpr BDCSVD& compute_impl(const MatrixBase<Derived>& matrix, unsigned int computationOptions,
+                                 internal::false_type);
   template <typename DerivedD, typename DerivedE>
-  BDCSVD& compute_bidiagonal_impl(const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal,
-                                  unsigned int computationOptions);
+  constexpr BDCSVD& compute_bidiagonal_impl(const MatrixBase<DerivedD>& diagonal,
+                                            const MatrixBase<DerivedE>& superdiagonal, unsigned int computationOptions);
   template <typename HouseholderU, typename HouseholderV, typename NaiveU, typename NaiveV>
-  void copyUV(const HouseholderU& householderU, const HouseholderV& householderV, const NaiveU& naiveU,
-              const NaiveV& naivev);
+  constexpr void copyUV(const HouseholderU& householderU, const HouseholderV& householderV, const NaiveU& naiveU,
+                        const NaiveV& naivev);
   template <typename Derived>
-  BDCSVD& compute_with_small_svd(const MatrixBase<Derived>& matrix);
+  constexpr BDCSVD& compute_with_small_svd(const MatrixBase<Derived>& matrix);
 
   // smallSvd stores its own U and V, which this object then copies. A full unitary of the longer dimension dwarfs the
   // input, 3500 x 3500 for a 4 x 3500 one with ComputeFullV, so smallSvd computes that one in this object's storage,
   // lent to it for the call. Two matrices of one dynamic type swap buffers; any other pair cannot share storage.
   template <typename T>
-  static void swapStorage(T& a, T& b) {
+  static constexpr void swapStorage(T& a, T& b) {
     a.swap(b);
   }
   template <typename T, typename Other>
-  static void swapStorage(T&, Other&) {}
+  static constexpr void swapStorage(T&, Other&) {}
   using SmallSvdType = JacobiSVD<MatrixX, (Options & int(PreconditionSquareMatrix))>;
-  bool lendsU() const {
+  constexpr bool lendsU() const {
     return internal::is_same<MatrixUType, typename SmallSvdType::MatrixUType>::value && rows() > cols() &&
            this->m_computeFullU;
   }
-  bool lendsV() const {
+  constexpr bool lendsV() const {
     return internal::is_same<MatrixVType, typename SmallSvdType::MatrixVType>::value && cols() > rows() &&
            this->m_computeFullV;
   }
   // Swaps the lent unitary into smallSvd, and back out on destruction, including when the call in between throws.
   struct SmallSvdLoan {
-    explicit SmallSvdLoan(BDCSVD& svd) : m_svd(svd) { m_svd.swapLentUnitaryWithSmallSvd(); }
-    ~SmallSvdLoan() { m_svd.swapLentUnitaryWithSmallSvd(); }
+    constexpr explicit SmallSvdLoan(BDCSVD& svd) : m_svd(svd) { m_svd.swapLentUnitaryWithSmallSvd(); }
+    EIGEN_CONSTEXPR20 ~SmallSvdLoan() { m_svd.swapLentUnitaryWithSmallSvd(); }
     BDCSVD& m_svd;
   };
-  void swapLentUnitaryWithSmallSvd() {
+  constexpr void swapLentUnitaryWithSmallSvd() {
     if (lendsU()) swapStorage(m_matrixU, smallSvd.m_matrixU);
     if (lendsV()) swapStorage(m_matrixV, smallSvd.m_matrixV);
   }
 
  protected:
-  void allocate(Index rows, Index cols, unsigned int computationOptions);
-  void allocate_small(Index rows, Index cols, unsigned int computationOptions);
-  void allocate_small_svd(Index rows, Index cols, unsigned int computationOptions);
+  constexpr void allocate(Index rows, Index cols, unsigned int computationOptions);
+  constexpr void allocate_small(Index rows, Index cols, unsigned int computationOptions);
+  constexpr void allocate_small_svd(Index rows, Index cols, unsigned int computationOptions);
   internal::bdcsvd_impl<RealScalar> m_impl;
   // An input with diagSize() below directJacobiSize() goes to JacobiSVD without bidiagonalization.
   static constexpr int defaultDirectJacobiSize(bool computesUnitary) {
@@ -328,7 +332,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
       return computesUnitary ? 13 : 11;
     return 9;
   }
-  int directJacobiSize() const {
+  constexpr int directJacobiSize() const {
     return m_directJacobiSize != 0 ? m_directJacobiSize : defaultDirectJacobiSize(computeU() || computeV());
   }
   // The size setSwitchSize() set, or 0 for the default.
@@ -358,12 +362,12 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
   using Base::m_singularValues;
 
  public:
-  int m_numIters;
+  int m_numIters = 0;
 };  // end class BDCSVD
 
 // Method to allocate and initialize matrix and attributes
 template <typename MatrixType, int Options>
-void BDCSVD<MatrixType, Options>::allocate(Index rows, Index cols, unsigned int computationOptions) {
+constexpr void BDCSVD<MatrixType, Options>::allocate(Index rows, Index cols, unsigned int computationOptions) {
   if (Base::allocate(rows, cols, computationOptions)) return;
 
   // An empty matrix has no bidiagonal to divide: JacobiSVD handles it whatever the switch size. An input that goes
@@ -397,13 +401,14 @@ void BDCSVD<MatrixType, Options>::allocate(Index rows, Index cols, unsigned int 
 }  // end allocate
 
 template <typename MatrixType, int Options>
-void BDCSVD<MatrixType, Options>::allocate_small(Index rows, Index cols, unsigned int computationOptions) {
+constexpr void BDCSVD<MatrixType, Options>::allocate_small(Index rows, Index cols, unsigned int computationOptions) {
   if (Base::allocate(rows, cols, computationOptions)) return;
   allocate_small_svd(rows, cols, computationOptions);
 }
 
 template <typename MatrixType, int Options>
-void BDCSVD<MatrixType, Options>::allocate_small_svd(Index rows, Index cols, unsigned int computationOptions) {
+constexpr void BDCSVD<MatrixType, Options>::allocate_small_svd(Index rows, Index cols,
+                                                               unsigned int computationOptions) {
   {
     // smallSvd finds the lent unitary sized, and allocates none of its own.
     SmallSvdLoan loan(*this);
@@ -416,8 +421,8 @@ void BDCSVD<MatrixType, Options>::allocate_small_svd(Index rows, Index cols, uns
 
 template <typename MatrixType, int Options>
 template <typename Derived>
-BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(const MatrixBase<Derived>& matrix,
-                                                                       unsigned int computationOptions) {
+constexpr BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(const MatrixBase<Derived>& matrix,
+                                                                                 unsigned int computationOptions) {
   EIGEN_STATIC_ASSERT_SAME_MATRIX_SIZE(Derived, MatrixType);
   EIGEN_STATIC_ASSERT((std::is_same<typename Derived::Scalar, typename MatrixType::Scalar>::value),
                       Input matrix must have the same Scalar type as the BDCSVD object.);
@@ -430,15 +435,19 @@ BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(const Mat
 
 template <typename MatrixType, int Options>
 template <typename Derived>
-EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(
-    const MatrixBase<Derived>& matrix, unsigned int computationOptions, internal::true_type) {
-  allocate_small(matrix.rows(), matrix.cols(), computationOptions);
-  return compute_with_small_svd(matrix);
+constexpr BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(const MatrixBase<Derived>& matrix,
+                                                                                 unsigned int computationOptions,
+                                                                                 internal::true_type) {
+  return internal::noinline_invoke([&]() -> BDCSVD& {
+    allocate_small(matrix.rows(), matrix.cols(), computationOptions);
+    return compute_with_small_svd(matrix);
+  });
 }
 
 template <typename MatrixType, int Options>
 template <typename Derived>
-BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd(const MatrixBase<Derived>& matrix) {
+constexpr BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd(
+    const MatrixBase<Derived>& matrix) {
   const bool lendU = lendsU(), lendV = lendsV();
   if (lendU || lendV) {
     // The input can be an expression of the lent unitary, so it is copied before the swap. The copy has as many
@@ -463,254 +472,260 @@ BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd
 
 template <typename MatrixType, int Options>
 template <typename Derived>
-EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(
-    const MatrixBase<Derived>& matrix, unsigned int computationOptions, internal::false_type) {
-  allocate(matrix.rows(), matrix.cols(), computationOptions);
+constexpr BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(const MatrixBase<Derived>& matrix,
+                                                                                 unsigned int computationOptions,
+                                                                                 internal::false_type) {
+  return internal::noinline_invoke([&]() -> BDCSVD& {
+    allocate(matrix.rows(), matrix.cols(), computationOptions);
 
-  const RealScalar considerZero = (std::numeric_limits<RealScalar>::min)();
+    const RealScalar considerZero = (std::numeric_limits<RealScalar>::min)();
 
-  //**** step -1 - If the problem is too small or empty, directly falls back to JacobiSVD and return
-  if (diagSize() < directJacobiSize() || diagSize() == 0) return compute_with_small_svd(matrix);
+    //**** step -1 - If the problem is too small or empty, directly falls back to JacobiSVD and return
+    if (diagSize() < directJacobiSize() || diagSize() == 0) return compute_with_small_svd(matrix);
 
-  //**** step 0 - Copy the input matrix and apply scaling to reduce over/under-flows
-  // A SIMD unit that flushes subnormal inputs reads an all-subnormal matrix as zero; recover its maximum from the
-  // representation so that the scaling still brings it into the normal range.
-  const RealScalar maxCoeff = internal::safe_scaling<RealScalar>::max_abs_component(matrix.derived());
-  if (!(numext::isfinite)(maxCoeff)) {
-    m_isInitialized = true;
-    m_info = InvalidInput;
-    m_nonzeroSingularValues = 0;
-    m_singularValues.setZero();
-    return *this;
-  }
-
-  const auto factors = m_isTranspose
-                           ? internal::safe_scaling<RealScalar>::scale_to(copyWorkspace, matrix.adjoint(), maxCoeff)
-                           : internal::safe_scaling<RealScalar>::scale_to(copyWorkspace, matrix, maxCoeff);
-
-  //**** step 1 - Bidiagonalization.
-  // If the problem is sufficiently rectangular, we perform R-Bidiagonalization: compute A = Q(R/0)
-  // and then bidiagonalize R. Otherwise, if the problem is relatively square, we
-  // bidiagonalize the input matrix directly.
-  if (m_useQrDecomp) {
-    qrDecomp.compute(copyWorkspace);
-    reducedTriangle = qrDecomp.matrixQR().topRows(diagSize());
-    reducedTriangle.template triangularView<StrictlyLower>().setZero();
-    bid.compute(reducedTriangle);
-  } else {
-    bid.compute(copyWorkspace);
-  }
-
-  //**** step 2 - Divide & Conquer
-  m_impl.naiveU().setZero();
-  m_impl.naiveV().setZero();
-  // The transposed bidiagonal has only the main diagonal and one sub-diagonal;
-  // fill those directly instead of materializing a dense temporary.
-  // Note: BandMatrix::diagonal<N>() const has a latent type bug (returns
-  // Block<CoefficientsType, ...> instead of Block<const CoefficientsType, ...>),
-  // so use the index-based overload which is correctly const-qualified.
-  m_impl.computed().setZero();
-  m_impl.computed().topRows(diagSize()).diagonal() = bid.bidiagonal().diagonal();
-  m_impl.computed().topRows(diagSize()).template diagonal<-1>() = bid.bidiagonal().diagonal(1);
-  m_impl.splitNegligibleSuperdiagonal(diagSize());
-  m_impl.divide(0, diagSize() - 1, 0, 0, 0);
-  m_info = m_impl.info();
-  m_numIters = m_impl.numIters();
-  if (m_info != Success && m_info != NoConvergence) {
-    m_isInitialized = true;
-    return *this;
-  }
-
-  //**** step 3 - Copy singular values and vectors
-  for (int i = 0; i < diagSize(); i++) {
-    RealScalar a = numext::abs(m_impl.computed().coeff(i, i));
-    m_singularValues.coeffRef(i) = a;
-    if (a < considerZero) {
-      m_singularValues.tail(diagSize() - i - 1).setZero();
-      break;
+    //**** step 0 - Copy the input matrix and apply scaling to reduce over/under-flows
+    // A SIMD unit that flushes subnormal inputs reads an all-subnormal matrix as zero; recover its maximum from the
+    // representation so that the scaling still brings it into the normal range.
+    const RealScalar maxCoeff = internal::safe_scaling<RealScalar>::max_abs_component(matrix.derived());
+    if (!(numext::isfinite)(maxCoeff)) {
+      m_isInitialized = true;
+      m_info = InvalidInput;
+      m_nonzeroSingularValues = 0;
+      m_singularValues.setZero();
+      return *this;
     }
-  }
-  // Unscaling with maxCoeff keeps singular values that land in the subnormal range under FTZ. The count follows it, as
-  // a value above the smallest normal number in the scaled frame can unscale to exactly 0.
-  internal::safe_scaling<RealScalar>::unscale_in_place(m_singularValues, maxCoeff, factors);
-  m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
 
-  //**** step 4 - Finalize unitaries U and V
-  if (m_isTranspose)
-    copyUV(bid.householderV(), bid.householderU(), m_impl.naiveV(), m_impl.naiveU());
-  else
-    copyUV(bid.householderU(), bid.householderV(), m_impl.naiveU(), m_impl.naiveV());
+    const auto factors = m_isTranspose
+                             ? internal::safe_scaling<RealScalar>::scale_to(copyWorkspace, matrix.adjoint(), maxCoeff)
+                             : internal::safe_scaling<RealScalar>::scale_to(copyWorkspace, matrix, maxCoeff);
 
-  if (m_useQrDecomp) {
-    if (m_isTranspose && computeV())
-      m_matrixV.applyOnTheLeft(qrDecomp.householderQ());
-    else if (!m_isTranspose && computeU())
-      m_matrixU.applyOnTheLeft(qrDecomp.householderQ());
-  }
+    //**** step 1 - Bidiagonalization.
+    // If the problem is sufficiently rectangular, we perform R-Bidiagonalization: compute A = Q(R/0)
+    // and then bidiagonalize R. Otherwise, if the problem is relatively square, we
+    // bidiagonalize the input matrix directly.
+    if (m_useQrDecomp) {
+      qrDecomp.compute(copyWorkspace);
+      reducedTriangle = qrDecomp.matrixQR().topRows(diagSize());
+      reducedTriangle.template triangularView<StrictlyLower>().setZero();
+      bid.compute(reducedTriangle);
+    } else {
+      bid.compute(copyWorkspace);
+    }
 
-  m_isInitialized = true;
-  return *this;
+    //**** step 2 - Divide & Conquer
+    m_impl.naiveU().setZero();
+    m_impl.naiveV().setZero();
+    // The transposed bidiagonal has only the main diagonal and one sub-diagonal;
+    // fill those directly instead of materializing a dense temporary.
+    // Note: BandMatrix::diagonal<N>() const has a latent type bug (returns
+    // Block<CoefficientsType, ...> instead of Block<const CoefficientsType, ...>),
+    // so use the index-based overload which is correctly const-qualified.
+    m_impl.computed().setZero();
+    m_impl.computed().topRows(diagSize()).diagonal() = bid.bidiagonal().diagonal();
+    m_impl.computed().topRows(diagSize()).template diagonal<-1>() = bid.bidiagonal().diagonal(1);
+    m_impl.splitNegligibleSuperdiagonal(diagSize());
+    m_impl.divide(0, diagSize() - 1, 0, 0, 0);
+    m_info = m_impl.info();
+    m_numIters = m_impl.numIters();
+    if (m_info != Success && m_info != NoConvergence) {
+      m_isInitialized = true;
+      return *this;
+    }
+
+    //**** step 3 - Copy singular values and vectors
+    for (int i = 0; i < diagSize(); i++) {
+      RealScalar a = numext::abs(m_impl.computed().coeff(i, i));
+      m_singularValues.coeffRef(i) = a;
+      if (a < considerZero) {
+        m_singularValues.tail(diagSize() - i - 1).setZero();
+        break;
+      }
+    }
+    // Unscaling with maxCoeff keeps singular values that land in the subnormal range under FTZ. The count follows it,
+    // as a value above the smallest normal number in the scaled frame can unscale to exactly 0.
+    internal::safe_scaling<RealScalar>::unscale_in_place(m_singularValues, maxCoeff, factors);
+    m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
+
+    //**** step 4 - Finalize unitaries U and V
+    if (m_isTranspose)
+      copyUV(bid.householderV(), bid.householderU(), m_impl.naiveV(), m_impl.naiveU());
+    else
+      copyUV(bid.householderU(), bid.householderV(), m_impl.naiveU(), m_impl.naiveV());
+
+    if (m_useQrDecomp) {
+      if (m_isTranspose && computeV())
+        m_matrixV.applyOnTheLeft(qrDecomp.householderQ());
+      else if (!m_isTranspose && computeU())
+        m_matrixU.applyOnTheLeft(qrDecomp.householderQ());
+    }
+
+    m_isInitialized = true;
+    return *this;
+  });
 }  // end compute
 
 template <typename MatrixType, int Options>
 template <typename HouseholderU, typename HouseholderV, typename NaiveU, typename NaiveV>
-EIGEN_DONT_INLINE void BDCSVD<MatrixType, Options>::copyUV(const HouseholderU& householderU,
-                                                           const HouseholderV& householderV, const NaiveU& naiveU,
-                                                           const NaiveV& naiveV) {
-  // Note exchange of U and V: m_matrixU is set from m_naiveV and vice versa.
-  // Cast the diagSize x diagSize block (rather than the full naive matrix) to avoid materializing
-  // a full-size temporary when Scalar != RealScalar; reuse m_householderWorkspace across the two
-  // applyThisOnTheLeft calls so each does not allocate a fresh row vector.
-  if (computeU()) {
-    Index Ucols = m_computeThinU ? diagSize() : rows();
-    m_matrixU = MatrixX::Identity(rows(), Ucols);
-    m_matrixU.topLeftCorner(diagSize(), diagSize()) =
-        naiveV.topLeftCorner(diagSize(), diagSize()).template cast<Scalar>();
-    if (m_useQrDecomp) {
-      auto sub = m_matrixU.topLeftCorner(householderU.cols(), diagSize());
-      householderU.applyThisOnTheLeft(sub, m_householderWorkspace);
-    } else {
-      householderU.applyThisOnTheLeft(m_matrixU, m_householderWorkspace);
+constexpr void BDCSVD<MatrixType, Options>::copyUV(const HouseholderU& householderU, const HouseholderV& householderV,
+                                                   const NaiveU& naiveU, const NaiveV& naiveV) {
+  internal::noinline_invoke([&] {
+    // Note exchange of U and V: m_matrixU is set from m_naiveV and vice versa.
+    // Cast the diagSize x diagSize block (rather than the full naive matrix) to avoid materializing
+    // a full-size temporary when Scalar != RealScalar; reuse m_householderWorkspace across the two
+    // applyThisOnTheLeft calls so each does not allocate a fresh row vector.
+    if (computeU()) {
+      Index Ucols = m_computeThinU ? diagSize() : rows();
+      m_matrixU = MatrixX::Identity(rows(), Ucols);
+      m_matrixU.topLeftCorner(diagSize(), diagSize()) =
+          naiveV.topLeftCorner(diagSize(), diagSize()).template cast<Scalar>();
+      if (m_useQrDecomp) {
+        auto sub = m_matrixU.topLeftCorner(householderU.cols(), diagSize());
+        householderU.applyThisOnTheLeft(sub, m_householderWorkspace);
+      } else {
+        householderU.applyThisOnTheLeft(m_matrixU, m_householderWorkspace);
+      }
     }
-  }
-  if (computeV()) {
-    Index Vcols = m_computeThinV ? diagSize() : cols();
-    m_matrixV = MatrixX::Identity(cols(), Vcols);
-    m_matrixV.topLeftCorner(diagSize(), diagSize()) =
-        naiveU.topLeftCorner(diagSize(), diagSize()).template cast<Scalar>();
-    if (m_useQrDecomp) {
-      auto sub = m_matrixV.topLeftCorner(householderV.cols(), diagSize());
-      householderV.applyThisOnTheLeft(sub, m_householderWorkspace);
-    } else {
-      householderV.applyThisOnTheLeft(m_matrixV, m_householderWorkspace);
+    if (computeV()) {
+      Index Vcols = m_computeThinV ? diagSize() : cols();
+      m_matrixV = MatrixX::Identity(cols(), Vcols);
+      m_matrixV.topLeftCorner(diagSize(), diagSize()) =
+          naiveU.topLeftCorner(diagSize(), diagSize()).template cast<Scalar>();
+      if (m_useQrDecomp) {
+        auto sub = m_matrixV.topLeftCorner(householderV.cols(), diagSize());
+        householderV.applyThisOnTheLeft(sub, m_householderWorkspace);
+      } else {
+        householderV.applyThisOnTheLeft(m_matrixV, m_householderWorkspace);
+      }
     }
-  }
+  });
 }
 
 template <typename MatrixType, int Options>
 template <typename DerivedD, typename DerivedE>
-EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_bidiagonal_impl(
+constexpr BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_bidiagonal_impl(
     const MatrixBase<DerivedD>& diagonal, const MatrixBase<DerivedE>& superdiagonal, unsigned int computationOptions) {
-  EIGEN_STATIC_ASSERT(DerivedD::IsVectorAtCompileTime, THIS_METHOD_IS_ONLY_FOR_VECTORS);
-  EIGEN_STATIC_ASSERT(DerivedE::IsVectorAtCompileTime, THIS_METHOD_IS_ONLY_FOR_VECTORS);
-  EIGEN_STATIC_ASSERT((NumTraits<typename DerivedD::Scalar>::IsComplex == 0),
-                      THIS_FUNCTION_IS_NOT_FOR_COMPLEX_VALUED_MATRICES);
-  EIGEN_STATIC_ASSERT((NumTraits<typename DerivedE::Scalar>::IsComplex == 0),
-                      THIS_FUNCTION_IS_NOT_FOR_COMPLEX_VALUED_MATRICES);
+  return internal::noinline_invoke([&]() -> BDCSVD& {
+    EIGEN_STATIC_ASSERT(DerivedD::IsVectorAtCompileTime, THIS_METHOD_IS_ONLY_FOR_VECTORS);
+    EIGEN_STATIC_ASSERT(DerivedE::IsVectorAtCompileTime, THIS_METHOD_IS_ONLY_FOR_VECTORS);
+    EIGEN_STATIC_ASSERT((NumTraits<typename DerivedD::Scalar>::IsComplex == 0),
+                        THIS_FUNCTION_IS_NOT_FOR_COMPLEX_VALUED_MATRICES);
+    EIGEN_STATIC_ASSERT((NumTraits<typename DerivedE::Scalar>::IsComplex == 0),
+                        THIS_FUNCTION_IS_NOT_FOR_COMPLEX_VALUED_MATRICES);
 
-  const Index n = diagonal.size();
-  eigen_assert((n == 0 || superdiagonal.size() == n - 1) && "superdiagonal must have size diagonal.size() - 1");
+    const Index n = diagonal.size();
+    eigen_assert((n == 0 || superdiagonal.size() == n - 1) && "superdiagonal must have size diagonal.size() - 1");
 
-  // For a bidiagonal matrix, rows == cols == n.
-  allocate(n, n, computationOptions);
+    // For a bidiagonal matrix, rows == cols == n.
+    allocate(n, n, computationOptions);
 
-  if (n == 0) {
-    m_isInitialized = true;
-    m_info = Success;
-    m_nonzeroSingularValues = 0;
-    return *this;
-  }
+    if (n == 0) {
+      m_isInitialized = true;
+      m_info = Success;
+      m_nonzeroSingularValues = 0;
+      return *this;
+    }
 
-  // Check for non-finite inputs. The rescan recovers an all-subnormal input that a flushing SIMD unit reads as zero.
-  const RealScalar diagScale = internal::safe_scaling<RealScalar>::recover_flushed_max_coeff(
-      diagonal.derived(), diagonal.cwiseAbs().template maxCoeff<PropagateNaN>());
-  const RealScalar superdiagScale =
-      n > 1 ? internal::safe_scaling<RealScalar>::recover_flushed_max_coeff(
-                  superdiagonal.derived(), superdiagonal.cwiseAbs().template maxCoeff<PropagateNaN>())
-            : RealScalar(0);
-  const RealScalar maxCoeff = internal::max_preserving_subnormals(diagScale, superdiagScale);
-  if (!(numext::isfinite)(maxCoeff)) {
-    m_isInitialized = true;
-    m_info = InvalidInput;
-    m_nonzeroSingularValues = 0;
-    m_singularValues.setZero();
-    return *this;
-  }
+    // Check for non-finite inputs. The rescan recovers an all-subnormal input that a flushing SIMD unit reads as zero.
+    const RealScalar diagScale = internal::safe_scaling<RealScalar>::recover_flushed_max_coeff(
+        diagonal.derived(), diagonal.cwiseAbs().template maxCoeff<PropagateNaN>());
+    const RealScalar superdiagScale =
+        n > 1 ? internal::safe_scaling<RealScalar>::recover_flushed_max_coeff(
+                    superdiagonal.derived(), superdiagonal.cwiseAbs().template maxCoeff<PropagateNaN>())
+              : RealScalar(0);
+    const RealScalar maxCoeff = internal::max_preserving_subnormals(diagScale, superdiagScale);
+    if (!(numext::isfinite)(maxCoeff)) {
+      m_isInitialized = true;
+      m_info = InvalidInput;
+      m_nonzeroSingularValues = 0;
+      m_singularValues.setZero();
+      return *this;
+    }
 
-  const RealScalar considerZero = (std::numeric_limits<RealScalar>::min)();
-  //**** Small problem: build dense bidiagonal and delegate to JacobiSVD.
-  if (n < directJacobiSize()) {
-    // Build the dense upper bidiagonal matrix.
-    MatrixX B = MatrixX::Zero(n, n);
-    auto diagonalDest = B.diagonal();
+    const RealScalar considerZero = (std::numeric_limits<RealScalar>::min)();
+    //**** Small problem: build dense bidiagonal and delegate to JacobiSVD.
+    if (n < directJacobiSize()) {
+      // Build the dense upper bidiagonal matrix.
+      MatrixX B = MatrixX::Zero(n, n);
+      auto diagonalDest = B.diagonal();
+      const auto factors =
+          internal::safe_scaling<RealScalar>::scale_to(diagonalDest, diagonal.template cast<Scalar>(), maxCoeff);
+      if (n > 1) {
+        auto superdiagonalDest = B.diagonal(1);
+        internal::safe_scaling<RealScalar>::scale_to(superdiagonalDest, superdiagonal.template cast<Scalar>(), maxCoeff,
+                                                     factors);
+      }
+      smallSvd.compute(B);
+      m_isInitialized = true;
+      m_info = smallSvd.info();
+      if (m_info == Success || m_info == NoConvergence) {
+        internal::safe_scaling<RealScalar>::unscale_to(m_singularValues, smallSvd.singularValues(), maxCoeff, factors);
+        // The count follows the unscaling: a value that is nonzero in the scaled frame can unscale to exactly 0.
+        m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
+        if (computeU()) m_matrixU = smallSvd.matrixU();
+        if (computeV()) m_matrixV = smallSvd.matrixV();
+      }
+      return *this;
+    }
+
+    //**** Fill m_computed with transposed bidiagonal format.
+    // D&C operates on B^T: m_computed(i,i) = d_i, m_computed(i+1,i) = e_i.
+    m_impl.naiveU().setZero();
+    m_impl.naiveV().setZero();
+    m_impl.computed().setZero();
+    auto diagonalDest = m_impl.computed().diagonal();
     const auto factors =
-        internal::safe_scaling<RealScalar>::scale_to(diagonalDest, diagonal.template cast<Scalar>(), maxCoeff);
+        internal::safe_scaling<RealScalar>::scale_to(diagonalDest, diagonal.template cast<RealScalar>(), maxCoeff);
     if (n > 1) {
-      auto superdiagonalDest = B.diagonal(1);
-      internal::safe_scaling<RealScalar>::scale_to(superdiagonalDest, superdiagonal.template cast<Scalar>(), maxCoeff,
-                                                   factors);
+      auto superdiagonalDest = m_impl.computed().template diagonal<-1>().head(n - 1);
+      internal::safe_scaling<RealScalar>::scale_to(superdiagonalDest, superdiagonal.template cast<RealScalar>(),
+                                                   maxCoeff, factors);
     }
-    smallSvd.compute(B);
+
+    m_isTranspose = false;
+
+    //**** Run D&C.
+    m_impl.splitNegligibleSuperdiagonal(n);
+    m_impl.divide(0, n - 1, 0, 0, 0);
+    m_info = m_impl.info();
+    m_numIters = m_impl.numIters();
+    if (m_info != Success && m_info != NoConvergence) {
+      m_isInitialized = true;
+      return *this;
+    }
+
+    //**** Extract singular values.
+    for (int i = 0; i < diagSize(); i++) {
+      RealScalar a = numext::abs(m_impl.computed().coeff(i, i));
+      m_singularValues.coeffRef(i) = a;
+      if (a < considerZero) {
+        m_singularValues.tail(diagSize() - i - 1).setZero();
+        break;
+      }
+    }
+    // Unscaling with maxCoeff keeps singular values that land in the subnormal range under FTZ. The count follows it,
+    // as a value above the smallest normal number in the scaled frame can unscale to exactly 0.
+    internal::safe_scaling<RealScalar>::unscale_in_place(m_singularValues, maxCoeff, factors);
+    m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
+
+    //**** Copy U and V directly (no Householder to apply).
+    // D&C computes B^T = naiveU * S * naiveV^T, so B = naiveV * S * naiveU^T.
+    // Thus U_of_B = naiveV, V_of_B = naiveU.
+    if (computeU()) {
+      Index Ucols = m_computeThinU ? diagSize() : rows();
+      m_matrixU = MatrixX::Identity(rows(), Ucols);
+      m_matrixU.topLeftCorner(diagSize(), diagSize()) =
+          m_impl.naiveV().template cast<Scalar>().topLeftCorner(diagSize(), diagSize());
+    }
+    if (computeV()) {
+      Index Vcols = m_computeThinV ? diagSize() : cols();
+      m_matrixV = MatrixX::Identity(cols(), Vcols);
+      m_matrixV.topLeftCorner(diagSize(), diagSize()) =
+          m_impl.naiveU().template cast<Scalar>().topLeftCorner(diagSize(), diagSize());
+    }
+
     m_isInitialized = true;
-    m_info = smallSvd.info();
-    if (m_info == Success || m_info == NoConvergence) {
-      internal::safe_scaling<RealScalar>::unscale_to(m_singularValues, smallSvd.singularValues(), maxCoeff, factors);
-      // The count follows the unscaling: a value that is nonzero in the scaled frame can unscale to exactly 0.
-      m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
-      if (computeU()) m_matrixU = smallSvd.matrixU();
-      if (computeV()) m_matrixV = smallSvd.matrixV();
-    }
     return *this;
-  }
-
-  //**** Fill m_computed with transposed bidiagonal format.
-  // D&C operates on B^T: m_computed(i,i) = d_i, m_computed(i+1,i) = e_i.
-  m_impl.naiveU().setZero();
-  m_impl.naiveV().setZero();
-  m_impl.computed().setZero();
-  auto diagonalDest = m_impl.computed().diagonal();
-  const auto factors =
-      internal::safe_scaling<RealScalar>::scale_to(diagonalDest, diagonal.template cast<RealScalar>(), maxCoeff);
-  if (n > 1) {
-    auto superdiagonalDest = m_impl.computed().template diagonal<-1>().head(n - 1);
-    internal::safe_scaling<RealScalar>::scale_to(superdiagonalDest, superdiagonal.template cast<RealScalar>(), maxCoeff,
-                                                 factors);
-  }
-
-  m_isTranspose = false;
-
-  //**** Run D&C.
-  m_impl.splitNegligibleSuperdiagonal(n);
-  m_impl.divide(0, n - 1, 0, 0, 0);
-  m_info = m_impl.info();
-  m_numIters = m_impl.numIters();
-  if (m_info != Success && m_info != NoConvergence) {
-    m_isInitialized = true;
-    return *this;
-  }
-
-  //**** Extract singular values.
-  for (int i = 0; i < diagSize(); i++) {
-    RealScalar a = numext::abs(m_impl.computed().coeff(i, i));
-    m_singularValues.coeffRef(i) = a;
-    if (a < considerZero) {
-      m_singularValues.tail(diagSize() - i - 1).setZero();
-      break;
-    }
-  }
-  // Unscaling with maxCoeff keeps singular values that land in the subnormal range under FTZ. The count follows it, as
-  // a value above the smallest normal number in the scaled frame can unscale to exactly 0.
-  internal::safe_scaling<RealScalar>::unscale_in_place(m_singularValues, maxCoeff, factors);
-  m_nonzeroSingularValues = internal::count_nonzero_singular_values(m_singularValues);
-
-  //**** Copy U and V directly (no Householder to apply).
-  // D&C computes B^T = naiveU * S * naiveV^T, so B = naiveV * S * naiveU^T.
-  // Thus U_of_B = naiveV, V_of_B = naiveU.
-  if (computeU()) {
-    Index Ucols = m_computeThinU ? diagSize() : rows();
-    m_matrixU = MatrixX::Identity(rows(), Ucols);
-    m_matrixU.topLeftCorner(diagSize(), diagSize()) =
-        m_impl.naiveV().template cast<Scalar>().topLeftCorner(diagSize(), diagSize());
-  }
-  if (computeV()) {
-    Index Vcols = m_computeThinV ? diagSize() : cols();
-    m_matrixV = MatrixX::Identity(cols(), Vcols);
-    m_matrixV.topLeftCorner(diagSize(), diagSize()) =
-        m_impl.naiveU().template cast<Scalar>().topLeftCorner(diagSize(), diagSize());
-  }
-
-  m_isInitialized = true;
-  return *this;
+  });
 }
 
 /** \svd_module
@@ -721,7 +736,7 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
  */
 template <typename Derived>
 template <int Options>
-BDCSVD<typename MatrixBase<Derived>::PlainObject, Options> MatrixBase<Derived>::bdcSvd() const {
+constexpr BDCSVD<typename MatrixBase<Derived>::PlainObject, Options> MatrixBase<Derived>::bdcSvd() const {
   return BDCSVD<PlainObject, Options>(*this);
 }
 
@@ -733,7 +748,7 @@ BDCSVD<typename MatrixBase<Derived>::PlainObject, Options> MatrixBase<Derived>::
  */
 template <typename Derived>
 template <int Options>
-BDCSVD<typename MatrixBase<Derived>::PlainObject, Options> MatrixBase<Derived>::bdcSvd(
+constexpr BDCSVD<typename MatrixBase<Derived>::PlainObject, Options> MatrixBase<Derived>::bdcSvd(
     unsigned int computationOptions) const {
   return BDCSVD<PlainObject, Options>(*this, computationOptions);
 }
