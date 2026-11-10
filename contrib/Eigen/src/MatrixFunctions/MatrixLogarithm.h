@@ -39,10 +39,9 @@ struct matrix_log_max_pade_degree {
 
 /** \brief Compute logarithm of 2x2 triangular matrix. */
 template <typename MatrixType>
-void matrix_log_compute_2x2(const MatrixType& A, MatrixType& result) {
+constexpr void matrix_log_compute_2x2(const MatrixType& A, MatrixType& result) {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
-  using std::abs;
   using std::ceil;
   using std::imag;
   using std::log;
@@ -57,7 +56,8 @@ void matrix_log_compute_2x2(const MatrixType& A, MatrixType& result) {
   Scalar y = A(1, 1) - A(0, 0);
   if (y == Scalar(0)) {
     result(0, 1) = A(0, 1) / A(0, 0);
-  } else if ((abs(A(0, 0)) < RealScalar(0.5) * abs(A(1, 1))) || (abs(A(0, 0)) > 2 * abs(A(1, 1)))) {
+  } else if ((numext::abs(A(0, 0)) < RealScalar(0.5) * numext::abs(A(1, 1))) ||
+             (numext::abs(A(0, 0)) > 2 * numext::abs(A(1, 1)))) {
     result(0, 1) = A(0, 1) * (logA11 - logA00) / y;
   } else {
     // computation in previous branch is inaccurate if A(1,1) \approx A(0,0)
@@ -67,7 +67,7 @@ void matrix_log_compute_2x2(const MatrixType& A, MatrixType& result) {
 }
 
 /* \brief Get suitable degree for Pade approximation. (specialized for RealScalar = float) */
-inline int matrix_log_get_pade_degree(float normTminusI) {
+constexpr int matrix_log_get_pade_degree(float normTminusI) {
   const float maxNormForPade[] = {2.5111573934555054e-1 /* degree = 3 */, 4.0535837411880493e-1, 5.3149729967117310e-1};
   const int minPadeDegree = matrix_log_min_pade_degree<float>::value;
   const int maxPadeDegree = matrix_log_max_pade_degree<float>::value;
@@ -78,7 +78,7 @@ inline int matrix_log_get_pade_degree(float normTminusI) {
 }
 
 /* \brief Get suitable degree for Pade approximation. (specialized for RealScalar = double) */
-inline int matrix_log_get_pade_degree(double normTminusI) {
+constexpr int matrix_log_get_pade_degree(double normTminusI) {
   const double maxNormForPade[] = {1.6206284795015624e-2 /* degree = 3 */, 5.3873532631381171e-2, 1.1352802267628681e-1,
                                    1.8662860613541288e-1, 2.642960831111435e-1};
   const int minPadeDegree = matrix_log_min_pade_degree<double>::value;
@@ -90,7 +90,7 @@ inline int matrix_log_get_pade_degree(double normTminusI) {
 }
 
 /* \brief Get suitable degree for Pade approximation. (specialized for RealScalar = long double) */
-inline int matrix_log_get_pade_degree(long double normTminusI) {
+constexpr int matrix_log_get_pade_degree(long double normTminusI) {
 #if LDBL_MANT_DIG == 53  // double precision
   const long double maxNormForPade[] = {1.6206284795015624e-2L /* degree = 3 */, 5.3873532631381171e-2L,
                                         1.1352802267628681e-1L, 1.8662860613541288e-1L, 2.642960831111435e-1L};
@@ -131,12 +131,12 @@ inline int matrix_log_get_pade_degree(long double normTminusI) {
 
 /* \brief Compute Pade approximation to matrix logarithm */
 template <typename MatrixType>
-void matrix_log_compute_pade(MatrixType& result, const MatrixType& T, int degree) {
+constexpr void matrix_log_compute_pade(MatrixType& result, const MatrixType& T, int degree) {
   using RealScalar = typename NumTraits<typename MatrixType::Scalar>::Real;
   const int minPadeDegree = 3;
   const int maxPadeDegree = 11;
   eigen_assert(degree >= minPadeDegree && degree <= maxPadeDegree);
-  static constexpr long double nodes[][maxPadeDegree] = {
+  constexpr long double nodes[][maxPadeDegree] = {
       {0.1127016653792583114820734600217600L, 0.5000000000000000000000000000000000L,  // degree 3
        0.8872983346207416885179265399782400L},
       {0.0694318442029737123880267555535953L, 0.3300094782075718675986671204483777L,  // degree 4
@@ -172,7 +172,7 @@ void matrix_log_compute_pade(MatrixType& result, const MatrixType& T, int degree
        0.8650760027870246620467081260155767L, 0.9435312998840476495375788846519636L,
        0.9891143290730284964019690005614287L}};
 
-  static constexpr long double weights[][maxPadeDegree] = {
+  constexpr long double weights[][maxPadeDegree] = {
       {0.2777777777777777777777777777777778L, 0.4444444444444444444444444444444444L,  // degree 3
        0.2777777777777777777777777777777778L},
       {0.1739274225687269286865319746109997L, 0.3260725774312730713134680253890003L,  // degree 4
@@ -222,14 +222,14 @@ void matrix_log_compute_pade(MatrixType& result, const MatrixType& T, int degree
 /** \brief Compute logarithm of triangular matrices with size > 2.
  * \details This uses an inverse scale-and-square algorithm. */
 template <typename MatrixType>
-void matrix_log_compute_big(const MatrixType& A, MatrixType& result) {
+constexpr void matrix_log_compute_big(const MatrixType& A, MatrixType& result) {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
   using std::pow;
 
   int numberOfSquareRoots = 0;
   int numberOfExtraSquareRoots = 0;
-  int degree;
+  int degree = 0;
   MatrixType T = A, sqrtT;
 
   // The matrix logarithm is undefined for singular matrices. Without this
@@ -289,11 +289,11 @@ class MatrixLogarithmAtomic {
    * \param[in]  A  argument of matrix logarithm, should be upper triangular and atomic
    * \returns  The logarithm of \p A.
    */
-  MatrixType compute(const MatrixType& A);
+  constexpr MatrixType compute(const MatrixType& A);
 };
 
 template <typename MatrixType>
-MatrixType MatrixLogarithmAtomic<MatrixType>::compute(const MatrixType& A) {
+constexpr MatrixType MatrixLogarithmAtomic<MatrixType>::compute(const MatrixType& A) {
   using std::log;
   MatrixType result(A.rows(), A.rows());
   if (A.rows() == 1)
@@ -333,14 +333,14 @@ class MatrixLogarithmReturnValue : public ReturnByValue<MatrixLogarithmReturnVal
    *
    * \param[in]  A  %Matrix (expression) forming the argument of the matrix logarithm.
    */
-  explicit MatrixLogarithmReturnValue(const Derived& A) : m_A(A) {}
+  constexpr explicit MatrixLogarithmReturnValue(const Derived& A) : m_A(A) {}
 
   /** \brief Compute the matrix logarithm.
    *
    * \param[out]  result  Logarithm of \c A, where \c A is as specified in the constructor.
    */
   template <typename ResultType>
-  inline void evalTo(ResultType& result) const {
+  constexpr void evalTo(ResultType& result) const {
     using DerivedEvalType = typename internal::nested_eval<Derived, 10>::type;
     using DerivedEvalTypeClean = internal::remove_all_t<DerivedEvalType>;
     using Traits = internal::traits<DerivedEvalTypeClean>;
@@ -353,8 +353,8 @@ class MatrixLogarithmReturnValue : public ReturnByValue<MatrixLogarithmReturnVal
     internal::matrix_function_compute<typename DerivedEvalTypeClean::PlainObject>::run(m_A, atomic, result);
   }
 
-  Index rows() const { return m_A.rows(); }
-  Index cols() const { return m_A.cols(); }
+  constexpr Index rows() const { return m_A.rows(); }
+  constexpr Index cols() const { return m_A.cols(); }
 
  private:
   DerivedNested m_A;
@@ -370,7 +370,7 @@ struct traits<MatrixLogarithmReturnValue<Derived> > {
 /********** MatrixBase method **********/
 
 template <typename Derived>
-const MatrixLogarithmReturnValue<Derived> MatrixBase<Derived>::log() const {
+constexpr const MatrixLogarithmReturnValue<Derived> MatrixBase<Derived>::log() const {
   EIGEN_INTERNAL_ASSERT_SQUARE(*this);
   return MatrixLogarithmReturnValue<Derived>(derived());
 }
