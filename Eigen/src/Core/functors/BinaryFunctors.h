@@ -35,7 +35,7 @@ template <typename LhsScalar, typename RhsScalar>
 struct scalar_sum_op : binary_op_base<LhsScalar, RhsScalar> {
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_sum_op>::ReturnType;
 #ifdef EIGEN_SCALAR_BINARY_OP_PLUGIN
-  scalar_sum_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
+  constexpr scalar_sum_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
 #endif
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type
   operator()(const LhsScalar& a, const RhsScalar& b) const {
@@ -81,7 +81,7 @@ template <typename LhsScalar, typename RhsScalar>
 struct scalar_product_op : binary_op_base<LhsScalar, RhsScalar> {
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_product_op>::ReturnType;
 #ifdef EIGEN_SCALAR_BINARY_OP_PLUGIN
-  scalar_product_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
+  constexpr scalar_product_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
 #endif
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type
   operator()(const LhsScalar& a, const RhsScalar& b) const {
@@ -148,7 +148,7 @@ struct functor_is_commutative<scalar_product_op<RealScalar, std::complex<RealSca
 template <typename LhsScalar, typename RhsScalar>
 struct fast_mult_op : scalar_product_op<LhsScalar, RhsScalar> {
   using result_type = typename scalar_product_op<LhsScalar, RhsScalar>::result_type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE result_type operator()(const LhsScalar& a, const RhsScalar& b) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr result_type operator()(const LhsScalar& a, const RhsScalar& b) const {
     return internal::mul(a, b);
   }
 };
@@ -156,15 +156,19 @@ struct fast_mult_op : scalar_product_op<LhsScalar, RhsScalar> {
 template <typename Scalar>
 struct fast_mult_op<Scalar, Scalar> : scalar_product_op<Scalar, Scalar> {
   using result_type = typename scalar_product_op<Scalar, Scalar>::result_type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE result_type operator()(const Scalar& a, const Scalar& b) const {
-    return pmul(a, b);
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr result_type operator()(const Scalar& a, const Scalar& b) const {
+    if (internal::is_constant_evaluated()) {
+      return scalar_product_op<Scalar, Scalar>::operator()(a, b);
+    } else {
+      return pmul(a, b);
+    }
   }
 };
 template <typename LhsScalar, typename RhsScalar>
 struct functor_traits<fast_mult_op<LhsScalar, RhsScalar>> : functor_traits<scalar_product_op<LhsScalar, RhsScalar>> {};
 
 template <>
-EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE bool scalar_product_op<bool, bool>::operator()(const bool& a,
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool scalar_product_op<bool, bool>::operator()(const bool& a,
                                                                                                const bool& b) const {
   return a & b;
 }
@@ -206,7 +210,7 @@ struct functor_traits<scalar_conj_product_op<LhsScalar, RhsScalar>> {
 template <typename LhsScalar, typename RhsScalar, int NaNPropagation>
 struct scalar_min_op : binary_op_base<LhsScalar, RhsScalar> {
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_min_op>::ReturnType;
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type operator()(const LhsScalar& a, const RhsScalar& b) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr result_type operator()(const LhsScalar& a, const RhsScalar& b) const {
     return internal::pmin<NaNPropagation>(a, b);
   }
   template <typename Packet>
@@ -414,7 +418,7 @@ struct scalar_pow_op : binary_op_base<Scalar, Exponent> {
   }
 #endif
 
-  EIGEN_DEVICE_FUNC constexpr inline result_type operator()(const Scalar& a, const Exponent& b) const {
+  EIGEN_DEVICE_FUNC constexpr result_type operator()(const Scalar& a, const Exponent& b) const {
     return numext::pow(a, b);
   }
 
@@ -445,7 +449,7 @@ struct scalar_difference_op : binary_op_base<LhsScalar, RhsScalar> {
                       BOOLEAN_SUBTRACTION_IS_NOT_SUPPORTED__CAST_TO_A_SIGNED_INTEGER_TYPE)
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_difference_op>::ReturnType;
 #ifdef EIGEN_SCALAR_BINARY_OP_PLUGIN
-  scalar_difference_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
+  constexpr scalar_difference_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
 #endif
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type
   operator()(const LhsScalar& a, const RhsScalar& b) const {
@@ -494,9 +498,9 @@ template <typename LhsScalar, typename RhsScalar>
 struct scalar_quotient_op : binary_op_base<LhsScalar, RhsScalar> {
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_quotient_op>::ReturnType;
 #ifdef EIGEN_SCALAR_BINARY_OP_PLUGIN
-  scalar_quotient_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
+  constexpr scalar_quotient_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
 #endif
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE result_type
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr result_type
   operator()(const LhsScalar& a, const RhsScalar& b) const {
     return numext::divide(a, b);
   }
@@ -775,7 +779,7 @@ template <typename LhsScalar, typename RhsScalar>
 struct scalar_absolute_difference_op : binary_op_base<LhsScalar, RhsScalar> {
   using result_type = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, scalar_absolute_difference_op>::ReturnType;
 #ifdef EIGEN_SCALAR_BINARY_OP_PLUGIN
-  scalar_absolute_difference_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
+  constexpr scalar_absolute_difference_op(){EIGEN_SCALAR_BINARY_OP_PLUGIN}
 #endif
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type
   operator()(const LhsScalar& a, const RhsScalar& b) const {
