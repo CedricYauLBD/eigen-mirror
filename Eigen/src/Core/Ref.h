@@ -77,7 +77,7 @@ class RefBase : public MapBase<Derived> {
                                                      : this->rows() * innerStride();
   }
 
-  EIGEN_DEVICE_FUNC RefBase()
+  EIGEN_DEVICE_FUNC constexpr RefBase()
       : Base(0, RowsAtCompileTime == Dynamic ? 0 : RowsAtCompileTime,
              ColsAtCompileTime == Dynamic ? 0 : ColsAtCompileTime),
         // Stride<> does not allow default ctor for Dynamic strides, so let' initialize it with dummy values:
@@ -101,7 +101,7 @@ class RefBase : public MapBase<Derived> {
   // Returns true if construction is valid, false if there is a stride mismatch,
   // and fails if there is a size mismatch.
   template <typename Expression>
-  EIGEN_DEVICE_FUNC bool construct(Expression& expr) {
+  EIGEN_DEVICE_FUNC constexpr bool construct(Expression& expr) {
     // Check matrix sizes.  If this is a compile-time vector, we do allow
     // implicitly transposing.
     EIGEN_STATIC_ASSERT(EIGEN_PREDICATE_SAME_MATRIX_SIZE(PlainObjectType, Expression)
@@ -273,7 +273,7 @@ class Ref : public RefBase<Ref<PlainObjectType, Options, StrideType> > {
  private:
   using Traits = internal::traits<Ref>;
   template <typename Derived, std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), int> = 0>
-  EIGEN_DEVICE_FUNC constexpr inline Ref(const PlainObjectBase<Derived>& expr);
+  EIGEN_DEVICE_FUNC constexpr Ref(const PlainObjectBase<Derived>& expr);
 
  public:
   using Base = RefBase<Ref>;
@@ -281,7 +281,7 @@ class Ref : public RefBase<Ref<PlainObjectType, Options, StrideType> > {
 
 #ifndef EIGEN_PARSED_BY_DOXYGEN
   template <typename Derived, std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), int> = 0>
-  EIGEN_DEVICE_FUNC constexpr inline Ref(PlainObjectBase<Derived>& expr) {
+  EIGEN_DEVICE_FUNC constexpr Ref(PlainObjectBase<Derived>& expr) {
     EIGEN_STATIC_ASSERT(bool(Traits::template match<Derived>::MatchAtCompileTime), STORAGE_LAYOUT_DOES_NOT_MATCH);
     // Construction must pass since we will not create temporary storage in the non-const case.
     const bool success = Base::construct(expr.derived());
@@ -291,17 +291,16 @@ class Ref : public RefBase<Ref<PlainObjectType, Options, StrideType> > {
 
   template <typename Derived>
   EIGEN_DEPRECATED_WITH_REASON("Omit the implementation-only second argument.")
-  EIGEN_DEVICE_FUNC constexpr inline Ref(
-      PlainObjectBase<Derived>& expr,
-      std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), Derived>*)
+  EIGEN_DEVICE_FUNC constexpr Ref(PlainObjectBase<Derived>& expr,
+                                  std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), Derived>*)
       : Ref(expr) {}
 
   template <typename Derived, std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), int> = 0>
-  EIGEN_DEVICE_FUNC constexpr inline Ref(const DenseBase<Derived>& expr)
+  EIGEN_DEVICE_FUNC constexpr Ref(const DenseBase<Derived>& expr)
 #else
   /** Implicit constructor from any dense expression */
   template <typename Derived>
-  inline Ref(DenseBase<Derived>& expr)
+  EIGEN_DEVICE_FUNC constexpr Ref(DenseBase<Derived>& expr)
 #endif
   {
     EIGEN_STATIC_ASSERT(bool(internal::is_lvalue<Derived>::value), THIS_EXPRESSION_IS_NOT_A_LVALUE__IT_IS_READ_ONLY);
@@ -316,9 +315,8 @@ class Ref : public RefBase<Ref<PlainObjectType, Options, StrideType> > {
 #ifndef EIGEN_PARSED_BY_DOXYGEN
   template <typename Derived>
   EIGEN_DEPRECATED_WITH_REASON("Omit the implementation-only second argument.")
-  EIGEN_DEVICE_FUNC constexpr inline Ref(
-      const DenseBase<Derived>& expr,
-      std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), Derived>*)
+  EIGEN_DEVICE_FUNC constexpr Ref(const DenseBase<Derived>& expr,
+                                  std::enable_if_t<bool(Traits::template match<Derived>::MatchAtCompileTime), Derived>*)
       : Ref(expr) {}
 #endif
 
@@ -346,7 +344,7 @@ class Ref<const TPlainObjectType, Options, StrideType>
   EIGEN_DENSE_PUBLIC_INTERFACE(Ref)
 
   template <typename Derived, std::enable_if_t<bool(Traits::template match<Derived>::ScalarTypeMatch), int> = 0>
-  EIGEN_DEVICE_FUNC constexpr inline Ref(const DenseBase<Derived>& expr) {
+  EIGEN_DEVICE_FUNC constexpr Ref(const DenseBase<Derived>& expr) {
     //      std::cout << match_helper<Derived>::HasDirectAccess << "," << match_helper<Derived>::OuterStrideMatch << ","
     //      << match_helper<Derived>::InnerStrideMatch << "\n"; std::cout << int(StrideType::OuterStrideAtCompileTime)
     //      << " - " << int(Derived::OuterStrideAtCompileTime) << "\n"; std::cout <<
@@ -358,16 +356,15 @@ class Ref<const TPlainObjectType, Options, StrideType>
 
   template <typename Derived>
   EIGEN_DEPRECATED_WITH_REASON("Omit the implementation-only second argument.")
-  EIGEN_DEVICE_FUNC constexpr inline Ref(
-      const DenseBase<Derived>& expr,
-      std::enable_if_t<bool(Traits::template match<Derived>::ScalarTypeMatch), Derived>*)
+  EIGEN_DEVICE_FUNC constexpr Ref(const DenseBase<Derived>& expr,
+                                  std::enable_if_t<bool(Traits::template match<Derived>::ScalarTypeMatch), Derived>*)
       : Ref(expr) {}
 
-  EIGEN_DEVICE_FUNC constexpr inline Ref(const Ref& other) : Base(other) {
+  EIGEN_DEVICE_FUNC constexpr Ref(const Ref& other) : Base(other) {
     // copy constructor shall not copy the m_object, to avoid unnecessary malloc and copy
   }
 
-  EIGEN_DEVICE_FUNC constexpr inline Ref(Ref&& other) {
+  EIGEN_DEVICE_FUNC constexpr Ref(Ref&& other) {
     // other owns its data iff data() points into m_object. Null pointers tell nothing: an unused m_object and an empty
     // external object are both null, and the unused m_object is 0 x 0, not the size of the referenced object.
     if (other.data() != nullptr && other.data() == other.m_object.data()) {
@@ -378,7 +375,7 @@ class Ref<const TPlainObjectType, Options, StrideType>
   }
 
   template <typename OtherRef>
-  EIGEN_DEVICE_FUNC constexpr inline Ref(const RefBase<OtherRef>& other) {
+  EIGEN_DEVICE_FUNC constexpr Ref(const RefBase<OtherRef>& other) {
     EIGEN_STATIC_ASSERT(Traits::template match<OtherRef>::type::value || may_map_m_object_successfully,
                         STORAGE_LAYOUT_DOES_NOT_MATCH);
     construct(other.derived(), typename Traits::template match<OtherRef>::type());
@@ -386,7 +383,7 @@ class Ref<const TPlainObjectType, Options, StrideType>
 
  protected:
   template <typename Expression>
-  EIGEN_DEVICE_FUNC void construct(const Expression& expr, std::true_type) {
+  EIGEN_DEVICE_FUNC constexpr void construct(const Expression& expr, std::true_type) {
     // Check if we can use the underlying expr's storage directly, otherwise call the copy version.
     if (!Base::construct(expr)) {
       construct(expr, std::false_type());
@@ -394,7 +391,7 @@ class Ref<const TPlainObjectType, Options, StrideType>
   }
 
   template <typename Expression>
-  EIGEN_DEVICE_FUNC void construct(const Expression& expr, std::false_type) {
+  EIGEN_DEVICE_FUNC constexpr void construct(const Expression& expr, std::false_type) {
     // Base::construct() lets a compile-time vector reference a vector of the other orientation, so the copy has to
     // accept one too. The assignment transposes only if the orientation of expr is known at compile time. When the
     // fixed extents of expr rule out one orientation, only the viable assignment is instantiated; when both extents
@@ -417,18 +414,18 @@ class Ref<const TPlainObjectType, Options, StrideType>
   }
 
   template <typename Expression>
-  EIGEN_DEVICE_FUNC void assign_to_object(const Expression& expr, std::integral_constant<int, 0>) {
+  EIGEN_DEVICE_FUNC constexpr void assign_to_object(const Expression& expr, std::integral_constant<int, 0>) {
     internal::call_assignment_no_alias(m_object, expr, internal::assign_op<Scalar, Scalar>());
   }
 
   template <typename Expression>
-  EIGEN_DEVICE_FUNC void assign_to_object(const Expression& expr, std::integral_constant<int, 1>) {
+  EIGEN_DEVICE_FUNC constexpr void assign_to_object(const Expression& expr, std::integral_constant<int, 1>) {
     Transpose<TPlainObjectType> transposed(m_object);
     internal::call_assignment_no_alias(transposed, expr, internal::assign_op<Scalar, Scalar>());
   }
 
   template <typename Expression>
-  EIGEN_DEVICE_FUNC void assign_to_object(const Expression& expr, std::integral_constant<int, 2>) {
+  EIGEN_DEVICE_FUNC constexpr void assign_to_object(const Expression& expr, std::integral_constant<int, 2>) {
     const bool transpose = int(TPlainObjectType::RowsAtCompileTime) == 1 ? (expr.cols() == 1 && expr.rows() != 1)
                                                                          : (expr.rows() == 1 && expr.cols() != 1);
     if (transpose) {
