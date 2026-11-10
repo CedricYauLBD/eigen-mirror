@@ -367,30 +367,47 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
   }
 };
 
-#ifdef EIGEN_GPU_COMPILE_PHASE
 namespace internal {
 
-// The kernels are host-only, so device code computes one coefficient at a time.
+// Device code and constant evaluation cannot run the kernels, so they compute one coefficient at a time.
 template <typename Lhs, typename Rhs>
-EIGEN_DEVICE_FUNC auto product_for_triangle(const Product<Lhs, Rhs>& prod, DenseShape, DenseShape) {
+EIGEN_DEVICE_FUNC constexpr auto product_for_triangle(const Product<Lhs, Rhs>& prod, DenseShape, DenseShape) {
   return prod.lhs().lazyProduct(prod.rhs());
 }
 
 // A structured factor has no lazyProduct().
 template <typename Lhs, typename Rhs, typename LhsShape, typename RhsShape>
-EIGEN_DEVICE_FUNC typename gemm_product_workspace<Product<Lhs, Rhs>>::type product_for_triangle(
+EIGEN_DEVICE_FUNC constexpr typename gemm_product_workspace<Product<Lhs, Rhs>>::type product_for_triangle(
     const Product<Lhs, Rhs>& prod, LhsShape, RhsShape) {
   return typename gemm_product_workspace<Product<Lhs, Rhs>>::type(prod);
 }
 
+template <typename TriangularViewType, typename ProductType, typename Scalar>
+EIGEN_DEVICE_FUNC constexpr void assign_product_to_triangle_by_coeffs(TriangularViewType& triangle,
+                                                                      const ProductType& prod, const Scalar& alpha,
+                                                                      bool beta) {
+  using Lhs = remove_all_t<typename ProductType::LhsNested>;
+  using Rhs = remove_all_t<typename ProductType::RhsNested>;
+  using LhsShape = typename evaluator_traits<Lhs>::Shape;
+  using RhsShape = typename evaluator_traits<Rhs>::Shape;
+  if (blas_traits<Lhs>::hasZeroScalarFactor(prod.lhs()) || blas_traits<Rhs>::hasZeroScalarFactor(prod.rhs())) {
+    if (!beta) triangle.setZero();
+  } else if (beta) {
+    triangle += alpha * product_for_triangle(prod, LhsShape(), RhsShape());
+  } else {
+    triangle = alpha * product_for_triangle(prod, LhsShape(), RhsShape());
+  }
+}
+
 }  // namespace internal
-#endif
 
 template <typename MatrixType_, unsigned int Mode_>
 template <typename ProductType>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename TriangularViewImpl<MatrixType_, Mode_, Dense>::TriangularViewType&
-TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
-    const ProductType& prod, const typename TriangularViewImpl<MatrixType_, Mode_, Dense>::Scalar& alpha, bool beta) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr
+    typename TriangularViewImpl<MatrixType_, Mode_, Dense>::TriangularViewType&
+    TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
+        const ProductType& prod, const typename TriangularViewImpl<MatrixType_, Mode_, Dense>::Scalar& alpha,
+        bool beta) {
   EIGEN_STATIC_ASSERT((Mode_ & UnitDiag) == 0, WRITING_TO_TRIANGULAR_PART_WITH_UNIT_DIAGONAL_IS_NOT_SUPPORTED);
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE(derived(), prod);
 
@@ -400,19 +417,13 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
   }
 
 #ifdef EIGEN_GPU_COMPILE_PHASE
-  using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
-  using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
-  using LhsShape = typename internal::evaluator_traits<Lhs>::Shape;
-  using RhsShape = typename internal::evaluator_traits<Rhs>::Shape;
-  if (internal::blas_traits<Lhs>::hasZeroScalarFactor(prod.lhs()) ||
-      internal::blas_traits<Rhs>::hasZeroScalarFactor(prod.rhs())) {
-    if (!beta) derived().setZero();
-  } else if (beta) {
-    derived() += alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
-  } else {
-    derived() = alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
-  }
+  internal::assign_product_to_triangle_by_coeffs(derived(), prod, alpha, beta);
 #else
+  if (internal::is_constant_evaluated()) {
+    internal::assign_product_to_triangle_by_coeffs(derived(), prod, alpha, beta);
+    return derived();
+  }
+
   constexpr bool IsTriangularProduct =
       internal::triangular_product_side<typename ProductType::Lhs, typename ProductType::Rhs>::value == Mode_;
   constexpr bool Commutative = internal::blas_product_is_commutative<typename ProductType::Lhs::Scalar,

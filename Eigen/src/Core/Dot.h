@@ -20,7 +20,7 @@ namespace internal {
 
 template <typename RealScalar, typename Accumulator>
 struct stable_normalization_normal_min {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator run() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator run() {
     return static_cast<Accumulator>((numext::numeric_limits<RealScalar>::min)());
   }
 };
@@ -28,19 +28,21 @@ struct stable_normalization_normal_min {
 // The half and bfloat16 numeric_limits functions are not device functions.
 template <typename Accumulator>
 struct stable_normalization_normal_min<half, Accumulator> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator run() { return Accumulator(1) / Accumulator(16384); }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator run() {
+    return Accumulator(1) / Accumulator(16384);
+  }
 };
 
 template <typename Accumulator>
 struct stable_normalization_normal_min<bfloat16, Accumulator> {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator run() {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator run() {
     return static_cast<Accumulator>((numext::numeric_limits<float>::min)());
   }
 };
 
 template <typename RealScalar, typename Accumulator>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool stable_normalization_inv_scale(const Accumulator& value,
-                                                                          Accumulator& invScale) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool stable_normalization_inv_scale(const Accumulator& value,
+                                                                                    Accumulator& invScale) {
   safe_scaling_factors<Accumulator> factors;
   const Accumulator normalMin = stable_normalization_normal_min<RealScalar, Accumulator>::run();
   if (!safe_scaling<Accumulator>::try_compute_ceiling_factors_with_normal_reciprocal(value, normalMin, factors))
@@ -50,13 +52,13 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool stable_normalization_inv_scale(const 
 }
 
 template <typename Accumulator>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool stable_normalization_combined_factor(const Accumulator& invScale,
-                                                                                const Accumulator& sqrtNorm,
-                                                                                Accumulator& factor) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool stable_normalization_combined_factor(const Accumulator& invScale,
+                                                                                          const Accumulator& sqrtNorm,
+                                                                                          Accumulator& factor) {
   // Check before dividing: an overflowing reciprocal can raise FE_OVERFLOW even if the two-step fallback is used.
   if (sqrtNorm < Accumulator(1) && invScale > Accumulator(NumTraits<Accumulator>::highest()) * sqrtNorm) return false;
   Accumulator localSqrtNorm = sqrtNorm;
-  pbarrier(localSqrtNorm);
+  if (!is_constant_evaluated()) pbarrier(localSqrtNorm);
   factor = invScale / localSqrtNorm;
   return factor >= stable_normalization_normal_min<Accumulator, Accumulator>::run();
 }
@@ -70,36 +72,41 @@ struct stable_normalization_dispatch {
   // Only complex_array_access scalars have a writable component view.
   using HasWritableRealView = bool_constant<!NumTraits<Scalar>::IsComplex || complex_array_access<Scalar>::value>;
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator max_abs(const VectorType& vec) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator max_abs(const VectorType& vec) {
     return redux_with_identity(vec.realView().template cast<Accumulator>().cwiseAbs(),
                                scalar_max_op<Accumulator, Accumulator, PropagateNaN>(), Accumulator(0));
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator scaled_squared_norm(const VectorType& vec,
-                                                                               const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator scaled_squared_norm(const VectorType& vec,
+                                                                                         const Accumulator& factor) {
     return (vec.realView().template cast<Accumulator>() * factor).squaredNorm();
   }
 
   template <typename ResultType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void assign_scaled(ResultType& result, const VectorType& vec,
-                                                                  const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void assign_scaled(ResultType& result, const VectorType& vec,
+                                                                            const Accumulator& factor) {
     assign_scaled_impl(result, vec, factor, HasWritableRealView());
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void scale_in_place(VectorType& vec, const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void scale_in_place(VectorType& vec,
+                                                                             const Accumulator& factor) {
     assign_scaled_impl(vec, vec, factor, HasWritableRealView());
   }
 
  private:
   template <typename ResultType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void assign_scaled_impl(ResultType& result, const VectorType& vec,
-                                                                       const Accumulator& factor, std::true_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void assign_scaled_impl(ResultType& result,
+                                                                                 const VectorType& vec,
+                                                                                 const Accumulator& factor,
+                                                                                 std::true_type) {
     result.realView() = (vec.realView().template cast<Accumulator>() * factor).template cast<RealScalar>();
   }
 
   template <typename ResultType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void assign_scaled_impl(ResultType& result, const VectorType& vec,
-                                                                       const Accumulator& factor, std::false_type) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void assign_scaled_impl(ResultType& result,
+                                                                                 const VectorType& vec,
+                                                                                 const Accumulator& factor,
+                                                                                 std::false_type) {
     result = vec * static_cast<RealScalar>(factor);
   }
 };
@@ -114,11 +121,11 @@ struct stable_normalization_dispatch<VectorType, Accumulator, true> {
   using ConstContiguousMap = Map<const PlainVector, evaluator<VectorType>::Alignment>;
   using ContiguousMap = Map<PlainVector, evaluator<VectorType>::Alignment>;
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool is_contiguous(const VectorType& vec) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr bool is_contiguous(const VectorType& vec) {
     return vec.innerStride() == 1 && (vec.outerSize() == 1 || vec.outerStride() == vec.innerSize());
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator max_abs(const VectorType& vec) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator max_abs(const VectorType& vec) {
     if (is_contiguous(vec)) {
       const ConstContiguousMap contiguous(vec.data(), vec.size());
       return stable_normalization_dispatch<ConstContiguousMap, Accumulator, false>::max_abs(contiguous);
@@ -126,8 +133,8 @@ struct stable_normalization_dispatch<VectorType, Accumulator, true> {
     return stable_normalization_dispatch<VectorType, Accumulator, false>::max_abs(vec);
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Accumulator scaled_squared_norm(const VectorType& vec,
-                                                                               const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr Accumulator scaled_squared_norm(const VectorType& vec,
+                                                                                         const Accumulator& factor) {
     if (is_contiguous(vec)) {
       const ConstContiguousMap contiguous(vec.data(), vec.size());
       return stable_normalization_dispatch<ConstContiguousMap, Accumulator, false>::scaled_squared_norm(contiguous,
@@ -137,8 +144,8 @@ struct stable_normalization_dispatch<VectorType, Accumulator, true> {
   }
 
   template <typename ResultType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void assign_scaled(ResultType& result, const VectorType& vec,
-                                                                  const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void assign_scaled(ResultType& result, const VectorType& vec,
+                                                                            const Accumulator& factor) {
     if (is_contiguous(vec)) {
       const ConstContiguousMap contiguous(vec.data(), vec.size());
       Map<PlainVector> output(result.data(), result.size());
@@ -148,7 +155,8 @@ struct stable_normalization_dispatch<VectorType, Accumulator, true> {
     stable_normalization_dispatch<VectorType, Accumulator, false>::assign_scaled(result, vec, factor);
   }
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void scale_in_place(VectorType& vec, const Accumulator& factor) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void scale_in_place(VectorType& vec,
+                                                                             const Accumulator& factor) {
     if (is_contiguous(vec)) {
       ContiguousMap contiguous(vec.data(), vec.size());
       stable_normalization_dispatch<ContiguousMap, Accumulator, false>::scale_in_place(contiguous, factor);
@@ -160,19 +168,20 @@ struct stable_normalization_dispatch<VectorType, Accumulator, true> {
 
 // Prevent fast-math from merging normal scale factors into a subnormal factor.
 template <typename VectorType, typename Accumulator>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void stable_normalization_scale_in_place(VectorType& vec,
-                                                                             const Accumulator& factor) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE constexpr void stable_normalization_scale_in_place(VectorType& vec,
+                                                                                       const Accumulator& factor) {
   stable_normalization_dispatch<VectorType, Accumulator>::scale_in_place(vec, factor);
 }
 
 template <typename VectorType, typename Divisor>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void stable_normalization_divide_in_place(VectorType& vec, const Divisor& divisor) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE constexpr void stable_normalization_divide_in_place(VectorType& vec,
+                                                                                        const Divisor& divisor) {
   vec /= divisor;
 }
 
 template <typename VectorType, typename Accumulator>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void stable_normalization_with_division(VectorType& vec,
-                                                                              const Accumulator& maxCoeff) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void stable_normalization_with_division(VectorType& vec,
+                                                                                        const Accumulator& maxCoeff) {
   using RealScalar = typename NumTraits<typename traits<VectorType>::Scalar>::Real;
   // Two normal divisors avoid an exceptional reciprocal and fast-math
   // reassociation into multiplication by 1 / maxCoeff.
@@ -190,14 +199,14 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void stable_normalization_with_division(Ve
 template <typename VectorType, typename Accumulator,
           bool = use_subnormal_preserving_scaling<Accumulator, typename traits<VectorType>::Scalar>::value>
 struct stable_normalization_subnormal_recovery {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(VectorType&) {}
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void run(VectorType&) {}
 };
 
 template <typename VectorType, typename Accumulator>
 struct stable_normalization_subnormal_recovery<VectorType, Accumulator, true> {
   using RealScalar = typename NumTraits<typename traits<VectorType>::Scalar>::Real;
 
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(VectorType& vec) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void run(VectorType& vec) {
     using Binary = binary_floating_point_traits<RealScalar>;
     using Bits = typename Binary::Bits;
     decltype(auto) components = vec.realView();
@@ -239,6 +248,9 @@ template <typename Derived, typename Scalar = typename traits<Derived>::Scalar, 
 struct squared_norm_impl {
   using Accumulator = typename scalar_accumulator<typename NumTraits<Scalar>::Real>::type;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Accumulator run(const Derived& a) {
+    // Before C++26, constant evaluation cannot form realView() of std::complex coefficients.
+    if (!constexpr_complex_components && complex_array_access<Scalar>::value && is_constant_evaluated())
+      return a.cwiseAbs2().sum();
     return a.realView().template cast<Accumulator>().cwiseAbs2().sum();
   }
 };
@@ -254,7 +266,9 @@ struct squared_norm_impl<Derived, bool, void> {
 template <typename Derived, typename Scalar>
 struct squared_norm_impl<Derived, Scalar, std::enable_if_t<squared_norm_runtime_unit_stride<Derived>::value>> {
   using Accumulator = typename scalar_accumulator<typename NumTraits<Scalar>::Real>::type;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Accumulator run(const Derived& a) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Accumulator run(const Derived& a) {
+    if (!constexpr_complex_components && complex_array_access<Scalar>::value && is_constant_evaluated())
+      return a.cwiseAbs2().sum();
     if (a.innerStride() == 1 && (a.outerSize() == 1 || a.outerStride() == a.innerSize())) {
       using PlainVector = Matrix<Scalar, Dynamic, 1>;
       Map<const PlainVector, evaluator<Derived>::Alignment> contiguous(a.data(), a.size());
@@ -268,11 +282,11 @@ struct squared_norm_impl<Derived, Scalar, std::enable_if_t<squared_norm_runtime_
 template <typename VectorType, typename Accumulator,
           bool = std::is_same<typename NumTraits<typename traits<VectorType>::Scalar>::Real, Accumulator>::value>
 struct normalization_impl {
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE typename VectorType::PlainObject normalized(const VectorType& vec,
-                                                                                           const Accumulator& z) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr typename VectorType::PlainObject normalized(
+      const VectorType& vec, const Accumulator& z) {
     return vec / numext::sqrt(z);
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void normalize(VectorType& vec, const Accumulator& z) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void normalize(VectorType& vec, const Accumulator& z) {
     vec /= numext::sqrt(z);
   }
 };
@@ -281,14 +295,14 @@ struct normalization_impl {
 template <typename VectorType, typename Accumulator>
 struct normalization_impl<VectorType, Accumulator, false> {
   using Dispatch = stable_normalization_dispatch<VectorType, Accumulator>;
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE typename VectorType::PlainObject normalized(const VectorType& vec,
-                                                                                           const Accumulator& z) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr typename VectorType::PlainObject normalized(
+      const VectorType& vec, const Accumulator& z) {
     typename VectorType::PlainObject result;
     result.resize(vec.rows(), vec.cols());
     Dispatch::assign_scaled(result, vec, Accumulator(1) / numext::sqrt(z));
     return result;
   }
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void normalize(VectorType& vec, const Accumulator& z) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE constexpr void normalize(VectorType& vec, const Accumulator& z) {
     Dispatch::scale_in_place(vec, Accumulator(1) / numext::sqrt(z));
   }
 };
@@ -336,7 +350,7 @@ MatrixBase<Derived>::squaredNorm() const {
  * \sa lpNorm(), dot(), squaredNorm()
  */
 template <typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename NumTraits<typename internal::traits<Derived>::Scalar>::Real
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr typename NumTraits<typename internal::traits<Derived>::Scalar>::Real
 MatrixBase<Derived>::norm() const {
   return RealScalar(numext::sqrt(internal::squared_norm_impl<Derived>::run(derived())));
 }
@@ -351,8 +365,8 @@ MatrixBase<Derived>::norm() const {
  * \sa norm(), normalize()
  */
 template <typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const typename MatrixBase<Derived>::PlainObject MatrixBase<Derived>::normalized()
-    const {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const typename MatrixBase<Derived>::PlainObject
+MatrixBase<Derived>::normalized() const {
   using Nested_ = typename internal::nested_eval<Derived, 2>::type;
   using NestedClean = internal::remove_all_t<Nested_>;
   using Accumulator = typename internal::scalar_accumulator<RealScalar>::type;
@@ -374,7 +388,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const typename MatrixBase<Derived>::PlainO
  * \sa norm(), normalized()
  */
 template <typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void MatrixBase<Derived>::normalize() {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void MatrixBase<Derived>::normalize() {
   using Accumulator = typename internal::scalar_accumulator<RealScalar>::type;
   const Accumulator z = internal::squared_norm_impl<Derived>::run(derived());
   // NOTE: after extensive benchmarking, this conditional does not impact performance, at least on recent x86 CPU
@@ -394,7 +408,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void MatrixBase<Derived>::normalize() {
  * \sa stableNorm(), stableNormalize(), normalized()
  */
 template <typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const typename MatrixBase<Derived>::PlainObject
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const typename MatrixBase<Derived>::PlainObject
 MatrixBase<Derived>::stableNormalized() const {
   using Nested_ = typename internal::nested_eval<Derived, 3>::type;
   using NestedClean = internal::remove_all_t<Nested_>;
@@ -414,12 +428,12 @@ MatrixBase<Derived>::stableNormalized() const {
   }
   if (EIGEN_PREDICT_FALSE(!(w <= highest))) return vec;
 
-  Accumulator invScale;
+  Accumulator invScale{};
   if (EIGEN_PREDICT_TRUE((internal::stable_normalization_inv_scale<RealScalar>(w, invScale)))) {
     const Accumulator z = Dispatch::scaled_squared_norm(vec, invScale);
     if (z > Accumulator(0)) {
       const Accumulator sqrt_z = numext::sqrt(z);
-      Accumulator factor;
+      Accumulator factor{};
       PlainObject normalized;
       normalized.resize(rows(), cols());
       if (EIGEN_PREDICT_TRUE(internal::stable_normalization_combined_factor(invScale, sqrt_z, factor))) {
@@ -454,7 +468,7 @@ MatrixBase<Derived>::stableNormalized() const {
  * \sa stableNorm(), stableNormalized(), normalize()
  */
 template <typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void MatrixBase<Derived>::stableNormalize() {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void MatrixBase<Derived>::stableNormalize() {
   using Accumulator = typename internal::scalar_accumulator<RealScalar>::type;
   using Dispatch = internal::stable_normalization_dispatch<Derived, Accumulator>;
   if (EIGEN_PREDICT_FALSE(size() == 0)) return;
@@ -467,12 +481,12 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void MatrixBase<Derived>::stableNormalize(
   }
   if (EIGEN_PREDICT_FALSE(!(w <= highest))) return;
 
-  Accumulator invScale;
+  Accumulator invScale{};
   if (EIGEN_PREDICT_TRUE((internal::stable_normalization_inv_scale<RealScalar>(w, invScale)))) {
     const Accumulator z = Dispatch::scaled_squared_norm(derived(), invScale);
     if (z > Accumulator(0)) {
       const Accumulator sqrt_z = numext::sqrt(z);
-      Accumulator factor;
+      Accumulator factor{};
       if (EIGEN_PREDICT_TRUE(internal::stable_normalization_combined_factor(invScale, sqrt_z, factor))) {
         Dispatch::scale_in_place(derived(), factor);
       } else {
@@ -495,7 +509,7 @@ namespace internal {
 // The p-th root of a nonnegative sum of p-th powers. RealScalar(1) / p is 0 for an integer RealScalar, so an integer
 // root is truncated to the integer type, like the square root in norm(): it is the largest r with r^p <= sum.
 template <typename RealScalar>
-EIGEN_DEVICE_FUNC inline RealScalar lp_norm_root(const RealScalar& sum, int p, std::false_type /* IsInteger */) {
+EIGEN_DEVICE_FUNC constexpr RealScalar lp_norm_root(const RealScalar& sum, int p, std::false_type /* IsInteger */) {
   // Rounding 1/p to half or bfloat16 can change the rounded root. Large p can also overflow half.
   using Accumulator = typename scalar_accumulator<RealScalar>::type;
   using Divisor = std::conditional_t<std::is_floating_point<Accumulator>::value, Accumulator, int>;
@@ -503,7 +517,7 @@ EIGEN_DEVICE_FUNC inline RealScalar lp_norm_root(const RealScalar& sum, int p, s
 }
 
 // Whether base^p <= limit, without overflowing.
-EIGEN_DEVICE_FUNC inline bool lp_norm_power_at_most(unsigned long long base, int p, unsigned long long limit) {
+EIGEN_DEVICE_FUNC constexpr bool lp_norm_power_at_most(unsigned long long base, int p, unsigned long long limit) {
   unsigned long long power = 1;
   for (int i = 0; i < p; ++i) {
     if (base != 0 && power > limit / base) return false;
@@ -513,14 +527,26 @@ EIGEN_DEVICE_FUNC inline bool lp_norm_power_at_most(unsigned long long base, int
 }
 
 // Built-in integers: an estimate from double, which is off by at most a few units, is corrected by comparing exactly
-// with the powers of its neighbors; pow(64., 1. / 3) = 3.9999999999999996 would otherwise truncate to 3.
+// with the powers of its neighbors; pow(64., 1. / 3) = 3.9999999999999996 would otherwise truncate to 3. Constant
+// evaluation, which has no real pow, bisects [0, s] with the same exact comparison instead.
 template <typename RealScalar>
-EIGEN_DEVICE_FUNC inline RealScalar lp_norm_integer_root(const RealScalar& sum, int p,
-                                                         std::true_type /* is_integral */) {
+EIGEN_DEVICE_FUNC constexpr RealScalar lp_norm_integer_root(const RealScalar& sum, int p,
+                                                            std::true_type /* is_integral */) {
   // p <= 0 is outside the domain, and no root is at most the sum there: the loops below would not end. 1 / 0 is not
   // evaluated either.
   if (p <= 0) return numext::pow(sum, p == 0 ? RealScalar(0) : RealScalar(1) / p);
   const unsigned long long s = static_cast<unsigned long long>(sum);
+  if (is_constant_evaluated()) {
+    unsigned long long low = 0, high = s;
+    while (low < high) {
+      const unsigned long long mid = low + (high - low + 1) / 2;
+      if (lp_norm_power_at_most(mid, p, s))
+        low = mid;
+      else
+        high = mid - 1;
+    }
+    return static_cast<RealScalar>(low);
+  }
   unsigned long long root = static_cast<unsigned long long>(numext::pow(static_cast<double>(s), 1.0 / p));
   while (lp_norm_power_at_most(root + 1, p, s)) ++root;
   while (!lp_norm_power_at_most(root, p, s)) --root;
@@ -529,20 +555,20 @@ EIGEN_DEVICE_FUNC inline RealScalar lp_norm_integer_root(const RealScalar& sum, 
 
 // Other integer types: the estimate from double, truncated.
 template <typename RealScalar>
-EIGEN_DEVICE_FUNC inline RealScalar lp_norm_integer_root(const RealScalar& sum, int p,
-                                                         std::false_type /* is_integral */) {
+EIGEN_DEVICE_FUNC constexpr RealScalar lp_norm_integer_root(const RealScalar& sum, int p,
+                                                            std::false_type /* is_integral */) {
   return static_cast<RealScalar>(numext::floor(numext::pow(static_cast<double>(sum), 1.0 / p)));
 }
 
 template <typename RealScalar>
-EIGEN_DEVICE_FUNC inline RealScalar lp_norm_root(const RealScalar& sum, int p, std::true_type /* IsInteger */) {
+EIGEN_DEVICE_FUNC constexpr RealScalar lp_norm_root(const RealScalar& sum, int p, std::true_type /* IsInteger */) {
   return lp_norm_integer_root(sum, p, bool_constant<std::is_integral<RealScalar>::value>());
 }
 
 // Whether the unscaled S = sum_i |x_i|^p is accurate. Underflow, gradual or flushed, changes S by at most n m, with m
 // the smallest normal number; for m / eps < S that is below n eps S, the order of the rounding error of the sum.
 template <typename RealScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar& sum) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool lp_norm_sum_in_range(const RealScalar& sum) {
   using Accumulator = typename scalar_accumulator<RealScalar>::type;
   const Accumulator s = static_cast<Accumulator>(sum);
   const Accumulator highest = static_cast<Accumulator>(NumTraits<RealScalar>::highest());
@@ -556,11 +582,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar
 // y / s for y = |a x_i|. The barrier keeps fast-math from merging a and 1 / s: a / s can be subnormal.
 template <typename Scalar>
 struct lp_norm_divide_op {
-  EIGEN_DEVICE_FUNC explicit lp_norm_divide_op(const Scalar& divisor) : m_divisor(divisor) {}
+  EIGEN_DEVICE_FUNC constexpr explicit lp_norm_divide_op(const Scalar& divisor) : m_divisor(divisor) {}
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(const Scalar& y) const { return packetOp(y); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(Packet y) const {
-    pbarrier(y);
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Packet packetOp(Packet y) const {
+    if (!is_constant_evaluated()) pbarrier(y);
     return pdiv(y, pset1<Packet>(m_divisor));
   }
   const Scalar m_divisor;
@@ -571,17 +597,18 @@ struct functor_traits<lp_norm_divide_op<Scalar>> : functor_traits<scalar_quotien
 
 // x with components of type Accumulator. std::complex<half> does not convert to std::complex<float>.
 template <typename Accumulator, typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) lp_norm_widen_impl(const Derived& x, std::false_type) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr decltype(auto) lp_norm_widen_impl(const Derived& x, std::false_type) {
   using Scalar = typename Derived::Scalar;
   return x.template cast<std::conditional_t<NumTraits<Scalar>::IsComplex, Scalar, Accumulator>>();
 }
 template <typename Accumulator, typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto lp_norm_widen_impl(const Derived& x, std::true_type /* IsNarrowComplex */) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr auto lp_norm_widen_impl(const Derived& x,
+                                                                        std::true_type /* IsNarrowComplex */) {
   return x.unaryExpr(
       [](const typename Derived::Scalar& z) { return std::complex<Accumulator>(numext::real(z), numext::imag(z)); });
 }
 template <typename Accumulator, typename Derived>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) lp_norm_widen(const Derived& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr decltype(auto) lp_norm_widen(const Derived& x) {
   using IsNarrowComplex = bool_constant<NumTraits<typename Derived::Scalar>::IsComplex &&
                                         !std::is_same<Accumulator, typename Derived::RealScalar>::value>;
   return lp_norm_widen_impl<Accumulator>(x, IsNarrowComplex());
@@ -589,20 +616,22 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) lp_norm_widen(const Derived
 
 // value * scale, for float and double through integer significands: FTZ would flush a subnormal norm.
 template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar lp_norm_unscale(const Scalar& value, const Scalar& scale, std::true_type) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar lp_norm_unscale(const Scalar& value, const Scalar& scale,
+                                                                       std::true_type) {
   return scale_binary_by_power_of_two(value, scale);
 }
 template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar lp_norm_unscale(Scalar value, const Scalar& scale, std::false_type) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar lp_norm_unscale(Scalar value, const Scalar& scale,
+                                                                       std::false_type) {
   // Fast-math could merge s and 1 / a into max_i |x_i|, which can be subnormal where the norm is not.
-  pbarrier(value);
+  if (!is_constant_evaluated()) pbarrier(value);
   return value * scale;
 }
 
 // ||x||_p = (s / a) ||y / s||_p with y_i = |a x_i|, s = max_i y_i and a the power of two that brings the largest
 // component of x near 1. sum_i (y_i / s)^p is in [1, n] for every p > 0; a alone does not ensure that for large p.
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE constexpr RealScalar lp_norm_rescaled(const Derived& x) {
   using Accumulator = typename scalar_accumulator<RealScalar>::type;
   typename nested_eval<Derived, 3>::type nested(x);
   const auto& wide = lp_norm_widen<Accumulator>(nested);
@@ -623,12 +652,14 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x
 
 // Integer scalars, which cannot be rescaled, and p <= 0.
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar lp_norm_impl(const Derived& x, std::false_type /* Rescale */) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr RealScalar lp_norm_impl(const Derived& x,
+                                                                        std::false_type /* Rescale */) {
   return lp_norm_root(x.cwiseAbs().array().pow(p).sum(), p, bool_constant<NumTraits<RealScalar>::IsInteger>());
 }
 
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar lp_norm_impl(const Derived& x, std::true_type /* Rescale */) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr RealScalar lp_norm_impl(const Derived& x,
+                                                                        std::true_type /* Rescale */) {
   using Accumulator = typename scalar_accumulator<RealScalar>::type;
   const Accumulator sum = lp_norm_widen<Accumulator>(x).cwiseAbs().array().pow(p).sum();
   if (EIGEN_PREDICT_TRUE(lp_norm_sum_in_range(sum))) return RealScalar(lp_norm_root(sum, p, std::false_type()));
@@ -638,7 +669,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar lp_norm_impl(const Derived& x, 
 template <typename Derived, int p>
 struct lpNorm_selector {
   using RealScalar = typename NumTraits<typename traits<Derived>::Scalar>::Real;
-  EIGEN_DEVICE_FUNC static inline RealScalar run(const MatrixBase<Derived>& m) {
+  EIGEN_DEVICE_FUNC static constexpr RealScalar run(const MatrixBase<Derived>& m) {
     // Evaluate a product only once: the rescaled path reads the argument again.
     typename nested_eval<Derived, 1>::type nested(m.derived());
     return lp_norm_impl<p>(nested, bool_constant<(p > 0 && !NumTraits<RealScalar>::IsInteger)>());
@@ -647,7 +678,7 @@ struct lpNorm_selector {
 
 template <typename Derived>
 struct lpNorm_selector<Derived, 1> {
-  EIGEN_DEVICE_FUNC static inline typename NumTraits<typename traits<Derived>::Scalar>::Real run(
+  EIGEN_DEVICE_FUNC static constexpr typename NumTraits<typename traits<Derived>::Scalar>::Real run(
       const MatrixBase<Derived>& m) {
     return m.cwiseAbs().sum();
   }
@@ -655,7 +686,7 @@ struct lpNorm_selector<Derived, 1> {
 
 template <typename Derived>
 struct lpNorm_selector<Derived, 2> {
-  EIGEN_DEVICE_FUNC static inline typename NumTraits<typename traits<Derived>::Scalar>::Real run(
+  EIGEN_DEVICE_FUNC static constexpr typename NumTraits<typename traits<Derived>::Scalar>::Real run(
       const MatrixBase<Derived>& m) {
     return m.norm();
   }
@@ -664,7 +695,7 @@ struct lpNorm_selector<Derived, 2> {
 template <typename Derived>
 struct lpNorm_selector<Derived, Infinity> {
   using RealScalar = typename NumTraits<typename traits<Derived>::Scalar>::Real;
-  EIGEN_DEVICE_FUNC static inline RealScalar run(const MatrixBase<Derived>& m) {
+  EIGEN_DEVICE_FUNC static constexpr RealScalar run(const MatrixBase<Derived>& m) {
     // Like the other norms, NaN in, NaN out; PropagateFast may return an arbitrary coefficient.
     return redux_with_identity(m.cwiseAbs(), scalar_max_op<RealScalar, RealScalar, PropagateNaN>(), RealScalar(0));
   }
@@ -698,9 +729,9 @@ struct lpNorm_selector<Derived, Infinity> {
 template <typename Derived>
 template <int p>
 #ifndef EIGEN_PARSED_BY_DOXYGEN
-EIGEN_DEVICE_FUNC inline typename NumTraits<typename internal::traits<Derived>::Scalar>::Real
+EIGEN_DEVICE_FUNC constexpr typename NumTraits<typename internal::traits<Derived>::Scalar>::Real
 #else
-EIGEN_DEVICE_FUNC MatrixBase<Derived>::RealScalar
+EIGEN_DEVICE_FUNC constexpr MatrixBase<Derived>::RealScalar
 #endif
 MatrixBase<Derived>::lpNorm() const {
   return internal::lpNorm_selector<Derived, p>::run(*this);
@@ -713,7 +744,7 @@ MatrixBase<Derived>::lpNorm() const {
  */
 template <typename Derived>
 template <int p>
-EIGEN_DEVICE_FUNC inline typename DenseBase<Derived>::RealScalar DenseBase<Derived>::lpNorm() const {
+EIGEN_DEVICE_FUNC constexpr typename DenseBase<Derived>::RealScalar DenseBase<Derived>::lpNorm() const {
   return derived().matrix().template lpNorm<p>();
 }
 
@@ -731,7 +762,7 @@ EIGEN_DEVICE_FUNC inline typename DenseBase<Derived>::RealScalar DenseBase<Deriv
  * Output: \verbinclude MatrixBase_isUnitary.out
  */
 template <typename Derived>
-bool MatrixBase<Derived>::isUnitary(const RealScalar& prec) const {
+constexpr bool MatrixBase<Derived>::isUnitary(const RealScalar& prec) const {
   typename internal::nested_eval<Derived, 1>::type self(derived());
   for (Index i = 0; i < cols(); ++i) {
     if (!internal::isApprox(self.col(i).squaredNorm(), static_cast<RealScalar>(1), prec)) return false;

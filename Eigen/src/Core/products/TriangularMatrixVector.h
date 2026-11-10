@@ -260,8 +260,9 @@ namespace internal {
 
 // A zero factor inside a unit triangle annihilates only its stored, strictly triangular part.
 template <int Mode, bool LhsIsTriangular, typename Dest, typename Lhs, typename Rhs>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool triangular_product_zero_scale(Dest& dst, const Lhs& lhs, const Rhs& rhs,
-                                                                         const typename Dest::Scalar& alpha) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool triangular_product_zero_scale(Dest& dst, const Lhs& lhs,
+                                                                                   const Rhs& rhs,
+                                                                                   const typename Dest::Scalar& alpha) {
   const bool lhsZero = blas_traits<Lhs>::hasZeroScalarFactor(lhs);
   const bool rhsZero = blas_traits<Rhs>::hasZeroScalarFactor(rhs);
   EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) != 0) {

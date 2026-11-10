@@ -49,7 +49,7 @@ namespace internal {
 
 // Requires 0 <= i < j < matrix.rows(). The row prefixes may contain already-computed factors.
 template <typename MatrixType>
-EIGEN_DEVICE_FUNC void selfadjoint_swap_lower(MatrixType& matrix, Index i, Index j) {
+EIGEN_DEVICE_FUNC constexpr void selfadjoint_swap_lower(MatrixType& matrix, Index i, Index j) {
   using Scalar = typename MatrixType::Scalar;
   const Index size = matrix.rows();
   eigen_internal_assert(matrix.cols() == size && i >= 0 && i < j && j < size);
@@ -69,7 +69,7 @@ EIGEN_DEVICE_FUNC void selfadjoint_swap_lower(MatrixType& matrix, Index i, Index
 
 // Consumes an owning copy of the permutation, disjoint from matrix.
 template <typename MatrixType, typename PermutationType>
-EIGEN_DEVICE_FUNC void selfadjoint_apply_permutation_lower(MatrixType& matrix, PermutationType& remaining) {
+EIGEN_DEVICE_FUNC constexpr void selfadjoint_apply_permutation_lower(MatrixType& matrix, PermutationType& remaining) {
   const Index size = matrix.rows();
   for (Index i = 0; i < size; ++i) {
     while (Index(remaining.indices().coeff(i)) != i) {
@@ -125,44 +125,44 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
   };
   using PlainObject = typename MatrixType::PlainObject;
 
-  EIGEN_DEVICE_FUNC explicit inline SelfAdjointView(MatrixType& matrix) : m_matrix(matrix) {}
+  EIGEN_DEVICE_FUNC explicit constexpr SelfAdjointView(MatrixType& matrix) : m_matrix(matrix) {}
   using Base::operator*;
   EIGEN_DEFAULT_COPY_CONSTRUCTOR(SelfAdjointView)
 
   /** Assigns a matrix expression to the referenced triangular part of the selfadjoint matrix. */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator=(const MatrixBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator=(const MatrixBase<OtherDerived>& other) {
     m_matrix.template triangularView<UpLo>() = other;
     return *this;
   }
 
   /** Assigns a triangular or selfadjoint expression without materializing a dense temporary. */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator=(const TriangularBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator=(const TriangularBase<OtherDerived>& other) {
     other.evalToLazy(m_matrix);
     return *this;
   }
 
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator=(const SelfAdjointView& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator=(const SelfAdjointView& other) {
     return *this = static_cast<const Base&>(other);
   }
 
   /** \sa MatrixBase::operator+=() */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator+=(const DenseBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator+=(const DenseBase<OtherDerived>& other) {
     m_matrix.template triangularView<UpLo>() += other;
     return *this;
   }
 
   /** \sa MatrixBase::operator-=() */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator-=(const DenseBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator-=(const DenseBase<OtherDerived>& other) {
     m_matrix.template triangularView<UpLo>() -= other;
     return *this;
   }
 
   /** \sa MatrixBase::operator*=() */
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator*=(const Scalar& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator*=(const Scalar& other) {
     eigen_assert(numext::imag(other) == typename NumTraits<Scalar>::Real(0) &&
                  "SelfAdjointView in-place scaling requires a real scalar; "
                  "scaling only the stored triangle by a non-real scalar would "
@@ -172,7 +172,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
   }
 
   /** \sa DenseBase::operator/=() */
-  EIGEN_DEVICE_FUNC SelfAdjointView& operator/=(const Scalar& other) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& operator/=(const Scalar& other) {
     eigen_assert(numext::imag(other) == typename NumTraits<Scalar>::Real(0) &&
                  "SelfAdjointView in-place division requires a real scalar; "
                  "dividing only the stored triangle by a non-real scalar would "
@@ -193,14 +193,15 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \endcode
    */
   template <typename PermutationDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyPermutation(const PermutationBase<PermutationDerived>& permutation) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyPermutation(
+      const PermutationBase<PermutationDerived>& permutation) {
     typename PermutationDerived::PlainPermutationType remaining(permutation);
     return applyPermutationInPlace(remaining);
   }
 
   /** Applies an inverse (or transposed) permutation in place. \sa applyPermutation() */
   template <typename PermutationDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyPermutation(
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyPermutation(
       const InverseImpl<PermutationDerived, PermutationStorage>& permutation) {
     typename PermutationDerived::PlainPermutationType remaining(permutation);
     return applyPermutationInPlace(remaining);
@@ -212,13 +213,14 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \sa applyPermutation(), applyTransposition()
    */
   template <typename TranspositionsDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyPermutation(const TranspositionsBase<TranspositionsDerived>& transpositions) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyPermutation(
+      const TranspositionsBase<TranspositionsDerived>& transpositions) {
     return applyTranspositions<false>(transpositions);
   }
 
   /** Applies an inverse (or transposed) sequence of transpositions in place. \sa applyPermutation() */
   template <typename TranspositionsDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyPermutation(
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyPermutation(
       const Transpose<TranspositionsBase<TranspositionsDerived>>& transpositions) {
     return applyTranspositions<true>(transpositions.nestedExpression());
   }
@@ -230,7 +232,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \returns a reference to \c *this.
    * \sa applyPermutation()
    */
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyTransposition(Index i, Index j) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyTransposition(Index i, Index j) {
     EIGEN_STATIC_ASSERT_LVALUE(MatrixType);
     eigen_assert(this->rows() == this->cols() && i >= 0 && j >= 0 && i < this->rows() && j < this->rows());
     if (i == j) return *this;
@@ -252,13 +254,13 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
     return m_matrix;
   }
 
-  EIGEN_DEVICE_FUNC const SelfAdjointView<
+  EIGEN_DEVICE_FUNC constexpr const SelfAdjointView<
       const EIGEN_EXPR_BINARYOP_SCALAR_RETURN_TYPE(MatrixType, Scalar, internal::scalar_product_op), UpLo>
   operator*(const Scalar& s) const {
     return (nestedExpression() * s).template selfadjointView<UpLo>();
   }
 
-  friend EIGEN_DEVICE_FUNC const SelfAdjointView<
+  friend EIGEN_DEVICE_FUNC constexpr const SelfAdjointView<
       const EIGEN_SCALAR_BINARYOP_EXPR_RETURN_TYPE(Scalar, MatrixType, internal::scalar_product_op), UpLo>
   operator*(const Scalar& s, const SelfAdjointView& mat) {
     return (s * mat.nestedExpression()).template selfadjointView<UpLo>();
@@ -277,8 +279,8 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \sa rankUpdate(const MatrixBase<DerivedU>&, Scalar)
    */
   template <typename DerivedU, typename DerivedV>
-  EIGEN_DEVICE_FUNC SelfAdjointView& rankUpdate(const MatrixBase<DerivedU>& u, const MatrixBase<DerivedV>& v,
-                                                const Scalar& alpha = Scalar(1));
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& rankUpdate(const MatrixBase<DerivedU>& u, const MatrixBase<DerivedV>& v,
+                                                          const Scalar& alpha = Scalar(1));
 
   /** Perform a symmetric rank K update of the selfadjoint matrix \c *this:
    * \f$ this = this + \alpha ( u u^* ) \f$ where \a u is a vector or matrix.
@@ -294,7 +296,8 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \sa rankUpdate(const MatrixBase<DerivedU>&, const MatrixBase<DerivedV>&, Scalar)
    */
   template <typename DerivedU>
-  EIGEN_DEVICE_FUNC SelfAdjointView& rankUpdate(const MatrixBase<DerivedU>& u, const Scalar& alpha = Scalar(1));
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& rankUpdate(const MatrixBase<DerivedU>& u,
+                                                          const Scalar& alpha = Scalar(1));
 
   /** \returns an expression of a triangular view extracted from the current selfadjoint view of a given triangular part
    *
@@ -308,10 +311,10 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * \sa MatrixBase::triangularView(), class TriangularView
    */
   template <unsigned int TriMode>
-  EIGEN_DEVICE_FUNC
-      std::conditional_t<(TriMode & (Upper | Lower)) == (UpLo & (Upper | Lower)), TriangularView<MatrixType, TriMode>,
-                         TriangularView<typename MatrixType::AdjointReturnType, TriMode> >
-      triangularView() const {
+  EIGEN_DEVICE_FUNC constexpr std::conditional_t<(TriMode & (Upper | Lower)) == (UpLo & (Upper | Lower)),
+                                                 TriangularView<MatrixType, TriMode>,
+                                                 TriangularView<typename MatrixType::AdjointReturnType, TriMode>>
+  triangularView() const {
     std::conditional_t<(TriMode & (Upper | Lower)) == (UpLo & (Upper | Lower)), MatrixType&,
                        typename MatrixType::ConstTransposeReturnType>
         tmp1(m_matrix);
@@ -328,7 +331,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * This method simply returns the diagonal of the nested expression, thus by-passing the SelfAdjointView decorator.
    *
    * \sa MatrixBase::diagonal(), class Diagonal */
-  EIGEN_DEVICE_FUNC typename MatrixType::ConstDiagonalReturnType diagonal() const {
+  EIGEN_DEVICE_FUNC constexpr typename MatrixType::ConstDiagonalReturnType diagonal() const {
     return typename MatrixType::ConstDiagonalReturnType(m_matrix);
   }
 
@@ -337,7 +340,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    * (complex) scalars the unstored entries are conjugates of stored ones, and
    * since |conj(x)| = |x| the result matches the L1 norm of the full matrix.
    */
-  EIGEN_DEVICE_FUNC RealScalar l1Norm() const {
+  EIGEN_DEVICE_FUNC constexpr RealScalar l1Norm() const {
     using Read = internal::triangular_view_read<SelfAdjointView>;
     return Read::rescaleNorm(*this, internal::selfadjoint_l1_norm<UpLo>(Read::normInput(*this)));
   }
@@ -358,7 +361,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
 
  private:
   template <typename PermutationType>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyPermutationInPlace(PermutationType& remaining) {
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyPermutationInPlace(PermutationType& remaining) {
     EIGEN_STATIC_ASSERT_LVALUE(MatrixType);
     eigen_assert(this->rows() == this->cols() && this->rows() == remaining.size());
     EIGEN_IF_CONSTEXPR (UpLo == Lower) {
@@ -371,7 +374,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
   }
 
   template <bool Reverse, typename TranspositionsDerived>
-  EIGEN_DEVICE_FUNC SelfAdjointView& applyTranspositions(
+  EIGEN_DEVICE_FUNC constexpr SelfAdjointView& applyTranspositions(
       const TranspositionsBase<TranspositionsDerived>& transpositions) {
     EIGEN_STATIC_ASSERT_LVALUE(MatrixType);
     eigen_assert(this->rows() == this->cols() && this->rows() == transpositions.size());
@@ -438,27 +441,28 @@ class triangular_dense_assignment_kernel<UpLo, SelfAdjoint, SetOpposite, DstEval
   using Scalar = typename Base::Scalar;
   using AssignmentTraits = typename Base::AssignmentTraits;
 
-  EIGEN_DEVICE_FUNC triangular_dense_assignment_kernel(DstEvaluatorType& dst, const SrcEvaluatorType& src,
-                                                       const Functor& func, DstXprType& dstExpr)
+  EIGEN_DEVICE_FUNC constexpr triangular_dense_assignment_kernel(DstEvaluatorType& dst, const SrcEvaluatorType& src,
+                                                                 const Functor& func, DstXprType& dstExpr)
       : Base(dst, src, func, dstExpr) {}
 
-  EIGEN_DEVICE_FUNC void assignCoeff(Index row, Index col) {
+  EIGEN_DEVICE_FUNC constexpr void assignCoeff(Index row, Index col) {
     eigen_internal_assert(row != col);
     Scalar tmp = m_src.coeff(row, col);
-    selfadjoint_mirror_barrier<triangular_assignment_unrolls<DstEvaluatorType, SrcEvaluatorType>::value>(tmp);
+    if (!is_constant_evaluated())
+      selfadjoint_mirror_barrier<triangular_assignment_unrolls<DstEvaluatorType, SrcEvaluatorType>::value>(tmp);
     m_functor.assignCoeff(m_dst.coeffRef(row, col), tmp);
     m_functor.assignCoeff(m_dst.coeffRef(col, row), numext::conj(tmp));
   }
 
   // Override to ensure the SelfAdjoint assignCoeff (which mirrors conjugates) is called,
   // not the base class version (which is a plain copy).
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void assignCoeffByOuterInner(Index outer, Index inner) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void assignCoeffByOuterInner(Index outer, Index inner) {
     Index row = Base::rowIndexByOuterInner(outer, inner);
     Index col = Base::colIndexByOuterInner(outer, inner);
     assignCoeff(row, col);
   }
 
-  EIGEN_DEVICE_FUNC void assignDiagonalCoeff(Index id) {
+  EIGEN_DEVICE_FUNC constexpr void assignDiagonalCoeff(Index id) {
     using SrcScalar = typename SrcXprType::Scalar;
     EIGEN_IF_CONSTEXPR (NumTraits<SrcScalar>::IsComplex) {
       m_functor.assignCoeff(m_dst.coeffRef(id, id), SrcScalar(numext::real(m_src.coeff(id, id))));
@@ -467,7 +471,9 @@ class triangular_dense_assignment_kernel<UpLo, SelfAdjoint, SetOpposite, DstEval
     }
   }
 
-  EIGEN_DEVICE_FUNC void assignOppositeCoeff(Index, Index) { eigen_internal_assert(false && "should never be called"); }
+  EIGEN_DEVICE_FUNC constexpr void assignOppositeCoeff(Index, Index) {
+    eigen_internal_assert(false && "should never be called");
+  }
 };
 
 }  // end namespace internal

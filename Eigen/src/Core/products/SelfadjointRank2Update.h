@@ -202,50 +202,28 @@ template <typename Xpr>
 using vector_copy_buffer = plain_copy_buffer<
     Matrix<typename Xpr::Scalar, max_size_prefer_dynamic(Xpr::MaxRowsAtCompileTime, Xpr::MaxColsAtCompileTime), 1>>;
 
-}  // end namespace internal
-
-template <typename MatrixType, unsigned int UpLo>
-template <typename DerivedU, typename DerivedV>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjointView<MatrixType, UpLo>::rankUpdate(
-    const MatrixBase<DerivedU>& u, const MatrixBase<DerivedV>& v, const Scalar& alpha) {
-  EIGEN_INTERNAL_ASSERT_VECTOR(u);
-  EIGEN_INTERNAL_ASSERT_VECTOR(v);
-  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(u, *this);
-  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(v, *this);
-  if (internal::is_identically_zero(alpha)) return *this;
-  using UBlasTraits = internal::blas_traits<DerivedU>;
-  using VBlasTraits = internal::blas_traits<DerivedV>;
-  const Scalar uFactor = UBlasTraits::extractScalarFactor(u.derived());
-  const Scalar vFactor = VBlasTraits::extractScalarFactor(v.derived());
-  if (UBlasTraits::hasZeroScalarFactor(u.derived()) || VBlasTraits::hasZeroScalarFactor(v.derived())) return *this;
-
-  // The rank-2 kernel below reorders scalar products.
-  constexpr bool Commutative = internal::blas_product_is_commutative<Scalar, Scalar>::value;
-  EIGEN_IF_CONSTEXPR (!Commutative) {
-    nestedExpression().template triangularView<UpLo>() += typename internal::gemm_product_workspace<MatrixType>::type(
-        alpha * u.reshaped() * v.reshaped().adjoint() + numext::conj(alpha) * v.reshaped() * u.reshaped().adjoint());
-    return *this;
-  }
-
-  // The rank-2 kernel below addresses the matrix with a unit inner stride.
-  if (MatrixType::InnerStrideAtCompileTime != 1 && nestedExpression().innerStride() != 1) {
-    nestedExpression().template triangularView<UpLo>() += typename internal::gemm_product_workspace<MatrixType>::type(
-        alpha * u * v.adjoint() + numext::conj(alpha) * v * u.adjoint());
-    return *this;
-  }
-  Scalar actualAlpha = alpha * uFactor * numext::conj(vFactor);
+// The rank-2 kernel on a matrix with a unit inner stride, for scalars whose products commute.
+template <unsigned int UpLo, typename MatrixType, typename DerivedU, typename DerivedV>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void selfadjoint_rank2_update_kernel(MatrixType& mat, const MatrixBase<DerivedU>& u,
+                                                                         const MatrixBase<DerivedV>& v,
+                                                                         const typename MatrixType::Scalar& alpha) {
+  using Scalar = typename MatrixType::Scalar;
+  using UBlasTraits = blas_traits<DerivedU>;
+  using VBlasTraits = blas_traits<DerivedV>;
+  Scalar actualAlpha = alpha * UBlasTraits::extractScalarFactor(u.derived()) *
+                       numext::conj(VBlasTraits::extractScalarFactor(v.derived()));
   using ActualUType = typename UBlasTraits::DirectLinearAccessType;
-  using ActualUType_ = internal::remove_all_t<ActualUType>;
-  internal::add_const_on_value_type_t<ActualUType> actualU = UBlasTraits::extract(u.derived());
+  using ActualUType_ = remove_all_t<ActualUType>;
+  add_const_on_value_type_t<ActualUType> actualU = UBlasTraits::extract(u.derived());
 
   using ActualVType = typename VBlasTraits::DirectLinearAccessType;
-  using ActualVType_ = internal::remove_all_t<ActualVType>;
-  internal::add_const_on_value_type_t<ActualVType> actualV = VBlasTraits::extract(v.derived());
+  using ActualVType_ = remove_all_t<ActualVType>;
+  add_const_on_value_type_t<ActualVType> actualV = VBlasTraits::extract(v.derived());
 
   // If MatrixType is row major, then we use the routine for lower triangular in the upper triangular case and
   // vice versa, and take the complex conjugate of all coefficients and vector entries.
   enum {
-    IsRowMajor = (internal::traits<MatrixType>::Flags & RowMajorBit) ? 1 : 0,
+    IsRowMajor = (traits<MatrixType>::Flags & RowMajorBit) ? 1 : 0,
     // Only need to conjugate if complex and the condition triggers
     NeedConjU = (int(IsRowMajor) ^ int(UBlasTraits::NeedToConjugate)) && NumTraits<Scalar>::IsComplex,
     NeedConjV = (int(IsRowMajor) ^ int(VBlasTraits::NeedToConjugate)) && NumTraits<Scalar>::IsComplex,
@@ -260,9 +238,8 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjoi
   const Index size = u.size();
 
   // Copy u to a contiguous buffer if it is not contiguous or needs conjugation.
-  const bool copyU = MayCopyU && (NeedConjU || !internal::has_contiguous_vector_access(actualU));
-  std::conditional_t<MayCopyU, internal::vector_copy_buffer<ActualUType_>,
-                     internal::gemv_static_vector_if<Scalar, Dynamic, Dynamic, false>>
+  const bool copyU = MayCopyU && (NeedConjU || !has_contiguous_vector_access(actualU));
+  std::conditional_t<MayCopyU, vector_copy_buffer<ActualUType_>, gemv_static_vector_if<Scalar, Dynamic, Dynamic, false>>
       static_u;
   ei_declare_aligned_stack_constructed_variable_if(copyU, Scalar, uBuffer, size, static_u.data());
   const Scalar* uPtr = copyU ? uBuffer : actualU.data();
@@ -273,9 +250,8 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjoi
   }
 
   // Copy v to a contiguous buffer if it is not contiguous or needs conjugation.
-  const bool copyV = MayCopyV && (NeedConjV || !internal::has_contiguous_vector_access(actualV));
-  std::conditional_t<MayCopyV, internal::vector_copy_buffer<ActualVType_>,
-                     internal::gemv_static_vector_if<Scalar, Dynamic, Dynamic, false>>
+  const bool copyV = MayCopyV && (NeedConjV || !has_contiguous_vector_access(actualV));
+  std::conditional_t<MayCopyV, vector_copy_buffer<ActualVType_>, gemv_static_vector_if<Scalar, Dynamic, Dynamic, false>>
       static_v;
   ei_declare_aligned_stack_constructed_variable_if(copyV, Scalar, vBuffer, size, static_v.data());
   const Scalar* vPtr = copyV ? vBuffer : actualV.data();
@@ -286,17 +262,40 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjoi
   }
 
   using Selector =
-      internal::selfadjoint_rank2_update_selector<Scalar, Index,
-                                                  (IsRowMajor ? int(UpLo == Upper ? Lower : Upper) : UpLo)>;
+      selfadjoint_rank2_update_selector<Scalar, Index, (IsRowMajor ? int(UpLo == Upper ? Lower : Upper) : UpLo)>;
 #if EIGEN_GCC15_FMADDSUB_BUG && defined(__ASSOCIATIVE_MATH__)
   // PR 124802 breaks a complex update only with -fassociative-math, which -ffast-math implies.
   EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex)
-    internal::gcc15_run_without_slp<Selector>(size, nestedExpression().data(), nestedExpression().outerStride(), uPtr,
-                                              vPtr, actualAlpha);
+    gcc15_run_without_slp<Selector>(size, mat.data(), mat.outerStride(), uPtr, vPtr, actualAlpha);
   else
 #endif
-    Selector::run(size, nestedExpression().data(), nestedExpression().outerStride(), uPtr, vPtr, actualAlpha);
+    Selector::run(size, mat.data(), mat.outerStride(), uPtr, vPtr, actualAlpha);
+}
 
+}  // end namespace internal
+
+template <typename MatrixType, unsigned int UpLo>
+template <typename DerivedU, typename DerivedV>
+EIGEN_DEVICE_FUNC constexpr SelfAdjointView<MatrixType, UpLo>& SelfAdjointView<MatrixType, UpLo>::rankUpdate(
+    const MatrixBase<DerivedU>& u, const MatrixBase<DerivedV>& v, const Scalar& alpha) {
+  EIGEN_INTERNAL_ASSERT_VECTOR(u);
+  EIGEN_INTERNAL_ASSERT_VECTOR(v);
+  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(u, *this);
+  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(v, *this);
+  if (internal::is_identically_zero(alpha) || internal::blas_traits<DerivedU>::hasZeroScalarFactor(u.derived()) ||
+      internal::blas_traits<DerivedV>::hasZeroScalarFactor(v.derived()))
+    return *this;
+
+  // The rank-2 kernel reorders scalar products, addresses the matrix with a unit inner stride, and is unavailable in
+  // constant evaluation.
+  constexpr bool Commutative = internal::blas_product_is_commutative<Scalar, Scalar>::value;
+  if (!Commutative || internal::is_constant_evaluated() ||
+      (MatrixType::InnerStrideAtCompileTime != 1 && nestedExpression().innerStride() != 1)) {
+    nestedExpression().template triangularView<UpLo>() += typename internal::gemm_product_workspace<MatrixType>::type(
+        alpha * u.reshaped() * v.reshaped().adjoint() + numext::conj(alpha) * v.reshaped() * u.reshaped().adjoint());
+  } else {
+    internal::selfadjoint_rank2_update_kernel<UpLo>(nestedExpression(), u, v, alpha);
+  }
   return *this;
 }
 
