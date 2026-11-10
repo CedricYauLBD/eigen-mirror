@@ -141,7 +141,7 @@ class SGroup : public internal::tensor_symmetry_pre_analysis<internal::tensor_sy
   SGroup() = default;
   SGroup(const SGroup&) = default;
   // Keep the move constructor non-trivial even for a static base to preserve the calling convention.
-  SGroup(SGroup&& other) noexcept(std::is_nothrow_move_constructible<Base>::value) : Base(std::move(other)) {}
+  constexpr SGroup(SGroup&& other) noexcept(std::is_nothrow_move_constructible<Base>::value) : Base(std::move(other)) {}
   SGroup& operator=(const SGroup&) = default;
   SGroup& operator=(SGroup&&) = default;
 };
@@ -254,8 +254,8 @@ struct tensor_symmetry_assign_value {
   using Scalar = typename Tensor_::Scalar;
   constexpr static std::size_t NumIndices = Tensor_::NumIndices;
 
-  static inline int run(const std::array<Index, NumIndices>& transformed_indices, int transformation_flags, int dummy,
-                        Tensor_& tensor, const Scalar& value_) {
+  static constexpr int run(const std::array<Index, NumIndices>& transformed_indices, int transformation_flags,
+                           int dummy, Tensor_& tensor, const Scalar& value_) {
     Scalar value(value_);
     if (transformation_flags & ConjugationFlag) value = numext::conj(value);
     if (transformation_flags & NegationFlag) value = -value;
@@ -269,8 +269,8 @@ struct tensor_symmetry_calculate_flags {
   using Index = typename Tensor_::Index;
   constexpr static std::size_t NumIndices = Tensor_::NumIndices;
 
-  static inline int run(const std::array<Index, NumIndices>& transformed_indices, int transform_flags,
-                        int current_flags, const std::array<Index, NumIndices>& orig_indices) {
+  static constexpr int run(const std::array<Index, NumIndices>& transformed_indices, int transform_flags,
+                           int current_flags, const std::array<Index, NumIndices>& orig_indices) {
     if (transformed_indices == orig_indices) {
       if ((transform_flags & (ConjugationFlag | NegationFlag)) == (ConjugationFlag | NegationFlag))
         return current_flags | GlobalImagFlag;  // anti-hermitian diagonal
@@ -290,11 +290,11 @@ class tensor_symmetry_value_setter {
   using Scalar = typename Tensor_::Scalar;
   constexpr static std::size_t NumIndices = Tensor_::NumIndices;
 
-  inline tensor_symmetry_value_setter(Tensor_& tensor, Symmetry_ const& symmetry,
-                                      std::array<Index, NumIndices> const& indices)
+  constexpr tensor_symmetry_value_setter(Tensor_& tensor, Symmetry_ const& symmetry,
+                                         std::array<Index, NumIndices> const& indices)
       : m_tensor(tensor), m_symmetry(symmetry), m_indices(indices) {}
 
-  inline tensor_symmetry_value_setter<Tensor_, Symmetry_, Flags>& operator=(Scalar const& value) {
+  constexpr tensor_symmetry_value_setter<Tensor_, Symmetry_, Flags>& operator=(Scalar const& value) {
     doAssign(value);
     return *this;
   }
@@ -304,7 +304,7 @@ class tensor_symmetry_value_setter {
   Symmetry_ m_symmetry;
   std::array<Index, NumIndices> m_indices;
 
-  inline void doAssign(Scalar const& value) {
+  constexpr void doAssign(Scalar const& value) {
 #ifdef EIGEN_TENSOR_SYMMETRY_CHECK_VALUES
     int value_flags = m_symmetry.template apply<internal::tensor_symmetry_calculate_flags<Tensor_>, int>(
         m_indices, m_symmetry.globalFlags(), m_indices);

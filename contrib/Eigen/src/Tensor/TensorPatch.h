@@ -20,8 +20,9 @@ namespace internal {
 
 // Compute the output extent and leading padding for one image or volume patch axis.
 template <typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_patch_axis(PaddingType type, Index input, Index patch, Index stride,
-                                                               DenseIndex before, DenseIndex after, Index& padding) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Index checked_patch_axis(PaddingType type, Index input, Index patch,
+                                                                         Index stride, DenseIndex before,
+                                                                         DenseIndex after, Index& padding) {
   const bool same = type == PADDING_SAME;
   eigen_assert(same || type == PADDING_VALID);
   // SAME has ceil(input / stride) positions. Automatic padding has zero explicit margins.
@@ -65,12 +66,14 @@ class TensorPatchOp : public TensorBase<TensorPatchOp<PatchDim, XprType>, ReadOn
   using StorageKind = typename Eigen::internal::traits<TensorPatchOp>::StorageKind;
   using Index = typename Eigen::internal::traits<TensorPatchOp>::Index;
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorPatchOp(const XprType& expr, const PatchDim& patch_dims)
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr TensorPatchOp(const XprType& expr, const PatchDim& patch_dims)
       : m_xpr(expr), m_patch_dims(patch_dims) {}
 
-  EIGEN_DEVICE_FUNC const PatchDim& patch_dims() const { return m_patch_dims; }
+  EIGEN_DEVICE_FUNC constexpr const PatchDim& patch_dims() const { return m_patch_dims; }
 
-  EIGEN_DEVICE_FUNC const internal::remove_all_t<typename XprType::Nested>& expression() const { return m_xpr; }
+  EIGEN_DEVICE_FUNC constexpr const internal::remove_all_t<typename XprType::Nested>& expression() const {
+    return m_xpr;
+  }
 
  protected:
   typename XprType::Nested m_xpr;
@@ -113,7 +116,7 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
   using TensorBlock = typename internal::TensorMaterializedBlock<CoeffReturnType, NumDims, Layout, Index>;
   //===--------------------------------------------------------------------===//
 
-  EIGEN_STRONG_INLINE TensorEvaluator(const XprType& op, const Device& device)
+  EIGEN_STRONG_INLINE constexpr TensorEvaluator(const XprType& op, const Device& device)
       : m_impl(op.expression(), device), m_device(device) {
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();
     const PatchDim& patch_dims = op.patch_dims();
@@ -141,7 +144,7 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
     m_outputStrides = internal::strides<Layout>(m_dimensions);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Dimensions& dimensions() const { return m_dimensions; }
 
 #ifdef EIGEN_USE_THREADS
   template <typename EvalSubExprsCallback>
@@ -150,14 +153,14 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
   }
 #endif  // EIGEN_USE_THREADS
 
-  EIGEN_STRONG_INLINE bool evalSubExprsIfNeeded(EvaluatorPointerType /*data*/) {
+  EIGEN_STRONG_INLINE constexpr bool evalSubExprsIfNeeded(EvaluatorPointerType /*data*/) {
     m_impl.evalSubExprsIfNeeded(nullptr);
     return true;
   }
 
-  EIGEN_STRONG_INLINE void cleanup() { m_impl.cleanup(); }
+  EIGEN_STRONG_INLINE constexpr void cleanup() { m_impl.cleanup(); }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CoeffReturnType coeff(Index index) const {
     constexpr std::size_t output_stride_index =
         (static_cast<int>(Layout) == static_cast<int>(ColMajor)) ? NumDims - 1 : 0;
     // Find the location of the first element of the patch.
@@ -252,8 +255,8 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
         internal::TensorBlockShapeType::kSkewedInnerDims, target_size, cost_per_coeff);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorBlock block(TensorBlockDesc& desc, TensorBlockScratch& scratch,
-                                                          bool /*root_of_expr_ast*/ = false) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr TensorBlock block(TensorBlockDesc& desc, TensorBlockScratch& scratch,
+                                                                    bool /*root_of_expr_ast*/ = false) const {
     constexpr bool is_col_major = static_cast<int>(Layout) == static_cast<int>(ColMajor);
 
     if (desc.size() == 0) {
@@ -264,7 +267,7 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
     CoeffReturnType* block_buffer = block_storage.data();
 
     // Output coordinates of the block's corner.
-    array<Index, static_cast<std::size_t>(NumDims)> coords;
+    array<Index, static_cast<std::size_t>(NumDims)> coords{};
     Index remaining = desc.offset();
     EIGEN_IF_CONSTEXPR (is_col_major) {
       for (std::size_t i = NumDims; i > 1;) {
@@ -292,9 +295,9 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
     // The within-patch dimensions between the inner-most one and the patch
     // index, ordered inner-most to outer-most, plus the input offset the
     // block's corner contributes on every within-patch dimension.
-    array<Index, static_cast<std::size_t>(NumDims)> mid_sizes;
-    array<Index, static_cast<std::size_t>(NumDims)> mid_src_stride;
-    array<Index, static_cast<std::size_t>(NumDims)> mid_count;
+    array<Index, static_cast<std::size_t>(NumDims)> mid_sizes{};
+    array<Index, static_cast<std::size_t>(NumDims)> mid_src_stride{};
+    array<Index, static_cast<std::size_t>(NumDims)> mid_count{};
     std::size_t num_mid = 0;
     Index src_corner = 0;
     for (int k = 0; k < NumDims - 1; ++k) {
@@ -356,13 +359,13 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
     return block_storage.AsTensorMaterializedBlock();
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorOpCost costPerCoeff(bool vectorized) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr TensorOpCost costPerCoeff(bool vectorized) const {
     const double compute_cost = NumDims * (TensorOpCost::DivCost<Index>() + TensorOpCost::MulCost<Index>() +
                                            2 * TensorOpCost::AddCost<Index>());
     return m_impl.costPerCoeff(vectorized) + TensorOpCost(0, 0, compute_cost, vectorized, PacketSize);
   }
 
-  EIGEN_DEVICE_FUNC EvaluatorPointerType data() const { return nullptr; }
+  EIGEN_DEVICE_FUNC constexpr EvaluatorPointerType data() const { return nullptr; }
 
  protected:
   Dimensions m_dimensions;

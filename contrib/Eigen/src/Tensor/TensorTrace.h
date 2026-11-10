@@ -54,12 +54,13 @@ class TensorTraceOp : public TensorBase<TensorTraceOp<Dims, XprType> > {
   using StorageKind = typename Eigen::internal::traits<TensorTraceOp>::StorageKind;
   using Index = typename Eigen::internal::traits<TensorTraceOp>::Index;
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorTraceOp(const XprType& expr, const Dims& dims)
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr TensorTraceOp(const XprType& expr, const Dims& dims)
       : m_xpr(expr), m_dims(dims) {}
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dims& dims() const { return m_dims; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Dims& dims() const { return m_dims; }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const internal::remove_all_t<typename XprType::Nested>& expression() const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const internal::remove_all_t<typename XprType::Nested>& expression()
+      const {
     return m_xpr;
   }
 
@@ -99,7 +100,7 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
   using TensorBlock = internal::TensorBlockNotImplemented;
   //===--------------------------------------------------------------------===//
 
-  EIGEN_STRONG_INLINE TensorEvaluator(const XprType& op, const Device& device)
+  EIGEN_STRONG_INLINE constexpr TensorEvaluator(const XprType& op, const Device& device)
       : m_impl(op.expression(), device), m_traceDim(1), m_traceStride(0) {
     EIGEN_STATIC_ASSERT((NumOutputDims >= 0), YOU_MADE_A_PROGRAMMING_MISTAKE);
     EIGEN_STATIC_ASSERT((NumReducedDims >= 2) || ((NumReducedDims == 0) && (NumInputDims == 0)),
@@ -150,7 +151,7 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
     m_outputStrides = internal::strides<Layout>(m_dimensions);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Dimensions& dimensions() const { return m_dimensions; }
 
 #ifdef EIGEN_USE_THREADS
   template <typename EvalSubExprsCallback>
@@ -159,18 +160,18 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
   }
 #endif  // EIGEN_USE_THREADS
 
-  EIGEN_STRONG_INLINE bool evalSubExprsIfNeeded(EvaluatorPointerType /*data*/) {
+  EIGEN_STRONG_INLINE constexpr bool evalSubExprsIfNeeded(EvaluatorPointerType /*data*/) {
     m_impl.evalSubExprsIfNeeded(nullptr);
     return true;
   }
 
-  EIGEN_DEVICE_FUNC EvaluatorPointerType data() const { return nullptr; }
+  EIGEN_DEVICE_FUNC constexpr EvaluatorPointerType data() const { return nullptr; }
 
-  EIGEN_STRONG_INLINE void cleanup() { m_impl.cleanup(); }
+  EIGEN_STRONG_INLINE constexpr void cleanup() { m_impl.cleanup(); }
 
   // Both coeff() and packet() read the argument one coefficient at a time: m_traceDim reads per output coefficient,
   // after one div/mul/add per preserved dimension to locate the first one.
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorOpCost costPerCoeff(bool /*vectorized*/) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr TensorOpCost costPerCoeff(bool /*vectorized*/) const {
     const double compute_cost =
         NumOutputDims *
             (TensorOpCost::DivCost<Index>() + TensorOpCost::MulCost<Index>() + TensorOpCost::AddCost<Index>()) +
@@ -178,7 +179,7 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
     return m_impl.costPerCoeff(false) * static_cast<double>(m_traceDim) + TensorOpCost(0, 0, compute_cost);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CoeffReturnType coeff(Index index) const {
     // Initialize the result
     CoeffReturnType result = internal::cast<int, CoeffReturnType>(0);
     if (m_traceDim == 0) return result;
@@ -209,15 +210,16 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
 
  protected:
   // Given the output index, finds the first index in the input tensor used to compute the trace
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index firstInput(Index index) const { return firstInputImpl(index); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Index firstInput(Index index) const { return firstInputImpl(index); }
 
   template <int ND = NumOutputDims>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<ND == 0, Index> firstInputImpl(Index /*index*/) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr std::enable_if_t<ND == 0, Index> firstInputImpl(
+      Index /*index*/) const {
     return 0;
   }
 
   template <int ND = NumOutputDims>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<(ND > 0), Index> firstInputImpl(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr std::enable_if_t<(ND > 0), Index> firstInputImpl(Index index) const {
     // Keep intermediate products in the promoted type for narrow indices.
     using Offset = decltype(index * index);
     Offset remaining = index;
