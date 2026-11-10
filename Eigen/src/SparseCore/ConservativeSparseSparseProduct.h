@@ -184,14 +184,79 @@ class sparse_product_terms {
   LhsStats& m_lhsStats;
 };
 
-// Computes res = lhs * rhs with sorted inner vectors and no transpose, without the entries that keep rejects. A
-// sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity. With
-// sortInner false, some vectors of res may be unsorted: res is then fit only for a change of storage order, which
-// sorts them.
-template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct = false,
-          typename Keep = sparse_product_keep_all>
-static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res,
-                                                           const Keep& keep = Keep(), bool sortInner = true) {
+// conservative_sparse_sparse_product_sorted_impl for constant evaluation, which rejects the casts and the out-of-line
+// members of sparse_accumulator. Entry i of vector j is the sum of its terms lhs(i, k) * rhs(k, j) in the order of the
+// entries of rhs(:, j), the first assigned and the others accumulated, as every path of sparse_accumulator sums it, so
+// both give the same values. Inner vectors are always sorted.
+template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct, typename Keep>
+EIGEN_CONSTEXPR20 void conservative_sparse_sparse_product_constant_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res,
+                                                                        const Keep& keep) {
+  using LhsScalar = typename remove_all_t<Lhs>::Scalar;
+  using RhsScalar = typename remove_all_t<Rhs>::Scalar;
+  using StorageIndex = typename remove_all_t<ResultType>::StorageIndex;
+  using LhsIterator = typename evaluator<Lhs>::InnerIterator;
+  using RhsIterator = typename evaluator<Rhs>::InnerIterator;
+  using Product = sparse_scalar_product_op<LhsScalar, RhsScalar, ReverseProduct>;
+
+  const Index rows = lhs.innerSize();
+  const Index cols = rhs.outerSize();
+  eigen_assert(lhs.outerSize() == rhs.innerSize());
+  evaluator<Lhs> lhsEval(lhs);
+  evaluator<Rhs> rhsEval(rhs);
+
+  Index maxEntries = 0;
+  for (Index j = 0; j < cols; ++j)
+    for (RhsIterator rhsIt(rhsEval, j); rhsIt; ++rhsIt)
+      for (LhsIterator lhsIt(lhsEval, rhsIt.index()); lhsIt; ++lhsIt) ++maxEntries;
+
+  res.setZero();
+  auto& data = res.data();
+  data.resize(maxEntries);
+  StorageIndex* outer = res.outerIndexPtr();
+  // Entry i of the vector being built is at position[i] if vectorOf[i] == j.
+  Matrix<Index, Dynamic, 1> vectorOf = Matrix<Index, Dynamic, 1>::Constant(rows, Index(-1));
+  Matrix<Index, Dynamic, 1> position(rows);
+  Index size = 0;
+  for (Index j = 0; j < cols; ++j) {
+    outer[j] = convert_index<StorageIndex>(size);
+    const Index start = size;
+    for (RhsIterator rhsIt(rhsEval, j); rhsIt; ++rhsIt) {
+      for (LhsIterator lhsIt(lhsEval, rhsIt.index()); lhsIt; ++lhsIt) {
+        const Index i = Index(lhsIt.index());
+        if (vectorOf.coeff(i) == j) {
+          Product().accumulate(data.value(position.coeff(i)), lhsIt.value(), rhsIt.value());
+        } else {
+          vectorOf.coeffRef(i) = j;
+          position.coeffRef(i) = size;
+          data.index(size) = convert_index<StorageIndex>(i);
+          data.value(size) = Product()(lhsIt.value(), rhsIt.value());
+          ++size;
+        }
+      }
+    }
+    for (Index k = start + 1; k < size; ++k)
+      for (Index q = k; q > start && data.index(q - 1) > data.index(q); --q) {
+        numext::swap(data.index(q - 1), data.index(q));
+        numext::swap(data.value(q - 1), data.value(q));
+      }
+    Index kept = start;
+    for (Index k = start; k < size; ++k) {
+      if (!keep(data.value(k))) continue;
+      data.index(kept) = data.index(k);
+      data.value(kept) = data.value(k);
+      ++kept;
+    }
+    size = kept;
+  }
+  outer[cols] = convert_index<StorageIndex>(size);
+  data.resize(size);
+  data.squeeze();
+}
+
+// conservative_sparse_sparse_product_sorted_impl at run time.
+template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct, typename Keep>
+static void conservative_sparse_sparse_product_accumulated_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res,
+                                                                const Keep& keep, bool sortInner) {
   using ResScalar = typename remove_all_t<ResultType>::Scalar;
   using StorageIndex = typename remove_all_t<ResultType>::StorageIndex;
   using RhsIterator = typename evaluator<Rhs>::InnerIterator;
@@ -226,6 +291,22 @@ static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const
   }
   outer[cols] = convert_index<StorageIndex>(acc.size());
   acc.finish();
+}
+
+// Computes res = lhs * rhs with sorted inner vectors and no transpose, without the entries that keep rejects. A
+// sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity. With
+// sortInner false, some vectors of res may be unsorted: res is then fit only for a change of storage order, which
+// sorts them.
+template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct = false,
+          typename Keep = sparse_product_keep_all>
+static EIGEN_CONSTEXPR20 void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const Rhs& rhs,
+                                                                             ResultType& res, const Keep& keep = Keep(),
+                                                                             bool sortInner = true) {
+  if (is_constant_evaluated())
+    conservative_sparse_sparse_product_constant_impl<Lhs, Rhs, ResultType, ReverseProduct>(lhs, rhs, res, keep);
+  else
+    conservative_sparse_sparse_product_accumulated_impl<Lhs, Rhs, ResultType, ReverseProduct>(lhs, rhs, res, keep,
+                                                                                              sortInner);
 }
 
 // Helper template to generate new sparse matrix types.
@@ -288,7 +369,7 @@ bool sparse_product_converts_result(const K& kernelLhs, const T& kernelRhs) {
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajor, ColMajor, ColMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using ColMajorRes = WithStorageOrder<ResultType, ColMajor>;
     ColMajorRes resCol(lhs.rows(), rhs.cols());
     internal::conservative_sparse_sparse_product_sorted_impl<Lhs, Rhs, ColMajorRes>(lhs, rhs, resCol, keep);
@@ -299,7 +380,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajor, ColMajor, ColMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using ColMajorLhs = WithStorageOrder<Lhs, ColMajor>;
     ColMajorLhs lhsCol = lhs;
     using ColMajorRes = WithStorageOrder<ResultType, ColMajor>;
@@ -312,7 +393,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajor, RowMajor, ColMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using ColMajorRhs = WithStorageOrder<Rhs, ColMajor>;
     ColMajorRhs rhsCol = rhs;
     using ColMajorRes = WithStorageOrder<ResultType, ColMajor>;
@@ -325,8 +406,8 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajor, RowMajor, ColMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
-    if (sparse_product_converts_result(rhs, lhs)) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+    if (!is_constant_evaluated() && sparse_product_converts_result(rhs, lhs)) {
       using RowMajorRes = WithStorageOrder<ResultType, RowMajor>;
       RowMajorRes resRow(lhs.rows(), rhs.cols());
       internal::conservative_sparse_sparse_product_sorted_impl<Rhs, Lhs, RowMajorRes, true>(rhs, lhs, resRow, keep,
@@ -349,8 +430,8 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajor, ColMajor, RowMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
-    if (sparse_product_converts_result(lhs, rhs)) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+    if (!is_constant_evaluated() && sparse_product_converts_result(lhs, rhs)) {
       using ColMajorRes = WithStorageOrder<ResultType, ColMajor>;
       ColMajorRes resCol(lhs.rows(), rhs.cols());
       internal::conservative_sparse_sparse_product_sorted_impl<Lhs, Rhs, ColMajorRes>(lhs, rhs, resCol, keep, false);
@@ -372,7 +453,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajor, ColMajor, RowMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using RowMajorRhs = WithStorageOrder<Rhs, RowMajor>;
     RowMajorRhs rhsRow = rhs;
     using RowMajorRes = WithStorageOrder<ResultType, RowMajor>;
@@ -386,7 +467,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajor, RowMajor, RowMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using RowMajorLhs = WithStorageOrder<Lhs, RowMajor>;
     RowMajorLhs lhsRow = lhs;
     using RowMajorRes = WithStorageOrder<ResultType, RowMajor>;
@@ -400,7 +481,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajo
 template <typename Lhs, typename Rhs, typename ResultType>
 struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajor, RowMajor, RowMajor> {
   template <typename Keep = sparse_product_keep_all>
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res, const Keep& keep = Keep()) {
     using RowMajorRes = WithStorageOrder<ResultType, RowMajor>;
     RowMajorRes resRow(lhs.rows(), rhs.cols());
     internal::conservative_sparse_sparse_product_sorted_impl<Rhs, Lhs, RowMajorRes, true>(rhs, lhs, resRow, keep);
@@ -409,7 +490,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajo
 };
 
 template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct = false>
-static void sparse_sparse_to_dense_product_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
+static constexpr void sparse_sparse_to_dense_product_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
   using LhsScalar = typename remove_all_t<Lhs>::Scalar;
   using RhsScalar = typename remove_all_t<Rhs>::Scalar;
   const sparse_scalar_product_op<LhsScalar, RhsScalar, ReverseProduct> product;
@@ -443,14 +524,14 @@ struct sparse_sparse_to_dense_product_selector;
 
 template <typename Lhs, typename Rhs, typename ResultType>
 struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, ColMajor, ColMajor> {
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
     internal::sparse_sparse_to_dense_product_impl<Lhs, Rhs, ResultType>(lhs, rhs, res);
   }
 };
 
 template <typename Lhs, typename Rhs, typename ResultType>
 struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, RowMajor, ColMajor> {
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
     using ColMajorLhs = WithStorageOrder<Lhs, ColMajor>;
     ColMajorLhs lhsCol(lhs);
     internal::sparse_sparse_to_dense_product_impl<ColMajorLhs, Rhs, ResultType>(lhsCol, rhs, res);
@@ -459,7 +540,7 @@ struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, RowMajor, C
 
 template <typename Lhs, typename Rhs, typename ResultType>
 struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, ColMajor, RowMajor> {
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
     using ColMajorRhs = WithStorageOrder<Rhs, ColMajor>;
     ColMajorRhs rhsCol(rhs);
     internal::sparse_sparse_to_dense_product_impl<Lhs, ColMajorRhs, ResultType>(lhs, rhsCol, res);
@@ -468,7 +549,7 @@ struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, ColMajor, R
 
 template <typename Lhs, typename Rhs, typename ResultType>
 struct sparse_sparse_to_dense_product_selector<Lhs, Rhs, ResultType, RowMajor, RowMajor> {
-  static void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
+  static constexpr void run(const Lhs& lhs, const Rhs& rhs, ResultType& res) {
     Transpose<ResultType> trRes(res);
     internal::sparse_sparse_to_dense_product_impl<Rhs, Lhs, Transpose<ResultType>, true>(rhs, lhs, trRes);
   }
