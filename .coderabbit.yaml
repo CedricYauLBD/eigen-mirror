@@ -1,7 +1,7 @@
 # CodeRabbit configuration for Eigen.
 # Schema: https://docs.coderabbit.ai/reference/configuration
 #
-# Eigen is a header-only C++14 template library, GitLab-hosted, with a strict
+# Eigen is a header-only C++17 template library, GitLab-hosted, with a strict
 # ABI policy and several major downstream consumers (notably TensorFlow). The
 # settings below favor signal over volume: chill profile, minimal noise on
 # auto-generated docs and vendored Fortran, and explicit guidance for the
@@ -14,10 +14,10 @@ language: en-US
 # numerical-tolerance policy, GPU caveats, etc.) lives in AGENTS.md
 # and is loaded via knowledge_base.code_guidelines.filePatterns below.
 tone_instructions: >-
-  Eigen, header-only C++14. Focus: correctness, numerical accuracy
+  Eigen, header-only C++17. Focus: correctness, numerical accuracy
   (LAPACK-level; flag regressions), ABI, performance, template pitfalls,
   missing tests, uncited published algorithms (LAPACK, LAWN, Higham,
-  Golub & van Loan). Skip style nits and C++17+.
+  Golub & van Loan). Skip style nits and C++20+.
 
 early_access: false
 enable_free_tier: true
@@ -99,7 +99,7 @@ reviews:
           (e.g. `GPU: Fix special-function test coverage`).
     - path: "Eigen/src/**"
       instructions: |
-        Eigen is a header-only C++14 template library with a strict ABI policy.
+        Eigen is a header-only C++17 template library with a strict ABI policy.
         - **Numerical accuracy is a top priority.** Eigen targets accuracy
           comparable to established numerical libraries such as LAPACK. Flag
           any change that may degrade accuracy, condition handling, stability
@@ -158,9 +158,7 @@ reviews:
           paths (products, packet kernels, evaluators, decompositions).
         - Watch for accidental allocations in templates that should be
           allocation-free.
-        - C++14 is the minimum; do not suggest C++17+ features. (A migration
-          to C++17 is planned on a separate branch; until it lands on master,
-          new code must compile under C++14.)
+        - C++17 is the minimum; do not suggest C++20+ features.
         - **Skip "modernize" advice.** Do not propose `modernize-*` or
           `cppcoreguidelines-*` clang-tidy fixes; do not suggest replacing
           `EIGEN_STRONG_INLINE` with `inline`; do not propose reordering

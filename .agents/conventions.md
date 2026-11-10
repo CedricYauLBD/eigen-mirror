@@ -8,12 +8,8 @@ form. A file that you edit heavily should end up uniform rather than half conver
 ## Declarations
 
 - Declare trait and evaluator constants as `static constexpr` members, not `enum` blocks; `enum` constants are being
-  phased out. Give each the type it is used as: `Flags` is `unsigned int` by convention, predicates are `bool`. In C++14
-  the in-class declaration is not a definition. If code odr-uses such a member of a class template, the member also
-  needs a namespace-scope definition, `template <...> constexpr T Cls<...>::kName;` (`arch/Default/Half.h` has the
-  form). Without it, the code links at -O2 but fails to link at -O0. Binding the member to a `const T&` parameter, such
-  as `numext::mini`'s, odr-uses it, and so does taking its address. Pass a prvalue (`+kName`, `Index(kName)`) or add the
-  definition. The test suite builds optimized, so it will not catch the omission.
+  phased out. Give each the type it is used as: `Flags` is `unsigned int` by convention, predicates are `bool`. Do not
+  add a namespace-scope definition for such a member: C++17 makes it implicitly inline.
 - Prefer `using` to `typedef`, `nullptr` to `NULL`, `= default` and default member initializers to empty constructor
   bodies that assign each member. The `using` rule applies everywhere, `test/` and `contrib/` included. The sweep that
   converted `Eigen/src` skipped those directories, so most aliases near new code there are still `typedef`. Copying the
@@ -67,25 +63,24 @@ argument, follow the established patterns nearby. Do not cast away constness fro
 a non-template definition or object to a public header and an ODR regression is plausible, add a link test that
 includes the header from multiple translation units.
 
-Pass fixed-size vectorizable Eigen objects by reference rather than by value. C++17 passes over-aligned objects by value
-safely, but the supported C++14 configurations cannot rely on that. See
-[`doc/PassingByValue.dox`](../doc/PassingByValue.dox).
+Pass fixed-size vectorizable Eigen objects by reference rather than by value. C++17 makes passing them by value safe,
+but the copy still costs time. See [`doc/PassingByValue.dox`](../doc/PassingByValue.dox).
 
 Use `eigen_assert` for runtime preconditions that are part of Eigen's public debug behavior, and `eigen_internal_assert`
 for internal invariants, which are checked only when `EIGEN_INTERNAL_DEBUGGING` is defined. Use the local compile-time
 assertion style that gives the clearest diagnostic.
 
-## The C++14 baseline
+## The C++17 baseline
 
-Supported headers compile as C++14, which rules out forms that review suggestions often reach for:
+Supported headers compile as C++17. When a condition is compile-time constant, prefer `EIGEN_IF_CONSTEXPR(...)`, which
+expands to `if constexpr`, because the rest of the tree uses that spelling. The baseline rules out forms that review
+suggestions often reach for:
 
-- `if constexpr` is C++17: use `EIGEN_IF_CONSTEXPR(...)` wherever the condition is compile-time constant. Under C++14
-  the macro expands to a plain `if`, so the code must still be valid C++14.
 - Designated initializers are C++20: use aggregate assignment with `/*name=*/` comments. When a field is derived from
   other fields of the same object, compute it from locals first: the braced temporary cannot read fields it is about to
   set.
-- `std::span`, CTAD, fold expressions, `constinit`, and later library additions are unavailable outside guarded
-  backends with a documented newer requirement (the SYCL configurations force C++17, for example).
+- Concepts, `std::span`, `constinit`, and later additions are unavailable outside guarded backends with a documented
+  newer requirement.
 
 ## Hot paths
 
