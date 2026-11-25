@@ -555,7 +555,7 @@ class TriangularBase : public EigenBase<Derived> {
   }
 
  protected:
-  void check_coordinates(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC void check_coordinates(Index row, Index col) const {
     EIGEN_ONLY_USED_FOR_DEBUG(row);
     EIGEN_ONLY_USED_FOR_DEBUG(col);
     eigen_assert(col >= 0 && col < cols() && row >= 0 && row < rows());
@@ -567,9 +567,9 @@ class TriangularBase : public EigenBase<Derived> {
   }
 
 #ifdef EIGEN_INTERNAL_DEBUGGING
-  void check_coordinates_internal(Index row, Index col) const { check_coordinates(row, col); }
+  EIGEN_DEVICE_FUNC void check_coordinates_internal(Index row, Index col) const { check_coordinates(row, col); }
 #else
-  void check_coordinates_internal(Index, Index) const {}
+ EIGEN_DEVICE_FUNC void check_coordinates_internal(Index, Index) const {}
 #endif
 };
 

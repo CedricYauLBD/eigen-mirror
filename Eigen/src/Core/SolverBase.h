@@ -79,7 +79,7 @@ class SolverBase : public EigenBase<Derived> {
   template <typename Derived_>
   friend struct internal::solve_assertion;
 
-  ComputationInfo info() const {
+  EIGEN_DEVICE_FUNC ComputationInfo info() const {
     // CRTP static dispatch: Calls the 'info()' method on the derived class.
     // Derived must implement 'ComputationInfo info() const'.
     // If not implemented, name lookup falls back to this base method, causing
@@ -124,7 +124,7 @@ class SolverBase : public EigenBase<Derived> {
    *
    * \sa adjoint(), solve()
    */
-  inline const ConstTransposeReturnType transpose() const { return ConstTransposeReturnType(derived()); }
+  EIGEN_DEVICE_FUNC inline const ConstTransposeReturnType transpose() const { return ConstTransposeReturnType(derived()); }
 
   /** \internal the return type of adjoint() */
   using AdjointReturnType =
@@ -140,7 +140,7 @@ class SolverBase : public EigenBase<Derived> {
    *
    * \sa transpose(), solve()
    */
-  inline const AdjointReturnType adjoint() const { return AdjointReturnType(derived().transpose()); }
+  EIGEN_DEVICE_FUNC inline const AdjointReturnType adjoint() const { return AdjointReturnType(derived().transpose()); }
 
  protected:
   template <bool Transpose_, typename Rhs>

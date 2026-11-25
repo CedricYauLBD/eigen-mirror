@@ -84,7 +84,7 @@ class RankRevealingBase {
    *
    * If you want to come back to the default behavior, call setThreshold(Default_t)
    */
-  Derived& setThreshold(const RealScalar& threshold) {
+  EIGEN_DEVICE_FUNC Derived& setThreshold(const RealScalar& threshold) {
     m_usePrescribedThreshold = true;
     m_prescribedThreshold = threshold;
     return self();
@@ -98,7 +98,7 @@ class RankRevealingBase {
    *
    * See the documentation of setThreshold(const RealScalar&).
    */
-  Derived& setThreshold(Default_t) {
+  EIGEN_DEVICE_FUNC Derived& setThreshold(Default_t) {
     m_usePrescribedThreshold = false;
     return self();
   }
@@ -113,7 +113,7 @@ class RankRevealingBase {
     // The factor of 4 covers the constant c.
     return m_usePrescribedThreshold
                ? m_prescribedThreshold
-               : NumTraits<Scalar>::epsilon() * RealScalar(4 * (std::min)(self().rows(), self().cols()));
+               : NumTraits<Scalar>::epsilon() * RealScalar(4 * (numext::mini)(self().rows(), self().cols()));
   }
 
   /** \returns the rank of the matrix of which *this is the decomposition.
@@ -136,7 +136,7 @@ class RankRevealingBase {
    *       For that, it uses the threshold value that you can control by calling
    *       setThreshold(const RealScalar&).
    */
-  inline Index dimensionOfKernel() const {
+  EIGEN_DEVICE_FUNC inline Index dimensionOfKernel() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
     return self().cols() - rank();
   }
@@ -148,7 +148,7 @@ class RankRevealingBase {
    *       For that, it uses the threshold value that you can control by calling
    *       setThreshold(const RealScalar&).
    */
-  inline bool isInjective() const {
+  EIGEN_DEVICE_FUNC inline bool isInjective() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
     return rank() == self().cols();
   }
@@ -160,7 +160,7 @@ class RankRevealingBase {
    *       For that, it uses the threshold value that you can control by calling
    *       setThreshold(const RealScalar&).
    */
-  inline bool isSurjective() const {
+  EIGEN_DEVICE_FUNC inline bool isSurjective() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
     return rank() == self().rows();
   }
@@ -171,7 +171,7 @@ class RankRevealingBase {
    *       For that, it uses the threshold value that you can control by calling
    *       setThreshold(const RealScalar&).
    */
-  inline bool isInvertible() const {
+  EIGEN_DEVICE_FUNC inline bool isInvertible() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
     return isInjective() && isSurjective();
   }
@@ -183,7 +183,7 @@ class RankRevealingBase {
    *
    * \sa rank()
    */
-  inline Index nonzeroPivots() const {
+  EIGEN_DEVICE_FUNC inline Index nonzeroPivots() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
     return m_nonzero_pivots;
   }
@@ -191,7 +191,7 @@ class RankRevealingBase {
   /** \returns the absolute value of the biggest pivot, i.e. the biggest
    *          diagonal coefficient of U (or R).
    */
-  RealScalar maxPivot() const { return m_maxpivot; }
+  EIGEN_DEVICE_FUNC RealScalar maxPivot() const { return m_maxpivot; }
 
  protected:
   bool m_usePrescribedThreshold;

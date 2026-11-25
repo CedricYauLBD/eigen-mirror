@@ -309,7 +309,8 @@ class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationInde
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS(m_lu, rhs, true);
 
     // Step 1
-    dst = m_lu.template triangularView<Upper>().transpose().template conjugateIf<Conjugate>().solve(rhs);
+    dst = rhs;
+    m_lu.template triangularView<Upper>().transpose().template conjugateIf<Conjugate>().solveInPlace(dst);
     // Step 2
     m_lu.template triangularView<UnitLower>().transpose().template conjugateIf<Conjugate>().solveInPlace(dst);
     // Step 3
@@ -411,7 +412,7 @@ struct unrolled_partial_lu_step<K, Size, /*Last=*/true> {
 template <bool Unroll, int Size>
 struct unrolled_partial_lu {
   template <typename MatrixTypeRef, typename PivIndex>
-  static EIGEN_STRONG_INLINE bool run(MatrixTypeRef&, PivIndex*, PivIndex&, Index&) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(MatrixTypeRef&, PivIndex*, PivIndex&, Index&) {
     return false;
   }
 };

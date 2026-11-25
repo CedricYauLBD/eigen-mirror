@@ -30,7 +30,7 @@ class TranspositionsBase {
 
   /** Copies the \a other transpositions into \c *this */
   template <typename OtherDerived>
-  Derived& operator=(const TranspositionsBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC Derived& operator=(const TranspositionsBase<OtherDerived>& other) {
     indices() = other.indices();
     return derived();
   }
@@ -289,7 +289,7 @@ class TranspositionsWrapper : public TranspositionsBase<TranspositionsWrapper<In
   using IndicesType = typename Traits::IndicesType;
   using StorageIndex = typename IndicesType::Scalar;
 
-  explicit inline TranspositionsWrapper(IndicesType& indices) : m_indices(indices) {}
+  EIGEN_DEVICE_FUNC explicit inline TranspositionsWrapper(IndicesType& indices) : m_indices(indices) {}
 
   /** Copies the \a other transpositions into \c *this */
   template <typename OtherDerived>

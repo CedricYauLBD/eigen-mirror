@@ -29,7 +29,7 @@ template <typename T, typename R>
 __device__ EIGEN_ALWAYS_INLINE void atomicReduce(T* output, T accum, R& reducer);
 #endif  // defined(EIGEN_USE_GPU) && defined(EIGEN_GPUCC)
 
-#if defined(EIGEN_GPU_COMPILE_PHASE)
+#if defined(EIGEN_USE_GPU) && defined(EIGEN_GPU_COMPILE_PHASE)
 // Full reducers for GPU, don't vectorize for now
 
 // Reducer function that enables multiple gpu threads to safely accumulate at the same
@@ -80,7 +80,7 @@ template <typename Type>
 __device__ inline Type atomicExchCustom(Type* address, Type val) {
   return atomicExch(address, val);
 }
-#endif  // EIGEN_GPU_COMPILE_PHASE
+#endif  // defined(EIGEN_USE_GPU) && defined(EIGEN_GPU_COMPILE_PHASE)
 
 #if defined(EIGEN_USE_GPU) && defined(EIGEN_GPUCC)
 template <typename T>

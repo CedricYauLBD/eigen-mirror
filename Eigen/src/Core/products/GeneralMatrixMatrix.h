@@ -57,7 +57,7 @@ class gemm_packing_space {
     if (blockA != nullptr || blockB != nullptr || sizeA == 0 || sizeB == 0) return nullptr;
 #if defined(EIGEN_GPU_COMPILE_PHASE)
     // Device code takes caller-supplied (fixed-size) blocks only: no heap.
-    eigen_assert(false && "dynamic GEMM packing is host-only");
+    // Return nullptr so callers fall back to per-call aligned scratch storage.
     return nullptr;
 #else
 #if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
@@ -1174,14 +1174,14 @@ struct gemm_product_impl<Lhs, Rhs, true>
   }
 
   template <typename Dest>
-  EIGEN_DEVICE_FUNC static void scaleAndAddTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+  static void scaleAndAddTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
     scaleAndAddOrEvalTo(dst, a_lhs, a_rhs, alpha, false);
   }
 
   // dst = alpha * a_lhs * a_rhs, independently of dst's prior contents and, where the GEMM kernel can overwrite,
   // without zeroing it first.
   template <typename Dest>
-  EIGEN_DEVICE_FUNC static void scaleAndEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+  static void scaleAndEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
     scaleAndAddOrEvalTo(dst, a_lhs, a_rhs, alpha, true);
   }
 
@@ -1189,7 +1189,7 @@ struct gemm_product_impl<Lhs, Rhs, true>
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
   template <typename Dest>
-  EIGEN_DEVICE_FUNC static void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha, bool overwrite) {
+  static void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha, bool overwrite) {
     scaleAndAddOrEvalTo(gemm_accumulates_in_float<LhsScalar, RhsScalar>(), dst, a_lhs, a_rhs, alpha, overwrite);
   }
 

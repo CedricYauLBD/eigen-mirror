@@ -564,7 +564,7 @@ EIGEN_DEVICE_FUNC MatrixType FullPivLU<MatrixType, PermutationIndex>::reconstruc
 
 namespace internal {
 template <typename MatrixType, typename PermutationIndex>
-auto fullpivlu_nonzero_pivots(const FullPivLU<MatrixType, PermutationIndex>& dec, Index rank) {
+EIGEN_DEVICE_FUNC auto fullpivlu_nonzero_pivots(const FullPivLU<MatrixType, PermutationIndex>& dec, Index rank) {
   constexpr int MaxSmallDimAtCompileTime =
       min_size_prefer_fixed(MatrixType::MaxColsAtCompileTime, MatrixType::MaxRowsAtCompileTime);
   Matrix<Index, Dynamic, 1, 0, MaxSmallDimAtCompileTime, 1> pivots(rank);
@@ -596,8 +596,8 @@ struct kernel_retval<FullPivLU<MatrixType_, PermutationIndex_>>
   explicit kernel_retval(const DecompositionType& dec)
       : m_dec(dec), m_rank(dec.rank()), m_cols(m_rank == dec.cols() ? 1 : dec.cols() - m_rank) {}
 
-  Index rows() const { return m_dec.cols(); }
-  Index cols() const { return m_cols; }
+  EIGEN_DEVICE_FUNC Index rows() const { return m_dec.cols(); }
+  EIGEN_DEVICE_FUNC Index cols() const { return m_cols; }
 
   template <typename Dest>
   EIGEN_DEVICE_FUNC void evalTo(Dest& dst) const {
@@ -659,11 +659,11 @@ struct image_retval<FullPivLU<MatrixType_, PermutationIndex_>>
   using DecompositionType = FullPivLU<MatrixType_, PermutationIndex_>;
   using MatrixType = MatrixType_;
 
-  image_retval(const DecompositionType& dec, const MatrixType& originalMatrix)
+  EIGEN_DEVICE_FUNC image_retval(const DecompositionType& dec, const MatrixType& originalMatrix)
       : m_dec(dec), m_rank(dec.rank()), m_originalMatrix(originalMatrix) {}
 
-  Index rows() const { return m_dec.rows(); }
-  Index cols() const { return m_rank == 0 ? 1 : m_rank; }
+  EIGEN_DEVICE_FUNC Index rows() const { return m_dec.rows(); }
+  EIGEN_DEVICE_FUNC Index cols() const { return m_rank == 0 ? 1 : m_rank; }
 
   template <typename Dest>
   EIGEN_DEVICE_FUNC void evalTo(Dest& dst) const {

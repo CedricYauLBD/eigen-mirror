@@ -162,15 +162,7 @@ const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
 struct CacheSizes {
   CacheSizes() : m_l1(-1), m_l2(-1), m_l3(-1), m_l3_per_cpu(0) {
     std::ptrdiff_t l1CacheSize, l2CacheSize, l3CacheSize;
-#if !defined(EIGEN_CUDA_ARCH)
     queryCacheSizes(l1CacheSize, l2CacheSize, l3CacheSize, m_l3_per_cpu);
-#else
-    // No OS to query on device; use the per-architecture GPU cache sizes
-    l1CacheSize = gpuL1CacheSize;
-    l2CacheSize = gpuL2CacheSize;
-    l3CacheSize = gpuL3CacheSize;
-    m_l3_per_cpu = 0;
-#endif
     m_l1 = manage_caching_sizes_helper(l1CacheSize, defaultL1CacheSize);
     m_l2 = manage_caching_sizes_helper(l2CacheSize, defaultL2CacheSize);
     m_l3 = manage_caching_sizes_helper(l3CacheSize, defaultL3CacheSize);
@@ -212,7 +204,7 @@ EIGEN_DEVICE_FUNC inline void manage_caching_sizes(Action action, std::ptrdiff_t
     eigen_internal_assert(l1 != 0 && l2 != 0);
     *l1 = manage_caching_sizes_helper(gpuL1CacheSize, defaultL1CacheSize);
     *l2 = manage_caching_sizes_helper(gpuL2CacheSize, defaultL2CacheSize);
-    *l3 = gpuL3CacheSize > 0 ? gpuL3CacheSize : *l2;
+    *l3 = gpuL3CacheSize;
     if (l3_per_cpu != nullptr) *l3_per_cpu = 0;
   } else {
     eigen_internal_assert(false);
@@ -929,8 +921,8 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
@@ -954,7 +946,7 @@ template <typename Packet>
 struct is_double_packet<DoublePacket<Packet>> : std::true_type {};
 
 template <typename Packet>
-DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Packet>& b) {
+EIGEN_DEVICE_FUNC DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Packet>& b) {
   DoublePacket<Packet> res;
   res.first = padd(a.first, b.first);
   res.second = padd(a.second, b.second);
@@ -962,14 +954,14 @@ DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Pack
 }
 
 template <typename Packet, std::enable_if_t<unpacket_traits<Packet>::size <= 8, int> = 0>
-const DoublePacket<Packet>& predux_half(const DoublePacket<Packet>& a) {
+EIGEN_DEVICE_FUNC const DoublePacket<Packet>& predux_half(const DoublePacket<Packet>& a) {
   return a;
 }
 
 template <typename Packet, std::enable_if_t<unpacket_traits<Packet>::size >= 16 &&
                                                 !NumTraits<typename unpacket_traits<Packet>::type>::IsComplex,
                                             int> = 0>
-DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePacket<Packet>& a) {
+EIGEN_DEVICE_FUNC DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePacket<Packet>& a) {
   // Workaround: reduce real packets to half size by reinterpreting as complex.
   DoublePacket<typename unpacket_traits<Packet>::half> res;
   using Cplx = std::complex<typename unpacket_traits<Packet>::type>;
@@ -981,7 +973,7 @@ DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePac
 
 // same here, "quad" actually means "8" in terms of real coefficients
 template <typename Scalar, typename RealPacket, std::enable_if_t<unpacket_traits<RealPacket>::size <= 8, int> = 0>
-void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
+EIGEN_DEVICE_FUNC void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
   dest.first = pset1<RealPacket>(numext::real(*b));
   dest.second = pset1<RealPacket>(numext::imag(*b));
 }
@@ -991,7 +983,7 @@ void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
 // listed twice. Sized off N rather than a fixed 16: SVE reaches 32 real lanes
 // at VL=1024 and 64 at VL=2048, which no fixed overload covers.
 template <typename Scalar, typename RealPacket, std::enable_if_t<(unpacket_traits<RealPacket>::size > 8), int> = 0>
-void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
+EIGEN_DEVICE_FUNC void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   constexpr int kQuads = unpacket_traits<RealPacket>::size / 4;
   RealScalar r[kQuads], i[kQuads];
@@ -1093,7 +1085,7 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, ResPacket& dest) const {
     loadRhs(b, dest);
@@ -1126,8 +1118,8 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
@@ -1216,7 +1208,7 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
     loadRhs(b, dest);
   }
 
@@ -1351,10 +1343,11 @@ struct gebp_kernel {
 
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
-  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res, const LhsScalar* blockA,
-                                                 const RhsScalar* blockB, Index rows, Index depth, Index cols,
-                                                 ResScalar alpha, Index strideA, Index strideB, Index offsetA,
-                                                 Index offsetB) const;
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res,
+                                                                   const LhsScalar* blockA, const RhsScalar* blockB,
+                                                                   Index rows, Index depth, Index cols, ResScalar alpha,
+                                                                   Index strideA, Index strideB, Index offsetA,
+                                                                   Index offsetB) const;
 };
 
 // One scalar result, alpha * c: added to the destination, or, overwriting, assigned as the sum onto zero that

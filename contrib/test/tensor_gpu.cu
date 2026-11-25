@@ -361,7 +361,8 @@ void test_gpu_striding() {
   read_eval.cleanup();
 
   // Only whole packets are stored; the tail stays zero.
-  for (int k = 0; k < total_size; ++k) {
+  const int packet_size = Eigen::internal::unpacket_traits<typename ReadEval::PacketReturnType>::size;
+  for (int k = 0; k < (total_size / packet_size) * packet_size; ++k) {
     const int i = (static_cast<int>(DataLayout) == static_cast<int>(ColMajor)) ? k % 16 : k / 13;
     const int j = (static_cast<int>(DataLayout) == static_cast<int>(ColMajor)) ? k / 16 : k % 13;
     VERIFY_IS_EQUAL(packet_out(2 * i, 2 * j), in(2 * i, 2 * j));

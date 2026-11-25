@@ -54,7 +54,8 @@ struct matrix_inverse {
   EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
-    Map<const MatrixType> A(in + offset);
+    MatrixType A = Map<const MatrixType>(in + offset);
+    A.diagonal().array() += typename MatrixType::Scalar(2 * MatrixType::RowsAtCompileTime);
     Map<MatrixType> C(out + offset);
     C = A.inverse();
   }
