@@ -434,6 +434,15 @@ void check_lsq_recovery() {
 
   // The overload starting from chord lengths gives the same curve.
   VERIFY_IS_APPROX(BezierLsqFitting<Bezier2d>::Fit(pts, 3).ctrls().matrix(), ref.ctrls().matrix());
+
+  // Coordinates whose squares underflow or overflow: same parameters, scaled curve.
+  for (const double s : {1e-200, 1e200}) {
+    const Array<double, 2, Dynamic> scaled = s * pts;
+    BezierFitting<Bezier2d>::ChordLengths(scaled, params);
+    const Bezier2d fitted = BezierLsqFitting<Bezier2d>::Fit(scaled, 3, params);
+    VERIFY_IS_APPROX(params.matrix(), exact.matrix());
+    VERIFY_IS_APPROX(fitted.ctrls().matrix(), (s * ref.ctrls()).matrix());
+  }
 }
 
 template <typename BezierType>

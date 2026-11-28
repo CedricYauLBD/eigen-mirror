@@ -213,14 +213,20 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
   // With n == degree+1 distinct parameters the curve interpolates the points: nothing to optimize.
   const Index numFree = n - 2;
   if (numFree > 0 && n > degree + 1) {
+    // r(t) = P^perp(t) x is linear in x, so x / s with s = max |x_ij| has the same minimizer and keeps the squared
+    // residual clear of underflow and overflow. The final linear fit below uses the original points.
+    Array<Scalar, BezierType::Dimension, Dynamic> X = pts.array();
+    const Scalar scale = X.abs().maxCoeff();
+    if (scale > Scalar(0) && (numext::isfinite)(scale)) X /= scale;
+
     VectorType residual;
     MatrixType jacobian;
     ParameterVectorType trial;
     // The objective is always evaluated with SquaredResidual so that accepted steps are guaranteed to decrease it.
-    Scalar f = SquaredResidual(pts, degree, params);
+    Scalar f = SquaredResidual(X, degree, params);
     for (Index iter = 0; iter < maxIterations; ++iter) {
       if (f <= (std::numeric_limits<Scalar>::min)()) break;
-      ResidualAndJacobian(pts, degree, params, residual, jacobian);
+      ResidualAndJacobian(X, degree, params, residual, jacobian);
 
       // Gauss-Newton step on the interior parameters (the end parameters are kept fixed).
       const CompleteOrthogonalDecomposition<MatrixType> cod(jacobian.middleCols(1, numFree));
@@ -238,7 +244,7 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
         // P(t + alpha s) == t means s is in the normal cone of the convex ordered set at t, hence so is beta s for
         // every beta > 0: no smaller alpha can move t, nor decrease f.
         if ((trial == params).all()) break;
-        fTrial = SquaredResidual(pts, degree, trial);
+        fTrial = SquaredResidual(X, degree, trial);
         if (fTrial < f) {
           accepted = true;
           break;
