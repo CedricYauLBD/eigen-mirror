@@ -149,6 +149,8 @@
 #define EIGEN_BLAS_SYM(NAME) EIGEN_CAT(NAME, EIGEN_BLAS_POSTFIX)
 
 // Asm-labelled C++ declarations in Eigen::internal cannot conflict with differently typed vendor prototypes (#2420).
+// PARAMS is a parenthesized parameter list, which cannot be parenthesized again.
+// NOLINTBEGIN(bugprone-macro-parentheses)
 #if (EIGEN_COMP_GNUC || EIGEN_COMP_CLANG) && defined(__USER_LABEL_PREFIX__)
 #define EIGEN_BLAS_DECL(FUNC, PARAMS) \
   void EIGEN_BLAS_SYM(FUNC)           \
@@ -156,6 +158,7 @@
 #else
 #define EIGEN_BLAS_DECL(FUNC, PARAMS) extern "C" void EIGEN_BLAS_SYM(FUNC) PARAMS
 #endif
+// NOLINTEND(bugprone-macro-parentheses)
 
 #if defined(EIGEN_USE_BLAS) && !defined(EIGEN_USE_MKL)
 #include "blas.h"
