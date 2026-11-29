@@ -538,10 +538,11 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 // - appended: each entry goes to the bucket of its index and the buckets are sorted and summed (merge_buckets). For
 //   long vectors that are sparse in their range.
 // A vector is marked unless the previous one had at least kUnmarkedMin distinct indices with at most two entries
-// each; the first is not marked, nor one whose entries could take the storage past StorageIndex. A vector that would
-// be marked is direct if hi - lo + 1 <= kDirectRatio * min(distinct indices of the previous vector, maxEntries()):
-// the table then replaces the sort, as the dense accumulation of spECK does. More than highest() entries in all
-// throw std::bad_alloc.
+// each; the first is not marked, nor one whose entries could take the storage past StorageIndex. With
+// s = hi - lo + 1, m = maxEntries(), and e = min(distinct indices of the previous vector, m) for a vector that would be
+// marked and e = m for any other, a vector is direct if s <= kDirectRatio * e and s <= kEntriesRatio * m, and, when it
+// would be marked, e >= kUnmarkedMin: the table then replaces the sort, as the dense accumulation of spECK does. More
+// than highest() entries in all throw std::bad_alloc.
 //
 // The predicate must see the finished sum of an index, so each vector is pruned once it is complete.
 template <typename Scalar, typename StorageIndex>
@@ -555,6 +556,10 @@ class sparse_accumulator {
   // this many slots per expected index. That table touches every slot of the range and the keyed table of sumDirect
   // skips empty blocks, so the keyed table wins on sparser ranges.
   static constexpr Index kValuesRatio = 8;
+  // A direct vector also has at most this many slots per entry. The table fills and scans each of its slots, and the
+  // marker and the buckets cost per entry, so the table loses on a range of scattered entries that rarely share an
+  // index, however few distinct indices it expects.
+  static constexpr Index kEntriesRatio = 8;
   // The scalars sumDirectValues accepts: a signed arithmetic type or std::complex of one, for which -0 + x == x holds.
   // Not every Scalar whose NumTraits::Real is arithmetic: a custom Scalar may declare a real type of double. Not an
   // unsigned type or bool, on which -Scalar(0) draws MSVC warnings C4146 and C4804.
@@ -591,7 +596,9 @@ class sparse_accumulator {
       bool direct = false;
       if (!marked || expectedKeys >= kUnmarkedMin) {
         terms.range(lo, hi);
-        direct = m_workspace.acc.direct(lo, hi, expectedKeys);
+        // s <= kEntriesRatio * maxKeys, written so that the product cannot overflow.
+        direct = m_workspace.acc.direct(lo, hi, expectedKeys) &&
+                 (direct_accumulator<Scalar, StorageIndex>::size(lo, hi) - 1) / kEntriesRatio < maxKeys;
       }
       if (direct)
         keys = sumDirect(terms, lo, hi, expectedKeys, keep);
