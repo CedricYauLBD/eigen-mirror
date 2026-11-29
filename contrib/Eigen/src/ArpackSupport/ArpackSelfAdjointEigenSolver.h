@@ -82,8 +82,12 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    *    respective meanings to find the largest magnitude, smallest magnitude,
    *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
    *    point value in string form, to find the eigenvalues closest to that value,
-   *    is not supported yet and triggers an assertion.
-   * \param[in]  options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
+   *    allows to extract values around a given value of sigma. Passing shifts inside or
+   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
+   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
+   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
+   *    eigenvalue fails in the factorization.
+   * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
    *
@@ -116,8 +120,12 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    *    respective meanings to find the largest magnitude, smallest magnitude,
    *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
    *    point value in string form, to find the eigenvalues closest to that value,
-   *    is not supported yet and triggers an assertion.
-   * \param[in]  options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
+   *    allows to extract values around a given value of sigma. Passing shifts inside or
+   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
+   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
+   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
+   *    eigenvalue fails in the factorization.
+   * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
    *
@@ -141,16 +149,20 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
 
   /** \brief Computes generalized eigenvalues / eigenvectors of given matrix using the external ARPACK library.
    *
-   * \param[in]  A  Selfadjoint matrix whose eigendecomposition is to be computed.
-   * \param[in]  B  Selfadjoint matrix for generalized eigenvalues.
+   * \param[in] A Selfadjoint matrix whose eigendecomposition is to be computed.
+   * \param[in] B Selfadjoint matrix for generalized eigenvalues.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
    * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
    *    respective meanings to find the largest magnitude, smallest magnitude,
    *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
    *    point value in string form, to find the eigenvalues closest to that value,
-   *    is not supported yet and triggers an assertion.
-   * \param[in]  options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
+   *    allows to extract values around a given value of sigma. Passing shifts inside or
+   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
+   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
+   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
+   *    eigenvalue fails in the factorization.
+   * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
    *
@@ -172,15 +184,19 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
 
   /** \brief Computes eigenvalues / eigenvectors of given matrix using the external ARPACK library.
    *
-   * \param[in]  A  Selfadjoint matrix whose eigendecomposition is to be computed.
+   * \param[in] A Selfadjoint matrix whose eigendecomposition is to be computed.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
    * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
    *    respective meanings to find the largest magnitude, smallest magnitude,
    *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
    *    point value in string form, to find the eigenvalues closest to that value,
-   *    is not supported yet and triggers an assertion.
-   * \param[in]  options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
+   *    allows to extract values around a given value of sigma. Passing shifts inside or
+   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
+   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
+   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
+   *    eigenvalue fails in the factorization.
+   * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
    *
@@ -369,27 +385,40 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
   //
   RealScalar sigma = 0.0;
 
-  if (eigs_sigma.length() >= 2 && isalpha(eigs_sigma[0]) && isalpha(eigs_sigma[1])) {
-    eigs_sigma[0] = toupper(eigs_sigma[0]);
-    eigs_sigma[1] = toupper(eigs_sigma[1]);
+  if (eigs_sigma.length() == 2 && isalpha(static_cast<unsigned char>(eigs_sigma[0])) && isalpha(static_cast<unsigned char>(eigs_sigma[1]))) {
+
+    eigs_sigma[0] = toupper(static_cast<unsigned char>(eigs_sigma[0]));
+    eigs_sigma[1] = toupper(static_cast<unsigned char>(eigs_sigma[1]));
+
+    const std::string key = eigs_sigma.substr(0, 2);
+    if (key != "LA" && key != "SA" && key != "SM" && key != "LM" && key != "BE") {
+      // not a valid mode, and not a number either ("inf", "nan", typos...)
+      m_isInitialized = true;
+      m_info = InvalidInput;
+      return *this;
+    }
 
     // In the following special case we're going to invert the problem, since solving
     // for larger magnitude is much much faster
     // i.e., if 'SM' is specified, we're going to really use 'LM', the default
-    //
-    if (eigs_sigma.substr(0, 2) != "SM") {
+    if (key != "SM") {
       whch[0] = eigs_sigma[0];
       whch[1] = eigs_sigma[1];
     }
   } else {
-
-    // If it's not alpha values, then the user may be explicitly
-    // specifying the sigma value to cluster the evs around
-    //
-    sigma = atof(eigs_sigma.c_str());
-
-    // If atof fails, it returns 0.0, which is a fine default
-    //
+    // Numeric shift: the whole string must be a finite number
+    const char* begin = eigs_sigma.c_str();
+    char* end = NULL;
+    const double value = std::strtod(begin, &end);
+    while (end != begin && isspace(static_cast<unsigned char>(*end))) ++end;  // trailing blanks
+    sigma = static_cast<RealScalar>(value);
+    std::cout << "sigma = " << sigma << std::endl;
+    if (end == begin || *end != '\0' || !(std::isfinite)(sigma)) {
+      std::cout << "fails" << std::endl;
+      m_isInitialized = true;
+      m_info = InvalidInput;
+      return *this;
+    }
   }
 
   // "I" means normal eigenvalue problem, "G" means generalized
@@ -461,8 +490,6 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     if (sigma == 0.0) {
       OP.compute(A);
     } else {
-      // Note: We will never enter here because sigma must be 0.0
-      //
       if (isBempty) {
         MatrixType AminusSigmaB(A);
         for (Index i = 0; i < A.rows(); ++i) AminusSigmaB.coeffRef(i, i) -= sigma;

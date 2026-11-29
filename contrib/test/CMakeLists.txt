@@ -73,6 +73,13 @@ ei_add_test(sparse_extra   "" "")
 ei_add_test(legacy_iterative_solvers)
 ei_add_test(arpack_stub)
 
+find_package(ARPACK REQUIRED)
+if(ARPACK_FOUND)
+  ei_add_test(arpack "" "${ARPACK_LIBRARIES}")
+else()
+  ei_add_property(EIGEN_MISSING_BACKENDS "arpack, ")
+endif()
+
 find_package(FFTW)
 if(FFTW_FOUND)
   ei_add_property(EIGEN_TESTED_BACKENDS "fftw, ")
