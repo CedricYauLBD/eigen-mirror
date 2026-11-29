@@ -74,8 +74,11 @@ class direct_accumulator {
   // Slots needed for keys in [lo, hi].
   static Index size(StorageIndex lo, StorageIndex hi) { return Index(hi) - Index(lo) + 1; }
 
-  // Whether the table is worth its slots for at most maxKeys distinct keys in [lo, hi].
-  static bool direct(StorageIndex lo, StorageIndex hi, Index maxKeys) { return size(lo, hi) <= kDirectRatio * maxKeys; }
+  // Whether the table is worth its slots for at most maxKeys distinct keys in [lo, hi]: size <= kDirectRatio * maxKeys,
+  // written so that the product cannot overflow.
+  static bool direct(StorageIndex lo, StorageIndex hi, Index maxKeys) {
+    return (size(lo, hi) - 1) / kDirectRatio < maxKeys;
+  }
 
   // Binds the table to keys[0, size(lo, hi)) and values[0, size(lo, hi)) and empties it.
   void init(StorageIndex* keys, Scalar* values, StorageIndex lo, StorageIndex hi) {
@@ -164,9 +167,14 @@ struct inner_sort_workspace {
   // A bucket with more entries than this holds a cluster and is not sorted by insertion. Splitting it must make at
   // least two buckets, or the split would not end.
   static constexpr Index kBucketMax = 8;
-  // Makes room for n entries in storage.
+  // Makes room for n entries in storage, at least doubling it so that vectors of growing size reallocate O(log n)
+  // times.
   static void reserve(CompressedStorage<Scalar, StorageIndex>& storage, Index n) {
-    if (storage.allocatedSize() < n) storage.reserve(n);
+    if (storage.allocatedSize() < n) storage.reserve(numext::maxi(n, 2 * storage.allocatedSize()));
+  }
+  // Makes cursor[0, n) valid, keeping its content and at least doubling it.
+  static void reserveCursor(Matrix<Index, Dynamic, 1>& cursor, Index n) {
+    if (cursor.size() < n) cursor.conservativeResize(numext::maxi(n, 2 * cursor.size()));
   }
   // The entries in their buckets, and a second array of the same extent that an overfull bucket is split into.
   CompressedStorage<Scalar, StorageIndex> buckets, split;
@@ -192,7 +200,7 @@ Index split_into_buckets(const StorageIndex* srcIndices, Scalar* srcValues, Inde
                          StorageIndex* dstIndices, Scalar* dstValues, Matrix<Index, Dynamic, 1>& cursor, Index base) {
   monotone_hash<StorageIndex> hash = bucket_hash<Scalar>(lo, hi, n);
   Index buckets = hash.range();
-  if (cursor.size() < base + buckets + 1) cursor.conservativeResize(base + buckets + 1);
+  inner_sort_workspace<Scalar, StorageIndex>::reserveCursor(cursor, base + buckets + 1);
   // ends[b + 1] counts bucket b, then ends[b] is where its next entry goes.
   Index* ends = cursor.data() + base;
   std::fill_n(ends, buckets + 1, Index(0));
@@ -317,6 +325,8 @@ class bucket_sorter {
   }
 
  private:
+  // One comparison and two selects, which compile to conditional moves; a conditional swap may compile to a branch,
+  // which mispredicts on about half of the unsorted keys.
   static EIGEN_ALWAYS_INLINE void order(Key& a, Key& b) {
     bool swap = b < a;
     Key lo = swap ? b : a;
@@ -432,7 +442,7 @@ void sort_inner_vector(StorageIndex* indices, Scalar* values, Index n, StorageIn
                        inner_sort_workspace<Scalar, StorageIndex>& workspace) {
   using Workspace = inner_sort_workspace<Scalar, StorageIndex>;
   constexpr Index kSmall = 64;
-  if (descents == 0) return;
+  if (descents == 0 || n < 2) return;
   bool small = n <= kSmall && Index(hi) - Index(lo) + 1 > 2 * n;
   Index sortedEnd = 1;
   if (small || (n > kSmall && descents * 4 <= n)) {
@@ -529,9 +539,9 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 //   long vectors that are sparse in their range.
 // A vector is marked unless the previous one had at least kUnmarkedMin distinct indices with at most two entries
 // each; the first is not marked, nor one whose entries could take the storage past StorageIndex. A vector that would
-// be marked is direct if hi - lo + 1 <= kDirectRatio * (distinct indices of the previous vector): the table then
-// replaces the sort, as the dense accumulation of spECK does. More than highest() entries in all throw
-// std::bad_alloc.
+// be marked is direct if hi - lo + 1 <= kDirectRatio * min(distinct indices of the previous vector, maxEntries()):
+// the table then replaces the sort, as the dense accumulation of spECK does. More than highest() entries in all
+// throw std::bad_alloc.
 //
 // The predicate must see the finished sum of an index, so each vector is pruned once it is complete.
 template <typename Scalar, typename StorageIndex>
@@ -545,12 +555,14 @@ class sparse_accumulator {
   // this many slots per expected index. That table touches every slot of the range and the keyed table of sumDirect
   // skips empty blocks, so the keyed table wins on sparser ranges.
   static constexpr Index kValuesRatio = 8;
-  // The scalars sumDirectValues accepts: an arithmetic type or std::complex of one, for which -0 + x == x holds. Not
-  // every Scalar whose NumTraits::Real is arithmetic: a custom Scalar may declare a real type of double.
+  // The scalars sumDirectValues accepts: a signed arithmetic type or std::complex of one, for which -0 + x == x holds.
+  // Not every Scalar whose NumTraits::Real is arithmetic: a custom Scalar may declare a real type of double. Not an
+  // unsigned type or bool, on which -Scalar(0) draws MSVC warnings C4146 and C4804.
   using RealScalar = typename NumTraits<Scalar>::Real;
   static constexpr bool kValuesScalar =
-      is_arithmetic<Scalar>::value ||
-      (is_arithmetic<RealScalar>::value && std::is_same<Scalar, std::complex<RealScalar>>::value);
+      NumTraits<RealScalar>::IsSigned &&
+      (is_arithmetic<Scalar>::value ||
+       (is_arithmetic<RealScalar>::value && std::is_same<Scalar, std::complex<RealScalar>>::value));
 
  public:
   // Vectors have indices in [0, innerSize) and are written to data from position 0.
@@ -573,14 +585,16 @@ class sparse_accumulator {
       // The marker holds positions as StorageIndex, so a vector that could reach past highest() before pruning is
       // not marked; the others count positions in Index.
       bool marked = m_marked && maxKeys <= Index(NumTraits<StorageIndex>::highest()) - m_size;
+      // A vector has at most maxKeys distinct indices, however many the previous one had.
+      Index expectedKeys = marked ? numext::mini(m_prevKeys, maxKeys) : maxKeys;
       StorageIndex lo = NumTraits<StorageIndex>::highest(), hi = 0;
       bool direct = false;
-      if (!marked || m_prevKeys >= kUnmarkedMin) {
+      if (!marked || expectedKeys >= kUnmarkedMin) {
         terms.range(lo, hi);
-        direct = m_workspace.acc.direct(lo, hi, marked ? m_prevKeys : maxKeys);
+        direct = m_workspace.acc.direct(lo, hi, expectedKeys);
       }
       if (direct)
-        keys = sumDirect(terms, lo, hi, marked ? m_prevKeys : maxKeys, keep);
+        keys = sumDirect(terms, lo, hi, expectedKeys, keep);
       else if (!marked)
         keys = sumAppended(terms, lo, hi, maxKeys, keep);
       else
@@ -716,7 +730,8 @@ class sparse_accumulator {
   template <typename Terms, typename Keep>
   bool trySumDirectValues(const Terms& terms, StorageIndex lo, StorageIndex hi, Index expectedKeys, const Keep& keep,
                           Index& keys, true_type) {
-    if (keep(Scalar(0)) || direct_accumulator<Scalar, StorageIndex>::size(lo, hi) > kValuesRatio * expectedKeys)
+    // size > kValuesRatio * expectedKeys, written so that the product cannot overflow.
+    if (keep(Scalar(0)) || (direct_accumulator<Scalar, StorageIndex>::size(lo, hi) - 1) / kValuesRatio >= expectedKeys)
       return false;
     keys = sumDirectValues(terms, lo, hi, keep);
     return true;
@@ -764,7 +779,7 @@ class sparse_accumulator {
     Index buckets = hash.range();
     // cursor[b + 1] counts the entries of bucket b; cursor[b] then becomes where its next entry goes.
     Matrix<Index, Dynamic, 1>& cursor = m_workspace.cursor;
-    if (cursor.size() < buckets + 1) cursor.resize(buckets + 1);
+    Workspace::reserveCursor(cursor, buckets + 1);
     cursor.head(buckets + 1).setZero();
     Index* ends = cursor.data();
     terms.forEachTerm([&](typename Terms::Term term) {

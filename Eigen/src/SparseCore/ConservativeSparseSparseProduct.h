@@ -250,13 +250,17 @@ bool sparse_product_converts_result(const K& kernelLhs, const T& kernelRhs) {
   evaluator<K> kEval(kernelLhs);
   evaluator<T> tEval(kernelRhs);
   const Index kNonZeros = kEval.nonZerosEstimate(), tNonZeros = tEval.nonZerosEstimate();
-  if (!(kNonZeros > 2 * tNonZeros)) return false;
-  const Index outer = kernelLhs.outerSize();
+  if (kNonZeros <= 2 * tNonZeros) return false;
+  // Only count() is read, and it scans, needing the arrays, only without an outer index or a vector size.
+  using Pointers = sparse_outer_pointers<K>;
+  const bool scans = Pointers::outer(kernelLhs) == nullptr && Pointers::vectorSize(kernelLhs) < 0;
+  const Index outer = scans ? kernelLhs.outerSize() : 0;
   ei_declare_aligned_stack_constructed_variable(Index, count, outer, 0);
   ei_declare_aligned_stack_constructed_variable(StorageIndex, lo, outer, 0);
   ei_declare_aligned_stack_constructed_variable(StorageIndex, hi, outer, 0);
   ei_declare_aligned_stack_constructed_variable(bool, known, outer, 0);
-  sparse_product_lhs_stats<K, StorageIndex> kStats(kernelLhs, kEval, false, count, lo, hi, known);
+  // scanAll leaves known untouched; without a scan it is never set.
+  sparse_product_lhs_stats<K, StorageIndex> kStats(kernelLhs, kEval, !scans, count, lo, hi, known);
   const Index bound = 2 * (kNonZeros + tNonZeros);
   Index flops = 0;
   for (Index j = 0; j < kernelRhs.outerSize(); ++j)
