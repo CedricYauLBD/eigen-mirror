@@ -1573,6 +1573,55 @@ void sparse_product_highest_inner_index() {
   }
 }
 
+// A product's storage holds exactly its entries in every storage order, both when the starting reserve,
+// nnz(lhs) + nnz(rhs), exceeds the result and when the result outgrows it.
+template <int LhsOrder, int RhsOrder, int ResOrder>
+void test_sparse_product_exact_capacity() {
+  using Lhs = SparseMatrix<double, LhsOrder>;
+  using Rhs = SparseMatrix<double, RhsOrder>;
+  using Res = SparseMatrix<double, ResOrder>;
+  constexpr Index n = 2000;
+  auto random_columns = [](Index cols, Index perColumn, Index stride) {
+    SparseMatrix<double> m(n, cols);
+    m.reserve(VectorXi::Constant(cols, int(perColumn)));
+    for (Index j = 0; j < cols; j += stride) {
+      std::set<Index> chosen;
+      while (Index(chosen.size()) < perColumn) chosen.insert(internal::random<Index>(0, n - 1));
+      for (Index i : chosen) m.insert(i, j) = internal::random<double>(1, 2);
+    }
+    m.makeCompressed();
+    return m;
+  };
+  // Fewer result entries than the reserve, then more.
+  const Index rhsStrides[] = {40, 1};
+  for (Index stride : rhsStrides) {
+    Lhs lhs = random_columns(n, 8, 1);
+    Rhs rhs = random_columns(n, stride == 1 ? 8 : 1, stride);
+    Res assigned;
+    assigned = lhs * rhs;
+    Res constructed = lhs * rhs;
+    Res pruned = (lhs * rhs).pruned();
+    VERIFY((stride == 1) == (assigned.nonZeros() > lhs.nonZeros() + rhs.nonZeros()));
+    for (const Res* res : {&assigned, &constructed, &pruned}) {
+      VERIFY(res->isCompressed());
+      VERIFY_IS_EQUAL(res->data().allocatedSize(), res->nonZeros());
+    }
+    VERIFY_IS_EQUAL(assigned.nonZeros(), pruned.nonZeros());
+  }
+}
+
+template <typename = void>
+void test_sparse_product_exact_capacity_all_orders() {
+  test_sparse_product_exact_capacity<ColMajor, ColMajor, ColMajor>();
+  test_sparse_product_exact_capacity<ColMajor, ColMajor, RowMajor>();
+  test_sparse_product_exact_capacity<ColMajor, RowMajor, ColMajor>();
+  test_sparse_product_exact_capacity<ColMajor, RowMajor, RowMajor>();
+  test_sparse_product_exact_capacity<RowMajor, ColMajor, ColMajor>();
+  test_sparse_product_exact_capacity<RowMajor, ColMajor, RowMajor>();
+  test_sparse_product_exact_capacity<RowMajor, RowMajor, ColMajor>();
+  test_sparse_product_exact_capacity<RowMajor, RowMajor, RowMajor>();
+}
+
 EIGEN_DECLARE_TEST(sparse_product) {
   sparse_structured_view_product_sfinae<SparseMatrix<double, ColMajor>>();
   sparse_structured_view_product_sfinae<SparseMatrix<double, RowMajor>>();
@@ -1644,6 +1693,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
   CALL_SUBTEST_7((sparse_product_long_vectors_all_orders<noncommutative_scalar::Quaternion, int>()));
   CALL_SUBTEST_3((sparse_product_highest_inner_index<signed char>()));
   CALL_SUBTEST_3((sparse_product_highest_inner_index<short>()));
+  CALL_SUBTEST_3((test_sparse_product_exact_capacity_all_orders<>()));
   CALL_SUBTEST_3((sparse_product_large<ColMajor, ColMajor, ColMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, RowMajor, RowMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, ColMajor, ColMajor>()));

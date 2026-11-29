@@ -177,7 +177,7 @@ class sparse_product_terms {
 };
 
 // Computes res = lhs * rhs with sorted inner vectors and no transpose, without the entries that keep rejects. A
-// sparse_accumulator builds each vector of res in res's own storage, which can keep spare capacity.
+// sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity.
 template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct = false,
           typename Keep = sparse_product_keep_all>
 static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res,

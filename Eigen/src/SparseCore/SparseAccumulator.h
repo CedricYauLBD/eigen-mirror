@@ -510,7 +510,7 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 
 // Builds the inner vectors of a compressed sparse matrix one after the other in its storage, each as a sum of terms
 // with sorted indices and without the entries a predicate rejects. A term is a sparse vector. The storage grows by
-// doubling and is not shrunk.
+// doubling and finish() trims it to the entries.
 //
 // Terms describes one sum, Term iterates over the entries of one term:
 //   Terms: Index count(), Index maxEntries() at least the entries of the terms, void range(StorageIndex& lo,
@@ -585,8 +585,11 @@ class sparse_accumulator {
     m_prevKeys = keys;
   }
 
-  // Makes the entries written the content of the storage.
-  void finish() { m_data.resize(m_size); }
+  // Makes the entries written the content of the storage, with no spare capacity.
+  void finish() {
+    m_data.resize(m_size);
+    m_data.squeeze();
+  }
 
  private:
   // Makes room for extra entries after those written.

@@ -108,10 +108,11 @@ a translation unit that instantiates several products. `EIGEN_STRONG_INLINE` is 
 `Term` constructor of the product adapter out of line in such a unit, which cost 15-45% on vectors of one or two
 terms, while a program with a single product showed no loss.
 
-Neither product reserves the exact result size in advance. The conservative product starts from the heuristic
-`nonZerosEstimate()` sum, documented at its definition, and grows from there by doubling. It does not shrink the
-storage afterwards, so the result of `C = A * B` can hold more capacity than `C.nonZeros()` entries. Do not assert that
-`data().allocatedSize()` equals `nonZeros()` after a product.
+Neither product reserves the exact result size in advance. The kernel starts from the heuristic `nonZerosEstimate()`
+sum, documented at its definition, grows from there by doubling, and trims the storage to the result's entries at the
+end. Each selector builds the result in a new matrix and swaps or converts it into the destination, so a later product
+into the same destination never reuses spare capacity. A test can assert that `data().allocatedSize()` equals
+`nonZeros()` after a product.
 
 Threaded SpMV is opt-in: [`Eigen/SparseCore`](../Eigen/SparseCore) includes `ThreadedSparseProduct.h` and
 `Eigen/ThreadPool` only when `EIGEN_USE_THREADS` is defined. Its tests are in `test/sparse_threaded_product.cpp`, and
