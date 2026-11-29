@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Eigen Authors
 // SPDX-License-Identifier: MPL-2.0
 
-// Public-API benchmark: sparse products and setFromTriplets, for comparing two Eigen trees.
+// Public-API benchmark: sparse products, for comparing two Eigen trees.
 #include <Eigen/SparseCore>
 #include <benchmark/benchmark.h>
 #include <algorithm>
@@ -271,93 +271,3 @@ BENCHMARK(BM_rrc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 23, 1), {0, 1}})->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-
-struct TCase {
-  const char* name;
-  Index rows, cols;
-  std::vector<Trip> t;
-};
-static std::vector<TCase>& tcases() {
-  static std::vector<TCase> c;
-  if (!c.empty()) return c;
-  std::mt19937 g(7);
-  {
-    const I k = 1000;
-    TCase x{"fe_quad1000", k * k, k * k, {}};
-    for (I a = 0; a + 1 < k; ++a)
-      for (I b = 0; b + 1 < k; ++b) {
-        I n[4] = {a * k + b, a * k + b + 1, (a + 1) * k + b, (a + 1) * k + b + 1};
-        for (I r : n)
-          for (I q : n) x.t.emplace_back(r, q, 1.0);
-      }
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"rand1M_8M", 1000000, 1000000, {}};
-    std::uniform_int_distribution<I> d(0, 999999);
-    for (int q = 0; q < 8000000; ++q) x.t.emplace_back(d(g), d(g), 1.0);
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"dup2k_4M", 2000, 2000, {}};
-    std::uniform_int_distribution<I> d(0, 1999);
-    for (int q = 0; q < 4000000; ++q) x.t.emplace_back(d(g), d(g), 1.0);
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"tall10M_x100", 10000000, 100, {}};
-    std::uniform_int_distribution<I> d(0, 9999999), e(0, 99);
-    for (int q = 0; q < 5000000; ++q) x.t.emplace_back(d(g), e(g), 1.0);
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"wide100_x10M", 100, 10000000, {}};
-    std::uniform_int_distribution<I> d(0, 9999999), e(0, 99);
-    for (int q = 0; q < 5000000; ++q) x.t.emplace_back(e(g), d(g), 1.0);
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"band1M_9_shuf", 1000000, 1000000, {}};
-    for (I j = 0; j < 1000000; ++j)
-      for (I i = std::max<I>(0, j - 4); i <= std::min<I>(999999, j + 4); ++i) x.t.emplace_back(i, j, 1.0);
-    std::shuffle(x.t.begin(), x.t.end(), g);
-    c.push_back(std::move(x));
-  }
-  {
-    TCase x{"band1M_9_sorted", 1000000, 1000000, {}};
-    for (I j = 0; j < 1000000; ++j)
-      for (I i = std::max<I>(0, j - 4); i <= std::min<I>(999999, j + 4); ++i) x.t.emplace_back(i, j, 1.0);
-    c.push_back(std::move(x));
-  }
-  {
-    const I k = 60;
-    TCase x{"fe_hex60_3dof", 3 * k * k * k, 3 * k * k * k, {}};  // 24x24 element matrices
-    for (I a = 0; a + 1 < k; ++a)
-      for (I b = 0; b + 1 < k; ++b)
-        for (I e = 0; e + 1 < k; ++e) {
-          I dof[24];
-          int q = 0;
-          for (int da = 0; da < 2; ++da)
-            for (int db = 0; db < 2; ++db)
-              for (int de = 0; de < 2; ++de)
-                for (int f = 0; f < 3; ++f) dof[q++] = 3 * (((a + da) * k + b + db) * k + e + de) + f;
-          for (I r : dof)
-            for (I w : dof) x.t.emplace_back(r, w, 1.0);
-        }
-    c.push_back(std::move(x));
-  }
-  return c;
-}
-template <typename M>
-static void BM_set(benchmark::State& s) {
-  const TCase& k = tcases()[s.range(0)];
-  M m(k.rows, k.cols);
-  for (auto _ : s) {
-    m.setFromTriplets(k.t.begin(), k.t.end());
-    benchmark::DoNotOptimize(m.valuePtr());
-  }
-  s.SetLabel(k.name);
-}
-BENCHMARK_TEMPLATE(BM_set, SpMat)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK_TEMPLATE(BM_set, SpMatR)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK_MAIN();

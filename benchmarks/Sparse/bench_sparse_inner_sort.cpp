@@ -108,4 +108,3 @@ static void BM(benchmark::State& s) {
 BENCHMARK_TEMPLATE(BM, std_sort)->DenseRange(0, 5)->Unit(benchmark::kMillisecond);
 BENCHMARK_TEMPLATE(BM, transpose2)->DenseRange(0, 5)->Unit(benchmark::kMillisecond);
 BENCHMARK_TEMPLATE(BM, inner_sort)->DenseRange(0, 5)->Unit(benchmark::kMillisecond);
-BENCHMARK_MAIN();
