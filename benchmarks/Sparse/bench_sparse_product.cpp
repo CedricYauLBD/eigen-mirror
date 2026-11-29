@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <numeric>
 #include <random>
+#include <string>
 #include <vector>
 using namespace Eigen;
 #ifndef IDX
@@ -112,7 +113,7 @@ static SpMat renumber(const SpMat& m, unsigned seed) {
   return fromTriplets(m.rows(), m.cols(), t);
 }
 struct PCase {
-  const char* name;
+  std::string name;
   SpMat A, B;
 };
 static std::vector<PCase>& pcases() {
@@ -169,6 +170,17 @@ static std::vector<PCase>& pcases() {
       c.push_back({"lap2d500_x_diag", L, fromTriplets(L.cols(), L.cols(), d)});
       for (I k = 0; k < W.cols() / 2; ++k) e.emplace_back(2 * k, k, 2.0);
       c.push_back({"rand2M_8_x_select", W, fromTriplets(W.cols(), W.cols() / 2, e)});
+    }
+    // Mid-size products, whose marker and tables stay in cache: random squares, and normal equations A^T A.
+    const I midSizes[] = {300, 500, 1000, 2000};
+    for (I n : midSizes)
+      for (int perCol : {6, 8}) {
+        SpMat M = randmat(n, n, perCol, unsigned(25 + n + perCol));
+        c.push_back({"rand" + std::to_string(n) + "_" + std::to_string(perCol) + "^2", M, M});
+      }
+    {
+      SpMat A = randmat(2000, 500, 8, 26);
+      c.push_back({"normal2000x500_8", A.transpose(), A});
     }
   }
   return c;
@@ -263,11 +275,11 @@ static void BM_ccr_pruned(benchmark::State& s) {
   }
   s.SetLabel(k.name);
 }
-BENCHMARK(BM_ccc)->DenseRange(0, 23)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc)->DenseRange(0, 32)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rcc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 23, 1), {0, 1}})->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 32, 1), {0, 1}})->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
