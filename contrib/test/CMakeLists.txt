@@ -73,7 +73,7 @@ ei_add_test(sparse_extra   "" "")
 ei_add_test(legacy_iterative_solvers)
 ei_add_test(arpack_stub)
 
-find_package(ARPACK REQUIRED)
+find_package(ARPACK)
 if(ARPACK_FOUND)
   ei_add_test(arpack "" "${ARPACK_LIBRARIES}")
 else()
