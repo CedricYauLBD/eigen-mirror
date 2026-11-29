@@ -682,6 +682,41 @@ void test_pruned_product_cancelled_vector() {
   VERIFY_IS_EQUAL((MatrixXd(C) - MatrixXd(A) * MatrixXd(B)).norm(), 0.0);
 }
 
+// The first result vector is never marked, and one of 80 entries in a range of 60 rows goes through the table of
+// values. Its sums that cancel stay as explicit zeros, and a sum of -0 products alone stays -0, as through the keyed
+// table; the pruned product drops both.
+template <typename Scalar>
+void test_sparse_product_value_table_zeros() {
+  using Real = typename NumTraits<Scalar>::Real;
+  SparseMatrix<Scalar> A(60, 3), B(3, 1);
+  for (Index i = 0; i < 20; ++i) {
+    A.insert(i, 0) = Scalar(1);
+    A.insert(i, 1) = Scalar(-1);
+    A.insert(20 + i, 2) = Scalar(2);
+    A.insert(40 + i, 2) = Scalar(0);
+  }
+  B.insert(0, 0) = Scalar(1);
+  B.insert(1, 0) = Scalar(1);
+  B.insert(2, 0) = Scalar(-1);
+  SparseMatrix<Scalar> C = A * B;
+  VERIFY(C.isCompressed());
+  VERIFY_IS_EQUAL(C.nonZeros(), Index(60));
+  Scalar negativeZero = Scalar(0) * Scalar(-1);
+  Index k = 0;
+  for (typename SparseMatrix<Scalar>::InnerIterator it(C, 0); it; ++it, ++k) {
+    VERIFY_IS_EQUAL(it.index(), k);
+    Scalar expected = k < 20 ? Scalar(0) : k < 40 ? Scalar(-2) : negativeZero;
+    VERIFY_IS_EQUAL(it.value(), expected);
+    VERIFY_IS_EQUAL(bool((std::signbit)(Real(numext::real(it.value())))),
+                    bool((std::signbit)(Real(numext::real(expected)))));
+    VERIFY_IS_EQUAL(bool((std::signbit)(Real(numext::imag(it.value())))),
+                    bool((std::signbit)(Real(numext::imag(expected)))));
+  }
+  SparseMatrix<Scalar> pruned = (A * B).pruned();
+  VERIFY_IS_EQUAL(pruned.nonZeros(), Index(20));
+  VERIFY_IS_EQUAL((MatrixX<Scalar>(pruned) - MatrixX<Scalar>(C)).norm(), Real(0));
+}
+
 // The product summed entry by entry, so that a repeated inner index of an operand vector counts every time.
 template <typename Dense, typename Lhs, typename Rhs>
 Dense sparse_product_reference(const Lhs& lhs, const Rhs& rhs) {
@@ -1727,6 +1762,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
   CALL_SUBTEST_3((sparse_product_highest_inner_index<short>()));
   CALL_SUBTEST_3((test_sparse_product_index_limit<>()));
   CALL_SUBTEST_3((test_sparse_product_exact_capacity_all_orders<>()));
+  CALL_SUBTEST_3((test_sparse_product_value_table_zeros<double>()));
+  CALL_SUBTEST_3((test_sparse_product_value_table_zeros<std::complex<double>>()));
   CALL_SUBTEST_3((sparse_product_large<ColMajor, ColMajor, ColMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, RowMajor, RowMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, ColMajor, ColMajor>()));
