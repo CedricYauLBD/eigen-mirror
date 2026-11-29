@@ -407,18 +407,21 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     }
   } else {
     // Numeric shift: the whole string must be a finite number
-    const char* begin = eigs_sigma.c_str();
-    char* end = NULL;
-    const double value = std::strtod(begin, &end);
-    while (end != begin && isspace(static_cast<unsigned char>(*end))) ++end;  // trailing blanks
-    sigma = static_cast<RealScalar>(value);
-    std::cout << "sigma = " << sigma << std::endl;
-    if (end == begin || *end != '\0' || !(std::isfinite)(sigma)) {
-      std::cout << "fails" << std::endl;
+    std::istringstream iss(eigs_sigma);
+    iss.imbue(std::locale::classic());
+    double value; iss >> value;
+    const bool parse_failed = iss.fail(); // no conversion, or out of range
+    const bool all_read = iss.eof(); // nothing else must remain
+
+    // check
+    if (parse_failed || !all_read || !(std::isfinite)(sigma)) {
       m_isInitialized = true;
       m_info = InvalidInput;
       return *this;
     }
+
+    // valid value, assign to sigma
+    sigma = static_cast<RealScalar>(value);
   }
 
   // "I" means normal eigenvalue problem, "G" means generalized
