@@ -1622,6 +1622,38 @@ void test_sparse_product_exact_capacity_all_orders() {
   test_sparse_product_exact_capacity<RowMajor, RowMajor, RowMajor>();
 }
 
+// The outer index holds entry positions as StorageIndex. With short indices, 819 vectors of 40 entries take 32760 of
+// the 32767 positions, and the vectors are marked. The last vector sums 120 entries into 40 indices: a pruned product
+// that keeps 5 of them fits, and the conservative product, with 32800 entries, throws std::bad_alloc.
+template <typename = void>
+void test_sparse_product_index_limit() {
+  using SpMat = SparseMatrix<double, ColMajor, short>;
+  const Index rows = 40;
+  const Index full = Index(NumTraits<short>::highest()) / rows;
+  SpMat a(rows, 6), b(6, full + 1);
+  for (Index j = 0; j < 6; ++j)
+    for (Index i = 0; i < rows; ++i) a.insert(i, j) = j < 3 || i < 5 ? 1.0 : 1e-20;
+  for (Index j = 0; j <= full; ++j)
+    for (Index k = 0; k < 3; ++k) b.insert(j < full ? k : k + 3, j) = 1.0;
+  SpMat pruned = (a * b).pruned(1.0, 1e-10);
+  VERIFY_IS_EQUAL(pruned.nonZeros(), full * rows + 5);
+  VERIFY_IS_EQUAL(pruned.innerIndicesAreSorted(), pruned.outerSize());
+  for (Index i = 0; i < rows; ++i) {
+    VERIFY_IS_EQUAL(pruned.coeff(i, 0), 3.0);
+    VERIFY_IS_EQUAL(pruned.coeff(i, full - 1), 3.0);
+    VERIFY_IS_EQUAL(pruned.coeff(i, full), i < 5 ? 3.0 : 0.0);
+  }
+#ifdef EIGEN_EXCEPTIONS
+  bool threw = false;
+  try {
+    SpMat conservative = a * b;
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VERIFY(threw);
+#endif
+}
+
 EIGEN_DECLARE_TEST(sparse_product) {
   sparse_structured_view_product_sfinae<SparseMatrix<double, ColMajor>>();
   sparse_structured_view_product_sfinae<SparseMatrix<double, RowMajor>>();
@@ -1693,6 +1725,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
   CALL_SUBTEST_7((sparse_product_long_vectors_all_orders<noncommutative_scalar::Quaternion, int>()));
   CALL_SUBTEST_3((sparse_product_highest_inner_index<signed char>()));
   CALL_SUBTEST_3((sparse_product_highest_inner_index<short>()));
+  CALL_SUBTEST_3((test_sparse_product_index_limit<>()));
   CALL_SUBTEST_3((test_sparse_product_exact_capacity_all_orders<>()));
   CALL_SUBTEST_3((sparse_product_large<ColMajor, ColMajor, ColMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, RowMajor, RowMajor>()));

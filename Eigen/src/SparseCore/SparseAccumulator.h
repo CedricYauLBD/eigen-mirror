@@ -528,8 +528,10 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 // - appended: each entry goes to the bucket of its index and the buckets are sorted and summed (merge_buckets). For
 //   long vectors that are sparse in their range.
 // A vector is marked unless the previous one had at least kUnmarkedMin distinct indices with at most two entries
-// each; the first is not marked. A vector that would be marked is direct if hi - lo + 1 <= kDirectRatio * (distinct
-// indices of the previous vector): the table then replaces the sort, as the dense accumulation of spECK does.
+// each; the first is not marked, nor one whose entries could take the storage past StorageIndex. A vector that would
+// be marked is direct if hi - lo + 1 <= kDirectRatio * (distinct indices of the previous vector): the table then
+// replaces the sort, as the dense accumulation of spECK does. More than highest() entries in all throw
+// std::bad_alloc.
 //
 // The predicate must see the finished sum of an index, so each vector is pruned once it is complete.
 template <typename Scalar, typename StorageIndex>
@@ -568,19 +570,24 @@ class sparse_accumulator {
     else if (terms.count() <= 2)
       keys = merge(terms, maxKeys, keep);
     if (keys < 0) {
+      // The marker holds positions as StorageIndex, so a vector that could reach past highest() before pruning is
+      // not marked; the others count positions in Index.
+      bool marked = m_marked && maxKeys <= Index(NumTraits<StorageIndex>::highest()) - m_size;
       StorageIndex lo = NumTraits<StorageIndex>::highest(), hi = 0;
       bool direct = false;
-      if (!m_marked || m_prevKeys >= kUnmarkedMin) {
+      if (!marked || m_prevKeys >= kUnmarkedMin) {
         terms.range(lo, hi);
-        direct = m_workspace.acc.direct(lo, hi, m_marked ? m_prevKeys : maxKeys);
+        direct = m_workspace.acc.direct(lo, hi, marked ? m_prevKeys : maxKeys);
       }
       if (direct)
-        keys = sumDirect(terms, lo, hi, m_marked ? m_prevKeys : maxKeys, keep);
-      else if (!m_marked)
+        keys = sumDirect(terms, lo, hi, marked ? m_prevKeys : maxKeys, keep);
+      else if (!marked)
         keys = sumAppended(terms, lo, hi, maxKeys, keep);
       else
         keys = sumMarked(terms, maxKeys, keep);
     }
+    // The outer index holds m_size as StorageIndex, as does CompressedStorage, which throws for more entries.
+    if (m_size > Index(NumTraits<StorageIndex>::highest())) throw_std_bad_alloc();
     m_marked = keys < kUnmarkedMin || 2 * keys < maxKeys;
     m_prevKeys = keys;
   }
