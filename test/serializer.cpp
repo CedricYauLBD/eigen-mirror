@@ -592,7 +592,7 @@ template <int Options>
 void test_sparse_outer_size_overflow() {
   STATIC_CHECK(sizeof(Index) == 4);
   using T = SparseMatrix<char, Options, int>;
-  using Header = Serializer<T>::Header;
+  using Header = typename Serializer<T>::Header;
   const std::size_t bytes = sizeof(Header) + (std::size_t(1) << 33);
   void* map = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   VERIFY(map != MAP_FAILED);
