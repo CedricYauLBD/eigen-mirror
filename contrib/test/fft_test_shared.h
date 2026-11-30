@@ -895,18 +895,34 @@ void test_strided_row_operands(int nfft) {
 }
 
 #if defined EIGEN_FFT_DEFAULT && defined EIGEN_EXCEPTIONS
-// kissfft allocates its plans through std::vector, so failures are injected in the global operator new: the
-// allocation that finds the countdown at zero throws, a negative countdown never does. Out of line for GCC's
-// -Wmismatched-new-delete, which reports the std::free() of an inlined operator delete.
+// kissfft allocates its plans through this allocator: the allocation that finds the countdown at zero throws, a
+// negative countdown never does.
 static int fft_allocations_before_failure = -1;
 
-EIGEN_DONT_INLINE void* operator new(std::size_t size) {
-  if (fft_allocations_before_failure >= 0 && fft_allocations_before_failure-- == 0) throw std::bad_alloc();
-  if (void* ptr = std::malloc(size != 0 ? size : 1)) return ptr;
-  throw std::bad_alloc();
-}
-EIGEN_DONT_INLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
-EIGEN_DONT_INLINE void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+template <typename T>
+struct FftFailingAllocator {
+  using value_type = T;
+  template <typename U>
+  struct rebind {
+    using other = FftFailingAllocator<U>;
+  };
+  FftFailingAllocator() = default;
+  template <typename U>
+  FftFailingAllocator(const FftFailingAllocator<U>&) noexcept {}
+  T* allocate(std::size_t n) {
+    if (fft_allocations_before_failure >= 0 && fft_allocations_before_failure-- == 0) throw std::bad_alloc();
+    return std::allocator<T>().allocate(n);
+  }
+  void deallocate(T* p, std::size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+  template <typename U>
+  bool operator==(const FftFailingAllocator<U>&) const noexcept {
+    return true;
+  }
+  template <typename U>
+  bool operator!=(const FftFailingAllocator<U>&) const noexcept {
+    return false;
+  }
+};
 
 // A plan interrupted by std::bad_alloc must not stay cached: with its twiddles
 // but without stages or the scratch buffer of bfly_generic, the next transform
@@ -924,9 +940,10 @@ void test_plan_allocation_failure(int nfft) {
     fft.fwd(expected, src);
   }
 
+  using FailingFFT = FFT<T, internal::kissfft_impl_base<T, FftFailingAllocator>>;
   int failures = 0;
   for (int allocation = 0; failures == allocation; ++allocation) {
-    FFT<T> fft;
+    FailingFFT fft;
     ComplexVector dst = ComplexVector::Zero(nfft);
     fft_allocations_before_failure = allocation;
     try {

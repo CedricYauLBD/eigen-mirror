@@ -143,7 +143,7 @@ class MatrixMarketIterator {
       if (!m_matIsLoaded) this->matrix();
       m_hasrefX = loadMarketVector(m_refX, lhs_file) && HasSize(m_refX, m_mat.cols(), lhs_file);
     }
-    // loadMarketVector() resizes the vector before it fails.
+    // A load that HasSize() rejects resized the vector; a failed one left the previous matrix's refX in it.
     if (!m_hasrefX) m_refX.resize(0);
     return m_refX;
   }
