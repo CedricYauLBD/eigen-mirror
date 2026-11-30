@@ -201,15 +201,12 @@ void verify_threaded_scatter_ieee754() {
 }
 
 // As strictly aligned as Eigen's dynamic storage: with AVX or wider packets this is more than std::allocator provides
-// before C++17. Construction checks it. The 128-byte variant is beyond Eigen's own alignment, so the stack accumulator
-// of the reduction needs the scalar's alignment, which an alignas() of Eigen's weaker alignment would contradict; the
-// scalar's storage in Eigen's containers is then not checked.
+// before C++17. Construction checks it. The 128-byte variant is beyond Eigen's own alignment, which Eigen's containers
+// do not provide: the test keeps its operands in buffers of sparse_scratch_allocator and maps them.
 template <int Align>
 struct alignas(Align) OverAlignedScalarT {
   double value;
-  static void check(const OverAlignedScalarT* p) {
-    if (Align <= EIGEN_DEFAULT_ALIGN_BYTES) VERIFY(std::uintptr_t(p) % alignof(OverAlignedScalarT) == 0);
-  }
+  static void check(const OverAlignedScalarT* p) { VERIFY(std::uintptr_t(p) % alignof(OverAlignedScalarT) == 0); }
   OverAlignedScalarT(double v = 0) : value(v) { check(this); }
   OverAlignedScalarT(const OverAlignedScalarT& other) : value(other.value) { check(this); }
   OverAlignedScalarT& operator=(const OverAlignedScalarT&) = default;
@@ -237,7 +234,7 @@ struct ScalarBinaryOpTraits<OverAlignedScalarT<Align>, OverAlignedScalarT<Align>
 // hold result scalars, so they must be aligned as the result itself is.
 template <typename Scalar>
 void verify_threaded_scatter_overaligned() {
-  STATIC_CHECK((internal::functor_is_commutative<internal::scalar_product_op<Scalar> >::value));
+  STATIC_CHECK((internal::functor_is_commutative<internal::scalar_product_op<Scalar>>::value));
   const int prev_threads = Eigen::nbThreads();
   Eigen::setNbThreads(4);
 
@@ -246,26 +243,33 @@ void verify_threaded_scatter_overaligned() {
   // then large enough for glibc to map them separately, 16 bytes past a page
   // boundary: misaligned unless the allocator sees to it.
   const Index n = 8192, nnz_per_col = 4;
-  SparseMatrix<Scalar, ColMajor> A(n, n);
-  A.reserve(VectorXi::Constant(n, int(nnz_per_col)));
+  SparseMatrix<double, ColMajor> A_ref(n, n);
+  A_ref.reserve(VectorXi::Constant(n, int(nnz_per_col)));
   VectorXd x_ref(n), y_ref = VectorXd::Zero(n);
   for (Index j = 0; j < n; ++j) {
     x_ref[j] = double(j % 7 + 1);
     for (Index k = 0; k < nnz_per_col; ++k) {
       const Index i = (j + k * k) % n;
-      A.insert(i, j) = Scalar(double(k + 1));
+      A_ref.insert(i, j) = double(k + 1);
       y_ref[i] += double(k + 1) * x_ref[j];
     }
   }
-  A.makeCompressed();
-  VERIFY(A.nonZeros() > 20000);
+  A_ref.makeCompressed();
+  VERIFY(A_ref.nonZeros() > 20000);
 
-  Matrix<Scalar, Dynamic, 1> x(n);
-  for (Index j = 0; j < n; ++j) x[j] = Scalar(x_ref[j]);
+  using AlignedVec = std::vector<Scalar, internal::sparse_scratch_allocator<Scalar>>;
+  AlignedVec a_vals(static_cast<std::size_t>(A_ref.nonZeros()));
+  for (Index k = 0; k < A_ref.nonZeros(); ++k) a_vals[k] = Scalar(A_ref.valuePtr()[k]);
+  const Map<const SparseMatrix<Scalar, ColMajor>> A(n, n, A_ref.nonZeros(), A_ref.outerIndexPtr(),
+                                                    A_ref.innerIndexPtr(), a_vals.data());
+  AlignedVec x_buf(static_cast<std::size_t>(n)), y_buf(static_cast<std::size_t>(n));
+  for (Index j = 0; j < n; ++j) x_buf[j] = Scalar(x_ref[j]);
+  const Map<const Matrix<Scalar, Dynamic, 1>> x(x_buf.data(), n);
+  Map<Matrix<Scalar, Dynamic, 1>> y(y_buf.data(), n);
   // Twice: the second product reuses the accumulators, which the first one
   // must have left zeroed.
   for (int pass = 0; pass < 2; ++pass) {
-    const Matrix<Scalar, Dynamic, 1> y = A * x;
+    y.noalias() = A * x;
     for (Index i = 0; i < n; ++i) VERIFY_IS_EQUAL(y[i].value, y_ref[i]);
   }
 

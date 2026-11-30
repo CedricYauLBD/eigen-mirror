@@ -1957,7 +1957,8 @@ void sparse_reserve_bad_alloc() {
 #ifdef EIGEN_EXCEPTIONS
   if (sizeof(Index) < 8) return;
   using SpMat = SparseMatrix<std::complex<double>, Options, long long>;
-  const Index tooMany = Index(1) << 59;  // 16 bytes each: 2^63 bytes.
+  // 2^59 entries of 16 bytes each: 2^63 bytes. Written without a shift, which is invalid where Index has 32 bits.
+  const Index tooMany = NumTraits<Index>::highest() / Index(sizeof(std::complex<double>)) + 1;
   for (int compressed = 0; compressed < 2; ++compressed) {
     SpMat m(3, 3);
     m.insert(1, 1) = 2.0;
