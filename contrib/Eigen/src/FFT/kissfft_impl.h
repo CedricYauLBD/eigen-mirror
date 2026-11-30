@@ -287,9 +287,9 @@ struct kiss_cpx_fft {
   }
 };
 
-template <typename _Scalar, template <typename> class Allocator>
-const typename kiss_cpx_fft<_Scalar, Allocator>::Scalar kiss_cpx_fft<_Scalar, Allocator>::m_pi4 =
-    numext::atan(kiss_cpx_fft<_Scalar, Allocator>::Scalar(1));
+template <typename Scalar_, template <typename> class Allocator>
+const typename kiss_cpx_fft<Scalar_, Allocator>::Scalar kiss_cpx_fft<Scalar_, Allocator>::m_pi4 =
+    numext::atan(kiss_cpx_fft<Scalar_, Allocator>::Scalar(1));
 
 template <typename Scalar_, template <typename> class Allocator>
 struct kissfft_impl_base {
