@@ -2015,32 +2015,60 @@ struct diagonal_product_evaluator_base : evaluator_base<Derived> {
       return m_matImpl.coeff(idx) * m_diagImpl.coeff(idx);
   }
 
+  // The matrix packets run along the product's order. Where that is not the order of the matrix (Vectorizable_ then
+  // requires linear access), the matrix is read by linear index: its two-index packet runs along its own order, and
+  // an expression that checks bounds, such as a cast, rejects it.
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet(Index row, Index col, std::true_type) const {
+    return m_matImpl.template packet<LoadMode, PacketType>(row, col);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet(Index row, Index col, std::false_type) const {
+    return m_matImpl.template packet<LoadMode, PacketType>(int(StorageOrder_) == RowMajor ? col : row);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet_segment(Index row, Index col, Index begin, Index count,
+                                                    std::true_type) const {
+    return m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_STRONG_INLINE PacketType mat_packet_segment(Index row, Index col, Index begin, Index count,
+                                                    std::false_type) const {
+    return m_matImpl.template packetSegment<LoadMode, PacketType>(int(StorageOrder_) == RowMajor ? col : row, begin,
+                                                                  count);
+  }
+
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_impl(Index row, Index col, Index id, std::true_type) const {
-    return internal::pmul(m_matImpl.template packet<LoadMode, PacketType>(row, col),
+    return internal::pmul(mat_packet<LoadMode, PacketType>(row, col, bool_constant<bool(SameStorageOrder_)>()),
                           internal::pset1<PacketType>(m_diagImpl.coeff(id)));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_impl(Index row, Index col, Index id, std::false_type) const {
     enum { DiagonalPacketLoadMode = plain_enum_min(LoadMode, int(evaluator<DiagonalType>::Alignment)) };
-    return internal::pmul(m_matImpl.template packet<LoadMode, PacketType>(row, col),
+    return internal::pmul(mat_packet<LoadMode, PacketType>(row, col, bool_constant<bool(SameStorageOrder_)>()),
                           m_diagImpl.template packet<DiagonalPacketLoadMode, PacketType>(id));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
                                                      std::true_type) const {
-    return internal::pmul(m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count),
-                          internal::pset1<PacketType>(m_diagImpl.coeff(id)));
+    return internal::pmul(
+        mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),
+        internal::pset1<PacketType>(m_diagImpl.coeff(id)));
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
                                                      std::false_type) const {
     enum { DiagonalPacketLoadMode = plain_enum_min(LoadMode, int(evaluator<DiagonalType>::Alignment)) };
-    return internal::pmul(m_matImpl.template packetSegment<LoadMode, PacketType>(row, col, begin, count),
-                          m_diagImpl.template packetSegment<DiagonalPacketLoadMode, PacketType>(id, begin, count));
+    return internal::pmul(
+        mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),
+        m_diagImpl.template packetSegment<DiagonalPacketLoadMode, PacketType>(id, begin, count));
   }
 
   vector_evaluator<DiagonalType> m_diagImpl;

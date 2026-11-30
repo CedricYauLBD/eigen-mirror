@@ -1027,6 +1027,20 @@ void singleton_diagonal_products() {
                                    scaledTall.topRows(1));
 }
 
+// A cast with packets checks the bounds of a two-index packet along its own storage order, which is not the order of
+// the product here. The evaluator has to read such a factor by linear index.
+void singleton_diagonal_cast_products() {
+  const Index size = 37;
+  const Matrix<double, 1, 1> two(2.0);
+  MatrixXf wide(1, size);
+  for (Index k = 0; k < size; ++k) wide(0, k) = float(int((7 * k) % size) - int(size / 2));
+  const Matrix<float, Dynamic, Dynamic, RowMajor> tall = wide.transpose();
+  const MatrixXd scaledWide = 2.0 * wide.cast<double>();
+  const MatrixXd scaledTall = scaledWide.transpose();
+  check_singleton_diagonal_product(two.asDiagonal() * wide.cast<double>(), scaledWide);
+  check_singleton_diagonal_product(tall.cast<double>() * two.asDiagonal(), scaledTall);
+}
+
 EIGEN_DECLARE_TEST(diagonalmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(diagonalmatrices(Matrix<float, 1, 1>()));
@@ -1077,4 +1091,5 @@ EIGEN_DECLARE_TEST(diagonalmatrices) {
   CALL_SUBTEST_13(diagonal_without_linear_access<std::complex<double>>());
   CALL_SUBTEST_13((singleton_diagonal_products<double, Matrix<double, 1, 1>>()));
   CALL_SUBTEST_13((singleton_diagonal_products<float, Matrix<float, Dynamic, 1, 0, 1, 1>>()));
+  CALL_SUBTEST_13(singleton_diagonal_cast_products());
 }
