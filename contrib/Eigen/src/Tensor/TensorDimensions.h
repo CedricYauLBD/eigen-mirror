@@ -290,7 +290,7 @@ template <typename Index, std::size_t NumDims>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions) {
 #ifndef EIGEN_NO_DEBUG
   Index size = Index(1);
-  for (std::size_t i = 0; i < NumDims; ++i) {
+  for (int i = 0; i < int(NumDims); ++i) {
     check_rows_cols_for_overflow<Dynamic, Dynamic, Dynamic>::run(size, dimensions[i]);
     size *= dimensions[i];
   }
