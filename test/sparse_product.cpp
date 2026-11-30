@@ -1747,7 +1747,7 @@ void test_sparse_product_exact_capacity() {
   using Lhs = SparseMatrix<double, LhsOrder>;
   using Rhs = SparseMatrix<double, RhsOrder>;
   using Res = SparseMatrix<double, ResOrder>;
-  constexpr Index n = 2000;
+  static constexpr Index n = 2000;
   auto random_columns = [](Index cols, Index perColumn, Index stride) {
     SparseMatrix<double> m(n, cols);
     m.reserve(VectorXi::Constant(cols, int(perColumn)));
