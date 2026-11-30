@@ -138,7 +138,8 @@ void sparse_product() {
     // make sure the right product implementation is called:
     if (!SparseMatrixType::IsRowMajor) {
       VERIFY_EVALUATION_COUNT(m4 = m2 * m3, 0);  // the product is sorted as computed, and moved into m4.
-      VERIFY_EVALUATION_COUNT(m4 = (m2 * m3).pruned(0), 1);
+      // Pruned as computed, and moved into m4.
+      VERIFY_EVALUATION_COUNT(m4 = (m2 * m3).pruned(0), 0);
       VERIFY_EVALUATION_COUNT(m4 = (m2 * m3).eval().pruned(0), 2);
     }
 #endif
@@ -868,6 +869,40 @@ void test_sparse_product_bitmap_sort() {
   VERIFY_IS_EQUAL(P.innerIndicesAreSorted(), P.outerSize());
   VERIFY_IS_EQUAL(P.nonZeros(), Index(terms * cols));
   VERIFY_IS_EQUAL(MatrixX<Scalar>(P), MatrixX<Scalar>(C));
+}
+
+// dst = (lhs * rhs).pruned() evaluates in the storage order and index type of dst, also when dst is an operand.
+template <int DstOrder>
+void test_pruned_product_assignment() {
+  using Dst = SparseMatrix<double, DstOrder>;
+  using DstLong = SparseMatrix<double, DstOrder, long long>;
+  const Index n = 40;
+  SparseMatrix<double> A(n, n), B(n, n);
+  for (Index k = 0; k < n; ++k)
+    for (Index q = 0; q < 4; ++q) {
+      A.coeffRef((3 * k + 7 * q) % n, k) = double(1 + (k + q) % 5) - 2.5;
+      B.coeffRef((5 * k + 3 * q) % n, k) = double(1 + (2 * k + q) % 4);
+    }
+  MatrixXd ref = MatrixXd(A) * MatrixXd(B);
+  const double tolerance = 6.0;
+  MatrixXd kept = (ref.array().abs() > tolerance).select(ref, 0.0);
+  Index expected = Index((kept.array() != 0.0).count());
+  Dst C;
+  C = (A * B).pruned(1.0, tolerance);
+  VERIFY(C.isCompressed());
+  VERIFY_IS_EQUAL(C.innerIndicesAreSorted(), C.outerSize());
+  VERIFY_IS_EQUAL(C.nonZeros(), expected);
+  VERIFY_IS_EQUAL(MatrixXd(C), kept);
+  Dst constructed = (A * B).pruned(1.0, tolerance);
+  VERIFY_IS_EQUAL(MatrixXd(constructed), kept);
+  DstLong wide;
+  wide = (A * B).pruned(1.0, tolerance);
+  VERIFY_IS_EQUAL(MatrixXd(wide), kept);
+  // The product reads C while it is assigned to C.
+  Dst square = Dst(A);
+  MatrixXd squareRef = MatrixXd(A) * MatrixXd(A);
+  square = (square * square).pruned(1.0, tolerance);
+  VERIFY_IS_EQUAL(MatrixXd(square), MatrixXd((squareRef.array().abs() > tolerance).select(squareRef, 0.0)));
 }
 
 // Indices of 2^61 or more do not fit the keys of bucket_sorter: a small sum of them must take another path.
@@ -1849,6 +1884,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_sparse_product_small_vectors<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_6((test_sparse_product_small_vectors_huge_indices<>()));
     CALL_SUBTEST_6((test_sparse_product_huge_inner_dimension<>()));
+    CALL_SUBTEST_6((test_pruned_product_assignment<ColMajor>()));
+    CALL_SUBTEST_6((test_pruned_product_assignment<RowMajor>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<ColMajor>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<RowMajor>()));
     CALL_SUBTEST_6((test_sparse_product_bitmap_sort<double>()));

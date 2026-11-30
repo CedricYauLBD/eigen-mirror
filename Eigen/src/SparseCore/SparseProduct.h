@@ -180,6 +180,27 @@ SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, St
   return *this;
 }
 
+// sparse matrix = (sparse-product).pruned(), evaluated in the storage order and index type of the destination. The
+// evaluator of the view holds a column-major result, which a row-major destination would then copy transposed.
+template <typename Scalar, int Options_, typename StorageIndex_>
+template <typename Lhs, typename Rhs>
+SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
+    const SparseView<Product<Lhs, Rhs, AliasFreeProduct>>& src) {
+  using LhsNested = typename internal::nested_eval<Lhs, Dynamic>::type;
+  using RhsNested = typename internal::nested_eval<Rhs, Dynamic>::type;
+  LhsNested lhsNested(src.nestedExpression().lhs());
+  RhsNested rhsNested(src.nestedExpression().rhs());
+  // Built aside and swapped in, so that the product may read this matrix.
+  SparseMatrix dst(src.rows(), src.cols());
+  internal::sparse_product_keep_above<RealScalar> keep{numext::abs(src.reference()) * src.epsilon()};
+  using Selector =
+      internal::conservative_sparse_sparse_product_selector<internal::remove_all_t<LhsNested>,
+                                                            internal::remove_all_t<RhsNested>, SparseMatrix>;
+  Selector::run(lhsNested, rhsNested, dst, keep);
+  this->swap(dst);
+  return *this;
+}
+
 }  // end namespace Eigen
 
 #endif  // EIGEN_SPARSEPRODUCT_H
