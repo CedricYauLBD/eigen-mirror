@@ -905,6 +905,32 @@ void test_pruned_product_assignment() {
   VERIFY_IS_EQUAL(MatrixXd(square), MatrixXd((squareRef.array().abs() > tolerance).select(squareRef, 0.0)));
 }
 
+// A pruned product of integers narrower than int, whose tolerance |reference| * epsilon is computed in int, in the
+// evaluator of the view and in the assignment to a row-major matrix.
+template <typename Scalar>
+void test_pruned_product_narrow_scalar() {
+  using Col = SparseMatrix<Scalar, ColMajor>;
+  using Row = SparseMatrix<Scalar, RowMajor>;
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index n = 12;
+  Col A(n, n), B(n, n);
+  // Three entries per column of magnitude at most 3, so every sum fits in signed char.
+  for (Index k = 0; k < n; ++k)
+    for (Index q = 0; q < 3; ++q) {
+      A.coeffRef((2 * k + 5 * q) % n, k) = Scalar((k + q) % 7 - 3);
+      B.coeffRef((7 * k + q) % n, k) = Scalar((2 * k + q) % 5 - 2);
+    }
+  Dense ref = Dense(A) * Dense(B);
+  const Scalar tolerance = Scalar(4);
+  Dense kept = (ref.array().abs() > tolerance).select(ref, Scalar(0));
+  Col constructed = (A * B).pruned(Scalar(1), tolerance);
+  VERIFY_IS_EQUAL(Dense(constructed), kept);
+  Row assigned;
+  assigned = (A * B).pruned(Scalar(1), tolerance);
+  VERIFY_IS_EQUAL(Dense(assigned), kept);
+  VERIFY_IS_EQUAL(assigned.nonZeros(), Index((kept.array() != Scalar(0)).count()));
+}
+
 // Indices of 2^61 or more do not fit the keys of bucket_sorter: a small sum of them must take another path.
 template <typename = void>
 void test_sparse_product_small_vectors_huge_indices() {
@@ -1886,6 +1912,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_sparse_product_huge_inner_dimension<>()));
     CALL_SUBTEST_6((test_pruned_product_assignment<ColMajor>()));
     CALL_SUBTEST_6((test_pruned_product_assignment<RowMajor>()));
+    CALL_SUBTEST_6((test_pruned_product_narrow_scalar<short>()));
+    CALL_SUBTEST_6((test_pruned_product_narrow_scalar<signed char>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<ColMajor>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<RowMajor>()));
     CALL_SUBTEST_6((test_sparse_product_bitmap_sort<double>()));
