@@ -773,6 +773,103 @@ void test_sparse_product_small_vectors() {
   }
 }
 
+// A sum of up to 16 terms that average at least 32 entries, in disjoint ranges, is concatenated in the order of the
+// ranges; vector k < 4 of a lies in block (3 k + 2) % 4, [100 b, 100 b + 80), so the terms do not come in the order
+// of their ranges. A sum whose ranges overlap, or with a term that is unsorted or repeats an index, must take the
+// general path instead, and an empty term changes nothing.
+template <int Order>
+void test_sparse_product_disjoint_terms() {
+  using SpMat = SparseMatrix<double, Order>;
+  using ColMat = SparseMatrix<double, ColMajor>;
+  const Index rows = 600, mid = 8, cols = 6, length = 40;
+  // Vectors 0-3 are disjoint; 4 overlaps 0; 5 is reversed and 6 repeats an index, each in a range of its own; 7 is
+  // empty.
+  ColMat a(rows, mid);
+  a.reserve(VectorXi::Constant(mid, int(length)));
+  for (Index k = 0; k < 7; ++k)
+    for (Index q = 0; q < length; ++q) {
+      Index row = k < 4 ? 100 * ((3 * k + 2) % 4) + 2 * q + k % 2 : k == 4 ? 201 + 2 * q : 100 * k - 100 + 2 * q;
+      a.insert(row, k) = double(1 + (q + k) % 4);
+    }
+  a.makeCompressed();
+  std::reverse(a.innerIndexPtr() + a.outerIndexPtr()[5], a.innerIndexPtr() + a.outerIndexPtr()[6]);
+  a.innerIndexPtr()[a.outerIndexPtr()[6] + 1] = a.innerIndexPtr()[a.outerIndexPtr()[6]];
+  // The vectors of a that each column of b sums.
+  const std::vector<std::vector<Index>> sums = {
+      {0, 1, 2, 3},     // disjoint
+      {0, 1, 2, 4},     // 4 overlaps 0
+      {0, 1, 5},        // 5 is unsorted
+      {0, 1, 6},        // 6 repeats an index
+      {0, 1, 2, 3, 7},  // 7 is empty
+      {1, 2, 3},        // disjoint
+  };
+  ColMat b(mid, cols);
+  for (Index j = 0; j < cols; ++j)
+    for (Index k : sums[j]) b.insert(k, j) = double(k % 2 ? -1 : 2);
+  b.makeCompressed();
+  // Row-major, the terms of a result row are rows of the right operand: multiply the transposes, b^T a^T.
+  const bool rowMajor = Order == RowMajor;
+  MatrixXd ref = sparse_product_reference<MatrixXd>(a, b);
+  if (rowMajor) ref = MatrixXd(ref.transpose());
+  // a, or a^T row-major, from the arrays of a: a conversion would reject the reversed and the repeated indices.
+  SpMat terms(rowMajor ? mid : rows, rowMajor ? rows : mid);
+  terms.resizeNonZeros(a.nonZeros());
+  std::copy(a.outerIndexPtr(), a.outerIndexPtr() + mid + 1, terms.outerIndexPtr());
+  std::copy(a.innerIndexPtr(), a.innerIndexPtr() + a.nonZeros(), terms.innerIndexPtr());
+  std::copy(a.valuePtr(), a.valuePtr() + a.nonZeros(), terms.valuePtr());
+  SpMat weights = rowMajor ? SpMat(b.transpose()) : SpMat(b);
+  SpMat c = rowMajor ? SpMat(weights * terms) : SpMat(terms * weights);
+  VERIFY_IS_EQUAL(c.innerIndicesAreSorted(), c.outerSize());
+  VERIFY_IS_EQUAL(MatrixXd(c), ref);
+  // Products of magnitude at most 4 are pruned, which empties some runs and not others.
+  SpMat p = rowMajor ? SpMat((weights * terms).pruned(1.0, 4.0)) : SpMat((terms * weights).pruned(1.0, 4.0));
+  VERIFY_IS_EQUAL(p.innerIndicesAreSorted(), p.outerSize());
+  MatrixXd refPruned = (ref.array().abs() > 4.0).select(ref, 0.0);
+  VERIFY_IS_EQUAL(MatrixXd(p), refPruned);
+  VERIFY_IS_EQUAL(p.nonZeros(), Index((refPruned.array() != 0.0).count()));
+}
+
+// Vectors with fewer than 48 distinct indices make the next one marked, and a marked vector with at least 12 distinct
+// indices and at most one 64-bit word of its span per index is sorted through a bitmap. Vector j sums three terms
+// with indices base + g q: t0 at q = 3 m, t1 at q = 3 m + 1, and t2 = -t0, so 26 distinct indices, half of them
+// cancelled sums that stay as explicit zeros and that the pruned product drops before sorting. The gap g = 1 + 7 j
+// makes the span cross ever more words, past the bitmap's limit; bases are not multiples of 64.
+template <typename Scalar>
+void test_sparse_product_bitmap_sort() {
+  const Index terms = 13, cols = 12;
+  auto gap = [](Index j) { return 1 + 7 * j; };
+  auto base = [](Index j) { return 13 * j + 5; };
+  const Index rows = base(cols) + gap(cols) * 3 * terms + 1;
+  SparseMatrix<Scalar> A(rows, 3 * cols), B(3 * cols, cols);
+  for (Index j = 0; j < cols; ++j) {
+    for (Index m = 0; m < terms; ++m) {
+      Index i0 = base(j) + gap(j) * 3 * m, i1 = i0 + gap(j);
+      A.insert(i0, 3 * j) = Scalar(double(1 + m % 4));
+      A.insert(i1, 3 * j + 1) = Scalar(double(2 + m % 3));
+      A.insert(i0, 3 * j + 2) = Scalar(double(1 + m % 4));
+    }
+    B.insert(3 * j, j) = Scalar(1);
+    B.insert(3 * j + 1, j) = Scalar(1);
+    B.insert(3 * j + 2, j) = Scalar(-1);
+  }
+  A.makeCompressed();
+  B.makeCompressed();
+  SparseMatrix<Scalar> C = A * B;
+  VERIFY_IS_EQUAL(C.innerIndicesAreSorted(), C.outerSize());
+  VERIFY_IS_EQUAL(C.nonZeros(), Index(2 * terms * cols));
+  for (Index j = 0; j < cols; ++j) {
+    Index q = 0;
+    for (typename SparseMatrix<Scalar>::InnerIterator it(C, j); it; ++it, ++q) {
+      VERIFY_IS_EQUAL(it.index(), base(j) + gap(j) * (3 * (q / 2) + q % 2));
+      VERIFY_IS_EQUAL(it.value(), q % 2 ? Scalar(double(2 + (q / 2) % 3)) : Scalar(0));
+    }
+  }
+  SparseMatrix<Scalar> P = (A * B).pruned();
+  VERIFY_IS_EQUAL(P.innerIndicesAreSorted(), P.outerSize());
+  VERIFY_IS_EQUAL(P.nonZeros(), Index(terms * cols));
+  VERIFY_IS_EQUAL(MatrixX<Scalar>(P), MatrixX<Scalar>(C));
+}
+
 // Indices of 2^61 or more do not fit the keys of bucket_sorter: a small sum of them must take another path.
 template <typename = void>
 void test_sparse_product_small_vectors_huge_indices() {
@@ -1752,6 +1849,10 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_sparse_product_small_vectors<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_6((test_sparse_product_small_vectors_huge_indices<>()));
     CALL_SUBTEST_6((test_sparse_product_huge_inner_dimension<>()));
+    CALL_SUBTEST_6((test_sparse_product_disjoint_terms<ColMajor>()));
+    CALL_SUBTEST_6((test_sparse_product_disjoint_terms<RowMajor>()));
+    CALL_SUBTEST_6((test_sparse_product_bitmap_sort<double>()));
+    CALL_SUBTEST_6((test_sparse_product_bitmap_sort<std::complex<double>>()));
   }
   CALL_SUBTEST_3((sparse_product_long_vectors_all_orders<double, int>()));
   CALL_SUBTEST_4((sparse_product_long_vectors_all_orders<double, short>()));

@@ -182,6 +182,22 @@ static std::vector<PCase>& pcases() {
       SpMat A = randmat(2000, 500, 8, 26);
       c.push_back({"normal2000x500_8", A.transpose(), A});
     }
+    // Arrowhead matrices, a diagonal bordered by a full first row and column, against a tridiagonal one at two sizes,
+    // so that a cost that grows faster than the entries shows. Times an arrowhead: two result vectors take the full
+    // column and the rest sum three short terms. Times a tridiagonal: result vector 0 sums n terms.
+    for (I n : {I(20000), I(80000)}) {
+      std::vector<Trip> a, t;
+      for (I k = 0; k < n; ++k) {
+        a.emplace_back(k, k, 4.0);
+        if (k > 0) a.emplace_back(0, k, 1.0), a.emplace_back(k, 0, 1.0);
+        for (I d = -1; d <= 1; ++d)
+          if (k + d >= 0 && k + d < n) t.emplace_back(k + d, k, d == 0 ? 2.0 : -1.0);
+      }
+      SpMat arrow = fromTriplets(n, n, a), tri = fromTriplets(n, n, t);
+      std::string size = std::to_string(n / 1000) + "k";
+      c.push_back({"arrow" + size + "_x_tridiag", arrow, tri});
+      c.push_back({"tridiag" + size + "_x_arrow", tri, arrow});
+    }
   }
   return c;
 }
@@ -275,11 +291,11 @@ static void BM_ccr_pruned(benchmark::State& s) {
   }
   s.SetLabel(k.name);
 }
-BENCHMARK(BM_ccc)->DenseRange(0, 32)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc)->DenseRange(0, 36)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rcc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 32, 1), {0, 1}})->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 36, 1), {0, 1}})->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);

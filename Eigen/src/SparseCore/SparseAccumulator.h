@@ -183,6 +183,9 @@ struct inner_sort_workspace {
   // cursor[base + b] is the end of bucket b, for the buckets of one split; the next split follows them.
   Matrix<Index, Dynamic, 1> cursor;
   direct_accumulator<Scalar, StorageIndex> acc;
+  // The bitmap of a span, all zero between sorts, and the number of bits set before each of its words.
+  Matrix<std::uint64_t, Dynamic, 1> bits;
+  Matrix<Index, Dynamic, 1> ranks;
 };
 
 // The hash that sends the indices of n entries in [lo, hi] to their buckets.
@@ -432,6 +435,9 @@ Index merge_buckets(StorageIndex* bucketIndices, Scalar* bucketValues, StorageIn
 // descents, the positions k with indices[k] < indices[k - 1]: the entries form descents + 1 increasing runs.
 //
 // - No descent: sorted.
+// - At least kBitmapMin entries, with at most one 64-bit word of their span per entry: a bitmap of the span, in which
+//   the place of an entry is the number of bits set below its own. O(n + span / 64), with no comparison and no
+//   branch per entry. Fewer entries sort faster by insertion than the bitmap is set up.
 // - Up to kSmall entries: insertion sort, unless they fill half of their span.
 // - Few runs: insertion sort, which moves an entry only past the larger ones before it, within a budget of moves.
 //   Long interleaved runs exhaust it.
@@ -442,7 +448,42 @@ void sort_inner_vector(StorageIndex* indices, Scalar* values, Index n, StorageIn
                        inner_sort_workspace<Scalar, StorageIndex>& workspace) {
   using Workspace = inner_sort_workspace<Scalar, StorageIndex>;
   constexpr Index kSmall = 64;
+  constexpr Index kBitmapMin = 12;
   if (descents == 0 || n < 2) return;
+  Index words = ((Index(hi) - Index(lo)) >> 6) + 1;
+  if (n >= kBitmapMin && words <= n) {
+    if (workspace.bits.size() < words) {
+      workspace.bits.setZero(numext::maxi(words, 2 * workspace.bits.size()));
+      workspace.ranks.resize(workspace.bits.size());
+    }
+    std::uint64_t* bits = workspace.bits.data();
+    Index* ranks = workspace.ranks.data();
+    // d = index - lo >= 0, so d >> 6 and d & 63 are its word and bit.
+    Index base = Index(lo);
+    for (Index k = 0; k < n; ++k) {
+      Index d = Index(indices[k]) - base;
+      bits[d >> 6] |= std::uint64_t(1) << (d & 63);
+    }
+    Index total = 0;
+    for (Index w = 0; w < words; ++w) {
+      ranks[w] = total;
+      total += popcount(bits[w]);
+    }
+    Workspace::reserve(workspace.table, n);
+    StorageIndex* sortedIndices = workspace.table.indexPtr();
+    Scalar* sortedValues = workspace.table.valuePtr();
+    for (Index k = 0; k < n; ++k) {
+      Index d = Index(indices[k]) - base;
+      std::uint64_t below = (std::uint64_t(1) << (d & 63)) - 1;
+      Index place = ranks[d >> 6] + popcount(bits[d >> 6] & below);
+      sortedIndices[place] = indices[k];
+      sortedValues[place] = move_if_assignable(values[k]);
+    }
+    std::fill_n(bits, words, std::uint64_t(0));
+    std::copy(sortedIndices, sortedIndices + n, indices);
+    move_or_copy(sortedValues, sortedValues + n, values);
+    return;
+  }
   bool small = n <= kSmall && Index(hi) - Index(lo) + 1 > 2 * n;
   Index sortedEnd = 1;
   if (small || (n > kSmall && descents * 4 <= n)) {
@@ -524,14 +565,18 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 //
 // Terms describes one sum, Term iterates over the entries of one term:
 //   Terms: Index count(), Index maxEntries() at least the entries of the terms, void range(StorageIndex& lo,
-//          StorageIndex& hi), Term term(Index t) for t < 2, void forEachTerm(const F& f) calling f(Term) in order
+//          StorageIndex& hi), void termRanges(StorageIndex* lo, StorageIndex* hi) setting [lo[t], hi[t]] to the range
+//          of term t, or lo[t] = highest() and hi[t] = 0 if it is empty, Term term(Index t) for t < count(), void
+//          forEachTerm(const F& f) calling f(Term) in order
 //   Term:  explicit operator bool(), operator++(), StorageIndex index(), void assignTo(Scalar&), void addTo(Scalar&)
 //
 // A sum of two or more terms with at most bucket_sorter::kCapacity entries goes through its branch-free network; a
 // merge or an insertion sort mispredicts at most entries of so short a vector. Any other sum of one or two terms with
 // strictly increasing indices is merged: one term needs no accumulator and two merge in order. After the direct
 // referencing of Parger et al., "spECK", PPoPP 2020, doi:10.1145/3332466.3374521, and the row merging of Gremse et
-// al., SIAM J. Sci. Comput. 37(1), 2015, doi:10.1137/130948811. Any other sum is
+// al., SIAM J. Sci. Comput. 37(1), 2015, doi:10.1137/130948811. A sum of at most kRunMaxTerms terms that average at
+// least kRunMinLength entries, with strictly increasing indices in disjoint ranges, such as the blocks of a
+// block-diagonal or banded factor, is concatenated in the order of the ranges. Any other sum is
 // - marked: a marker of the inner dimension locates each index in the vector, so an entry costs one lookup however
 //   many terms it sums, and the distinct entries are sorted afterwards. For short vectors and repeated indices.
 // - direct: a direct_accumulator sums the entries. For long vectors that are dense in their range.
@@ -560,6 +605,10 @@ class sparse_accumulator {
   // marker and the buckets cost per entry, so the table loses on a range of scattered entries that rarely share an
   // index, however few distinct indices it expects.
   static constexpr Index kEntriesRatio = 8;
+  // A sum is concatenated only if its terms average at least kRunMinLength entries: finding their ranges costs per
+  // term, and a sum of short terms is mostly marked. Ordering the ranges costs O(count^2).
+  static constexpr Index kRunMinLength = 32;
+  static constexpr Index kRunMaxTerms = 16;
   // The scalars sumDirectValues accepts: a signed arithmetic type or std::complex of one, for which -0 + x == x holds.
   // Not every Scalar whose NumTraits::Real is arithmetic: a custom Scalar may declare a real type of double. Not an
   // unsigned type or bool, on which -Scalar(0) draws MSVC warnings C4146 and C4804.
@@ -586,6 +635,8 @@ class sparse_accumulator {
       keys = sumSmall(terms, maxKeys, keep);
     else if (terms.count() <= 2)
       keys = merge(terms, maxKeys, keep);
+    else if (terms.count() <= kRunMaxTerms && maxKeys / kRunMinLength >= terms.count())
+      keys = concatenate(terms, maxKeys, keep);
     if (keys < 0) {
       // The marker holds positions as StorageIndex, so a vector that could reach past highest() before pruning is
       // not marked; the others count positions in Index.
@@ -702,6 +753,43 @@ class sparse_accumulator {
     for (; a; ++a) {
       a.assignTo(values[n]);
       push(a.index());
+    }
+    if (!increasing) return -1;
+    close(n, keep);
+    return n;
+  }
+
+  // concatenate() returns -1 if the ranges of the terms overlap or the output is not strictly increasing. Out of line:
+  // the terms average at least kRunMinLength entries, and inlining would enlarge append().
+  template <typename Terms, typename Keep>
+  EIGEN_DONT_INLINE Index concatenate(const Terms& terms, Index maxKeys, const Keep& keep) {
+    Index count = terms.count();
+    StorageIndex lo[kRunMaxTerms], hi[kRunMaxTerms];
+    Index order[kRunMaxTerms];
+    terms.termRanges(lo, hi);
+    // An empty term has lo = highest(), so it sorts last and is disjoint from every range of indices below highest().
+    for (Index t = 0; t < count; ++t) {
+      Index q = t;
+      for (; q > 0 && lo[order[q - 1]] > lo[t]; --q) order[q] = order[q - 1];
+      order[q] = t;
+    }
+    for (Index r = 1; r < count; ++r)
+      if (hi[order[r - 1]] >= lo[order[r]]) return -1;
+    reserve(maxKeys);
+    StorageIndex* indices = m_data.indexPtr() + m_size;
+    Scalar* values = m_data.valuePtr() + m_size;
+    Index n = 0;
+    bool increasing = true;
+    StorageIndex last = -1;  // Below every index, which is nonnegative.
+    for (Index r = 0; r < count; ++r) {
+      for (auto term = terms.term(order[r]); term; ++term) {
+        StorageIndex i = term.index();
+        increasing &= last < i;
+        last = i;
+        indices[n] = i;
+        term.assignTo(values[n]);
+        ++n;
+      }
     }
     if (!increasing) return -1;
     close(n, keep);

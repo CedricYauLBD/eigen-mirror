@@ -159,6 +159,14 @@ class sparse_product_terms {
   void range(StorageIndex& lo, StorageIndex& hi) const {
     for (RhsIterator rhsIt(m_rhsEval, m_j); rhsIt; ++rhsIt) m_lhsStats.range(rhsIt.index(), lo, hi);
   }
+  void termRanges(StorageIndex* lo, StorageIndex* hi) const {
+    Index t = 0;
+    for (RhsIterator rhsIt(m_rhsEval, m_j); rhsIt; ++rhsIt, ++t) {
+      lo[t] = NumTraits<StorageIndex>::highest();
+      hi[t] = 0;
+      m_lhsStats.range(rhsIt.index(), lo[t], hi[t]);
+    }
+  }
   EIGEN_ALWAYS_INLINE Term term(Index t) const {
     RhsIterator rhsIt(m_rhsEval, m_j);
     for (; t > 0; --t) ++rhsIt;
