@@ -561,12 +561,11 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
   m_eivalues = diag;
   m_subdiag = subdiag;
 
-  // Check for Inf/NaN in the input.
+  // Check for Inf/NaN in the input. A maximum would not do: maxCoeff() and numext::maxi() may drop a NaN. Only the
+  // first n - 1 subdiagonal entries are input: the fixed-size 1x1 type has one that is never set.
   {
-    RealScalar scale = RealScalar(0);
-    if (m_eivalues.size() > 0) scale = m_eivalues.cwiseAbs().maxCoeff();
-    if (m_subdiag.size() > 0) scale = numext::maxi(scale, m_subdiag.cwiseAbs().maxCoeff());
-    if (!(numext::isfinite)(scale)) {
+    const Index n = m_eivalues.size();
+    if (!(m_eivalues.allFinite() && (n < 2 || m_subdiag.head(n - 1).allFinite()))) {
       m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());
       m_info = NoConvergence;
       m_isInitialized = true;

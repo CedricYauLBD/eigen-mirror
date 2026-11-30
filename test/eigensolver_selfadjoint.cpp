@@ -1123,6 +1123,36 @@ void selfadjointeigensolver_nonfinite() {
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
     VERIFY(eig.eigenvalues().array().isNaN().all());
   }
+  // A single non-finite entry at any position of the diagonal or the subdiagonal, next to finite ones. With a zero
+  // subdiagonal no rotation ever touches a trailing NaN on the diagonal.
+  for (Index n : {Index(1), Index(2), Index(3), Index(9)}) {
+    for (double bad : {nan, inf, -inf}) {
+      for (double offdiagonal : {0.0, 0.5}) {
+        for (Index pos = 0; pos < 2 * n - 1; ++pos) {
+          VectorXd d = VectorXd::LinSpaced(n, 1.0, double(n)), e = VectorXd::Constant(n - 1, offdiagonal);
+          if (pos < n)
+            d(pos) = bad;
+          else
+            e(pos - n) = bad;
+          SelfAdjointEigenSolver<MatrixXd> eig;
+          eig.computeFromTridiagonal(d, e, ComputeEigenvectors);
+          VERIFY_IS_EQUAL(eig.info(), NoConvergence);
+          VERIFY(eig.eigenvalues().array().isNaN().all());
+        }
+      }
+    }
+  }
+  // The fixed-size 1x1 subdiagonal has one entry that is not part of the input.
+  {
+    using Matrix1d = Matrix<double, 1, 1>;
+    Matrix1d d(3.0);
+    SelfAdjointEigenSolver<Matrix1d>::SubDiagonalType e;
+    e(0) = nan;
+    SelfAdjointEigenSolver<Matrix1d> eig;
+    eig.computeFromTridiagonal(d, e, ComputeEigenvectors);
+    VERIFY_IS_EQUAL(eig.info(), Success);
+    VERIFY_IS_EQUAL(eig.eigenvalues()(0), 3.0);
+  }
 }
 
 template <typename MatrixType, typename VectorType>
