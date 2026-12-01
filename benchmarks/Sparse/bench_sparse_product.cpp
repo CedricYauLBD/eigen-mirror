@@ -299,8 +299,8 @@ static void BM_ccr_pruned(benchmark::State& s) {
 BENCHMARK(BM_ccc)->DenseRange(0, 38)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rcc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_ccr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_rrc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccr)->DenseRange(0, 7)->DenseRange(24, 31)->DenseRange(37, 38)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_rrc)->DenseRange(0, 7)->DenseRange(24, 31)->DenseRange(37, 38)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 38, 1), {0, 1}})->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->DenseRange(24, 31)->DenseRange(37, 38)->Unit(benchmark::kMillisecond);
