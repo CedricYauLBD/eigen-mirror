@@ -593,8 +593,8 @@ Index prune_inner_vector(StorageIndex* indices, Scalar* values, Index n, const K
 }
 
 // Builds the inner vectors of a compressed sparse matrix one after the other in its storage, each as a sum of terms
-// with sorted indices and without the entries a predicate rejects. A term is a sparse vector. The storage grows by
-// doubling and finish() trims it to the entries.
+// with sorted indices (but see sortMarked) and without the entries a predicate rejects. A term is a sparse vector. The
+// storage grows by doubling and finish() trims it to the entries.
 //
 // Terms describes one sum, Term iterates over the entries of one term:
 //   Terms: Index count(), Index maxEntries() at least the entries of the terms, void range(StorageIndex& lo,
@@ -652,8 +652,11 @@ class sparse_accumulator {
        (is_arithmetic<RealScalar>::value && std::is_same<Scalar, std::complex<RealScalar>>::value));
 
  public:
-  // Vectors have indices in [0, innerSize) and are written to data from position 0.
-  sparse_accumulator(Index innerSize, Storage& data) : m_data(data), m_innerSize(innerSize) {}
+  // Vectors have indices in [0, innerSize) and are written to data from position 0. With sortMarked false, a marked
+  // vector is left in the order of arrival, for a result that only a change of storage order reads: that counting
+  // transpose sorts it. Every other path yields sorted indices as it sums.
+  sparse_accumulator(Index innerSize, Storage& data, bool sortMarked = true)
+      : m_data(data), m_innerSize(innerSize), m_sortMarked(sortMarked) {}
 
   // The number of entries written, which is where the next vector begins.
   Index size() const { return m_size; }
@@ -984,7 +987,7 @@ class sparse_accumulator {
     // A removed or moved entry leaves a marker at or past the new end of the vector, which the next vector would
     // take for its own. Removing entries adds no descent, and [lo, hi] still bounds the rest.
     Index kept = prune_inner_vector(indices + start, values + start, keys, keep, marker);
-    sort_inner_vector(indices + start, values + start, kept, lo, hi, descents, m_workspace);
+    if (m_sortMarked) sort_inner_vector(indices + start, values + start, kept, lo, hi, descents, m_workspace);
     m_size = start + kept;
     return keys;
   }
@@ -993,6 +996,7 @@ class sparse_accumulator {
   Index m_innerSize;
   Index m_size = 0;
   bool m_marked = false;
+  bool m_sortMarked;
   // The number of distinct indices of the previous non-empty vector, before pruning.
   Index m_prevKeys = 0;
   Matrix<StorageIndex, Dynamic, 1> m_marker;

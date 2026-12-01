@@ -185,11 +185,13 @@ class sparse_product_terms {
 };
 
 // Computes res = lhs * rhs with sorted inner vectors and no transpose, without the entries that keep rejects. A
-// sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity.
+// sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity. With
+// sortInner false, some vectors of res may be unsorted: res is then fit only for a change of storage order, which
+// sorts them.
 template <typename Lhs, typename Rhs, typename ResultType, bool ReverseProduct = false,
           typename Keep = sparse_product_keep_all>
 static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const Rhs& rhs, ResultType& res,
-                                                           const Keep& keep = Keep()) {
+                                                           const Keep& keep = Keep(), bool sortInner = true) {
   using ResScalar = typename remove_all_t<ResultType>::Scalar;
   using StorageIndex = typename remove_all_t<ResultType>::StorageIndex;
   using RhsIterator = typename evaluator<Rhs>::InnerIterator;
@@ -215,7 +217,7 @@ static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const
   res.setZero();
   res.data().reserve(lhsEval.nonZerosEstimate() + rhsEval.nonZerosEstimate());
   StorageIndex* outer = res.outerIndexPtr();
-  sparse_accumulator<ResScalar, StorageIndex> acc(rows, res.data());
+  sparse_accumulator<ResScalar, StorageIndex> acc(rows, res.data(), sortInner);
   for (Index j = 0; j < cols; ++j) {
     outer[j] = convert_index<StorageIndex>(acc.size());
     Index entries = 0, terms = 0;
@@ -238,27 +240,24 @@ struct conservative_sparse_sparse_product_selector;
 
 // The kernel yields sorted vectors in the storage order of its operands, so each selector below converts the operands
 // that lack the storage order of the result. Where both lack it, the selector can instead run the kernel in the
-// storage order of the operands and convert the result: a change of storage order is a counting transpose, which
-// leaves the vectors sorted.
+// storage order of the operands and convert the result. A change of storage order is a counting transpose, which
+// sorts the vectors it builds, so that kernel leaves its marked vectors unsorted.
 //
 // For the kernel run on (K, T), which sums one term per entry (k, j) of T, the term being vector k of K, converting
 // the result beat converting the operands when
 //
-//   nnz(K) > 2 nnz(T)   and   flops < 2 (nnz(K) + nnz(T)),   flops = sum over entries (k, j) of T of nnz(K_k).
+//   flops < 3 (nnz(K) + nnz(T)),   flops = sum over entries (k, j) of T of nnz(K_k).
 //
-// The kernel in the storage order of the result has nnz(K) terms, and a term has a fixed cost, so fewer terms are
-// cheaper. nnz(C) <= flops, and converting C costs about as much per entry as converting K and T, so the second
-// condition bounds the conversion. The factor 2 in the first keeps products of similar operands, such as A * A, on the
-// conversion of the operands. flops is counted only up to its bound. The rule cannot see how scattered the vectors of
-// C are, which decides the cost of converting C on a machine with a small cache.
+// nnz(C) <= flops, and converting C costs about as much per entry as converting K and T, while the unsorted kernel
+// saves the sort of the vectors of C, so C may have more entries than K and T. flops is counted only up to its bound.
+// The rule cannot see how scattered the vectors of C are, which decides the cost of converting C on a machine with a
+// small cache: there, the crossover is nearer flops = nnz(K) + nnz(T).
 template <typename K, typename T>
 bool sparse_product_converts_result(const K& kernelLhs, const T& kernelRhs) {
   using StorageIndex = typename K::StorageIndex;
   using TIterator = typename evaluator<T>::InnerIterator;
   evaluator<K> kEval(kernelLhs);
   evaluator<T> tEval(kernelRhs);
-  const Index kNonZeros = kEval.nonZerosEstimate(), tNonZeros = tEval.nonZerosEstimate();
-  if (kNonZeros <= 2 * tNonZeros) return false;
   // Only count() is read, and it scans, needing the arrays, only without an outer index or a vector size.
   using Pointers = sparse_outer_pointers<K>;
   const bool scans = Pointers::outer(kernelLhs) == nullptr && Pointers::vectorSize(kernelLhs) < 0;
@@ -269,7 +268,7 @@ bool sparse_product_converts_result(const K& kernelLhs, const T& kernelRhs) {
   ei_declare_aligned_stack_constructed_variable(bool, known, outer, 0);
   // scanAll leaves known untouched; without a scan it is never set.
   sparse_product_lhs_stats<K, StorageIndex> kStats(kernelLhs, kEval, !scans, count, lo, hi, known);
-  const Index bound = 2 * (kNonZeros + tNonZeros);
+  const Index bound = 3 * (kEval.nonZerosEstimate() + tEval.nonZerosEstimate());
   Index flops = 0;
   for (Index j = 0; j < kernelRhs.outerSize(); ++j)
     for (TIterator tIt(tEval, j); tIt; ++tIt) {
@@ -323,7 +322,8 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, RowMajo
     if (sparse_product_converts_result(rhs, lhs)) {
       using RowMajorRes = WithStorageOrder<ResultType, RowMajor>;
       RowMajorRes resRow(lhs.rows(), rhs.cols());
-      internal::conservative_sparse_sparse_product_sorted_impl<Rhs, Lhs, RowMajorRes, true>(rhs, lhs, resRow, keep);
+      internal::conservative_sparse_sparse_product_sorted_impl<Rhs, Lhs, RowMajorRes, true>(rhs, lhs, resRow, keep,
+                                                                                            false);
       res = resRow;
       return;
     }
@@ -346,7 +346,7 @@ struct conservative_sparse_sparse_product_selector<Lhs, Rhs, ResultType, ColMajo
     if (sparse_product_converts_result(lhs, rhs)) {
       using ColMajorRes = WithStorageOrder<ResultType, ColMajor>;
       ColMajorRes resCol(lhs.rows(), rhs.cols());
-      internal::conservative_sparse_sparse_product_sorted_impl<Lhs, Rhs, ColMajorRes>(lhs, rhs, resCol, keep);
+      internal::conservative_sparse_sparse_product_sorted_impl<Lhs, Rhs, ColMajorRes>(lhs, rhs, resCol, keep, false);
       res = resCol;
       return;
     }

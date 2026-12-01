@@ -1303,10 +1303,12 @@ void test_sparse_product_operand_order() {
   }
 }
 
-// Operands that both lack the storage order of the result. The selector converts the operands, or, when the kernel in
-// their storage order has far fewer terms and few products, runs it there and converts the result; the shapes take
-// each way, and the last two have far fewer terms but too many products. The scalar
-// does not commute, so a swapped operand order shows, and some sums cancel to zero, which the pruned product drops.
+// Operands that both lack the storage order of the result. The selector converts the operands, or, when the product
+// has fewer than 3 (nnz(lhs) + nnz(rhs)) flops, runs the kernel in their storage order and converts the result. Every
+// lhs column has lhsPerColumn entries, so flops = lhsPerColumn * nnz(rhs) in both storage orders: the first three
+// shapes convert the result, and the third, whose result vectors sum 3 terms of 3 entries, leaves marked vectors
+// unsorted for the transpose; the last two have 8.6 times as many flops. The scalar does not commute, so a swapped
+// operand order shows, and some sums cancel to zero, which the pruned product drops.
 template <int OperandOrder>
 void test_sparse_product_result_conversion() {
   using Scalar = noncommutative_scalar::NoncommutingBlock;
@@ -1339,10 +1341,7 @@ void test_sparse_product_result_conversion() {
     Operand rhs = random_operand(shape.mid, shape.cols, shape.rhsPerColumn);
     const bool convertsResult = OperandOrder == ColMajor ? internal::sparse_product_converts_result(lhs, rhs)
                                                          : internal::sparse_product_converts_result(rhs, lhs);
-    const Index lhsNonZeros = lhs.nonZeros(), rhsNonZeros = rhs.nonZeros();
-    const bool fewerTerms = OperandOrder == ColMajor ? lhsNonZeros > 2 * rhsNonZeros : rhsNonZeros > 2 * lhsNonZeros;
-    VERIFY_IS_EQUAL(fewerTerms, s == (OperandOrder == ColMajor ? 0 : 1) || s == (OperandOrder == ColMajor ? 3 : 4));
-    VERIFY_IS_EQUAL(convertsResult, s == (OperandOrder == ColMajor ? 0 : 1));
+    VERIFY_IS_EQUAL(convertsResult, s < 3);
 
     // The reference sums the products in a dense matrix and marks the entries that the patterns generate.
     using Dense = Matrix<Scalar, Dynamic, Dynamic>;
@@ -1381,6 +1380,52 @@ void test_sparse_product_result_conversion() {
       lhs.makeCompressed();
       rhs.makeCompressed();
     }
+  }
+}
+
+// A selector that converts the result runs the kernel without sorting its marked vectors, which the counting transpose
+// then sorts. The result columns here sum 3 terms of 4 entries in random order, so they are marked and some are
+// unsorted; each must hold the entries of the sorted kernel, and the transposed result must equal the sorted product.
+template <typename = void>
+void test_sparse_product_unsorted_kernel() {
+  using SpMat = SparseMatrix<double, ColMajor>;
+  using SpMatR = SparseMatrix<double, RowMajor>;
+  SpMat lhs(200, 100), rhs(100, 40);
+  lhs.reserve(VectorXi::Constant(100, 4));
+  rhs.reserve(VectorXi::Constant(40, 3));
+  for (Index j = 0; j < 100; ++j) {
+    std::set<Index> rows;
+    while (rows.size() < 4) rows.insert(internal::random<Index>(0, 199));
+    for (Index i : rows) lhs.insert(i, j) = double(internal::random<int>(-3, 3));
+  }
+  for (Index j = 0; j < 40; ++j) {
+    std::set<Index> mids;
+    while (mids.size() < 3) mids.insert(internal::random<Index>(0, 99));
+    for (Index k : mids) rhs.insert(k, j) = double(internal::random<int>(1, 3));
+  }
+  lhs.makeCompressed();
+  rhs.makeCompressed();
+  SpMat sorted = lhs * rhs;
+  for (int pruned = 0; pruned < 2; ++pruned) {
+    SpMat unsorted(lhs.rows(), rhs.cols());
+    if (pruned)
+      internal::conservative_sparse_sparse_product_sorted_impl<SpMat, SpMat, SpMat>(
+          lhs, rhs, unsorted, internal::sparse_product_keep_above<double>{0.0}, false);
+    else
+      internal::conservative_sparse_sparse_product_sorted_impl<SpMat, SpMat, SpMat>(
+          lhs, rhs, unsorted, internal::sparse_product_keep_all(), false);
+    VERIFY(unsorted.innerIndicesAreSorted() < unsorted.outerSize());
+    SpMat expected = pruned ? SpMat(sorted.pruned(0.0)) : sorted;
+    VERIFY_IS_EQUAL(unsorted.nonZeros(), expected.nonZeros());
+    for (Index j = 0; j < expected.outerSize(); ++j) {
+      std::map<Index, double> got, want;
+      for (SpMat::InnerIterator it(unsorted, j); it; ++it) got[it.index()] = it.value();
+      for (SpMat::InnerIterator it(expected, j); it; ++it) want[it.index()] = it.value();
+      VERIFY(got == want);
+    }
+    SpMatR transposed = unsorted;
+    VERIFY_IS_EQUAL(transposed.innerIndicesAreSorted(), transposed.outerSize());
+    VERIFY_IS_EQUAL(MatrixXd(transposed), MatrixXd(expected));
   }
 }
 
@@ -1941,6 +1986,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_11((test_sparse_product_operand_order<true, RowMajor, RowMajor, RowMajor>()));
     CALL_SUBTEST_11((test_sparse_product_result_conversion<ColMajor>()));
     CALL_SUBTEST_11((test_sparse_product_result_conversion<RowMajor>()));
+    CALL_SUBTEST_11((test_sparse_product_unsorted_kernel<>()));
 
     CALL_SUBTEST_6((test_pruned_product_custom_scalar<>()));
     CALL_SUBTEST_6((test_pruned_product_front_insertion<>()));
