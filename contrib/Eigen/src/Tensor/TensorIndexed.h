@@ -7,6 +7,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 #ifndef EIGEN_CXX11_TENSOR_TENSOR_INDEXED_H
 #define EIGEN_CXX11_TENSOR_TENSOR_INDEXED_H
@@ -330,7 +331,7 @@ auto make_contraction_indices(TensorIndexIds<>, DimensionIds<>, TensorIndexIds<>
               UncontractedIndexIds2, UncontractedBoundDims2 + sizeof...(UncontractedBoundDims1)>...>{}));
 }
 /** If all dimensions from one operand have been treated, there is nothing
- * left to be contracted, so we put all remaing indices from the other
+ * left to be contracted, so we put all remaining indices from the other
  * operand as uncontracted indices.
  */
 template <int... IndexIds1, DimensionIndex... BoundDims1, int... UncontractedIndexIds1,
@@ -349,7 +350,7 @@ auto make_contraction_indices(TensorIndexIds<IndexIds1...>, DimensionIds<BoundDi
                                   DimensionIds<ContractedBoundDims1...>{}, DimensionIds<ContractedBoundDims2...>{});
 }
 /** If all dimensions from one operand have been treated, there is nothing
- * left to be contracted, so we put all remaing indices from the other
+ * left to be contracted, so we put all remaining indices from the other
  * operand as uncontracted indices.
  */
 template <int... IndexIds2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,

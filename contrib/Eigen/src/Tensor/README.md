@@ -386,7 +386,7 @@ For convenicene it is possible to directly assign a zeroth order
     using namespace Eigen::tensor_indices;
     float result = A(i, j) * B(i, j);
 
-In future the assignemnt of scalars to indexed tensors should also be
+In future the assignment of scalars to indexed tensors should also be
 implemented:
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 3>> A;
@@ -399,7 +399,7 @@ implemented:
 #### Shuffling
 
 The correct ordering of shuffling indices can be hard for tensor operations
-involving mutliple indices
+involving multiple indices
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3, 4, 1>> A;
     A.setRandom();
@@ -471,7 +471,7 @@ Using index notation this gets again really simple
 
 #### Addition and subtraction
 
-Obviously, simple addition and subtraction is also supported which is only usefull in combination with shuffling or contraction
+Obviously, simple addition and subtraction is also supported which is only useful in combination with shuffling or contraction
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3>> A;
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 2>> B;
