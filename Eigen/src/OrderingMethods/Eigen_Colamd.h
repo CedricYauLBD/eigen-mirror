@@ -6,6 +6,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 // This file is modified from the colamd/symamd library. The copyright is below
 
@@ -46,14 +47,14 @@
 #ifndef EIGEN_COLAMD_H
 #define EIGEN_COLAMD_H
 
+namespace Eigen {
 namespace internal {
-
 namespace Colamd {
 
 /* Ensure that debugging is turned off: */
 #ifndef COLAMD_NDEBUG
 #define COLAMD_NDEBUG
-#endif /* NDEBUG */
+#endif /* COLAMD_NDEBUG */
 
 /* ========================================================================== */
 /* === Knob and statistics definitions ====================================== */
@@ -255,7 +256,7 @@ static inline IndexType clear_mark(IndexType n_row, RowStructure<IndexType> Row[
  * Returns recommended value of Alen for use by colamd.
  * Returns -1 if any input argument is negative.
  * The use of this routine or macro is optional.
- * Note that the macro uses its arguments   more than once,
+ * Note that the macro uses its arguments more than once,
  * so be careful for side effects, if you pass expressions as arguments to COLAMD_RECOMMENDED.
  *
  * \param nnz nonzeros in A
@@ -318,7 +319,7 @@ static inline void set_defaults(double knobs[NKnobs]) {
  *
  * \param n_row number of rows in A
  * \param n_col number of columns in A
- * \param Alen, size of the array A
+ * \param Alen size of the array A
  * \param A row indices of the matrix, of size ALen
  * \param p column pointers of A, of size n_col+1
  * \param knobs parameter settings for colamd
@@ -713,7 +714,7 @@ static void init_scoring(
   for (c = n_col - 1; c >= 0; c--) {
     deg = Col[c].length;
     if (deg == 0) {
-      /* this is a empty column, kill and order it last */
+      /* this is an empty column, kill and order it last */
       Col[c].shared2.order = --n_col2;
       Col[c].kill_principal();
     }
@@ -1374,7 +1375,7 @@ static inline void order_children(
 
         /* order this column */
         Col[c].shared2.order = order++;
-        /* collaps tree */
+        /* collapse tree */
         Col[c].shared1.parent = parent;
 
         /* get immediate parent of this column */
@@ -1685,6 +1686,6 @@ static inline IndexType clear_mark /* return the new value for tag_mark */
 }
 
 }  // namespace Colamd
-
 }  // namespace internal
+}  // namespace Eigen
 #endif

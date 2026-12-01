@@ -6,6 +6,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 /*
  * NOTE: This file comes from a partly modified version of files slu_[s,d,c,z]defs.h
@@ -50,7 +51,7 @@
  *  values.
  *
  *  The last column structures (for pruning) will be removed
- *  after the numercial LU factorization phase.
+ *  after the numerical LU factorization phase.
  *
  *   (xlusup,lusup): lusup[*] contains the numerical values of the
  *  rectangular supernodes; xlusup[j] points to the starting
@@ -74,11 +75,11 @@
 namespace Eigen {
 namespace internal {
 
-enum MemType { LUSUP, UCOL, LSUB, USUB, LLVL, ULVL };
+enum MemType { LUSUP, UCOL, LSUB, USUB };
 
 template <typename IndexVector, typename ScalarVector>
 struct LU_GlobalLU_t {
-  typedef typename IndexVector::Scalar StorageIndex;
+  using StorageIndex = typename IndexVector::Scalar;
   IndexVector xsup;    // First supernode column ... xsup(s) points to the beginning of the s-th supernode
   IndexVector supno;   // Supernode number corresponding to this column (column to supernode mapping)
   ScalarVector lusup;  // nonzero values of L ordered by columns

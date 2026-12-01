@@ -6,6 +6,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 #ifndef EIGEN_RANDOM_H
 #define EIGEN_RANDOM_H
@@ -19,7 +20,7 @@ namespace internal {
 
 template <typename Scalar>
 struct scalar_random_op {
-  inline const Scalar operator()() const { return random<Scalar>(); }
+  inline Scalar operator()() const { return random<Scalar>(); }
 };
 
 template <typename Scalar>
@@ -28,6 +29,22 @@ struct functor_traits<scalar_random_op<Scalar> > {
 };
 
 }  // end namespace internal
+
+/** Sets the random seed for the random number generator.
+ *
+ * With the PCG backend enabled (\c EIGEN_HAS_THREAD_LOCAL_RANDOM is 1), this
+ * seeds only the calling thread's generator. All threads initially use the
+ * same default state; seed each thread explicitly to obtain different sequences.
+ * Calling \c std::srand() does not seed the PCG backend.
+ *
+ * Otherwise, this calls \c std::srand(static_cast<unsigned>(seed)), affecting
+ * process-global state. This fallback also applies when \c EIGEN_USE_PCG_RANDOM
+ * is defined but thread-local storage is unavailable or disabled by
+ * \c EIGEN_AVOID_THREAD_LOCAL, or during GPU or SYCL device compilation.
+ *
+ * \sa DenseBase::Random(), DenseBase::setRandom(), \ref TopicMultiThreading
+ */
+inline void setRandomSeed(uint64_t seed) { internal::set_random_seed(seed); }
 
 /** \returns a random matrix expression
  *
@@ -51,7 +68,7 @@ struct functor_traits<scalar_random_op<Scalar> > {
  * a temporary matrix whenever it is nested in a larger expression. This prevents unexpected
  * behavior with expressions involving random matrices.
  *
- * See DenseBase::NullaryExpr(Index, const CustomNullaryOp&) for an example using C++11 random generators.
+ * See DenseBase::NullaryExpr(Index, const CustomNullaryOp&) for an example using std random generators.
  *
  * \sa DenseBase::setRandom(), DenseBase::Random(Index), DenseBase::Random()
  */
@@ -69,6 +86,7 @@ inline const typename DenseBase<Derived>::RandomReturnType DenseBase<Derived>::R
  * Must be compatible with this MatrixBase type.
  *
  * \only_for_vectors
+ *
  * \not_reentrant
  *
  * This variant is meant to be used for dynamic-size vector types. For fixed-size types,

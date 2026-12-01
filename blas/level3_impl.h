@@ -6,48 +6,189 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
-#include <iostream>
+// SPDX-License-Identifier: MPL-2.0
 #include "common.h"
 
+namespace {
+
+// The uplo triangle of the n-by-n C += alpha op(A) op(B), with op(A) n-by-k and opa, opb in {NOTR, TR, ADJ}.
+void triangular_product(int uplo, int opa, int opb, Eigen::Index n, Eigen::Index k, const Scalar &alpha,
+                        const Scalar *a, Eigen::Index lda, const Scalar *b, Eigen::Index ldb, Scalar *c,
+                        Eigen::Index ldc) {
+  using Eigen::ColMajor;
+  using Eigen::DenseIndex;
+  using Eigen::Dynamic;
+  using Eigen::Lower;
+  using Eigen::RowMajor;
+  using Eigen::Upper;
+  using functype = void (*)(DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex, Scalar *,
+                            DenseIndex, DenseIndex, const Scalar &, Eigen::internal::level3_blocking<Scalar, Scalar> &);
+  static const functype func[24] = {
+      // Upper-triangular result.
+      // array index: NOTR  | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      // array index: TR    | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      // array index: ADJ   | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      nullptr,
+      // array index: NOTR  | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      // array index: TR    | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      // array index: ADJ   | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Upper>::run),
+      nullptr,
+      // array index: NOTR  | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Upper>::run),
+      // array index: TR    | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Upper>::run),
+      // array index: ADJ   | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Upper>::run),
+      nullptr,
+
+      // Lower-triangular result.
+      // array index: NOTR  | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      // array index: TR    | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      // array index: ADJ   | (NOTR << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      nullptr,
+      // array index: NOTR  | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      // array index: TR    | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      // array index: ADJ   | (TR   << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor,
+                                                                 false, ColMajor, 1, Lower>::run),
+      nullptr,
+      // array index: NOTR  | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Lower>::run),
+      // array index: TR    | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Lower>::run),
+      // array index: ADJ   | (ADJ  << 2)
+      (Eigen::internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor,
+                                                                 Conj, ColMajor, 1, Lower>::run),
+      nullptr,
+  };
+
+  Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(n, n, k, 1, false);
+  func[opa + 4 * opb + 12 * uplo](n, k, a, lda, b, ldb, c, 1, ldc, alpha, blocking);
+}
+
+// The uplo triangle of the n-by-n C := beta C, column by column; beta == 0 overwrites. A real beta (herk, her2k)
+// scales the real and imaginary parts separately, so an infinite part does not make the other one NaN.
+template <typename Beta>
+void scale_triangle(int uplo, Eigen::Index n, Scalar *c, Eigen::Index ldc, const Beta &beta) {
+  if (beta == Beta(1)) return;
+  for (Eigen::Index j = 0; j < n; ++j) {
+    auto col = uplo == UP ? make_vector(c + j * ldc, j + 1) : make_vector(c + j * ldc + j, n - j);
+    if (beta == Beta(0))
+      col.setZero();
+    else
+      col *= beta;
+  }
+}
+
+// The m-by-n C := beta C; beta == 0 overwrites.
+void scale_matrix(Eigen::Index m, Eigen::Index n, Scalar *c, Eigen::Index ldc, const Scalar &beta) {
+  if (beta == Scalar(1)) return;
+  if (beta == Scalar(0))
+    matrix(c, m, n, ldc).setZero();
+  else
+    matrix(c, m, n, ldc) *= beta;
+}
+
+// C += alpha A B (side == LEFT) or alpha B A (side == RIGHT) for the m-by-n B and C and the selfadjoint A stored in
+// its uplo triangle.
+void selfadjoint_product(int side, int uplo, Eigen::Index m, Eigen::Index n, const Scalar &alpha, const Scalar *a,
+                         Eigen::Index lda, const Scalar *b, Eigen::Index ldb, Scalar *c, Eigen::Index ldc) {
+  using Eigen::ColMajor;
+  using Eigen::DenseIndex;
+  using Eigen::Dynamic;
+  using Eigen::RowMajor;
+  using Eigen::internal::product_selfadjoint_matrix;
+  Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(
+      m, n, side == LEFT ? m : n, 1, false);
+
+  if (side == LEFT) {
+    if (uplo == UP)
+      product_selfadjoint_matrix<Scalar, DenseIndex, RowMajor, true, Conj, ColMajor, false, false, ColMajor, 1>::run(
+          m, n, a, lda, b, ldb, c, 1, ldc, alpha, blocking);
+    else
+      product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, true, false, ColMajor, false, false, ColMajor, 1>::run(
+          m, n, a, lda, b, ldb, c, 1, ldc, alpha, blocking);
+  } else {
+    if (uplo == UP)
+      product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, false, false, RowMajor, true, Conj, ColMajor, 1>::run(
+          m, n, b, ldb, a, lda, c, 1, ldc, alpha, blocking);
+    else
+      product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, false, false, ColMajor, true, false, ColMajor, 1>::run(
+          m, n, b, ldb, a, lda, c, 1, ldc, alpha, blocking);
+  }
+}
+
+}  // namespace
+
 EIGEN_BLAS_FUNC(gemm)
-(const char *opa, const char *opb, const int *m, const int *n, const int *k, const RealScalar *palpha,
- const RealScalar *pa, const int *lda, const RealScalar *pb, const int *ldb, const RealScalar *pbeta, RealScalar *pc,
- const int *ldc) {
-  //   std::cerr << "in gemm " << *opa << " " << *opb << " " << *m << " " << *n << " " << *k << " " << *lda << " " <<
-  //   *ldb << " " << *ldc << " " << *palpha << " " << *pbeta << "\n";
-  typedef void (*functype)(DenseIndex, DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex,
-                           Scalar *, DenseIndex, DenseIndex, Scalar, Eigen::internal::level3_blocking<Scalar, Scalar> &,
-                           Eigen::internal::GemmParallelInfo<DenseIndex> *);
+(const char *opa, const char *opb, const EIGEN_BLAS_INT *m, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k,
+ const RealScalar *palpha, const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb,
+ const EIGEN_BLAS_INT *ldb, const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
+  using Eigen::ColMajor;
+  using Eigen::DenseIndex;
+  using Eigen::Dynamic;
+  using Eigen::RowMajor;
+  using functype =
+      void (*)(DenseIndex, DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex, Scalar *,
+               DenseIndex, DenseIndex, Scalar, Eigen::internal::level3_blocking<Scalar, Scalar> &,
+               Eigen::internal::GemmParallelInfo<DenseIndex> *);
   static const functype func[12] = {
       // array index: NOTR  | (NOTR << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, ColMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, ColMajor, false,
+                                                      ColMajor, 1>::run),
       // array index: TR    | (NOTR << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor, false,
+                                                      ColMajor, 1>::run),
       // array index: ADJ   | (NOTR << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false,
+                                                      ColMajor, 1>::run),
       0,
       // array index: NOTR  | (TR   << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, false,
+                                                      ColMajor, 1>::run),
       // array index: TR    | (TR   << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor, false,
+                                                      ColMajor, 1>::run),
       // array index: ADJ   | (TR   << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor, false, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor, false,
+                                                      ColMajor, 1>::run),
       0,
       // array index: NOTR  | (ADJ  << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj,
+                                                      ColMajor, 1>::run),
       // array index: TR    | (ADJ  << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor, Conj, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, false, Scalar, RowMajor, Conj,
+                                                      ColMajor, 1>::run),
       // array index: ADJ   | (ADJ  << 2)
-      (internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor, Conj, ColMajor,
-                                               1>::run),
+      (Eigen::internal::general_matrix_matrix_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, RowMajor, Conj,
+                                                      ColMajor, 1>::run),
       0};
 
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
@@ -56,7 +197,7 @@ EIGEN_BLAS_FUNC(gemm)
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
 
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (OP(*opa) == INVALID)
     info = 1;
   else if (OP(*opb) == INVALID)
@@ -67,113 +208,165 @@ EIGEN_BLAS_FUNC(gemm)
     info = 4;
   else if (*k < 0)
     info = 5;
-  else if (*lda < std::max(1, (OP(*opa) == NOTR) ? *m : *k))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*opa) == NOTR) ? *m : *k))
     info = 8;
-  else if (*ldb < std::max(1, (OP(*opb) == NOTR) ? *k : *n))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, (OP(*opb) == NOTR) ? *k : *n))
     info = 10;
-  else if (*ldc < std::max(1, *m))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 13;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "GEMM ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "GEMM ", &info, kBlasNameLength);
 
   if (*m == 0 || *n == 0) return;
 
-  if (beta != Scalar(1)) {
-    if (beta == Scalar(0))
-      matrix(c, *m, *n, *ldc).setZero();
-    else
-      matrix(c, *m, *n, *ldc) *= beta;
-  }
-
+  scale_matrix(*m, *n, c, *ldc, beta);
   if (*k == 0) return;
 
-  internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*m, *n, *k, 1, true);
+  Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*m, *n, *k, 1,
+                                                                                                     true);
 
   int code = OP(*opa) | (OP(*opb) << 2);
   func[code](*m, *n, *k, a, *lda, b, *ldb, c, 1, *ldc, alpha, blocking, 0);
 }
 
+EIGEN_BLAS_FUNC(gemmtr)
+(const char *uplo, const char *opa, const char *opb, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k,
+ const RealScalar *palpha, const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb,
+ const EIGEN_BLAS_INT *ldb, const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
+  const Scalar *a = reinterpret_cast<const Scalar *>(pa);
+  const Scalar *b = reinterpret_cast<const Scalar *>(pb);
+  Scalar *c = reinterpret_cast<Scalar *>(pc);
+  Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
+  Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
+
+  EIGEN_BLAS_INT info = 0;
+  if (UPLO(*uplo) == INVALID)
+    info = 1;
+  else if (OP(*opa) == INVALID)
+    info = 2;
+  else if (OP(*opb) == INVALID)
+    info = 3;
+  else if (*n < 0)
+    info = 4;
+  else if (*k < 0)
+    info = 5;
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*opa) == NOTR) ? *n : *k))
+    info = 8;
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, (OP(*opb) == NOTR) ? *k : *n))
+    info = 10;
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *n))
+    info = 13;
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "GEMMTR", &info, kBlasNameLength + 1);
+
+  if (*n == 0) return;
+
+  scale_triangle(UPLO(*uplo), *n, c, *ldc, beta);
+  if (*k == 0 || alpha == Scalar(0)) return;
+
+  triangular_product(UPLO(*uplo), OP(*opa), OP(*opb), *n, *k, alpha, a, *lda, b, *ldb, c, *ldc);
+}
+
 EIGEN_BLAS_FUNC(trsm)
-(const char *side, const char *uplo, const char *opa, const char *diag, const int *m, const int *n,
- const RealScalar *palpha, const RealScalar *pa, const int *lda, RealScalar *pb, const int *ldb) {
-  //   std::cerr << "in trsm " << *side << " " << *uplo << " " << *opa << " " << *diag << " " << *m << "," << *n << " "
-  //   << *palpha << " " << *lda << " " << *ldb<< "\n";
-  typedef void (*functype)(DenseIndex, DenseIndex, const Scalar *, DenseIndex, Scalar *, DenseIndex, DenseIndex,
-                           Eigen::internal::level3_blocking<Scalar, Scalar> &);
+(const char *side, const char *uplo, const char *opa, const char *diag, const EIGEN_BLAS_INT *m,
+ const EIGEN_BLAS_INT *n, const RealScalar *palpha, const RealScalar *pa, const EIGEN_BLAS_INT *lda, RealScalar *pb,
+ const EIGEN_BLAS_INT *ldb) {
+  using Eigen::ColMajor;
+  using Eigen::DenseIndex;
+  using Eigen::Dynamic;
+  using Eigen::Lower;
+  using Eigen::OnTheLeft;
+  using Eigen::OnTheRight;
+  using Eigen::RowMajor;
+  using Eigen::UnitDiag;
+  using Eigen::Upper;
+  using functype = void (*)(DenseIndex, DenseIndex, const Scalar *, DenseIndex, Scalar *, DenseIndex, DenseIndex,
+                            Eigen::internal::level3_blocking<Scalar, Scalar> &);
   static const functype func[32] = {
       // array index: NOTR  | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, false, ColMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, false, ColMajor, ColMajor,
+                                                1>::run),
       // array index: TR    | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, false, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, false, RowMajor, ColMajor,
+                                                1>::run),
       // array index: ADJ   | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, Conj, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, Conj, RowMajor, ColMajor,
+                                                1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, false, ColMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, false, ColMajor, ColMajor,
+                                                1>::run),
       // array index: TR    | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, false, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, false, RowMajor, ColMajor,
+                                                1>::run),
       // array index: ADJ   | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, Conj, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, Conj, RowMajor, ColMajor,
+                                                1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, false, ColMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | 0, false, ColMajor, ColMajor,
+                                                1>::run),
       // array index: TR    | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, false, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, false, RowMajor, ColMajor,
+                                                1>::run),
       // array index: ADJ   | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, Conj, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | 0, Conj, RowMajor, ColMajor,
+                                                1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, false, ColMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | 0, false, ColMajor, ColMajor,
+                                                1>::run),
       // array index: TR    | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, false, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, false, RowMajor, ColMajor,
+                                                1>::run),
       // array index: ADJ   | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, Conj, RowMajor, ColMajor, 1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | 0, Conj, RowMajor, ColMajor,
+                                                1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, false, ColMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, false, ColMajor,
+                                                ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, false, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, false, RowMajor,
+                                                ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, Conj, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, Conj, RowMajor,
+                                                ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, false, ColMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, false, ColMajor,
+                                                ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, false, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, false, RowMajor,
+                                                ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, Conj, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, Conj, RowMajor,
+                                                ColMajor, 1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, false, ColMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Lower | UnitDiag, false, ColMajor,
+                                                ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, false, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, false, RowMajor,
+                                                ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, Conj, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheLeft, Upper | UnitDiag, Conj, RowMajor,
+                                                ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, false, ColMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Lower | UnitDiag, false, ColMajor,
+                                                ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, false, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, false, RowMajor,
+                                                ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, Conj, RowMajor, ColMajor,
-                                         1>::run),
+      (Eigen::internal::triangular_solve_matrix<Scalar, DenseIndex, OnTheRight, Upper | UnitDiag, Conj, RowMajor,
+                                                ColMajor, 1>::run),
       0};
 
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   Scalar *b = reinterpret_cast<Scalar *>(pb);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
 
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (SIDE(*side) == INVALID)
     info = 1;
   else if (UPLO(*uplo) == INVALID)
@@ -186,126 +379,138 @@ EIGEN_BLAS_FUNC(trsm)
     info = 5;
   else if (*n < 0)
     info = 6;
-  else if (*lda < std::max(1, (SIDE(*side) == LEFT) ? *m : *n))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (SIDE(*side) == LEFT) ? *m : *n))
     info = 9;
-  else if (*ldb < std::max(1, *m))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 11;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "TRSM ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "TRSM ", &info, kBlasNameLength);
 
   if (*m == 0 || *n == 0) return;
+  // When alpha is zero, A is not referenced and B need not be set on entry.
+  if (alpha == Scalar(0)) {
+    matrix(b, *m, *n, *ldb).setZero();
+    return;
+  }
+
+  // B := alpha B before the solve, as the reference does: solving first can overflow where the result does not.
+  if (alpha != Scalar(1)) matrix(b, *m, *n, *ldb) *= alpha;
 
   int code = OP(*opa) | (SIDE(*side) << 2) | (UPLO(*uplo) << 3) | (DIAG(*diag) << 4);
 
   if (SIDE(*side) == LEFT) {
-    internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *m, 1,
-                                                                                                   false);
+    Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *m, 1,
+                                                                                                          false);
     func[code](*m, *n, a, *lda, b, 1, *ldb, blocking);
   } else {
-    internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *n, 1,
-                                                                                                   false);
+    Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *n, 1,
+                                                                                                          false);
     func[code](*n, *m, a, *lda, b, 1, *ldb, blocking);
   }
-
-  if (alpha != Scalar(1)) matrix(b, *m, *n, *ldb) *= alpha;
 }
 
 // b = alpha*op(a)*b  for side = 'L'or'l'
 // b = alpha*b*op(a)  for side = 'R'or'r'
 EIGEN_BLAS_FUNC(trmm)
-(const char *side, const char *uplo, const char *opa, const char *diag, const int *m, const int *n,
- const RealScalar *palpha, const RealScalar *pa, const int *lda, RealScalar *pb, const int *ldb) {
-  //   std::cerr << "in trmm " << *side << " " << *uplo << " " << *opa << " " << *diag << " " << *m << " " << *n << " "
-  //   << *lda << " " << *ldb << " " << *palpha << "\n";
-  typedef void (*functype)(DenseIndex, DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex,
-                           Scalar *, DenseIndex, DenseIndex, const Scalar &,
-                           internal::level3_blocking<Scalar, Scalar> &);
+(const char *side, const char *uplo, const char *opa, const char *diag, const EIGEN_BLAS_INT *m,
+ const EIGEN_BLAS_INT *n, const RealScalar *palpha, const RealScalar *pa, const EIGEN_BLAS_INT *lda, RealScalar *pb,
+ const EIGEN_BLAS_INT *ldb) {
+  using Eigen::ColMajor;
+  using Eigen::DenseIndex;
+  using Eigen::Dynamic;
+  using Eigen::Lower;
+  using Eigen::RowMajor;
+  using Eigen::UnitDiag;
+  using Eigen::Upper;
+  using functype =
+      void (*)(DenseIndex, DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex, Scalar *,
+               DenseIndex, DenseIndex, const Scalar &, Eigen::internal::level3_blocking<Scalar, Scalar> &);
   static const functype func[32] = {
       // array index: NOTR  | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, ColMajor, false, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, ColMajor, false, ColMajor,
+                                                         false, ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, RowMajor, false, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, RowMajor, false, ColMajor,
+                                                         false, ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, RowMajor, Conj, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, RowMajor, Conj, ColMajor,
+                                                         false, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false, RowMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false,
+                                                         RowMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (UP << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false, RowMajor, Conj,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false,
+                                                         RowMajor, Conj, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, ColMajor, false, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, true, ColMajor, false, ColMajor,
+                                                         false, ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, RowMajor, false, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, RowMajor, false, ColMajor,
+                                                         false, ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, RowMajor, Conj, ColMajor, false,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, true, RowMajor, Conj, ColMajor,
+                                                         false, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | 0, false, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false, RowMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false,
+                                                         RowMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (LO << 3) | (NUNIT << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false, RowMajor, Conj,
-                                                  ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | 0, false, ColMajor, false,
+                                                         RowMajor, Conj, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, ColMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, RowMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, RowMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, RowMajor, Conj, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, RowMajor, Conj,
+                                                         ColMajor, false, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
-                                                  ColMajor, false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
-                                                  RowMajor, false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
+                                                         RowMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (UP << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
-                                                  RowMajor, Conj, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
+                                                         RowMajor, Conj, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, ColMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, true, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, RowMajor, false, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, RowMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (LEFT  << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, RowMajor, Conj, ColMajor,
-                                                  false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, true, RowMajor, Conj,
+                                                         ColMajor, false, ColMajor, 1>::run),
       0,
       // array index: NOTR  | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
-                                                  ColMajor, false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Lower | UnitDiag, false, ColMajor, false,
+                                                         ColMajor, false, ColMajor, 1>::run),
       // array index: TR    | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
-                                                  RowMajor, false, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
+                                                         RowMajor, false, ColMajor, 1>::run),
       // array index: ADJ   | (RIGHT << 2) | (LO << 3) | (UNIT  << 4)
-      (internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
-                                                  RowMajor, Conj, ColMajor, 1>::run),
+      (Eigen::internal::product_triangular_matrix_matrix<Scalar, DenseIndex, Upper | UnitDiag, false, ColMajor, false,
+                                                         RowMajor, Conj, ColMajor, 1>::run),
       0};
 
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   Scalar *b = reinterpret_cast<Scalar *>(pb);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
 
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (SIDE(*side) == INVALID)
     info = 1;
   else if (UPLO(*uplo) == INVALID)
@@ -318,27 +523,32 @@ EIGEN_BLAS_FUNC(trmm)
     info = 5;
   else if (*n < 0)
     info = 6;
-  else if (*lda < std::max(1, (SIDE(*side) == LEFT) ? *m : *n))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (SIDE(*side) == LEFT) ? *m : *n))
     info = 9;
-  else if (*ldb < std::max(1, *m))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 11;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "TRMM ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "TRMM ", &info, kBlasNameLength);
 
   int code = OP(*opa) | (SIDE(*side) << 2) | (UPLO(*uplo) << 3) | (DIAG(*diag) << 4);
 
   if (*m == 0 || *n == 0) return;
+  // When alpha is zero, A is not referenced and B need not be set on entry.
+  if (alpha == Scalar(0)) {
+    matrix(b, *m, *n, *ldb).setZero();
+    return;
+  }
 
-  // FIXME find a way to avoid this copy
-  Matrix<Scalar, Dynamic, Dynamic, ColMajor> tmp = matrix(b, *m, *n, *ldb);
+  // FIXME: find a way to avoid this copy
+  Eigen::Matrix<Scalar, Dynamic, Dynamic, ColMajor> tmp = matrix(b, *m, *n, *ldb);
   matrix(b, *m, *n, *ldb).setZero();
 
   if (SIDE(*side) == LEFT) {
-    internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *m, 1,
-                                                                                                   false);
+    Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *m, 1,
+                                                                                                          false);
     func[code](*m, *n, *m, a, *lda, tmp.data(), tmp.outerStride(), b, 1, *ldb, alpha, blocking);
   } else {
-    internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *n, 1,
-                                                                                                   false);
+    Eigen::internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic, 4> blocking(*m, *n, *n, 1,
+                                                                                                          false);
     func[code](*m, *n, *n, tmp.data(), tmp.outerStride(), a, *lda, b, 1, *ldb, alpha, blocking);
   }
 }
@@ -346,17 +556,16 @@ EIGEN_BLAS_FUNC(trmm)
 // c = alpha*a*b + beta*c  for side = 'L'or'l'
 // c = alpha*b*a + beta*c  for side = 'R'or'r
 EIGEN_BLAS_FUNC(symm)
-(const char *side, const char *uplo, const int *m, const int *n, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pb, const int *ldb, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
-  //   std::cerr << "in symm " << *side << " " << *uplo << " " << *m << "x" << *n << " lda:" << *lda << " ldb:" << *ldb
-  //   << " ldc:" << *ldc << " alpha:" << *palpha << " beta:" << *pbeta << "\n";
+(const char *side, const char *uplo, const EIGEN_BLAS_INT *m, const EIGEN_BLAS_INT *n, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb, const EIGEN_BLAS_INT *ldb,
+ const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   const Scalar *b = reinterpret_cast<const Scalar *>(pb);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
 
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (SIDE(*side) == INVALID)
     info = 1;
   else if (UPLO(*uplo) == INVALID)
@@ -365,103 +574,48 @@ EIGEN_BLAS_FUNC(symm)
     info = 3;
   else if (*n < 0)
     info = 4;
-  else if (*lda < std::max(1, (SIDE(*side) == LEFT) ? *m : *n))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (SIDE(*side) == LEFT) ? *m : *n))
     info = 7;
-  else if (*ldb < std::max(1, *m))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 9;
-  else if (*ldc < std::max(1, *m))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 12;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYMM ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYMM ", &info, kBlasNameLength);
 
-  if (beta != Scalar(1)) {
-    if (beta == Scalar(0))
-      matrix(c, *m, *n, *ldc).setZero();
-    else
-      matrix(c, *m, *n, *ldc) *= beta;
-  }
+  scale_matrix(*m, *n, c, *ldc, beta);
+  if (*m == 0 || *n == 0 || alpha == Scalar(0)) return;
 
-  if (*m == 0 || *n == 0) return;
-
-  int size = (SIDE(*side) == LEFT) ? (*m) : (*n);
 #if ISCOMPLEX
-  // FIXME add support for symmetric complex matrix
-  Matrix<Scalar, Dynamic, Dynamic, ColMajor> matA(size, size);
+  // Eigen's selfadjoint kernels assume a Hermitian A, so a complex symmetric one is expanded first.
+  const Eigen::Index size = (SIDE(*side) == LEFT) ? (*m) : (*n);
+  Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor> matA(size, size);
   if (UPLO(*uplo) == UP) {
-    matA.triangularView<Upper>() = matrix(a, size, size, *lda);
-    matA.triangularView<Lower>() = matrix(a, size, size, *lda).transpose();
-  } else if (UPLO(*uplo) == LO) {
-    matA.triangularView<Lower>() = matrix(a, size, size, *lda);
-    matA.triangularView<Upper>() = matrix(a, size, size, *lda).transpose();
+    matA.triangularView<Eigen::Upper>() = matrix(a, size, size, *lda);
+    matA.triangularView<Eigen::StrictlyLower>() = matrix(a, size, size, *lda).transpose();
+  } else {
+    matA.triangularView<Eigen::Lower>() = matrix(a, size, size, *lda);
+    matA.triangularView<Eigen::StrictlyUpper>() = matrix(a, size, size, *lda).transpose();
   }
   if (SIDE(*side) == LEFT)
-    matrix(c, *m, *n, *ldc) += alpha * matA * matrix(b, *m, *n, *ldb);
-  else if (SIDE(*side) == RIGHT)
-    matrix(c, *m, *n, *ldc) += alpha * matrix(b, *m, *n, *ldb) * matA;
-#else
-  internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*m, *n, size, 1, false);
-
-  if (SIDE(*side) == LEFT)
-    if (UPLO(*uplo) == UP)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, RowMajor, true, false, ColMajor, false, false, ColMajor,
-                                           1>::run(*m, *n, a, *lda, b, *ldb, c, 1, *ldc, alpha, blocking);
-    else if (UPLO(*uplo) == LO)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, true, false, ColMajor, false, false, ColMajor,
-                                           1>::run(*m, *n, a, *lda, b, *ldb, c, 1, *ldc, alpha, blocking);
-    else
-      return;
-  else if (SIDE(*side) == RIGHT)
-    if (UPLO(*uplo) == UP)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, false, false, RowMajor, true, false, ColMajor,
-                                           1>::run(*m, *n, b, *ldb, a, *lda, c, 1, *ldc, alpha, blocking);
-    else if (UPLO(*uplo) == LO)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, false, false, ColMajor, true, false, ColMajor,
-                                           1>::run(*m, *n, b, *ldb, a, *lda, c, 1, *ldc, alpha, blocking);
-    else
-      return;
+    matrix(c, *m, *n, *ldc).noalias() += alpha * matA * matrix(b, *m, *n, *ldb);
   else
-    return;
+    matrix(c, *m, *n, *ldc).noalias() += alpha * matrix(b, *m, *n, *ldb) * matA;
+#else
+  selfadjoint_product(SIDE(*side), UPLO(*uplo), *m, *n, alpha, a, *lda, b, *ldb, c, *ldc);
 #endif
 }
 
 // c = alpha*a*a' + beta*c  for op = 'N'or'n'
 // c = alpha*a'*a + beta*c  for op = 'T'or't','C'or'c'
 EIGEN_BLAS_FUNC(syrk)
-(const char *uplo, const char *op, const int *n, const int *k, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
-  //   std::cerr << "in syrk " << *uplo << " " << *op << " " << *n << " " << *k << " " << *palpha << " " << *lda << " "
-  //   << *pbeta << " " << *ldc << "\n";
-#if !ISCOMPLEX
-  typedef void (*functype)(DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex, Scalar *,
-                           DenseIndex, DenseIndex, const Scalar &, internal::level3_blocking<Scalar, Scalar> &);
-  static const functype func[8] = {
-      // array index: NOTR  | (UP << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj,
-                                                          ColMajor, 1, Upper>::run),
-      // array index: TR    | (UP << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor, Conj,
-                                                          ColMajor, 1, Upper>::run),
-      // array index: ADJ   | (UP << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false,
-                                                          ColMajor, 1, Upper>::run),
-      0,
-      // array index: NOTR  | (LO << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj,
-                                                          ColMajor, 1, Lower>::run),
-      // array index: TR    | (LO << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, false, Scalar, ColMajor, Conj,
-                                                          ColMajor, 1, Lower>::run),
-      // array index: ADJ   | (LO << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false,
-                                                          ColMajor, 1, Lower>::run),
-      0};
-#endif
-
+(const char *uplo, const char *op, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
 
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (UPLO(*uplo) == INVALID)
     info = 1;
   else if (OP(*op) == INVALID || (ISCOMPLEX && OP(*op) == ADJ))
@@ -470,66 +624,33 @@ EIGEN_BLAS_FUNC(syrk)
     info = 3;
   else if (*k < 0)
     info = 4;
-  else if (*lda < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 7;
-  else if (*ldc < std::max(1, *n))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *n))
     info = 10;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYRK ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYRK ", &info, kBlasNameLength);
 
-  if (beta != Scalar(1)) {
-    if (UPLO(*uplo) == UP)
-      if (beta == Scalar(0))
-        matrix(c, *n, *n, *ldc).triangularView<Upper>().setZero();
-      else
-        matrix(c, *n, *n, *ldc).triangularView<Upper>() *= beta;
-    else if (beta == Scalar(0))
-      matrix(c, *n, *n, *ldc).triangularView<Lower>().setZero();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() *= beta;
-  }
+  scale_triangle(UPLO(*uplo), *n, c, *ldc, beta);
+  if (*n == 0 || *k == 0 || alpha == Scalar(0)) return;
 
-  if (*n == 0 || *k == 0) return;
-
-#if ISCOMPLEX
-  // FIXME add support for symmetric complex matrix
-  if (UPLO(*uplo) == UP) {
-    if (OP(*op) == NOTR)
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(a, *n, *k, *lda).transpose();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *k, *n, *lda).transpose() * matrix(a, *k, *n, *lda);
-  } else {
-    if (OP(*op) == NOTR)
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(a, *n, *k, *lda).transpose();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *k, *n, *lda).transpose() * matrix(a, *k, *n, *lda);
-  }
-#else
-  internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*n, *n, *k, 1, false);
-
-  int code = OP(*op) | (UPLO(*uplo) << 2);
-  func[code](*n, *k, a, *lda, a, *lda, c, 1, *ldc, alpha, blocking);
-#endif
+  // C += alpha A A^T or alpha A^T A, without conjugation also for complex A (TR and ADJ coincide for real A).
+  const int opa = OP(*op) == NOTR ? NOTR : TR;
+  triangular_product(UPLO(*uplo), opa, opa == NOTR ? TR : NOTR, *n, *k, alpha, a, *lda, a, *lda, c, *ldc);
 }
 
 // c = alpha*a*b' + alpha*b*a' + beta*c  for op = 'N'or'n'
 // c = alpha*a'*b + alpha*b'*a + beta*c  for op = 'T'or't'
 EIGEN_BLAS_FUNC(syr2k)
-(const char *uplo, const char *op, const int *n, const int *k, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pb, const int *ldb, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
+(const char *uplo, const char *op, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb, const EIGEN_BLAS_INT *ldb,
+ const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   const Scalar *b = reinterpret_cast<const Scalar *>(pb);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
 
-  //   std::cerr << "in syr2k " << *uplo << " " << *op << " " << *n << " " << *k << " " << alpha << " " << *lda << " "
-  //   << *ldb << " " << beta << " " << *ldc << "\n";
-
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (UPLO(*uplo) == INVALID)
     info = 1;
   else if (OP(*op) == INVALID || (ISCOMPLEX && OP(*op) == ADJ))
@@ -538,47 +659,21 @@ EIGEN_BLAS_FUNC(syr2k)
     info = 3;
   else if (*k < 0)
     info = 4;
-  else if (*lda < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 7;
-  else if (*ldb < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 9;
-  else if (*ldc < std::max(1, *n))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *n))
     info = 12;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYR2K", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "SYR2K", &info, kBlasNameLength);
 
-  if (beta != Scalar(1)) {
-    if (UPLO(*uplo) == UP)
-      if (beta == Scalar(0))
-        matrix(c, *n, *n, *ldc).triangularView<Upper>().setZero();
-      else
-        matrix(c, *n, *n, *ldc).triangularView<Upper>() *= beta;
-    else if (beta == Scalar(0))
-      matrix(c, *n, *n, *ldc).triangularView<Lower>().setZero();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() *= beta;
-  }
+  scale_triangle(UPLO(*uplo), *n, c, *ldc, beta);
+  if (*n == 0 || *k == 0 || alpha == Scalar(0)) return;
 
-  if (*k == 0) return;
-
-  if (OP(*op) == NOTR) {
-    if (UPLO(*uplo) == UP) {
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(b, *n, *k, *ldb).transpose() +
-          alpha * matrix(b, *n, *k, *ldb) * matrix(a, *n, *k, *lda).transpose();
-    } else if (UPLO(*uplo) == LO)
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(b, *n, *k, *ldb).transpose() +
-          alpha * matrix(b, *n, *k, *ldb) * matrix(a, *n, *k, *lda).transpose();
-  } else if (OP(*op) == TR || OP(*op) == ADJ) {
-    if (UPLO(*uplo) == UP)
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *k, *n, *lda).transpose() * matrix(b, *k, *n, *ldb) +
-          alpha * matrix(b, *k, *n, *ldb).transpose() * matrix(a, *k, *n, *lda);
-    else if (UPLO(*uplo) == LO)
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *k, *n, *lda).transpose() * matrix(b, *k, *n, *ldb) +
-          alpha * matrix(b, *k, *n, *ldb).transpose() * matrix(a, *k, *n, *lda);
-  }
+  // C += alpha A B^T + alpha B A^T, or alpha A^T B + alpha B^T A for TR and ADJ, as two triangular products.
+  const int opa = OP(*op) == NOTR ? NOTR : TR, opb = opa == NOTR ? TR : NOTR;
+  triangular_product(UPLO(*uplo), opa, opb, *n, *k, alpha, a, *lda, b, *ldb, c, *ldc);
+  triangular_product(UPLO(*uplo), opa, opb, *n, *k, alpha, b, *ldb, a, *lda, c, *ldc);
 }
 
 #if ISCOMPLEX
@@ -586,18 +681,16 @@ EIGEN_BLAS_FUNC(syr2k)
 // c = alpha*a*b + beta*c  for side = 'L'or'l'
 // c = alpha*b*a + beta*c  for side = 'R'or'r
 EIGEN_BLAS_FUNC(hemm)
-(const char *side, const char *uplo, const int *m, const int *n, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pb, const int *ldb, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
+(const char *side, const char *uplo, const EIGEN_BLAS_INT *m, const EIGEN_BLAS_INT *n, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb, const EIGEN_BLAS_INT *ldb,
+ const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   const Scalar *b = reinterpret_cast<const Scalar *>(pb);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   Scalar beta = *reinterpret_cast<const Scalar *>(pbeta);
 
-  //   std::cerr << "in hemm " << *side << " " << *uplo << " " << *m << " " << *n << " " << alpha << " " << *lda << " "
-  //   << beta << " " << *ldc << "\n";
-
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (SIDE(*side) == INVALID)
     info = 1;
   else if (UPLO(*uplo) == INVALID)
@@ -606,88 +699,31 @@ EIGEN_BLAS_FUNC(hemm)
     info = 3;
   else if (*n < 0)
     info = 4;
-  else if (*lda < std::max(1, (SIDE(*side) == LEFT) ? *m : *n))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (SIDE(*side) == LEFT) ? *m : *n))
     info = 7;
-  else if (*ldb < std::max(1, *m))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 9;
-  else if (*ldc < std::max(1, *m))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *m))
     info = 12;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "HEMM ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "HEMM ", &info, kBlasNameLength);
 
-  if (beta == Scalar(0))
-    matrix(c, *m, *n, *ldc).setZero();
-  else if (beta != Scalar(1))
-    matrix(c, *m, *n, *ldc) *= beta;
+  scale_matrix(*m, *n, c, *ldc, beta);
+  if (*m == 0 || *n == 0 || alpha == Scalar(0)) return;
 
-  if (*m == 0 || *n == 0) return;
-
-  int size = (SIDE(*side) == LEFT) ? (*m) : (*n);
-  internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*m, *n, size, 1, false);
-
-  if (SIDE(*side) == LEFT) {
-    if (UPLO(*uplo) == UP)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, RowMajor, true, Conj, ColMajor, false, false, ColMajor,
-                                           1>::run(*m, *n, a, *lda, b, *ldb, c, 1, *ldc, alpha, blocking);
-    else if (UPLO(*uplo) == LO)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, true, false, ColMajor, false, false, ColMajor,
-                                           1>::run(*m, *n, a, *lda, b, *ldb, c, 1, *ldc, alpha, blocking);
-    else
-      return;
-  } else if (SIDE(*side) == RIGHT) {
-    if (UPLO(*uplo) == UP)
-      matrix(c, *m, *n, *ldc) +=
-          alpha * matrix(b, *m, *n, *ldb) *
-          matrix(a, *n, *n, *lda)
-              .selfadjointView<Upper>(); /*internal::product_selfadjoint_matrix<Scalar,DenseIndex,ColMajor,false,false,
-RowMajor,true,Conj,  ColMajor, 1>
-::run(*m, *n, b, *ldb, a, *lda, c, 1, *ldc, alpha, blocking);*/
-    else if (UPLO(*uplo) == LO)
-      internal::product_selfadjoint_matrix<Scalar, DenseIndex, ColMajor, false, false, ColMajor, true, false, ColMajor,
-                                           1>::run(*m, *n, b, *ldb, a, *lda, c, 1, *ldc, alpha, blocking);
-    else
-      return;
-  } else {
-    return;
-  }
+  selfadjoint_product(SIDE(*side), UPLO(*uplo), *m, *n, alpha, a, *lda, b, *ldb, c, *ldc);
 }
 
 // c = alpha*a*conj(a') + beta*c  for op = 'N'or'n'
 // c = alpha*conj(a')*a + beta*c  for op  = 'C'or'c'
 EIGEN_BLAS_FUNC(herk)
-(const char *uplo, const char *op, const int *n, const int *k, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
-  //   std::cerr << "in herk " << *uplo << " " << *op << " " << *n << " " << *k << " " << *palpha << " " << *lda << " "
-  //   << *pbeta << " " << *ldc << "\n";
-
-  typedef void (*functype)(DenseIndex, DenseIndex, const Scalar *, DenseIndex, const Scalar *, DenseIndex, Scalar *,
-                           DenseIndex, DenseIndex, const Scalar &, Eigen::internal::level3_blocking<Scalar, Scalar> &);
-  static const functype func[8] = {
-      // array index: NOTR  | (UP << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj,
-                                                          ColMajor, 1, Upper>::run),
-      0,
-      // array index: ADJ   | (UP << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false,
-                                                          ColMajor, 1, Upper>::run),
-      0,
-      // array index: NOTR  | (LO << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, ColMajor, false, Scalar, RowMajor, Conj,
-                                                          ColMajor, 1, Lower>::run),
-      0,
-      // array index: ADJ   | (LO << 2)
-      (internal::general_matrix_matrix_triangular_product<DenseIndex, Scalar, RowMajor, Conj, Scalar, ColMajor, false,
-                                                          ColMajor, 1, Lower>::run),
-      0};
-
+(const char *uplo, const char *op, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   RealScalar alpha = *palpha;
   RealScalar beta = *pbeta;
 
-  //   std::cerr << "in herk " << *uplo << " " << *op << " " << *n << " " << *k << " " << alpha << " " << *lda << " " <<
-  //   beta << " " << *ldc << "\n";
-
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (UPLO(*uplo) == INVALID)
     info = 1;
   else if ((OP(*op) == INVALID) || (OP(*op) == TR))
@@ -696,53 +732,37 @@ EIGEN_BLAS_FUNC(herk)
     info = 3;
   else if (*k < 0)
     info = 4;
-  else if (*lda < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 7;
-  else if (*ldc < std::max(1, *n))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *n))
     info = 10;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "HERK ", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "HERK ", &info, kBlasNameLength);
 
-  int code = OP(*op) | (UPLO(*uplo) << 2);
+  const int uplo_code = UPLO(*uplo);
+  // The diagonal of a Hermitian C is real on exit whenever C is referenced.
+  scale_triangle(uplo_code, *n, c, *ldc, beta);
+  if (beta != RealScalar(1)) matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
+  if (*n == 0 || *k == 0 || alpha == RealScalar(0)) return;
 
-  if (beta != RealScalar(1)) {
-    if (UPLO(*uplo) == UP)
-      if (beta == Scalar(0))
-        matrix(c, *n, *n, *ldc).triangularView<Upper>().setZero();
-      else
-        matrix(c, *n, *n, *ldc).triangularView<StrictlyUpper>() *= beta;
-    else if (beta == Scalar(0))
-      matrix(c, *n, *n, *ldc).triangularView<Lower>().setZero();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<StrictlyLower>() *= beta;
-
-    if (beta != Scalar(0)) {
-      matrix(c, *n, *n, *ldc).diagonal().real() *= beta;
-      matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
-    }
-  }
-
-  if (*k > 0 && alpha != RealScalar(0)) {
-    internal::gemm_blocking_space<ColMajor, Scalar, Scalar, Dynamic, Dynamic, Dynamic> blocking(*n, *n, *k, 1, false);
-    func[code](*n, *k, a, *lda, a, *lda, c, 1, *ldc, alpha, blocking);
-    matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
-  }
+  // C += alpha A A^H, or alpha A^H A.
+  const int opa = OP(*op), opb = opa == NOTR ? ADJ : NOTR;
+  triangular_product(uplo_code, opa, opb, *n, *k, Scalar(alpha), a, *lda, a, *lda, c, *ldc);
+  matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
 }
 
 // c = alpha*a*conj(b') + conj(alpha)*b*conj(a') + beta*c,  for op = 'N'or'n'
 // c = alpha*conj(a')*b + conj(alpha)*conj(b')*a + beta*c,  for op = 'C'or'c'
 EIGEN_BLAS_FUNC(her2k)
-(const char *uplo, const char *op, const int *n, const int *k, const RealScalar *palpha, const RealScalar *pa,
- const int *lda, const RealScalar *pb, const int *ldb, const RealScalar *pbeta, RealScalar *pc, const int *ldc) {
+(const char *uplo, const char *op, const EIGEN_BLAS_INT *n, const EIGEN_BLAS_INT *k, const RealScalar *palpha,
+ const RealScalar *pa, const EIGEN_BLAS_INT *lda, const RealScalar *pb, const EIGEN_BLAS_INT *ldb,
+ const RealScalar *pbeta, RealScalar *pc, const EIGEN_BLAS_INT *ldc) {
   const Scalar *a = reinterpret_cast<const Scalar *>(pa);
   const Scalar *b = reinterpret_cast<const Scalar *>(pb);
   Scalar *c = reinterpret_cast<Scalar *>(pc);
   Scalar alpha = *reinterpret_cast<const Scalar *>(palpha);
   RealScalar beta = *pbeta;
 
-  //   std::cerr << "in her2k " << *uplo << " " << *op << " " << *n << " " << *k << " " << alpha << " " << *lda << " "
-  //   << *ldb << " " << beta << " " << *ldc << "\n";
-
-  int info = 0;
+  EIGEN_BLAS_INT info = 0;
   if (UPLO(*uplo) == INVALID)
     info = 1;
   else if ((OP(*op) == INVALID) || (OP(*op) == TR))
@@ -751,53 +771,25 @@ EIGEN_BLAS_FUNC(her2k)
     info = 3;
   else if (*k < 0)
     info = 4;
-  else if (*lda < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*lda < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 7;
-  else if (*ldb < std::max(1, (OP(*op) == NOTR) ? *n : *k))
+  else if (*ldb < std::max<EIGEN_BLAS_INT>(1, (OP(*op) == NOTR) ? *n : *k))
     info = 9;
-  else if (*ldc < std::max(1, *n))
+  else if (*ldc < std::max<EIGEN_BLAS_INT>(1, *n))
     info = 12;
-  if (info) return xerbla_(SCALAR_SUFFIX_UP "HER2K", &info);
+  if (info) return xerbla_(SCALAR_SUFFIX_UP "HER2K", &info, kBlasNameLength);
 
-  if (beta != RealScalar(1)) {
-    if (UPLO(*uplo) == UP)
-      if (beta == Scalar(0))
-        matrix(c, *n, *n, *ldc).triangularView<Upper>().setZero();
-      else
-        matrix(c, *n, *n, *ldc).triangularView<StrictlyUpper>() *= beta;
-    else if (beta == Scalar(0))
-      matrix(c, *n, *n, *ldc).triangularView<Lower>().setZero();
-    else
-      matrix(c, *n, *n, *ldc).triangularView<StrictlyLower>() *= beta;
+  const int uplo_code = UPLO(*uplo);
+  scale_triangle(uplo_code, *n, c, *ldc, beta);
+  if (beta != RealScalar(1)) matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
+  if (*n == 0 || *k == 0 || alpha == Scalar(0)) return;
 
-    if (beta != Scalar(0)) {
-      matrix(c, *n, *n, *ldc).diagonal().real() *= beta;
-      matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
-    }
-  } else if (*k > 0 && alpha != Scalar(0))
-    matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
-
-  if (*k == 0) return;
-
-  if (OP(*op) == NOTR) {
-    if (UPLO(*uplo) == UP) {
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(b, *n, *k, *ldb).adjoint() +
-          numext::conj(alpha) * matrix(b, *n, *k, *ldb) * matrix(a, *n, *k, *lda).adjoint();
-    } else if (UPLO(*uplo) == LO)
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *n, *k, *lda) * matrix(b, *n, *k, *ldb).adjoint() +
-          numext::conj(alpha) * matrix(b, *n, *k, *ldb) * matrix(a, *n, *k, *lda).adjoint();
-  } else if (OP(*op) == ADJ) {
-    if (UPLO(*uplo) == UP)
-      matrix(c, *n, *n, *ldc).triangularView<Upper>() +=
-          alpha * matrix(a, *k, *n, *lda).adjoint() * matrix(b, *k, *n, *ldb) +
-          numext::conj(alpha) * matrix(b, *k, *n, *ldb).adjoint() * matrix(a, *k, *n, *lda);
-    else if (UPLO(*uplo) == LO)
-      matrix(c, *n, *n, *ldc).triangularView<Lower>() +=
-          alpha * matrix(a, *k, *n, *lda).adjoint() * matrix(b, *k, *n, *ldb) +
-          numext::conj(alpha) * matrix(b, *k, *n, *ldb).adjoint() * matrix(a, *k, *n, *lda);
-  }
+  // C += alpha A B^H + conj(alpha) B A^H, or alpha A^H B + conj(alpha) B^H A. The two products round differently,
+  // so the diagonal is made real again afterwards.
+  const int opa = OP(*op), opb = opa == NOTR ? ADJ : NOTR;
+  triangular_product(uplo_code, opa, opb, *n, *k, alpha, a, *lda, b, *ldb, c, *ldc);
+  triangular_product(uplo_code, opa, opb, *n, *k, Eigen::numext::conj(alpha), b, *ldb, a, *lda, c, *ldc);
+  matrix(c, *n, *n, *ldc).diagonal().imag().setZero();
 }
 
-#endif  // ISCOMPLEX
+#endif

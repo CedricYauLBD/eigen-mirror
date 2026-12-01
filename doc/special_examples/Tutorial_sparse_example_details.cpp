@@ -1,9 +1,12 @@
-#include <Eigen/Sparse>
-#include <vector>
-#include <QImage>
+// SPDX-FileCopyrightText: The Eigen Authors
+// SPDX-License-Identifier: MPL-2.0
 
-typedef Eigen::SparseMatrix<double> SpMat;  // declares a column-major sparse matrix type of double
-typedef Eigen::Triplet<double> T;
+#include <Eigen/Sparse>
+#include <fstream>
+#include <vector>
+
+using SpMat = Eigen::SparseMatrix<double>;  // declares a column-major sparse matrix type of double
+using T = Eigen::Triplet<double>;
 
 void insertCoefficient(int id, int i, int j, double w, std::vector<T>& coeffs, Eigen::VectorXd& b,
                        const Eigen::VectorXd& boundary) {
@@ -20,7 +23,7 @@ void insertCoefficient(int id, int i, int j, double w, std::vector<T>& coeffs, E
 
 void buildProblem(std::vector<T>& coefficients, Eigen::VectorXd& b, int n) {
   b.setZero();
-  Eigen::ArrayXd boundary = Eigen::ArrayXd::LinSpaced(n, 0, M_PI).sin().pow(2);
+  Eigen::ArrayXd boundary = Eigen::ArrayXd::LinSpaced(n, 0, EIGEN_PI).sin().pow(2);
   for (int j = 0; j < n; ++j) {
     for (int i = 0; i < n; ++i) {
       int id = i + j * n;
@@ -33,10 +36,10 @@ void buildProblem(std::vector<T>& coefficients, Eigen::VectorXd& b, int n) {
   }
 }
 
+// Writes the n x n pixel values in x, which lie in [0,1], as a binary PGM (grayscale) image.
 void saveAsBitmap(const Eigen::VectorXd& x, int n, const char* filename) {
   Eigen::Array<unsigned char, Eigen::Dynamic, Eigen::Dynamic> bits = (x * 255).cast<unsigned char>();
-  QImage img(bits.data(), n, n, QImage::Format_Indexed8);
-  img.setColorCount(256);
-  for (int i = 0; i < 256; i++) img.setColor(i, qRgb(i, i, i));
-  img.save(filename);
+  std::ofstream file(filename, std::ios::binary);
+  file << "P5\n" << n << ' ' << n << "\n255\n";
+  file.write(reinterpret_cast<const char*>(bits.data()), bits.size());
 }
