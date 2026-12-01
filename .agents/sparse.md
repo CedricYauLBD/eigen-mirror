@@ -73,11 +73,13 @@ into a sparse destination. So `Q`, unlike `R`, comes out sorted.
   orders run one kernel that builds each inner vector sorted
   ([`ConservativeSparseSparseProduct.h`](../Eigen/src/SparseCore/ConservativeSparseSparseProduct.h)). A selector
   converts each operand that lacks the storage order of the result. When both lack it, the selector can instead run
-  the kernel in the operands' order and convert the result. The comment above the selectors gives the rule, which
-  compares the operands' entry counts and the number of products. Neither form wins everywhere: converting the result
-  is faster for `A * P` products in algebraic multigrid, and slower for `A * A` and for products whose result has more
-  entries than the operands. Benchmark all three kinds, on a machine with a small cache too, before you change the
-  rule. A new product, permutation, or assembly path must also leave the indices sorted. `sortInnerIndices()` and
+  the kernel in the operands' order and convert the result. That kernel leaves its marked vectors unsorted, because
+  the counting transpose that converts the result sorts them. Skip the sort only where a change of storage order is
+  the sole reader of the kernel's result. The comment above the selectors gives the rule, which compares the number
+  of products with the operands' entry counts. Neither form wins everywhere: converting the result is faster for
+  `A * P` products in algebraic multigrid and for small products, and slower for products whose result has several
+  times the operands' entries. The crossover depends on the cache: on a Cortex-A72 it lies near a third of the ratio
+  that x86 reaches. Benchmark all three kinds, on a machine with a small cache too, before you change the rule. A new product, permutation, or assembly path must also leave the indices sorted. `sortInnerIndices()` and
   `innerIndicesAreSorted()` on `SparseCompressedBase` are the tools for this. Check `innerIndicesAreSorted()` in a
   test, not only in reasoning.
 - When a new kernel must produce sorted inner vectors, read "Postconditions And Invariants" in
