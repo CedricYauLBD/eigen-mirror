@@ -827,7 +827,7 @@ void test_sparse_product_disjoint_terms() {
   VERIFY_IS_EQUAL(p.innerIndicesAreSorted(), p.outerSize());
   MatrixXd refPruned = (ref.array().abs() > 4.0).select(ref, 0.0);
   VERIFY_IS_EQUAL(MatrixXd(p), refPruned);
-  VERIFY_IS_EQUAL(p.nonZeros(), Index((refPruned.array() != 0.0).count()));
+  VERIFY_IS_EQUAL(p.nonZeros(), (refPruned.array() != 0.0).count());
 }
 
 // rank_bitmap::rank(d) is the number of offsets set below d, for every d in [0, last]. One bitmap is reused and grown
@@ -926,7 +926,7 @@ void test_pruned_product_assignment() {
   MatrixXd ref = MatrixXd(A) * MatrixXd(B);
   const double tolerance = 6.0;
   MatrixXd kept = (ref.array().abs() > tolerance).select(ref, 0.0);
-  Index expected = Index((kept.array() != 0.0).count());
+  Index expected = (kept.array() != 0.0).count();
   Dst C;
   C = (A * B).pruned(1.0, tolerance);
   VERIFY(C.isCompressed());
@@ -968,7 +968,7 @@ void test_pruned_product_narrow_scalar() {
   Row assigned;
   assigned = (A * B).pruned(Scalar(1), tolerance);
   VERIFY_IS_EQUAL(Dense(assigned), kept);
-  VERIFY_IS_EQUAL(assigned.nonZeros(), Index((kept.array() != Scalar(0)).count()));
+  VERIFY_IS_EQUAL(assigned.nonZeros(), (kept.array() != Scalar(0)).count());
 }
 
 // Indices of 2^61 or more do not fit the keys of bucket_sorter: a small sum of them must take another path.

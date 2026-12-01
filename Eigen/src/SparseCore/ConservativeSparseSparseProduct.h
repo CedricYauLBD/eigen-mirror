@@ -33,7 +33,7 @@ struct sparse_outer_pointers<Xpr, true> {
   static const StorageIndex* outer(const Xpr& xpr) { return xpr.outerIndexPtr(); }
   static const StorageIndex* innerNonZeros(const Xpr& xpr) { return xpr.innerNonZeroPtr(); }
   static Index vectorSize(const Xpr& xpr) {
-    return xpr.outerIndexPtr() == nullptr && xpr.outerSize() == 1 ? Index(xpr.nonZeros()) : -1;
+    return xpr.outerIndexPtr() == nullptr && xpr.outerSize() == 1 ? xpr.nonZeros() : -1;
   }
 };
 
