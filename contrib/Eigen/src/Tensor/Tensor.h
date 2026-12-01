@@ -224,7 +224,7 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
   }
 
   // Einstein notation
-  using TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexType_> >::operator();
+  using TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexType_>>::operator();
 
   // normal indices
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator()(const array<Index, NumIndices>& indices) {
