@@ -198,6 +198,11 @@ static std::vector<PCase>& pcases() {
       c.push_back({"arrow" + size + "_x_tridiag", arrow, tri});
       c.push_back({"tridiag" + size + "_x_arrow", tri, arrow});
     }
+    // Result vectors of 12 to 15 entries within a span that the bitmap sort takes: a small Laplacian squared, whose
+    // vectors arrive nearly sorted, and a product with few rows, whose vectors arrive scattered.
+    SpMat Ls = lap2d(100);
+    c.push_back({"lap2d100^2", Ls, Ls});
+    c.push_back({"narrow400_2x7", randmat(400, 5000, 2, 27), randmat(5000, 20000, 7, 28)});
   }
   return c;
 }
@@ -291,11 +296,11 @@ static void BM_ccr_pruned(benchmark::State& s) {
   }
   s.SetLabel(k.name);
 }
-BENCHMARK(BM_ccc)->DenseRange(0, 36)->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc)->DenseRange(0, 38)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rcc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrc)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 36, 1), {0, 1}})->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_ccc_pruned)->ArgsProduct({benchmark::CreateDenseRange(0, 38, 1), {0, 1}})->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_rrr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_ccr_pruned)->DenseRange(0, 7)->Unit(benchmark::kMillisecond);
