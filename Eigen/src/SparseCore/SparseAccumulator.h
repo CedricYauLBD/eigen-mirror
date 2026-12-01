@@ -158,6 +158,54 @@ class direct_accumulator {
   Index m_top = 0;
 };
 
+// A bitmap of offsets in [0, last] that ranks the offsets set: with d = w * kWordBits + b,
+//   rank(d) = ranks[w] + popcount(bits[w] & (2^b - 1)),   ranks[w] = sum of popcount(bits[v]) for v < w,
+// the number of offsets set below d. Every bit is zero between uses, so a use costs O(entries + last / kWordBits).
+// The width is 64 on every target: the cutoffs that choose the bitmap were measured with it.
+class rank_bitmap {
+ public:
+  using Word = std::uint64_t;
+  static constexpr int kWordShift = 6;
+  static constexpr Index kWordBits = Index(1) << kWordShift;
+  static_assert(kWordBits == 8 * sizeof(Word), "a word holds kWordBits bits");
+
+  // The words that hold the offsets [0, last]; last + 1 might not fit an Index.
+  static Index words(Index last) { return (last >> kWordShift) + 1; }
+
+  // Makes room for the offsets [0, last], all zero.
+  void reserve(Index last) {
+    Index n = words(last);
+    if (m_bits.size() < n) {
+      m_bits.setZero(numext::maxi(n, 2 * m_bits.size()));
+      m_ranks.resize(m_bits.size());
+    }
+  }
+
+  EIGEN_ALWAYS_INLINE void set(Index d) { m_bits.coeffRef(d >> kWordShift) |= Word(1) << (d & (kWordBits - 1)); }
+
+  // Counts the bits set before each word, once the offsets in [0, last] are set.
+  void countRanks(Index last) {
+    Index total = 0, n = words(last);
+    for (Index w = 0; w < n; ++w) {
+      m_ranks.coeffRef(w) = total;
+      total += popcount(m_bits.coeff(w));
+    }
+  }
+
+  // The number of offsets set below d, after countRanks.
+  EIGEN_ALWAYS_INLINE Index rank(Index d) const {
+    Word below = (Word(1) << (d & (kWordBits - 1))) - 1;
+    return m_ranks.coeff(d >> kWordShift) + popcount(m_bits.coeff(d >> kWordShift) & below);
+  }
+
+  // Zeroes the offsets [0, last] for the next use.
+  void clear(Index last) { std::fill_n(m_bits.data(), words(last), Word(0)); }
+
+ private:
+  Matrix<Word, Dynamic, 1> m_bits;
+  Matrix<Index, Dynamic, 1> m_ranks;
+};
+
 // The scratch storage of sort_inner_vector and merge_buckets, kept between calls.
 template <typename Scalar, typename StorageIndex>
 struct inner_sort_workspace {
@@ -183,9 +231,7 @@ struct inner_sort_workspace {
   // cursor[base + b] is the end of bucket b, for the buckets of one split; the next split follows them.
   Matrix<Index, Dynamic, 1> cursor;
   direct_accumulator<Scalar, StorageIndex> acc;
-  // The bitmap of a span, all zero between sorts, and the number of bits set before each of its words.
-  Matrix<std::uint64_t, Dynamic, 1> bits;
-  Matrix<Index, Dynamic, 1> ranks;
+  rank_bitmap bitmap;
 };
 
 // The hash that sends the indices of n entries in [lo, hi] to their buckets.
@@ -450,36 +496,23 @@ void sort_inner_vector(StorageIndex* indices, Scalar* values, Index n, StorageIn
   constexpr Index kSmall = 64;
   constexpr Index kBitmapMin = 12;
   if (descents == 0 || n < 2) return;
-  Index words = ((Index(hi) - Index(lo)) >> 6) + 1;
-  if (n >= kBitmapMin && words <= n) {
-    if (workspace.bits.size() < words) {
-      workspace.bits.setZero(numext::maxi(words, 2 * workspace.bits.size()));
-      workspace.ranks.resize(workspace.bits.size());
-    }
-    std::uint64_t* bits = workspace.bits.data();
-    Index* ranks = workspace.ranks.data();
-    // d = index - lo >= 0, so d >> 6 and d & 63 are its word and bit.
+  // The offsets index - lo lie in [0, last].
+  Index last = Index(hi) - Index(lo);
+  if (n >= kBitmapMin && rank_bitmap::words(last) <= n) {
+    rank_bitmap& bitmap = workspace.bitmap;
+    bitmap.reserve(last);
     Index base = Index(lo);
-    for (Index k = 0; k < n; ++k) {
-      Index d = Index(indices[k]) - base;
-      bits[d >> 6] |= std::uint64_t(1) << (d & 63);
-    }
-    Index total = 0;
-    for (Index w = 0; w < words; ++w) {
-      ranks[w] = total;
-      total += popcount(bits[w]);
-    }
+    for (Index k = 0; k < n; ++k) bitmap.set(Index(indices[k]) - base);
+    bitmap.countRanks(last);
     Workspace::reserve(workspace.table, n);
     StorageIndex* sortedIndices = workspace.table.indexPtr();
     Scalar* sortedValues = workspace.table.valuePtr();
     for (Index k = 0; k < n; ++k) {
-      Index d = Index(indices[k]) - base;
-      std::uint64_t below = (std::uint64_t(1) << (d & 63)) - 1;
-      Index place = ranks[d >> 6] + popcount(bits[d >> 6] & below);
+      Index place = bitmap.rank(Index(indices[k]) - base);
       sortedIndices[place] = indices[k];
       sortedValues[place] = move_if_assignable(values[k]);
     }
-    std::fill_n(bits, words, std::uint64_t(0));
+    bitmap.clear(last);
     std::copy(sortedIndices, sortedIndices + n, indices);
     move_or_copy(sortedValues, sortedValues + n, values);
     return;

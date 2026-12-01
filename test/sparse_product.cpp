@@ -830,6 +830,46 @@ void test_sparse_product_disjoint_terms() {
   VERIFY_IS_EQUAL(p.nonZeros(), Index((refPruned.array() != 0.0).count()));
 }
 
+// rank_bitmap::rank(d) is the number of offsets set below d, for every d in [0, last]. One bitmap is reused and grown
+// throughout, so a bit that clear() or the growth leaves set shows in a later rank. The subsets are every subset of
+// the 12 offsets around the first word boundary, above a fixed pattern, and random subsets of spans that end before,
+// on and after word boundaries.
+template <typename = void>
+void test_rank_bitmap() {
+  using internal::rank_bitmap;
+  const Index W = rank_bitmap::kWordBits;
+  rank_bitmap bitmap;
+  auto check = [&bitmap](const std::vector<bool>& set) {
+    Index last = Index(set.size()) - 1;
+    bitmap.reserve(last);
+    for (Index d = 0; d <= last; ++d)
+      if (set[d]) bitmap.set(d);
+    bitmap.countRanks(last);
+    Index below = 0;
+    for (Index d = 0; d <= last; ++d) {
+      VERIFY_IS_EQUAL(bitmap.rank(d), below);
+      below += set[d] ? 1 : 0;
+    }
+    bitmap.clear(last);
+  };
+  const Index window = 12, first = W - window / 2;
+  for (unsigned mask = 0; mask < (1u << window); ++mask) {
+    std::vector<bool> set(first + window);
+    for (Index d = 0; d < first; ++d) set[d] = d % 3 == 0;
+    for (Index d = 0; d < window; ++d) set[first + d] = ((mask >> d) & 1u) != 0;
+    check(set);
+  }
+  const Index lasts[] = {0, 1, W - 2, W - 1, W, W + 1, 2 * W - 1, 2 * W, 5 * W + 3, 64 * W + 17, 3 * W};
+  for (Index last : lasts)
+    for (int density = 0; density <= 8; ++density) {
+      std::vector<bool> set(last + 1);
+      for (Index d = 0; d <= last; ++d) set[d] = internal::random<int>(0, 7) < density;
+      check(set);
+    }
+  // Nothing set: every rank of the largest span is 0 only if clear() zeroed every word used above.
+  check(std::vector<bool>(64 * W + 18, false));
+}
+
 // Vectors with fewer than 48 distinct indices make the next one marked, and a marked vector with at least 12 distinct
 // indices and at most one 64-bit word of its span per index is sorted through a bitmap. Vector j sums three terms
 // with indices base + g q: t0 at q = 3 m, t1 at q = 3 m + 1, and t2 = -t0, so 26 distinct indices, half of them
@@ -1916,6 +1956,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_pruned_product_narrow_scalar<signed char>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<ColMajor>()));
     CALL_SUBTEST_6((test_sparse_product_disjoint_terms<RowMajor>()));
+    CALL_SUBTEST_6((test_rank_bitmap<>()));
     CALL_SUBTEST_6((test_sparse_product_bitmap_sort<double>()));
     CALL_SUBTEST_6((test_sparse_product_bitmap_sort<std::complex<double>>()));
   }
