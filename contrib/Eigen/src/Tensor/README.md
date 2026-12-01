@@ -405,7 +405,7 @@ involving mutliple indices
     A.setRandom();
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 1, 4, 2>> B1;
-    B1 = A.shuffle(std::array<int, 4>{3, 0, 2, 1});
+    B1 = A.shuffle(std::array<int, 4>{1, 3, 2, 0});
 
 Using index notation complicated shuffling expressions get really verbose and
 easy to read
@@ -461,8 +461,7 @@ The very same applies for tensor pruducts. For computing the [dyadic product](ht
     b.setRandom();
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 3>> ab0;
-    ab0 = A.contract(B,
-        std::array<Eigen::IndexPair<int>, 1>{ Eigen::IndexPair<int>(0, 0) });
+    ab0 = a.contract(b, std::array<Eigen::IndexPair<int>, 0>{});
 
 Using index notation this gets again really simple
 
@@ -475,7 +474,7 @@ Using index notation this gets again really simple
 Obviously, simple addition and subtraction is also supported which is only usefull in combination with shuffling or contraction
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3>> A;
-    Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3>> B;
+    Eigen::TensorFixedSize<float, Eigen::Sizes<3, 2>> B;
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 2>> C;
     A.setRandom();
     B.setRandom();
