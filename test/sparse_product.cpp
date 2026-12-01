@@ -977,8 +977,8 @@ void test_sparse_product_small_vectors_huge_indices() {
   using StorageIndex = long long;
   using SpMat = SparseMatrix<double, ColMajor, StorageIndex>;
   if (sizeof(Index) < 8) return;
-  const Index rows = Index(1) << 62;
-  const StorageIndex top = StorageIndex(rows - 1), half = StorageIndex(1) << 61;
+  const Index rows = Index(1) << (8 * sizeof(Index) - 2);
+  const StorageIndex top = StorageIndex(rows - 1), half = StorageIndex(rows / 2);
   SpMat a(rows, 2), b(2, 1);
   a.insert(half - 1, 0) = 1.0;
   a.insert(top - 2, 0) = 2.0;
@@ -1044,7 +1044,7 @@ void test_sparse_product_huge_inner_dimension() {
   using StorageIndex = long long;
   using SpMat = SparseMatrix<double, ColMajor, StorageIndex>;
   if (sizeof(Index) < 8) return;
-  const Index rows = Index(1) << 62, perVector = 80, mid = 6;
+  const Index rows = Index(1) << (8 * sizeof(Index) - 2), perVector = 80, mid = 6;
   SpMat a(rows, mid), b(mid, 2);
   a.reserve(VectorXi::Constant(mid, int(perVector)));
   std::map<StorageIndex, double> expected[2];
@@ -1656,7 +1656,8 @@ template <typename Scalar, typename StorageIndex, int LhsOrder, int RhsOrder, in
 void sparse_product_long_vectors(bool unsortedOperands) {
   using Entry = std::pair<Index, Index>;
   using Entries = std::map<Entry, Scalar>;
-  const Index inner = numext::mini<Index>(2000000, Index(NumTraits<StorageIndex>::highest()));
+  const Index inner =
+      NumTraits<StorageIndex>::highest() < 2000000 ? Index(NumTraits<StorageIndex>::highest()) : 2000000;
   const Index mid = 4, outer = 4;
 
   std::vector<Index> indices;

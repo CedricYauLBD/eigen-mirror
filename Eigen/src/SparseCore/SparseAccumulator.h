@@ -673,7 +673,7 @@ class sparse_accumulator {
     if (keys < 0) {
       // The marker holds positions as StorageIndex, so a vector that could reach past highest() before pruning is
       // not marked; the others count positions in Index.
-      bool marked = m_marked && maxKeys <= Index(NumTraits<StorageIndex>::highest()) - m_size;
+      bool marked = m_marked && maxKeys <= NumTraits<StorageIndex>::highest() - m_size;
       // A vector has at most maxKeys distinct indices, however many the previous one had.
       Index expectedKeys = marked ? numext::mini(m_prevKeys, maxKeys) : maxKeys;
       StorageIndex lo = NumTraits<StorageIndex>::highest(), hi = 0;
@@ -692,7 +692,7 @@ class sparse_accumulator {
         keys = sumMarked(terms, maxKeys, keep);
     }
     // The outer index holds m_size as StorageIndex, as does CompressedStorage, which throws for more entries.
-    if (m_size > Index(NumTraits<StorageIndex>::highest())) throw_std_bad_alloc();
+    if (m_size > NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();
     m_marked = keys < kUnmarkedMin || 2 * keys < maxKeys;
     m_prevKeys = keys;
   }
