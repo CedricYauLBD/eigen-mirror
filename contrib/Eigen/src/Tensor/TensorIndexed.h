@@ -156,7 +156,10 @@ using const_ref_to_ref_t = typename const_ref_to_ref<T>::type;
 template <typename TensorExpr, typename... BoundIndices>
 class IndexedTensor {
  public:
-  typedef internal::const_ref_to_ref_t<std::remove_const_t<typename TensorExpr::Nested>> _TensorExpr;
+  // A const TensorExpr is held by const reference.
+  typedef std::conditional_t<std::is_const<TensorExpr>::value, typename TensorExpr::Nested,
+                             internal::const_ref_to_ref_t<std::remove_const_t<typename TensorExpr::Nested>>>
+      _TensorExpr;
 
   const _TensorExpr& expression() const { return m_tensor_expr; }
   _TensorExpr& expression() { return m_tensor_expr; }
