@@ -292,14 +292,14 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index array_prod(const DSizes<In
   return dimensions.TotalSize();
 }
 
-template <typename Index, typename Factor>
-EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Index extent, Factor factor) {
-  using WideIndex = std::common_type_t<Index, Factor>;
+template <typename Index, typename Extent, typename Factor>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Extent extent, Factor factor) {
+  using WideIndex = std::common_type_t<Index, Extent, Factor>;
   if (extent < 0 || factor < 0 ||
-      (extent != 0 && WideIndex(factor) > WideIndex(NumTraits<Index>::highest() / extent))) {
+      (extent != 0 && WideIndex(factor) > WideIndex(NumTraits<Index>::highest()) / WideIndex(extent))) {
     throw_std_bad_alloc();
   }
-  return extent == 0 ? Index(0) : extent * static_cast<Index>(factor);
+  return extent == 0 || factor == 0 ? Index(0) : static_cast<Index>(extent) * static_cast<Index>(factor);
 }
 
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,
@@ -314,7 +314,7 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const a
   if (empty) return Index(0);
   Index size = Index(1);
   for (int i = 0; i < int(NumDims); ++i) {
-    size = checked_extent_product(size, dimensions[i]);
+    size = checked_extent_product<Index>(size, dimensions[i]);
   }
   return size;
 }

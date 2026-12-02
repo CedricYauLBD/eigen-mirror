@@ -26,5 +26,14 @@ EIGEN_DECLARE_TEST(tensor_size_overflow_no_debug) {
   VERIFY(throws_bad_alloc([&] { TensorType tensor(extent, 2); }));
   TensorType tensor(1, 1);
   VERIFY(throws_bad_alloc([&] { tensor.resize(extent, 2); }));
+
+  VERIFY(throws_bad_alloc([] {
+    Tensor<float, 2, ColMajor, int> input(1, 1);
+    const array<long long, 2> factors{{1LL << 32, 1}};
+    const auto expr = input.broadcast(factors);
+    DefaultDevice device;
+    TensorEvaluator<const decltype(expr), DefaultDevice> evaluator(expr, device);
+    EIGEN_UNUSED_VARIABLE(evaluator);
+  }));
 #endif
 }
