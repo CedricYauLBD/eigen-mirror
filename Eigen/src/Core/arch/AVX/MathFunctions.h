@@ -34,7 +34,66 @@ EIGEN_DOUBLE_PACKET_FUNCTION(log10, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(exp, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(log2, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(tanh, Packet4d)
+#if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA)
+// Division-free binary64 cbrt in round-to-nearest. The degree-six inverse cube root seed and compensated
+// reconstruction bound the real value of q + low within 2^-99 of the reduced root before final rounding.
+template <>
+EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(const Packet4d& x) {
+  const __m256i bits = _mm256_castpd_si256(x);
+  const __m256i sign = _mm256_and_si256(bits, _mm256_set1_epi64x(INT64_MIN));
+  const __m256i magnitude = _mm256_xor_si256(bits, sign);
+  const __m256i biased = _mm256_srli_epi64(magnitude, 52);
+  const __m256i special = _mm256_or_si256(_mm256_cmpeq_epi64(biased, _mm256_setzero_si256()),
+                                          _mm256_cmpeq_epi64(biased, _mm256_set1_epi64x(2047)));
+  const Packet4d special_lanes = _mm256_castsi256_pd(special);
+  const int special_mask = _mm256_movemask_pd(special_lanes);
+  if (special_mask == 0xf) return pcbrt_double(x);
+
+  // For normal lanes, |x| = m * 2^(3*(k - 1024) + j), with 0.5 <= m < 1 and j in {0,1,2}.
+  // The biased exponent e is nonnegative, so the unsigned multiply and shift give floor(e / 3) exactly.
+  const __m256i e = _mm256_add_epi64(biased, _mm256_set1_epi64x(2050));
+  const __m256i k = _mm256_srli_epi64(_mm256_mul_epu32(e, _mm256_set1_epi64x(0xaaaaaaabLL)), 33);
+  const __m256i j = _mm256_sub_epi64(e, _mm256_add_epi64(k, _mm256_slli_epi64(k, 1)));
+  const __m256i fraction = _mm256_and_si256(magnitude, _mm256_set1_epi64x(0x000fffffffffffffLL));
+  const __m256i m_bits = _mm256_or_si256(fraction, _mm256_set1_epi64x(0x3fe0000000000000LL));
+  const Packet4d m = _mm256_castsi256_pd(m_bits);
+  const Packet4d a = _mm256_castsi256_pd(_mm256_add_epi64(m_bits, _mm256_slli_epi64(j, 52)));
+  const Packet4d one = pset1<Packet4d>(1.0);
+  const Packet4d j_is_one = _mm256_castsi256_pd(_mm256_cmpeq_epi64(j, _mm256_set1_epi64x(1)));
+  const Packet4d j_is_two = _mm256_castsi256_pd(_mm256_cmpeq_epi64(j, _mm256_set1_epi64x(2)));
+  const Packet4d scale = pselect(j_is_two, pset1<Packet4d>(0.6299605249474366),
+                                 pselect(j_is_one, pset1<Packet4d>(0.79370052598409979), one));
+
+  // Estrin evaluation of the inverse cube root seed on [0.5, 1].
+  constexpr double c[] = {2.3683759611198685, -5.0028369232691947, 9.9633714496342254, -12.834623865684151,
+                          10.119441486803904, -4.4513957707001701, 0.83766855496838499};
+  const Packet4d m2 = pmul(m, m);
+  const Packet4d p0 = pmadd(m, pset1<Packet4d>(c[1]), pset1<Packet4d>(c[0]));
+  const Packet4d p1 = pmadd(m, pset1<Packet4d>(c[3]), pset1<Packet4d>(c[2]));
+  const Packet4d p2 = pmadd(m, pset1<Packet4d>(c[5]), pset1<Packet4d>(c[4]));
+  const Packet4d y0 = pmul(scale, pmadd(pmul(m2, m2), pmadd(m2, pset1<Packet4d>(c[6]), p2), pmadd(m2, p1, p0)));
+
+  // Refine y0 from the defect 1 - a*y0^3 using its quadratic weight in the inverse cube root update.
+  const Packet4d defect = pnmadd(pmul(a, y0), pmul(y0, y0), one);
+  const Packet4d weight = pmadd(defect, pset1<Packet4d>(2.0 / 9.0), pset1<Packet4d>(1.0 / 3.0));
+  const Packet4d y = pmadd(pmul(y0, defect), weight, y0);
+
+  // Form a*y*y as q + q_lo, and use the compensated defect to correct the root.
+  const Packet4d p = pmul(a, y);
+  const Packet4d q = pmul(p, y);
+  const Packet4d q_lo = pmadd(pmsub(a, y, p), y, pmsub(p, y, q));
+  const Packet4d r = pnmadd(q_lo, y, pnmadd(q, y, one));
+  const Packet4d low = pmadd(pmul(q, pset1<Packet4d>(0.66666666666666696)), r, q_lo);
+
+  // The restored root is normal. Adjusting its exponent and sign is exact.
+  const __m256i delta = _mm256_slli_epi64(_mm256_sub_epi64(k, _mm256_set1_epi64x(1024)), 52);
+  const __m256i scaled = _mm256_add_epi64(_mm256_castpd_si256(padd(q, low)), delta);
+  const Packet4d root = _mm256_castsi256_pd(_mm256_or_si256(scaled, sign));
+  return special_mask ? pselect(special_lanes, pcbrt_double(x), root) : root;
+}
+#else
 EIGEN_DOUBLE_PACKET_FUNCTION(cbrt, Packet4d)
+#endif
 #ifdef EIGEN_VECTORIZE_AVX2
 EIGEN_DOUBLE_PACKET_FUNCTION(sin, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(cos, Packet4d)
