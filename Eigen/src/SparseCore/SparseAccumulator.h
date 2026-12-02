@@ -24,12 +24,12 @@ namespace internal {
 // k the width of StorageIndex. For m < span, s < 2^k and h(i) <= (i - lo) m / span < m. For m >= span, h(i) = i - lo
 // (direct), and the range is [0, span).
 template <typename StorageIndex>
-class monotone_hash {
+class monotone_bucket_map {
   using Unsigned = std::make_unsigned_t<StorageIndex>;
 
  public:
-  monotone_hash() = default;
-  monotone_hash(StorageIndex lo, StorageIndex hi, Index m) { compute(lo, hi, m); }
+  monotone_bucket_map() = default;
+  monotone_bucket_map(StorageIndex lo, StorageIndex hi, Index m) { compute(lo, hi, m); }
 
   void compute(StorageIndex lo, StorageIndex hi, Index m) {
     Index span = Index(hi) - Index(lo) + 1;
@@ -234,11 +234,11 @@ struct inner_sort_workspace {
   rank_bitmap bitmap;
 };
 
-// The hash that sends the indices of n entries in [lo, hi] to their buckets.
+// The bucket map that sends the indices of n entries in [lo, hi] to their buckets.
 template <typename Scalar, typename StorageIndex>
-monotone_hash<StorageIndex> bucket_hash(StorageIndex lo, StorageIndex hi, Index n) {
+monotone_bucket_map<StorageIndex> make_bucket_map(StorageIndex lo, StorageIndex hi, Index n) {
   Index buckets = n / inner_sort_workspace<Scalar, StorageIndex>::kBucketLoad;
-  return monotone_hash<StorageIndex>(lo, hi, numext::maxi<Index>(1, buckets));
+  return monotone_bucket_map<StorageIndex>(lo, hi, numext::maxi<Index>(1, buckets));
 }
 
 // Moves the n entries (srcIndices[k], srcValues[k]), with indices in [lo, hi], to their buckets in (dstIndices,
@@ -247,16 +247,16 @@ monotone_hash<StorageIndex> bucket_hash(StorageIndex lo, StorageIndex hi, Index 
 template <typename Scalar, typename StorageIndex>
 Index split_into_buckets(const StorageIndex* srcIndices, Scalar* srcValues, Index n, StorageIndex lo, StorageIndex hi,
                          StorageIndex* dstIndices, Scalar* dstValues, Matrix<Index, Dynamic, 1>& cursor, Index base) {
-  monotone_hash<StorageIndex> hash = bucket_hash<Scalar>(lo, hi, n);
-  Index buckets = hash.range();
+  monotone_bucket_map<StorageIndex> bucketOf = make_bucket_map<Scalar>(lo, hi, n);
+  Index buckets = bucketOf.range();
   inner_sort_workspace<Scalar, StorageIndex>::reserveCursor(cursor, base + buckets + 1);
   // ends[b + 1] counts bucket b, then ends[b] is where its next entry goes.
   Index* ends = cursor.data() + base;
   std::fill_n(ends, buckets + 1, Index(0));
-  for (Index k = 0; k < n; ++k) ++ends[hash(srcIndices[k]) + 1];
+  for (Index k = 0; k < n; ++k) ++ends[bucketOf(srcIndices[k]) + 1];
   for (Index b = 1; b < buckets; ++b) ends[b + 1] += ends[b];
   for (Index k = 0; k < n; ++k) {
-    Index position = ends[hash(srcIndices[k])]++;
+    Index position = ends[bucketOf(srcIndices[k])]++;
     dstIndices[position] = srcIndices[k];
     dstValues[position] = move_if_assignable(srcValues[k]);
   }
@@ -395,9 +395,9 @@ class bucket_sorter {
 //
 // A bucket is sorted by a bucket_sorter if packedKeys, which says that every index fits its keys, and by insertion
 // otherwise. One with more than kBucketMax entries holds a cluster, which
-// a hash over all the buckets could not spread. It goes through a direct table if it is dense in its own range, and is
-// otherwise split again over that range. A split has at least two buckets, each with about half of the range or less,
-// so n entries cost O(n d) for d nested splits, d <= log2(hi - lo); d is 1 unless clusters lie within clusters.
+// a bucket map over all the buckets could not spread. It goes through a direct table if it is dense in its own range,
+// and is otherwise split again over that range. A split has at least two buckets, each with about half of the range or
+// less, so n entries cost O(n d) for d nested splits, d <= log2(hi - lo); d is 1 unless clusters lie within clusters.
 template <typename Scalar, typename StorageIndex>
 Index merge_buckets(StorageIndex* bucketIndices, Scalar* bucketValues, StorageIndex* splitIndices, Scalar* splitValues,
                     inner_sort_workspace<Scalar, StorageIndex>& workspace, Index base, Index buckets,
@@ -922,15 +922,15 @@ class sparse_accumulator {
 
   template <typename Terms, typename Keep>
   Index sumAppended(const Terms& terms, StorageIndex lo, StorageIndex hi, Index maxKeys, const Keep& keep) {
-    monotone_hash<StorageIndex> hash = bucket_hash<Scalar>(lo, hi, maxKeys);
-    Index buckets = hash.range();
+    monotone_bucket_map<StorageIndex> bucketOf = make_bucket_map<Scalar>(lo, hi, maxKeys);
+    Index buckets = bucketOf.range();
     // cursor[b + 1] counts the entries of bucket b; cursor[b] then becomes where its next entry goes.
     Matrix<Index, Dynamic, 1>& cursor = m_workspace.cursor;
     Workspace::reserveCursor(cursor, buckets + 1);
     cursor.head(buckets + 1).setZero();
     Index* ends = cursor.data();
     terms.forEachTerm([&](typename Terms::Term term) {
-      for (; term; ++term) ++ends[hash(term.index()) + 1];
+      for (; term; ++term) ++ends[bucketOf(term.index()) + 1];
     });
     for (Index b = 1; b < buckets; ++b) ends[b + 1] += ends[b];
     Workspace::reserve(m_workspace.buckets, maxKeys);
@@ -940,7 +940,7 @@ class sparse_accumulator {
     terms.forEachTerm([&](typename Terms::Term term) {
       for (; term; ++term) {
         StorageIndex i = term.index();
-        Index position = ends[hash(i)]++;
+        Index position = ends[bucketOf(i)]++;
         bucketIndices[position] = i;
         term.assignTo(bucketValues[position]);
       }
