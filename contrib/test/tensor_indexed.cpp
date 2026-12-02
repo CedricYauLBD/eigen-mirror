@@ -806,6 +806,35 @@ static void test_assign_scalar() {
   }
 }
 
+// A const tensor can be bound to indices: it is held by const reference.
+template <int DataLayout>
+static void test_const_operands() {
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  Tensor2 a_(2, 3), b_(3, 4);
+  a_.setRandom();
+  b_.setRandom();
+  const Tensor2& a = a_;
+  const Tensor2& b = b_;
+
+  Tensor2 r(2, 4), at(3, 2);
+  Tensor<float, 1, DataLayout> row(3);
+  r(i, k) = a(i, j) * b(j, k);
+  at(j, i) = a(i, j);
+  row(j) = a(1, j);
+  const float frobenius = a(i, j) * a(i, j);
+
+  const Tensor2 expected = a.contract(b, std::array<IndexPair<int>, 1>{{IndexPair<int>(1, 0)}});
+  for (Index n = 0; n < r.size(); ++n) VERIFY_IS_APPROX(r.data()[n], expected.data()[n]);
+  float sum = 0;
+  for (Index ii = 0; ii < 2; ++ii)
+    for (Index jj = 0; jj < 3; ++jj) {
+      VERIFY_IS_EQUAL(at(jj, ii), a(ii, jj));
+      sum += a(ii, jj) * a(ii, jj);
+    }
+  for (Index jj = 0; jj < 3; ++jj) VERIFY_IS_EQUAL(row(jj), a(1, jj));
+  VERIFY_IS_APPROX(frobenius, sum);
+}
+
 EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_1(test_indexed_expression<ColMajor>());
   CALL_SUBTEST_1(test_indexed_expression<RowMajor>());
@@ -825,6 +854,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_8(test_tensor_product<RowMajor>());
   CALL_SUBTEST_9(test_contraction<ColMajor>());
   CALL_SUBTEST_9(test_contraction<RowMajor>());
+  CALL_SUBTEST_9(test_const_operands<ColMajor>());
+  CALL_SUBTEST_9(test_const_operands<RowMajor>());
   CALL_SUBTEST_10(test_combo<ColMajor>());
   CALL_SUBTEST_10(test_combo<RowMajor>());
   CALL_SUBTEST_11(test_multiply_scalar<ColMajor>());
