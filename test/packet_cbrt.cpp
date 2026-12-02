@@ -33,6 +33,26 @@ static void packetmath_cbrt_avx2_midpoints() {
     }
   }
 }
+
+static void packetmath_cbrt_avx2_subnormal() {
+  using namespace Eigen;
+  using internal::Packet4d;
+  const uint64_t bits[] = {0x0000000000000001ull, 0x8000000000000008ull, 0x0008000000000000ull, 0x8000000000000000ull};
+  const double expected[] = {std::ldexp(1.0, -358), -std::ldexp(1.0, -357), std::ldexp(1.0, -341), -0.0};
+  for (const auto mode : {FlushToZeroMode::None, FlushToZeroMode::Both}) {
+    ScopedFlushToZero flush(mode);
+    if (!flush.isSupported()) continue;
+    for (int start = 0; start < 4; ++start) {
+      double input[4], output[4];
+      for (int lane = 0; lane < 4; ++lane) input[lane] = numext::bit_cast<double>(bits[(start + lane) % 4]);
+      internal::pstoreu(output, internal::pcbrt(internal::ploadu<Packet4d>(input)));
+      for (int lane = 0; lane < 4; ++lane) {
+        VERIFY_IS_EQUAL(numext::bit_cast<uint64_t>(output[lane]),
+                        numext::bit_cast<uint64_t>(expected[(start + lane) % 4]));
+      }
+    }
+  }
+}
 #endif
 
 EIGEN_DECLARE_TEST(packet_cbrt) {
@@ -41,5 +61,6 @@ EIGEN_DECLARE_TEST(packet_cbrt) {
   VERIFY_IS_APPROX(cubes.cbrt().eval(), roots);
 #if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA)
   packetmath_cbrt_avx2_midpoints();
+  packetmath_cbrt_avx2_subnormal();
 #endif
 }

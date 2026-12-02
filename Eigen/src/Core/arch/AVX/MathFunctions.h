@@ -43,18 +43,29 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(con
   const __m256i sign = _mm256_and_si256(bits, _mm256_set1_epi64x(INT64_MIN));
   const __m256i magnitude = _mm256_xor_si256(bits, sign);
   const __m256i biased = _mm256_srli_epi64(magnitude, 52);
-  const __m256i special = _mm256_or_si256(_mm256_cmpeq_epi64(biased, _mm256_setzero_si256()),
-                                          _mm256_cmpeq_epi64(biased, _mm256_set1_epi64x(2047)));
-  const Packet4d special_lanes = _mm256_castsi256_pd(special);
-  const int special_mask = _mm256_movemask_pd(special_lanes);
-  if (special_mask == 0xf) return pcbrt_double(x);
+  const __m256i zero = _mm256_setzero_si256();
+  const __m256i is_zero = _mm256_cmpeq_epi64(magnitude, zero);
+  const __m256i is_subnormal = _mm256_andnot_si256(is_zero, _mm256_cmpeq_epi64(biased, zero));
+  const __m256i special = _mm256_or_si256(is_zero, _mm256_cmpeq_epi64(biased, _mm256_set1_epi64x(2047)));
+  const __m256i fraction_mask = _mm256_set1_epi64x(0x000fffffffffffffLL);
 
-  // For normal lanes, |x| = m * 2^(3*(k - 1024) + j), with 0.5 <= m < 1 and j in {0,1,2}.
-  // The biased exponent e is nonnegative, so the unsigned multiply and shift give floor(e / 3) exactly.
-  const __m256i e = _mm256_add_epi64(biased, _mm256_set1_epi64x(2050));
+  __m256i reduced = magnitude;
+  __m256i e = _mm256_add_epi64(biased, _mm256_set1_epi64x(2050));
+  if (_mm256_movemask_pd(_mm256_castsi256_pd(is_subnormal))) {
+    // For a subnormal with fraction F, (0.25 + F*2^-54) - 0.25 is exact and equals |x|*2^1020.
+    // All nonzero operands and results of this subtraction are normal, even with DAZ/FTZ enabled.
+    const __m256i encoded =
+        _mm256_or_si256(_mm256_and_si256(magnitude, fraction_mask), _mm256_set1_epi64x(0x3fd0000000000000LL));
+    const __m256i normalized = _mm256_castpd_si256(psub(_mm256_castsi256_pd(encoded), pset1<Packet4d>(0.25)));
+    reduced = _mm256_blendv_epi8(magnitude, normalized, is_subnormal);
+    const __m256i e_tiny = _mm256_add_epi64(_mm256_srli_epi64(normalized, 52), _mm256_set1_epi64x(1030));
+    e = _mm256_blendv_epi8(e, e_tiny, is_subnormal);
+  }
+  // For finite nonzero lanes, |x| = m * 2^(3*(k - 1024) + j), with 0.5 <= m < 1 and j in {0,1,2}.
+  // For the nonnegative biased exponent e, the unsigned multiply and shift give floor(e / 3).
   const __m256i k = _mm256_srli_epi64(_mm256_mul_epu32(e, _mm256_set1_epi64x(0xaaaaaaabLL)), 33);
   const __m256i j = _mm256_sub_epi64(e, _mm256_add_epi64(k, _mm256_slli_epi64(k, 1)));
-  const __m256i fraction = _mm256_and_si256(magnitude, _mm256_set1_epi64x(0x000fffffffffffffLL));
+  const __m256i fraction = _mm256_and_si256(reduced, fraction_mask);
   const __m256i m_bits = _mm256_or_si256(fraction, _mm256_set1_epi64x(0x3fe0000000000000LL));
   const Packet4d m = _mm256_castsi256_pd(m_bits);
   const Packet4d a = _mm256_castsi256_pd(_mm256_add_epi64(m_bits, _mm256_slli_epi64(j, 52)));
@@ -89,7 +100,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(con
   const __m256i delta = _mm256_slli_epi64(_mm256_sub_epi64(k, _mm256_set1_epi64x(1024)), 52);
   const __m256i scaled = _mm256_add_epi64(_mm256_castpd_si256(padd(q, low)), delta);
   const Packet4d root = _mm256_castsi256_pd(_mm256_or_si256(scaled, sign));
-  return special_mask ? pselect(special_lanes, pcbrt_double(x), root) : root;
+  const Packet4d exceptional = _mm256_castsi256_pd(_mm256_and_si256(special, bits));
+  return pselect(_mm256_castsi256_pd(special), padd(exceptional, exceptional), root);
 }
 #else
 EIGEN_DOUBLE_PACKET_FUNCTION(cbrt, Packet4d)
