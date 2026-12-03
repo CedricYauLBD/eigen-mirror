@@ -481,6 +481,9 @@ struct sparse_vector_assign_selector<Dest, Src, SVA_RuntimeSwitch> {
 template <typename Scalar, int Options, typename StorageIndex>
 class Serializer<SparseVector<Scalar, Options, StorageIndex>, void> {
  public:
+  static_assert(std::is_trivially_copyable<Scalar>::value,
+                "Bytewise serialization requires trivially copyable coefficients");
+
   using SparseMat = SparseVector<Scalar, Options, StorageIndex>;
 
   struct Header {
