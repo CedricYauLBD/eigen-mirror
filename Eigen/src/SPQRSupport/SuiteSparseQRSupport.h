@@ -63,6 +63,10 @@ struct traits<SPQR_QProduct<SPQRType, Derived> > {
  * R is the sparse triangular factor. Use matrixR() to get it as SparseMatrix.
  * NOTE : The storage index type of R is always SuiteSparse_long. You can get it with SPQR::StorageIndex
  *
+ * With `SPQR_ORDERING_FIXED`, a rank-deficient factorization can leave dead columns before live pivots.
+ * In this case the leading rank-by-rank block of R can have a zero diagonal, and `solve()` returns a zero
+ * vector and sets `info()` to NumericalIssue.
+ *
  * \tparam MatrixType_ The type of the sparse matrix A, must be a column-major SparseMatrix<>
  *
  * \implsparsesolverconcept
@@ -183,16 +187,25 @@ class SPQR : public SparseSolverBase<SPQR<MatrixType_> > {
     eigen_assert(m_isInitialized && " The QR factorization should be computed first, call compute()");
     eigen_assert(b.cols() == 1 && "This method is for vectors only");
 
+    // A dead column can precede a live pivot under fixed ordering. The leading block
+    // then cannot be used for triangular substitution, even if the reported rank is correct.
+    Index rk = this->rank();
+    const MatrixType& R = matrixR();
+    for (Index k = 0; k < rk; ++k) {
+      if (internal::is_identically_zero(R.coeff(k, k))) {
+        dest.setZero();
+        m_info = NumericalIssue;
+        return;
+      }
+    }
     // Compute Q^T * b
     // Up to max(rows(), cols()) rows, more than a Dest with a compile-time bound for cols() rows can hold.
     Matrix<typename Dest::Scalar, Dynamic, Dest::ColsAtCompileTime, 0, Dynamic, Dest::MaxColsAtCompileTime> y, y2;
     y = matrixQ().transpose() * b;
 
-    // Solves with the triangular matrix R
-    Index rk = this->rank();
     y2 = y;
     y.resize((std::max)(cols(), Index(y.rows())), y.cols());
-    y.topRows(rk) = this->matrixR().topLeftCorner(rk, rk).template triangularView<Upper>().solve(y2.topRows(rk));
+    y.topRows(rk) = R.topLeftCorner(rk, rk).template triangularView<Upper>().solve(y2.topRows(rk));
 
     // Apply the column permutation
     // colsPermutation() performs a copy of the permutation,
