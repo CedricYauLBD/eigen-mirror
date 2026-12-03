@@ -157,12 +157,12 @@ template <typename TensorExpr, typename... BoundIndices>
 class IndexedTensor {
  public:
   // A const TensorExpr is held by const reference.
-  typedef std::conditional_t<std::is_const<TensorExpr>::value, typename TensorExpr::Nested,
-                             internal::const_ref_to_ref_t<std::remove_const_t<typename TensorExpr::Nested>>>
-      _TensorExpr;
+  using ExpressionType =
+      std::conditional_t<std::is_const<TensorExpr>::value, typename TensorExpr::Nested,
+                         internal::const_ref_to_ref_t<std::remove_const_t<typename TensorExpr::Nested>>>;
 
-  const _TensorExpr& expression() const { return m_tensor_expr; }
-  _TensorExpr& expression() { return m_tensor_expr; }
+  const ExpressionType& expression() const { return m_tensor_expr; }
+  ExpressionType& expression() { return m_tensor_expr; }
 
   IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::move(t)) {}
   IndexedTensor(TensorExpr& t) : m_tensor_expr(t) {}
@@ -178,7 +178,7 @@ class IndexedTensor {
   void operator-=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
 
  private:
-  _TensorExpr m_tensor_expr;
+  ExpressionType m_tensor_expr;
 };
 
 /** An IndexedTensor with no indices is a tensor of order zero, which is a
@@ -187,7 +187,7 @@ class IndexedTensor {
 template <typename TensorExpr>
 class IndexedTensor<TensorExpr> {
  public:
-  typedef internal::const_ref_to_ref_t<typename TensorExpr::Nested> _TensorExpr;
+  using ExpressionType = internal::const_ref_to_ref_t<typename TensorExpr::Nested>;
 
   IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::forward<TensorExpr>(t)) {}
 
@@ -200,7 +200,7 @@ class IndexedTensor<TensorExpr> {
   }
 
  private:
-  _TensorExpr m_tensor_expr;
+  ExpressionType m_tensor_expr;
 };
 
 namespace internal {
