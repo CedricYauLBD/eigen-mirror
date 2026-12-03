@@ -62,9 +62,7 @@ double lambda_exact(int k, double h) {
 std::vector<double> reference(Index n, Index nev, double sigma, double h) {
   std::vector<double> all(n);
   for (int k = 1; k <= n; ++k) all[k - 1] = lambda_exact(k, h);
-  std::sort(all.begin(), all.end(), [&](double a, double b) {
-    return std::abs(a - sigma) < std::abs(b - sigma);
-  });
+  std::sort(all.begin(), all.end(), [&](double a, double b) { return std::abs(a - sigma) < std::abs(b - sigma); });
 
   all.resize(nev);
   std::sort(all.begin(), all.end());
@@ -89,7 +87,7 @@ void test_arpack_sigma_LM() {
   VERIFY(solver.info() == Success);
 
   for (int i = 0; i < nev; ++i) {
-    VERIFY_IS_APPROX(solver.eigenvalues()[i], lambda_exact(n-nev+i+1, h));
+    VERIFY_IS_APPROX(solver.eigenvalues()[i], lambda_exact(n - nev + i + 1, h));
   }
 }
 
@@ -111,7 +109,7 @@ void test_arpack_sigma_SM() {
   VERIFY(solver.info() == Success);
 
   for (int i = 0; i < nev; ++i) {
-    VERIFY_IS_APPROX(solver.eigenvalues()[i], lambda_exact(i+1, h));
+    VERIFY_IS_APPROX(solver.eigenvalues()[i], lambda_exact(i + 1, h));
   }
 }
 
@@ -153,8 +151,10 @@ void test_arpack_sigma_inside() {
   const SparseMatrix<double> B = build_laplacian_1d_B_matrix(n, h);
   ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<double>, T> solver;
 
-  double sig_val = (lambda_exact(1, h)+lambda_exact(n + 1, h))/2.0;  // arbitrary sigma, as long as it is inside the spectrum
-  std::stringstream sig; sig << std::setprecision(8) << sig_val; // string version
+  double sig_val =
+      (lambda_exact(1, h) + lambda_exact(n + 1, h)) / 2.0;  // arbitrary sigma, as long as it is inside the spectrum
+  std::stringstream sig;
+  sig << std::setprecision(8) << sig_val;  // string version
   solver.compute(A, B, nev, sig.str());
 
   EIGEN_IF_CONSTEXPR (handles_indefinite_v<T>) {
@@ -186,7 +186,8 @@ void test_arpack_sigma_above() {
   ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<double>, T> solver;
 
   double sig_val = lambda_exact(n + 1, h) * 1.5;  // arbitrary sigma, as long as it is above the spectrum
-  std::stringstream sig; sig << std::setprecision(8) << sig_val; // string version
+  std::stringstream sig;
+  sig << std::setprecision(8) << sig_val;  // string version
   solver.compute(A, B, nev, sig.str());
 
   EIGEN_IF_CONSTEXPR (handles_indefinite_v<T>) {
@@ -258,7 +259,7 @@ void test_arpack_bad_sigma() {
   VERIFY(solver.info() == Success);
 
   // test for good value in sigma (should work)
-  solver.compute(A, B, nev, "lm"); // checks toupper
+  solver.compute(A, B, nev, "lm");  // checks toupper
   VERIFY(solver.info() == Success);
 }
 

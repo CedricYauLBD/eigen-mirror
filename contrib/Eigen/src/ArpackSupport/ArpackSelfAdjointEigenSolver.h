@@ -385,7 +385,8 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
   //
   RealScalar sigma = 0.0;
 
-  if (eigs_sigma.length() == 2 && isalpha(static_cast<unsigned char>(eigs_sigma[0])) && isalpha(static_cast<unsigned char>(eigs_sigma[1]))) {
+  if (eigs_sigma.length() == 2 && isalpha(static_cast<unsigned char>(eigs_sigma[0])) &&
+      isalpha(static_cast<unsigned char>(eigs_sigma[1]))) {
 
     eigs_sigma[0] = toupper(static_cast<unsigned char>(eigs_sigma[0]));
     eigs_sigma[1] = toupper(static_cast<unsigned char>(eigs_sigma[1]));
@@ -408,9 +409,10 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     // Numeric shift: the whole string must be a finite number
     std::istringstream iss(eigs_sigma);
     iss.imbue(std::locale::classic());
-    double value; iss >> value;
-    const bool parse_failed = iss.fail(); // no conversion, or out of range
-    const bool all_read = iss.eof(); // nothing else must remain
+    double value;
+    iss >> value;
+    const bool parse_failed = iss.fail();  // no conversion, or out of range
+    const bool all_read = iss.eof();       // nothing else must remain
 
     // convert to RealScalar and check
     sigma = static_cast<RealScalar>(value);
