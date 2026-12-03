@@ -407,7 +407,8 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   // m == 0.
   IndexVector Ridx(n), Qidx((std::max)(m, StorageIndex(1)));
   Index nzcolR, nzcolQ;          // Number of nonzero for the current column of R and Q
-  ScalarVector tval(m);          // The dense vector used to compute the current column
+  ScalarVector tval = ScalarVector::Zero(m);  // The dense vector used to compute the current column
+  IndexVector valueColumn = IndexVector::Constant(m, -1), touched(m);
   ScalarVector tvalLookAhead(m);
   Matrix<Scalar, Dynamic, Dynamic> replacementBasis;
 
@@ -487,14 +488,19 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
   // Left looking rank-revealing QR factorization: compute a column of R and Q at a time
   for (StorageIndex col = 0; col < n; ++col) {
-    mark.setConstant(-1);
+    Index touchedCount = 0;
+    const auto touch = [&](Index row) {
+      if (valueColumn(row) != col) {
+        touched(touchedCount++) = StorageIndex(row);
+        valueColumn(row) = col;
+      }
+    };
     m_R.startVec(col);
     mark(nonzeroCol) = col;
     Qidx(0) = nonzeroCol;
     nzcolR = 0;
     nzcolQ = 1;
     bool found_diag = nonzeroCol >= m;
-    tval.setZero();
 
     // Symbolic factorization: find the nonzero locations of the column k of the factors R and Q, i.e.,
     // all the nodes (with indexes lower than rank) reachable through the column elimination tree (etree) rooted at node
@@ -526,6 +532,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       for (Index i = 0; i < nt / 2; i++) std::swap(Ridx(bi + i), Ridx(nzcolR - i - 1));
 
       // Copy the current (curIdx,pcol) value of the input matrix
+      touch(curIdx);
       if (itp)
         tval(curIdx) = itp.value();
       else
@@ -544,15 +551,12 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       Index curIdx = Ridx(i);
 
       // Apply the curIdx-th householder vector to the current column (temporarily stored into tval)
-      Scalar tdot(0);
-
-      // First compute q' * tval
-      tdot = m_Q.col(curIdx).dot(tval);
-
-      tdot *= m_hcoeffs(curIdx);
-
-      // Then update tval = tval - q * tau
-      tval -= tdot * m_Q.col(curIdx);
+      const Scalar tdot = m_Q.col(curIdx).dot(tval) * m_hcoeffs(curIdx);
+      for (typename QRMatrixType::InnerIterator itq(m_Q, curIdx); itq; ++itq) {
+        const Index row = itq.row();
+        touch(row);
+        tval(row) -= tdot * itq.value();
+      }
 
       // Detect fill-in for the current column of Q
       if (m_etree(Ridx(i)) == nonzeroCol) {
@@ -690,6 +694,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       internal::coletree(m_pmat, m_etree, m_firstRowElt, m_pivotperm.indices().data());
       m_isEtreeOk = false;
     }
+    for (Index i = 0; i < touchedCount; ++i) tval(touched(i)) = Scalar(0);
   }
 
   m_hcoeffs.tail(diagSize - nonzeroCol).setZero();
