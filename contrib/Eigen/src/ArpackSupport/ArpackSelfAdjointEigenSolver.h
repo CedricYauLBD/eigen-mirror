@@ -412,7 +412,8 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     const bool parse_failed = iss.fail(); // no conversion, or out of range
     const bool all_read = iss.eof(); // nothing else must remain
 
-    // check
+    // convert to RealScalar and check
+    sigma = static_cast<RealScalar>(value);
     if (parse_failed || !all_read || !(std::isfinite)(sigma)) {
       m_info = InvalidInput;
       return *this;
