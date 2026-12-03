@@ -77,7 +77,6 @@ std::vector<double> reference(Index n, Index nev, double sigma, double h) {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_sigma_LM() {
-  std::cout << "test_arpack_sigma_LM(), solver handles indefinite matrix: " << std::boolalpha << handles_indefinite_v<T> << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -100,7 +99,6 @@ void test_arpack_sigma_LM() {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_sigma_SM() {
-  std::cout << "test_arpack_sigma_SM(), solver handles indefinite matrix: " << std::boolalpha << handles_indefinite_v<T> << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -123,7 +121,6 @@ void test_arpack_sigma_SM() {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_sigma_below() {
-  std::cout << "test_arpack_sigma_below(), solver handles indefinite matrix: " << std::boolalpha << handles_indefinite_v<T> << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -149,7 +146,6 @@ void test_arpack_sigma_below() {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_sigma_inside() {
-  std::cout << "test_arpack_sigma_inside(), solver handles indefinite matrix: " << std::boolalpha << handles_indefinite_v<T> << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -182,7 +178,6 @@ void test_arpack_sigma_inside() {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_sigma_above() {
-  std::cout << "test_arpack_sigma_above(), solver handles indefinite matrix: " << std::boolalpha << handles_indefinite_v<T> << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -215,7 +210,6 @@ void test_arpack_sigma_above() {
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
 void test_arpack_bad_sigma() {
-  std::cout << "test_arpack_bad_sigma()" << std::endl;
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -224,58 +218,47 @@ void test_arpack_bad_sigma() {
   ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<double>, T> solver;
 
   // test for empty space in sigma (should fail)
-  std::cout << " - \"\"" << std::endl;
   solver.compute(A, B, nev, "");
   VERIFY(solver.info() == InvalidInput);
 
   // test for single char in sigma (should fail)
-  std::cout << " - \"x\"" << std::endl;
   solver.compute(A, B, nev, "x");
   VERIFY(solver.info() == InvalidInput);
 
   // test for empty space in sigma (should fail)
   solver.compute(A, B, nev, "AB");
-  std::cout << " - \"AB\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for leading space in sigma (should fail)
   solver.compute(A, B, nev, " LM");
-  std::cout << " - \" LM\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for trailing space in sigma (should fail)
   solver.compute(A, B, nev, "LM ");
-  std::cout << " - \"LM \"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for comma as decimal separator in sigma (should fail)
   solver.compute(A, B, nev, "1,5");
-  std::cout << " - \"1,5\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for bad value in sigma (should fail)
   solver.compute(A, B, nev, "nan");
-  std::cout << " - \"nan\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for bad value in sigma (should fail)
   solver.compute(A, B, nev, "inf");
-  std::cout << " - \"inf\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for bad value in sigma (should fail)
   solver.compute(A, B, nev, "1e999");
-  std::cout << " - \"1e999\"" << std::endl;
   VERIFY(solver.info() == InvalidInput);
 
   // test for good value in sigma (should work)
   solver.compute(A, B, nev, "1.5");
-  std::cout << " - \"1.5\"" << std::endl;
   VERIFY(solver.info() == Success);
 
   // test for good value in sigma (should work)
   solver.compute(A, B, nev, "lm"); // checks toupper
-  std::cout << " - \"lm\"" << std::endl;
   VERIFY(solver.info() == Success);
 }
 
