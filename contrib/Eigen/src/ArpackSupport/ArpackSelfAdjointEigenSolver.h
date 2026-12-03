@@ -393,7 +393,6 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     const std::string key = eigs_sigma.substr(0, 2);
     if (key != "LA" && key != "SA" && key != "SM" && key != "LM" && key != "BE") {
       // not a valid mode, and not a number either ("inf", "nan", typos...)
-      m_isInitialized = true;
       m_info = InvalidInput;
       return *this;
     }
