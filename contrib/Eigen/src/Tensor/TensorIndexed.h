@@ -275,31 +275,26 @@ void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
 namespace internal {
 // contraction, tensor product - done with the operator*
 
-template <DimensionIndex... Ints>
-using DimensionIds = std::integer_sequence<DimensionIndex, Ints...>;
-template <int... Ints>
-using TensorIndexIds = std::integer_sequence<int, Ints...>;
-
-/** Whether id is one of Ids. */
-template <int... Ids>
-constexpr bool indexed_has(TensorIndexIds<Ids...>, int id) {
+/** Whether id is one of the ids of the list. */
+template <int... Ids, DimensionIndex... Dims>
+constexpr bool indexed_has(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>, int id) {
   return arg_sum(int(Ids == id)...) > 0;
 }
-/** The dimension bound to id, which must be one of Ids. */
+/** The dimension bound to id, which must be one of the ids of the list. */
 template <int... Ids, DimensionIndex... Dims>
-constexpr DimensionIndex indexed_dim(TensorIndexIds<Ids...>, DimensionIds<Dims...>, int id) {
+constexpr DimensionIndex indexed_dim(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>, int id) {
   return DimensionIndex(arg_sum((Ids == id ? Dims : 0u)...));
 }
 
 /** \brief Calculates new dimension indices after a contraction.
  *
  * During a contraction, the dimensions of the ids that both operands have disappear. For example A(i,j,k)*B(j)
- * contracts j: A's BoundIndices {i:0,j:1,k:2} become {i:0,k:1}. Dimension dim moves down by the number of the
- * dimensions Dims below dim whose id OtherIds also has.
+ * contracts j: A's BoundIndices {i:0,j:1,k:2} become {i:0,k:1}. Dimension dim of the list moves down by the number
+ * of its dimensions below dim whose id Other also has.
  */
-template <int... Ids, DimensionIndex... Dims, typename OtherIds>
-constexpr DimensionIndex update_dim_index(TensorIndexIds<Ids...>, DimensionIds<Dims...>, OtherIds, DimensionIndex dim) {
-  return dim - DimensionIndex(arg_sum(int(indexed_has(OtherIds{}, Ids) && Dims < dim)...));
+template <int... Ids, DimensionIndex... Dims, typename Other>
+constexpr DimensionIndex update_dim_index(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>, Other, DimensionIndex dim) {
+  return dim - DimensionIndex(arg_sum(int(indexed_has(Other{}, Ids) && Dims < dim)...));
 }
 
 /** std::tuple<T> if Keep, else std::tuple<>: std::tuple_cat of these over a pack keeps the T for which Keep holds. */
@@ -320,24 +315,21 @@ std::array<IndexPair<int>, 0> indexed_as_pairs(std::tuple<>);
  * the second.
  */
 template <int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2, DimensionIndex... BoundDims2>
-auto make_contraction_indices(TensorIndexIds<IndexIds1...>, DimensionIds<BoundDims1...>, TensorIndexIds<IndexIds2...>,
-                              DimensionIds<BoundDims2...>) {
-  using IdList1 = TensorIndexIds<IndexIds1...>;
-  using DimList1 = DimensionIds<BoundDims1...>;
-  using IdList2 = TensorIndexIds<IndexIds2...>;
-  using DimList2 = DimensionIds<BoundDims2...>;
-  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(arg_sum(int(!indexed_has(IdList2{}, IndexIds1))...));
+auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>,
+                              sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>) {
+  using List1 = sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>;
+  using List2 = sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>;
+  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(arg_sum(int(!indexed_has(List2{}, IndexIds1))...));
   using Contracted = decltype(indexed_as_pairs(
-      std::tuple_cat(indexed_keep_if<indexed_has(IdList2{}, IndexIds1),
-                                     type2indexpair<BoundDims1, indexed_dim(IdList2{}, DimList2{}, IndexIds1)>>{}...)));
+      std::tuple_cat(indexed_keep_if<indexed_has(List2{}, IndexIds1),
+                                     type2indexpair<BoundDims1, indexed_dim(List2{}, IndexIds1)>>{}...)));
   using Uncontracted1 = decltype(indexed_as_list(std::tuple_cat(
-      indexed_keep_if<
-          !indexed_has(IdList2{}, IndexIds1),
-          BoundTensorIndex<IndexIds1, update_dim_index(IdList1{}, DimList1{}, IdList2{}, BoundDims1)>>{}...)));
+      indexed_keep_if<!indexed_has(List2{}, IndexIds1),
+                      BoundTensorIndex<IndexIds1, update_dim_index(List1{}, List2{}, BoundDims1)>>{}...)));
   using Uncontracted2 = decltype(indexed_as_list(std::tuple_cat(
-      indexed_keep_if<!indexed_has(IdList1{}, IndexIds2),
-                      BoundTensorIndex<IndexIds2, num_uncontracted1 + update_dim_index(IdList2{}, DimList2{}, IdList1{},
-                                                                                       BoundDims2)>>{}...)));
+      indexed_keep_if<
+          !indexed_has(List1{}, IndexIds2),
+          BoundTensorIndex<IndexIds2, num_uncontracted1 + update_dim_index(List2{}, List1{}, BoundDims2)>>{}...)));
   return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
 }
 
@@ -353,9 +345,9 @@ auto operator*(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> 
                IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
   // make_contraction_indices() computes which dimension goes where,
   // so that we can call TensorBase::contract()
-  auto contraction_indices = internal::make_contraction_indices(
-      internal::TensorIndexIds<IndexIds1...>{}, internal::DimensionIds<BoundDims1...>{},
-      internal::TensorIndexIds<IndexIds2...>{}, internal::DimensionIds<BoundDims2...>{});
+  auto contraction_indices =
+      internal::make_contraction_indices(internal::sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
+                                         internal::sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>{});
   auto contracted_indices = contraction_indices.first;
   auto remaining_indices = contraction_indices.second;
   return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
