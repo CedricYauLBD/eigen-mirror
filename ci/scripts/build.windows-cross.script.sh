@@ -10,29 +10,27 @@ rootdir=$(pwd)
 # Puts the MSVC wrappers (cl, link, ...) on PATH.
 . "${rootdir}/ci/scripts/setup.msvc-wine.sh"
 
-mkdir -p ${EIGEN_CI_BUILDDIR}
-cd ${EIGEN_CI_BUILDDIR}
-
-# Split EIGEN_CI_ADDITIONAL_ARGS on spaces, as the linux build script does.
-CC=cl CXX=cl cmake -G Ninja                                                 \
-  -DCMAKE_SYSTEM_NAME=Windows                                               \
-  -DCMAKE_BUILD_TYPE=MinSizeRel                                             \
-  -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded                            \
-  -DEIGEN_TEST_CUSTOM_CXX_FLAGS="${EIGEN_CI_TEST_CUSTOM_CXX_FLAGS}"         \
-  ${EIGEN_CI_ADDITIONAL_ARGS} "${rootdir}"
-
 # Record the toolset these binaries were built with, so the Windows test job can
 # report it next to the runtime it actually has.
-printf '%s\n' "${EIGEN_CI_MSVC_TOOLSET}" > .eigen_ci_msvc_toolset
+mkdir -p "${EIGEN_CI_BUILDDIR}"
+printf '%s\n' "${EIGEN_CI_MSVC_TOOLSET}" > "${EIGEN_CI_BUILDDIR}/.eigen_ci_msvc_toolset"
 
-target=""
-if [[ ${EIGEN_CI_BUILD_TARGET} ]]; then
-  target="--target ${EIGEN_CI_BUILD_TARGET}"
-fi
+# ccache and sccache identify a compiler by its executable, here the cl wrapper
+# script, which every job installs afresh and which stays the same when the
+# toolset changes.  Key both on the toolset and SDK instead; the pinned manifest
+# fixes the two.
+sdk_version=$(sed -n 's/^SDKVER=//p' "${msvc_dir}/bin/x64/msvcenv.sh")
+compiler_id="msvc-${EIGEN_CI_MSVC_TOOLSET}-sdk-${sdk_version}"
+export CCACHE_COMPILERCHECK="string:${compiler_id}"
+export SCCACHE_C_CUSTOM_CACHE_BUSTER="${compiler_id}"
 
-cmake --build . ${target} -- -k0
-success=$?
-
-cd ${rootdir}
-
-exit ${success}
+# The rest is the Linux build: the compiler cache, the affected-tests selection,
+# and the serial retry of targets that failed under parallel load.
+# This job has no common.linux.before_script.sh, which would set NPROC.
+export NPROC=${NPROC:-$(nproc)}
+export EIGEN_CI_C_COMPILER=cl
+export EIGEN_CI_CXX_COMPILER=cl
+export EIGEN_CI_ADDITIONAL_ARGS="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_BUILD_TYPE=MinSizeRel \
+-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded \
+-DEIGEN_TEST_CUSTOM_CXX_FLAGS=${EIGEN_CI_TEST_CUSTOM_CXX_FLAGS} ${EIGEN_CI_ADDITIONAL_ARGS}"
+. "${rootdir}/ci/scripts/build.linux.script.sh"
