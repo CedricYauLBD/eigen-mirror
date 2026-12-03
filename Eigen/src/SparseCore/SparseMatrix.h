@@ -115,6 +115,11 @@ struct functor_traits<sparse_reserve_op<Scalar>> {
   enum { Cost = 1, PacketAccess = false, IsRepeatable = true };
 };
 
+// Two-pass assembly requires the same pattern and values in both traversals.
+template <typename Expr>
+using sparse_two_pass_input =
+    std::conditional_t<has_compressed_access<Expr>::value, const Expr&, typename Expr::PlainObject>;
+
 // A reservation size from the user's container as an Index. A negative integer gives -1, since the callers treat every
 // negative size alike; a size above Index's range throws, where narrowing it first could give a small positive value.
 // The upper check is made only for a source type that can exceed Index, which also avoids a comparison that is always
