@@ -414,7 +414,6 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
 
     // check
     if (parse_failed || !all_read || !(std::isfinite)(sigma)) {
-      m_isInitialized = true;
       m_info = InvalidInput;
       return *this;
     }
