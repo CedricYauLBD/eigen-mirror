@@ -18,6 +18,7 @@
 #include "TensorIndexList.h"
 
 #include <array>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -274,187 +275,70 @@ void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
 namespace internal {
 // contraction, tensor product - done with the operator*
 
-/** \brief Calculates new dimension indices after a contraction.
- *
- * During a contraction, some dimensions disappear. For example
- * A(i,j,k)*B(j) contracts the dimension j. BoundIndices are {i:0,j:1,k:2}
- * for A and {j:0} for B, but after contration, BoundIndices are {i:0,k:1}
- * for A and {} for B, and those need to be computed. This function takes
- * the RemovedDims {1} for A or {0} for B, and one remaining_dim at a time,
- * and it returns the updated dimension index.
- */
-template <DimensionIndex RemainingDim, DimensionIndex... RemovedDims>
-constexpr DimensionIndex update_dim_index() {
-  return RemainingDim - static_cast<DimensionIndex>(internal::arg_sum(int(RemainingDim > RemovedDims)...));
-}
-
 template <DimensionIndex... Ints>
 using DimensionIds = std::integer_sequence<DimensionIndex, Ints...>;
 template <int... Ints>
 using TensorIndexIds = std::integer_sequence<int, Ints...>;
 
+/** Whether id is one of Ids. */
+template <int... Ids>
+constexpr bool indexed_has(TensorIndexIds<Ids...>, int id) {
+  return arg_sum(int(Ids == id)...) > 0;
+}
+/** The dimension bound to id, which must be one of Ids. */
+template <int... Ids, DimensionIndex... Dims>
+constexpr DimensionIndex indexed_dim(TensorIndexIds<Ids...>, DimensionIds<Dims...>, int id) {
+  return DimensionIndex(arg_sum((Ids == id ? Dims : 0u)...));
+}
+
+/** \brief Calculates new dimension indices after a contraction.
+ *
+ * During a contraction, the dimensions of the ids that both operands have disappear. For example A(i,j,k)*B(j)
+ * contracts j: A's BoundIndices {i:0,j:1,k:2} become {i:0,k:1}. Dimension dim moves down by the number of the
+ * dimensions Dims below dim whose id OtherIds also has.
+ */
+template <int... Ids, DimensionIndex... Dims, typename OtherIds>
+constexpr DimensionIndex update_dim_index(TensorIndexIds<Ids...>, DimensionIds<Dims...>, OtherIds, DimensionIndex dim) {
+  return dim - DimensionIndex(arg_sum(int(indexed_has(OtherIds{}, Ids) && Dims < dim)...));
+}
+
+/** std::tuple<T> if Keep, else std::tuple<>: std::tuple_cat of these over a pack keeps the T for which Keep holds. */
+template <bool Keep, typename T>
+using indexed_keep_if = std::conditional_t<Keep, std::tuple<T>, std::tuple<>>;
+// Declared for decltype only: the list types that make_indexed_tensor() and contract() take.
+template <typename... Indices>
+sorted_indices_t<Indices...> indexed_as_list(std::tuple<Indices...>);
+template <typename... Pairs>
+IndexPairList<Pairs...> indexed_as_pairs(std::tuple<Pairs...>);
+// No shared id: contract() computes the tensor product.
+std::array<IndexPair<int>, 0> indexed_as_pairs(std::tuple<>);
+
 /** \brief A helper function to IndexedTensor::operator*.
  *
- * This is the exit point of make_contraction_indices() that performs a
- * true contraction. It returns the list of pairs of dimensions to be
- * contracted, and the BoundIndices of the resulting expression. Indices
- * remaining from the first operand are put first.
+ * It returns the list of pairs of dimensions to be contracted, one per id that both lists have, and the BoundIndices
+ * of the resulting expression: contract() keeps the other dimensions of the first operand, in order, then those of
+ * the second.
  */
-template <int... UncontractedIndexIds1, DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2>
-auto make_contraction_indices(TensorIndexIds<>, DimensionIds<>, TensorIndexIds<>, DimensionIds<>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>) {
-  return std::make_pair(
-      Eigen::IndexPairList<Eigen::type2indexpair<ContractedBoundDims1, ContractedBoundDims2>...>{},
-      sorted_indices_merge(
-          internal::sorted_indices_t<BoundTensorIndex<
-              UncontractedIndexIds1, update_dim_index<UncontractedBoundDims1, ContractedBoundDims1...>()>...>{},
-          internal::sorted_indices_t<BoundTensorIndex<
-              UncontractedIndexIds2, update_dim_index<UncontractedBoundDims2, ContractedBoundDims2...>() +
-                                         sizeof...(UncontractedBoundDims1)>...>{}));
-}
-/** This is the exit point of make_contraction_indices() that performs no
- * contraction but a tensor product (handled by a tensor contraction with
- * an empty array of IndexPairs).
- */
-template <int... UncontractedIndexIds1, DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2>
-auto make_contraction_indices(TensorIndexIds<>, DimensionIds<>, TensorIndexIds<>, DimensionIds<>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<>, DimensionIds<>) {
-  return std::make_pair(
-      std::array<Eigen::IndexPair<int>, 0>{},
-      sorted_indices_merge(
-          internal::sorted_indices_t<BoundTensorIndex<UncontractedIndexIds1, UncontractedBoundDims1>...>{},
-          internal::sorted_indices_t<BoundTensorIndex<
-              UncontractedIndexIds2, UncontractedBoundDims2 + sizeof...(UncontractedBoundDims1)>...>{}));
-}
-/** If all dimensions from one operand have been treated, there is nothing
- * left to be contracted, so we put all remaining indices from the other
- * operand as uncontracted indices.
- */
-template <int... IndexIds1, DimensionIndex... BoundDims1, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2>
-auto make_contraction_indices(TensorIndexIds<IndexIds1...>, DimensionIds<BoundDims1...>, TensorIndexIds<>,
-                              DimensionIds<>, TensorIndexIds<UncontractedIndexIds1...>,
-                              DimensionIds<UncontractedBoundDims1...>, TensorIndexIds<UncontractedIndexIds2...>,
-                              DimensionIds<UncontractedBoundDims2...>, DimensionIds<ContractedBoundDims1...>,
-                              DimensionIds<ContractedBoundDims2...>) {
-  return make_contraction_indices(TensorIndexIds<>{}, DimensionIds<>{}, TensorIndexIds<>{}, DimensionIds<>{},
-                                  TensorIndexIds<UncontractedIndexIds1..., IndexIds1...>{},
-                                  DimensionIds<UncontractedBoundDims1..., BoundDims1...>{},
-                                  TensorIndexIds<UncontractedIndexIds2...>{}, DimensionIds<UncontractedBoundDims2...>{},
-                                  DimensionIds<ContractedBoundDims1...>{}, DimensionIds<ContractedBoundDims2...>{});
-}
-/** If all dimensions from one operand have been treated, there is nothing
- * left to be contracted, so we put all remaining indices from the other
- * operand as uncontracted indices.
- */
-template <int... IndexIds2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2>
-auto make_contraction_indices(TensorIndexIds<>, DimensionIds<>, TensorIndexIds<IndexIds2...>,
-                              DimensionIds<BoundDims2...>, TensorIndexIds<UncontractedIndexIds1...>,
-                              DimensionIds<UncontractedBoundDims1...>, TensorIndexIds<UncontractedIndexIds2...>,
-                              DimensionIds<UncontractedBoundDims2...>, DimensionIds<ContractedBoundDims1...>,
-                              DimensionIds<ContractedBoundDims2...>) {
-  return make_contraction_indices(TensorIndexIds<>{}, DimensionIds<>{}, TensorIndexIds<>{}, DimensionIds<>{},
-                                  TensorIndexIds<UncontractedIndexIds1...>{}, DimensionIds<UncontractedBoundDims1...>{},
-                                  TensorIndexIds<UncontractedIndexIds2..., IndexIds2...>{},
-                                  DimensionIds<UncontractedBoundDims2..., BoundDims2...>{},
-                                  DimensionIds<ContractedBoundDims1...>{}, DimensionIds<ContractedBoundDims2...>{});
-}
-// forward declaration
-template <int IndexId1, int... IndexIds1, DimensionIndex BoundDim1, DimensionIndex... BoundDims1, int IndexId2,
-          int... IndexIds2, DimensionIndex BoundDim2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2, typename std::enable_if_t<(IndexId1 > IndexId2), bool> = true>
-auto make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>, DimensionIds<BoundDim1, BoundDims1...>,
-                              TensorIndexIds<IndexId2, IndexIds2...>, DimensionIds<BoundDim2, BoundDims2...>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>);
-// forward declaration
-template <int IndexId1, int... IndexIds1, DimensionIndex BoundDim1, DimensionIndex... BoundDims1, int IndexId2,
-          int... IndexIds2, DimensionIndex BoundDim2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2, typename std::enable_if_t<(IndexId1 < IndexId2), bool> = true>
-auto make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>, DimensionIds<BoundDim1, BoundDims1...>,
-                              TensorIndexIds<IndexId2, IndexIds2...>, DimensionIds<BoundDim2, BoundDims2...>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>);
-/** We iterate over all operand indices from the smallest to the biggest.
- * Here, IndexId1 is the smallest and is also present in the other operand,
- * so we put it as a contracted TensorIndex and continue.
- */
-template <int IndexId1, int... IndexIds1, DimensionIndex BoundDim1, DimensionIndex... BoundDims1, int IndexId2,
-          int... IndexIds2, DimensionIndex BoundDim2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2, typename std::enable_if_t<(IndexId1 == IndexId2), bool> = true>
-auto make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>, DimensionIds<BoundDim1, BoundDims1...>,
-                              TensorIndexIds<IndexId2, IndexIds2...>, DimensionIds<BoundDim2, BoundDims2...>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>) {
-  return make_contraction_indices(TensorIndexIds<IndexIds1...>{}, DimensionIds<BoundDims1...>{},
-                                  TensorIndexIds<IndexIds2...>{}, DimensionIds<BoundDims2...>{},
-                                  TensorIndexIds<UncontractedIndexIds1...>{}, DimensionIds<UncontractedBoundDims1...>{},
-                                  TensorIndexIds<UncontractedIndexIds2...>{}, DimensionIds<UncontractedBoundDims2...>{},
-                                  DimensionIds<BoundDim1, ContractedBoundDims1...>{},
-                                  DimensionIds<BoundDim2, ContractedBoundDims2...>{});
-}
-/** We iterate over all operand indices from the smallest to the biggest.
- * Here, IndexId1 is the smallest and is not present in the other operand,
- * so we put it as an uncontracted TensorIndex and continue.
- */
-template <int IndexId1, int... IndexIds1, DimensionIndex BoundDim1, DimensionIndex... BoundDims1, int IndexId2,
-          int... IndexIds2, DimensionIndex BoundDim2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2, typename std::enable_if_t<(IndexId1 < IndexId2), bool>>
-auto make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>, DimensionIds<BoundDim1, BoundDims1...>,
-                              TensorIndexIds<IndexId2, IndexIds2...>, DimensionIds<BoundDim2, BoundDims2...>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>) {
-  return make_contraction_indices(TensorIndexIds<IndexIds1...>{}, DimensionIds<BoundDims1...>{},
-                                  TensorIndexIds<IndexId2, IndexIds2...>{}, DimensionIds<BoundDim2, BoundDims2...>{},
-                                  TensorIndexIds<UncontractedIndexIds1..., IndexId1>{},
-                                  DimensionIds<UncontractedBoundDims1..., BoundDim1>{},
-                                  TensorIndexIds<UncontractedIndexIds2...>{}, DimensionIds<UncontractedBoundDims2...>{},
-                                  DimensionIds<ContractedBoundDims1...>{}, DimensionIds<ContractedBoundDims2...>{});
-}
-/** We iterate over all operand indices from the smallest to the biggest.
- * Here, IndexId2 is the smallest and is not present in the other operand,
- * so we put it as an uncontracted TensorIndex and continue.
- */
-template <int IndexId1, int... IndexIds1, DimensionIndex BoundDim1, DimensionIndex... BoundDims1, int IndexId2,
-          int... IndexIds2, DimensionIndex BoundDim2, DimensionIndex... BoundDims2, int... UncontractedIndexIds1,
-          DimensionIndex... UncontractedBoundDims1, int... UncontractedIndexIds2,
-          DimensionIndex... UncontractedBoundDims2, DimensionIndex... ContractedBoundDims1,
-          DimensionIndex... ContractedBoundDims2, typename std::enable_if_t<(IndexId1 > IndexId2), bool>>
-auto make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>, DimensionIds<BoundDim1, BoundDims1...>,
-                              TensorIndexIds<IndexId2, IndexIds2...>, DimensionIds<BoundDim2, BoundDims2...>,
-                              TensorIndexIds<UncontractedIndexIds1...>, DimensionIds<UncontractedBoundDims1...>,
-                              TensorIndexIds<UncontractedIndexIds2...>, DimensionIds<UncontractedBoundDims2...>,
-                              DimensionIds<ContractedBoundDims1...>, DimensionIds<ContractedBoundDims2...>) {
-  return make_contraction_indices(TensorIndexIds<IndexId1, IndexIds1...>{}, DimensionIds<BoundDim1, BoundDims1...>{},
-                                  TensorIndexIds<IndexIds2...>{}, DimensionIds<BoundDims2...>{},
-                                  TensorIndexIds<UncontractedIndexIds1...>{}, DimensionIds<UncontractedBoundDims1...>{},
-                                  TensorIndexIds<UncontractedIndexIds2..., IndexId2>{},
-                                  DimensionIds<UncontractedBoundDims2..., BoundDim2>{},
-                                  DimensionIds<ContractedBoundDims1...>{}, DimensionIds<ContractedBoundDims2...>{});
+template <int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2, DimensionIndex... BoundDims2>
+auto make_contraction_indices(TensorIndexIds<IndexIds1...>, DimensionIds<BoundDims1...>, TensorIndexIds<IndexIds2...>,
+                              DimensionIds<BoundDims2...>) {
+  using IdList1 = TensorIndexIds<IndexIds1...>;
+  using DimList1 = DimensionIds<BoundDims1...>;
+  using IdList2 = TensorIndexIds<IndexIds2...>;
+  using DimList2 = DimensionIds<BoundDims2...>;
+  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(arg_sum(int(!indexed_has(IdList2{}, IndexIds1))...));
+  using Contracted = decltype(indexed_as_pairs(
+      std::tuple_cat(indexed_keep_if<indexed_has(IdList2{}, IndexIds1),
+                                     type2indexpair<BoundDims1, indexed_dim(IdList2{}, DimList2{}, IndexIds1)>>{}...)));
+  using Uncontracted1 = decltype(indexed_as_list(std::tuple_cat(
+      indexed_keep_if<
+          !indexed_has(IdList2{}, IndexIds1),
+          BoundTensorIndex<IndexIds1, update_dim_index(IdList1{}, DimList1{}, IdList2{}, BoundDims1)>>{}...)));
+  using Uncontracted2 = decltype(indexed_as_list(std::tuple_cat(
+      indexed_keep_if<!indexed_has(IdList1{}, IndexIds2),
+                      BoundTensorIndex<IndexIds2, num_uncontracted1 + update_dim_index(IdList2{}, DimList2{}, IdList1{},
+                                                                                       BoundDims2)>>{}...)));
+  return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
 }
 
 }  // namespace internal
@@ -471,9 +355,7 @@ auto operator*(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> 
   // so that we can call TensorBase::contract()
   auto contraction_indices = internal::make_contraction_indices(
       internal::TensorIndexIds<IndexIds1...>{}, internal::DimensionIds<BoundDims1...>{},
-      internal::TensorIndexIds<IndexIds2...>{}, internal::DimensionIds<BoundDims2...>{}, internal::TensorIndexIds<>{},
-      internal::DimensionIds<>{}, internal::TensorIndexIds<>{}, internal::DimensionIds<>{}, internal::DimensionIds<>{},
-      internal::DimensionIds<>{});
+      internal::TensorIndexIds<IndexIds2...>{}, internal::DimensionIds<BoundDims2...>{});
   auto contracted_indices = contraction_indices.first;
   auto remaining_indices = contraction_indices.second;
   return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
