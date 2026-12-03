@@ -74,3 +74,26 @@ downloaded from Microsoft's installer manifests by
 `ci/scripts/setup.msvc-wine.sh` on each run and never lands in an image layer or
 a job artifact.  Nothing is licensed or activated at run time: the compiler
 builds with no network access once installed.
+
+A self-hosted runner that takes these jobs can keep the toolchain on its own
+disk instead of downloading it (~800 MB) in every job.  Set
+`EIGEN_CI_MSVC_CACHE_DIR` to a directory on a volume that outlives the job
+container:
+
+```toml
+[[runners]]
+  environment = ["EIGEN_CI_MSVC_CACHE_DIR=/msvc-cache"]
+  [runners.docker]
+    volumes = ["/srv/eigen-msvc:/msvc-cache"]
+```
+
+Each pinned manifest and Visual Studio version installs once (~3 GB) into its
+own subdirectory; `setup.msvc-wine.sh` describes the locking.  Old versions are
+not removed.  The toolchain stays on that runner, which the license's
+"dedicated solely to your use" clause requires: never point this at storage
+other runners or projects share.
+
+Keep such a runner's `builds_dir` at GitLab's default `/builds`.  sccache parses
+cl's arguments with MSVC's `/` option syntax, and an absolute source path that
+begins like an option goes unrecognized as input: under `/work/...` every
+compile was non-cacheable ("no input file"), under `/builds/...` it cached.
