@@ -327,7 +327,7 @@ void call_ref() {
   VERIFY_EVALUATION_COUNT(call_ref_2(A.col(2), A.col(2)), 0);
   VERIFY_EVALUATION_COUNT(call_ref_2(vc, vc), 0);
   VERIFY_EVALUATION_COUNT(call_ref_2(vr.transpose(), vr.transpose()), 0);
-  VERIFY_EVALUATION_COUNT(call_ref_2(vr, vr.transpose()), 0);
+  VERIFY_EVALUATION_COUNT(call_ref_2(vr, vr), 1);
 
   VERIFY_EVALUATION_COUNT(call_ref_2(A.block(1, 1, 3, 3), A.block(1, 1, 3, 3)),
                           1);  // should be 0 (allocate starts/nnz only)
@@ -343,6 +343,13 @@ void call_ref() {
 }
 
 EIGEN_DECLARE_TEST(sparse_ref) {
+  SparseVector<double> column(3);
+  column.insert(1) = 2;
+  Ref<const SparseMatrix<double, RowMajor>> row_major(column);
+  VERIFY_IS_EQUAL(row_major.rows(), 3);
+  VERIFY_IS_EQUAL(row_major.cols(), 1);
+  VERIFY_IS_EQUAL(row_major.coeff(1, 0), 2);
+
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<float>()));
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<double, RowMajor>()));
