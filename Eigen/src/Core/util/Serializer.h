@@ -118,6 +118,8 @@ template <typename Derived>
 class Serializer<DenseBase<Derived>, void> {
  public:
   using Scalar = typename Derived::Scalar;
+  static_assert(std::is_trivially_copyable<Scalar>::value,
+                "Bytewise serialization requires trivially copyable coefficients");
 
   struct Header {
     typename Derived::Index rows;
