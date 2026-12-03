@@ -161,7 +161,7 @@ void test_arpack_sigma_inside() {
   std::stringstream sig; sig << std::setprecision(8) << sig_val; // string version
   solver.compute(A, B, nev, sig.str());
 
-  if constexpr (handles_indefinite_v<T>) {
+  EIGEN_IF_CONSTEXPR (handles_indefinite_v<T>) {
     // works
     VERIFY(solver.info() == Success);
 
