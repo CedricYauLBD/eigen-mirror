@@ -387,7 +387,6 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
 
   if (eigs_sigma.length() == 2 && isalpha(static_cast<unsigned char>(eigs_sigma[0])) &&
       isalpha(static_cast<unsigned char>(eigs_sigma[1]))) {
-
     eigs_sigma[0] = toupper(static_cast<unsigned char>(eigs_sigma[0]));
     eigs_sigma[1] = toupper(static_cast<unsigned char>(eigs_sigma[1]));
 
