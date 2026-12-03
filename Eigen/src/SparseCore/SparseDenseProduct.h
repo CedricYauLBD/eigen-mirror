@@ -351,9 +351,12 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
             // the result bit-identical to the scalar reduction it replaces. The
             // accumulator is on the stack of every thread of the team, so its length
             // is capped by EIGEN_STACK_ALLOCATION_LIMIT (and is at least 1); the
-            // length does not change the result.
-            constexpr Index kStackReduceBlock = Index(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(ResScalar));
-            constexpr Index kReduceBlock = numext::maxi(Index(1), numext::mini(Index(512), kStackReduceBlock));
+            // length does not change the result. A limit of 0 means no limit, but
+            // the stacks of the team are not the caller's to size: cap at 128 KB.
+            constexpr std::size_t kStackReduceBytes =
+                EIGEN_STACK_ALLOCATION_LIMIT == 0 ? std::size_t(131072) : std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+            constexpr Index kReduceBlock =
+                numext::maxi(Index(1), Index(numext::mini(std::size_t(512), kStackReduceBytes / sizeof(ResScalar))));
 #pragma omp parallel for schedule(static) num_threads(threads)
             for (Index i0 = 0; i0 < m; i0 += kReduceBlock) {
               const Index i1 = numext::mini(i0 + kReduceBlock, m);

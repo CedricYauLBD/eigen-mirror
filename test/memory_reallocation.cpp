@@ -396,9 +396,9 @@ void sparselu_allocation_failure() {
 
 // Constructs a Destination from `source` with the first allocation failing, then the second, and so on until the
 // construction succeeds. No destructor runs for an object whose constructor throws, so a constructor that throws must
-// have freed every block it obtained.
+// have freed every block it obtained. Returns the number of allocations of the successful construction.
 template <typename Destination, typename Source>
-void verify_failed_construction_frees(const Source& source) {
+int verify_failed_construction_frees(const Source& source) {
   int successful_allocations = 0;
   bool caught = true;
   while (caught) {
@@ -417,6 +417,7 @@ void verify_failed_construction_frees(const Source& source) {
   }
   // A leak needs an allocation that succeeds before the one that fails.
   VERIFY(successful_allocations >= 2);
+  return successful_allocations;
 }
 
 void compressed_storage_constructor_allocation_failure() {
@@ -461,7 +462,8 @@ void sparse_matrix_constructor_allocation_failure() {
   VERIFY(!uncompressed.isCompressed());
   const VectorXd diagonal = VectorXd::Ones(size);
 
-  verify_failed_construction_frees<SpMat>(compressed);
+  // The outer index, the values and the inner indices: the constructor allocates no empty matrix first.
+  VERIFY_IS_EQUAL(verify_failed_construction_frees<SpMat>(compressed), 3);
   verify_failed_construction_frees<SpMat>(uncompressed);
   verify_failed_construction_frees<SpMat>(compressed.template selfadjointView<Lower>());
   verify_failed_construction_frees<SpMat>(diagonal.asDiagonal());

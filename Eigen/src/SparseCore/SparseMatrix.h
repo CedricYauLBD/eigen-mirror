@@ -884,6 +884,14 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   /** Default constructor yielding an empty \c 0 \c x \c 0 matrix */
   inline SparseMatrix() : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) { resize(0, 0); }
 
+ private:
+  // The target of the delegating constructors below. Delegating makes the object complete before the body runs, so
+  // the destructor frees a partial allocation if the body throws. Unlike the default constructor, this one allocates
+  // nothing, since the body sizes the matrix itself.
+  struct EmptyStorageTag {};
+  explicit SparseMatrix(EmptyStorageTag) : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {}
+
+ public:
   /** Constructs a \a rows \c x \a cols empty matrix */
   inline SparseMatrix(Index rows, Index cols) : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
     resize(rows, cols);
@@ -891,7 +899,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
   /** Constructs a sparse matrix from the sparse expression \a other */
   template <typename OtherDerived>
-  inline SparseMatrix(const SparseMatrixBase<OtherDerived>& other) : SparseMatrix() {
+  inline SparseMatrix(const SparseMatrixBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     EIGEN_STATIC_ASSERT(
         (std::is_same<Scalar, typename OtherDerived::Scalar>::value),
         YOU_MIXED_DIFFERENT_NUMERIC_TYPES__YOU_NEED_TO_USE_THE_CAST_METHOD_OF_MATRIXBASE_TO_CAST_NUMERIC_TYPES_EXPLICITLY)
@@ -908,7 +916,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
   /** Constructs a sparse matrix from the sparse selfadjoint view \a other */
   template <typename OtherDerived, unsigned int UpLo>
-  inline SparseMatrix(const SparseSelfAdjointView<OtherDerived, UpLo>& other) : SparseMatrix() {
+  inline SparseMatrix(const SparseSelfAdjointView<OtherDerived, UpLo>& other) : SparseMatrix(EmptyStorageTag()) {
     Base::operator=(other);
   }
 
@@ -921,18 +929,18 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   }
 
   /** Copy constructor (it performs a deep copy) */
-  inline SparseMatrix(const SparseMatrix& other) : SparseMatrix() { *this = other.derived(); }
+  inline SparseMatrix(const SparseMatrix& other) : SparseMatrix(EmptyStorageTag()) { *this = other.derived(); }
 
   /** \brief Copy constructor with in-place evaluation */
   template <typename OtherDerived>
-  SparseMatrix(const ReturnByValue<OtherDerived>& other) : SparseMatrix() {
+  SparseMatrix(const ReturnByValue<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     initAssignment(other);
     other.evalTo(*this);
   }
 
   /** \brief Copy constructor with in-place evaluation */
   template <typename OtherDerived>
-  explicit SparseMatrix(const DiagonalBase<OtherDerived>& other) : SparseMatrix() {
+  explicit SparseMatrix(const DiagonalBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     *this = other.derived();
   }
 

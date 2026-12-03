@@ -393,6 +393,12 @@ void sparse_product() {
                      refX = refS * scale.asDiagonal());
     VERIFY_IS_APPROX(x = scale.asDiagonal() * mS.template selfadjointView<Upper | Lower>(),
                      refX = scale.asDiagonal() * refS);
+    // A diagonal without linear access.
+    const DenseVector reversed = scale.reverse();
+    VERIFY_IS_APPROX(x = mLo.template selfadjointView<Lower>() * scale.reverse().asDiagonal(),
+                     refX = refS * reversed.asDiagonal());
+    VERIFY_IS_APPROX(x = scale.reverse().asDiagonal() * mUp.template selfadjointView<Upper>(),
+                     refX = reversed.asDiagonal() * refS);
 
     // sparse selfadjointView with sparse matrices
     SparseMatrixType mSres(rows, rows);
