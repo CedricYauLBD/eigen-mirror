@@ -32,7 +32,8 @@ static SparseMatrix<double> build_laplacian_1d_A_matrix(Index n, double h) {
   for (int i = 0; i < n; ++i) {
     A.insert(i, i) = 2.0 / h;
     if (i + 1 < n) {
-      A.insert(i, i + 1) = A.insert(i + 1, i) = -1.0 / h;
+      A.insert(i, i + 1) = -1.0 / h;
+      A.insert(i + 1, i) = -1.0 / h;
     }
   }
   return A;
