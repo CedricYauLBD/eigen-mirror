@@ -15,11 +15,17 @@ $InformationPreference = 'Continue'
 # fails because the two drifted apart says so instead of looking like 166 broken
 # tests.  Nothing is enforced here: the runners are the moving part, and this
 # job is allowed to fail.
-$builtWith = 'unknown'
-$toolsetStamp = Join-Path ${EIGEN_CI_BUILDDIR} '.eigen_ci_msvc_toolset'
-if (Test-Path $toolsetStamp) {
-  $builtWith = (Get-Content $toolsetStamp -First 1).Trim()
+# The first line of a version file, or 'unknown' if the file is missing or that
+# line is blank: Get-Content returns $null for an empty file.
+function Read-VersionLine($path) {
+  if (Test-Path $path) {
+    $line = Get-Content $path -First 1
+    if ($line -and $line.Trim()) { return $line.Trim() }
+  }
+  return 'unknown'
 }
+
+$builtWith = Read-VersionLine (Join-Path ${EIGEN_CI_BUILDDIR} '.eigen_ci_msvc_toolset')
 
 $runnerHas = 'unknown'
 $runnerVs = $null
@@ -30,10 +36,7 @@ if (Test-Path $vswhere) {
   # otherwise skip.
   $vsPath = & $vswhere -latest -products * -property installationPath
   if ($vsPath) {
-    $versionFile = Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
-    if (Test-Path $versionFile) {
-      $runnerHas = (Get-Content $versionFile -First 1).Trim()
-    }
+    $runnerHas = Read-VersionLine (Join-Path $vsPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')
   }
   # EIGEN_CI_MSVC_VS_VERSION takes the Visual Studio product version, which is
   # what vswhere reports, so the fix can be quoted verbatim below.
@@ -52,7 +55,10 @@ Write-Information "MSVC toolset: built with ${builtWith}, this runner has ${runn
 
 if ($builtWith -ne 'unknown' -and $runnerHas -ne 'unknown' -and $builtWith -ne $runnerHas) {
   Write-Warning "Build and runner toolset versions have drifted apart."
-  if ([version]$builtWith -gt [version]$runnerHas) {
+  $built = $null
+  $runner = $null
+  if ([version]::TryParse($builtWith, [ref]$built) -and [version]::TryParse($runnerHas, [ref]$runner) -and
+      $built -gt $runner) {
     $fix = if ($runnerVs) { "`"${runnerVs}`"" } else { "the Visual Studio version this runner reports" }
     Write-Warning ("Build MSVC version is newer than this runner's runtime, so " +
                    "binaries will fail to load. Set EIGEN_CI_MSVC_VS_VERSION in " +
