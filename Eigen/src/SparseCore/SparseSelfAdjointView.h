@@ -470,22 +470,18 @@ void permute_symm_to_fullsymm(
       Index c = it.col();
       Index ip = perm ? internal::convert_index<Index>(perm[i]) : i;
       EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower))
-        count[StorageOrderMatch ? jp : ip]++;
+        sparse_count_entry(count[StorageOrderMatch ? jp : ip]);
       else if (r == c)
-        count[ip]++;
+        sparse_count_entry(count[ip]);
       else if ((Mode == Lower && r > c) || (Mode == Upper && r < c)) {
-        count[ip]++;
-        count[jp]++;
+        sparse_count_entry(count[ip]);
+        sparse_count_entry(count[jp]);
       }
     }
   }
-  Index nnz = internal::convert_index<Index>(count.sum());
 
   // reserve space
-  dest.resizeNonZeros(nnz);
-  dest.outerIndexPtr()[0] = 0;
-  for (Index j = 0; j < size; ++j) dest.outerIndexPtr()[j + 1] = dest.outerIndexPtr()[j] + count[j];
-  for (Index j = 0; j < size; ++j) count[j] = dest.outerIndexPtr()[j];
+  sparse_allocate_counted_entries(dest, count);
 
   // copy data
   for (Index j = 0; j < size; ++j) {
@@ -555,13 +551,10 @@ void permute_symm_to_symm(const MatrixType& mat,
       if ((int(SrcMode) == int(Lower) && i < j) || (int(SrcMode) == int(Upper) && i > j)) continue;
 
       Index ip = perm ? internal::convert_index<Index>(perm[i]) : i;
-      count[int(DstMode) == int(Lower) ? (std::min)(ip, jp) : (std::max)(ip, jp)]++;
+      sparse_count_entry(count[int(DstMode) == int(Lower) ? (std::min)(ip, jp) : (std::max)(ip, jp)]);
     }
   }
-  dest.outerIndexPtr()[0] = 0;
-  for (Index j = 0; j < size; ++j) dest.outerIndexPtr()[j + 1] = dest.outerIndexPtr()[j] + count[j];
-  dest.resizeNonZeros(internal::convert_index<Index>(dest.outerIndexPtr()[size]));
-  for (Index j = 0; j < size; ++j) count[j] = dest.outerIndexPtr()[j];
+  sparse_allocate_counted_entries(dest, count);
 
   for (Index j = 0; j < size; ++j) {
     for (MatIterator it(matEval, j); it; ++it) {
