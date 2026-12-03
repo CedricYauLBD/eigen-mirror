@@ -117,6 +117,11 @@ struct functor_traits<sparse_reserve_op<Scalar>> {
 
 // The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
 // StorageIndex can be wider than Index (long long with a 32-bit Index).
+// Two-pass assembly requires the same pattern and values in both traversals.
+template <typename Expr>
+using sparse_two_pass_input =
+    std::conditional_t<has_compressed_access<Expr>::value, const Expr&, typename Expr::PlainObject>;
+
 template <typename StorageIndex>
 inline Index sparse_max_stored_entries() {
   using WideIndex = typename std::common_type<Index, StorageIndex>::type;

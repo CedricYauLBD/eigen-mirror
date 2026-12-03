@@ -2003,6 +2003,10 @@ void sparse_reserve_bad_alloc() {
 }
 
 EIGEN_DECLARE_TEST(sparse_basic) {
+  CALL_SUBTEST_3(([] {
+    SparseMatrix<double, ColMajor, Index> s = MatrixXd::Random(50, 50).sparseView(0.5, 1.0).selfadjointView<Lower>();
+    VERIFY_IS_EQUAL(MatrixXd(s), MatrixXd(s.transpose()));
+  }()));
   g_dense_op_sparse_count = 0;  // Suppresses compiler warning.
   for (int i = 0; i < g_repeat; i++) {
     int r = Eigen::internal::random<int>(1, 200), c = Eigen::internal::random<int>(1, 200);
