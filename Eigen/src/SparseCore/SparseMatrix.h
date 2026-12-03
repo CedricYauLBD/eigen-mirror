@@ -758,8 +758,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
         k = m_outerIndex[j];
       StorageIndex end = isCompressed() ? m_outerIndex[j + 1] : previousStart + m_innerNonZeros[j];
       for (StorageIndex i = previousStart; i < end; ++i) {
-        StorageIndex row = IsRowMajor ? StorageIndex(j) : m_data.index(i);
-        StorageIndex col = IsRowMajor ? m_data.index(i) : StorageIndex(j);
+        Index row = IsRowMajor ? j : m_data.index(i);
+        Index col = IsRowMajor ? m_data.index(i) : j;
         bool keepEntry = keep(row, col, m_data.value(i));
         if (keepEntry) {
           // Entries in front of the first dropped one are already in place, where a self-move would leave them
@@ -1334,6 +1334,10 @@ namespace internal {
 // Creates a compressed sparse matrix from a range of unsorted triplets
 // Requires temporary storage to handle duplicate entries
 template <typename InputIterator, typename SparseMatrixType, typename DupFunctor>
+void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
+                              DupFunctor dup_func);
+
+template <typename InputIterator, typename SparseMatrixType, typename DupFunctor>
 void set_from_triplets(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
                        DupFunctor dup_func) {
   constexpr bool IsRowMajor = SparseMatrixType::IsRowMajor;
@@ -1353,6 +1357,18 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
   // A) construct the 'mat' in its native storage order and sort in-place (less memory); or,
   // B) construct the transposed matrix and use an implicit sort upon assignment to `mat` (less time).
   // This routine uses B) for faster execution time.
+  // The transposed intermediate stores the original outer coordinates as StorageIndex.
+  if (mat.outerSize() - 1 > sparse_max_stored_entries<StorageIndex>()) {
+    using WideTriplet = Triplet<Scalar, Index>;
+    std::vector<WideTriplet> ordered;
+    for (auto it = begin; it != end; ++it) ordered.emplace_back(it->row(), it->col(), it->value());
+    std::stable_sort(ordered.begin(), ordered.end(), [](const WideTriplet& a, const WideTriplet& b) {
+      return SparseMatrixType::IsRowMajor ? std::make_pair(a.row(), a.col()) < std::make_pair(b.row(), b.col())
+                                          : std::make_pair(a.col(), a.row()) < std::make_pair(b.col(), b.row());
+    });
+    set_from_triplets_sorted(ordered.begin(), ordered.end(), mat, dup_func);
+    return;
+  }
   TransposedSparseMatrix trmat(mat.rows(), mat.cols());
   StorageIndex* outer = trmat.outerIndexPtr();
 
@@ -1414,14 +1430,14 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
   // deallocate inner nonzeros if present and zero outerIndexPtr
   mat.resize(mat.rows(), mat.cols());
   // use outer indices to count non zero entries (excluding duplicate entries)
-  StorageIndex previous_j = kEmptyIndexValue;
+  Index previous_j = kEmptyIndexValue;
   StorageIndex previous_i = kEmptyIndexValue;
   // scan triplets to determine allocation size before constructing matrix
   const Index maxSize = sparse_max_stored_entries<StorageIndex>();
   Index nonZeros = 0;
   for (InputIterator it(begin); it != end; ++it) {
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
-    StorageIndex j = convert_index<StorageIndex>(IsRowMajor ? it->row() : it->col());
+    Index j = IsRowMajor ? it->row() : it->col();
     StorageIndex i = convert_index<StorageIndex>(IsRowMajor ? it->col() : it->row());
     eigen_assert(j > previous_j || (j == previous_j && i >= previous_i));
     // identify duplicates by examining previous location
@@ -1446,7 +1462,7 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
   previous_j = kEmptyIndexValue;
   Index back = 0;
   for (InputIterator it(begin); it != end; ++it) {
-    StorageIndex j = convert_index<StorageIndex>(IsRowMajor ? it->row() : it->col());
+    Index j = IsRowMajor ? it->row() : it->col();
     StorageIndex i = convert_index<StorageIndex>(IsRowMajor ? it->col() : it->row());
     bool duplicate = (previous_j == j) && (previous_i == i);
     if (duplicate) {
@@ -1617,7 +1633,9 @@ class sparse_transposed_copy_source<Src, true> {
   * A \em triplet is a tuple (i,j,value) defining a non-zero element.
   * The input list of triplets does not have to be sorted, and may contain duplicated elements.
   * In any case, the result is a \b sorted and \b compressed sparse matrix where the duplicates have been summed up.
-  * This is a \em O(n) operation, with \em n the number of triplet elements.
+  * For n input triplets, assembly normally takes O(n) time. If the largest possible outer index
+  * does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
+  * and O(n) additional memory.
   * The initial contents of \c *this are destroyed.
   * The matrix \c *this must be properly resized beforehand using the SparseMatrix(Index,Index) constructor,
   * or the resize(Index,Index) method. The sizes are not extracted from the triplet list.
@@ -1710,7 +1728,9 @@ void SparseMatrix<Scalar, Options_, StorageIndex_>::setFromSortedTriplets(const 
   * A \em triplet is a tuple (i,j,value) defining a non-zero element.
   * The input list of triplets does not have to be sorted, and may contain duplicated elements.
   * In any case, the result is a \b sorted and \b compressed sparse matrix where the duplicates have been summed up.
-  * This is a \em O(n) operation, with \em n the number of triplet elements.
+  * For n input triplets, assembly normally takes O(n) time. If the largest possible outer index
+  * does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
+  * and O(n) additional memory.
   * The initial contents of \c *this are preserved (except for the summation of duplicate elements).
   * The matrix \c *this must be properly sized beforehand. The sizes are not extracted from the triplet list.
   *

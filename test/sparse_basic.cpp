@@ -2394,7 +2394,34 @@ void sparse_reserve_bad_alloc() {
 #endif
 }
 
+template <int Order>
+void sparse_wide_outer_triplets() {
+  using SpMat = SparseMatrix<double, Order, signed char>;
+  auto triplet = [](int outer, int inner, double value) {
+    return Triplet<double>(Order == RowMajor ? outer : inner, Order == RowMajor ? inner : outer, value);
+  };
+  SpMat m(Order == RowMajor ? 300 : 3, Order == RowMajor ? 3 : 300);
+  std::vector<Triplet<double>> entries = {triplet(250, 1, 1), triplet(5, 0, 2), triplet(250, 1, 10),
+                                          triplet(299, 2, 3)};
+  auto subtract = [](double a, double b) { return a - b; };
+  for (bool sorted : {false, true}) {
+    if (sorted) {
+      std::swap(entries[0], entries[1]);
+      m.setFromSortedTriplets(entries.begin(), entries.end(), subtract);
+    } else {
+      m.setFromTriplets(entries.begin(), entries.end(), subtract);
+    }
+    VERIFY_IS_EQUAL(m.nonZeros(), 3);
+    VERIFY_IS_EQUAL(m.coeff(entries[2].row(), entries[2].col()), -9);
+    m.prune([](Index row, Index col, double) { return (Order == RowMajor ? row : col) < 260; });
+    VERIFY_IS_EQUAL(m.nonZeros(), 2);
+    VERIFY_IS_EQUAL(m.coeff(entries.back().row(), entries.back().col()), 0);
+  }
+}
+
 EIGEN_DECLARE_TEST(sparse_basic) {
+  CALL_SUBTEST_3(sparse_wide_outer_triplets<ColMajor>());
+  CALL_SUBTEST_3(sparse_wide_outer_triplets<RowMajor>());
   CALL_SUBTEST_3(([] {
     SparseMatrix<double, ColMajor, Index> s = MatrixXd::Random(50, 50).sparseView(0.5, 1.0).selfadjointView<Lower>();
     VERIFY_IS_EQUAL(MatrixXd(s), MatrixXd(s.transpose()));
