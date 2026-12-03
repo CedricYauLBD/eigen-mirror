@@ -35,8 +35,9 @@ EIGEN_DOUBLE_PACKET_FUNCTION(exp, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(log2, Packet4d)
 EIGEN_DOUBLE_PACKET_FUNCTION(tanh, Packet4d)
 #if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA)
-// Division-free binary64 cbrt in round-to-nearest. The degree-six inverse cube root seed and compensated
-// reconstruction bound the real value of q + low within 2^-99 of the reduced root before final rounding.
+// Division-free binary64 cbrt in round-to-nearest. A subdivided Bernstein bound on the seed defect
+// 1 - m*P(m)^3 and forward binary64 error bounds for the fused update and reconstruction give an absolute
+// error below 9.180e-31 for the real sum q + low on the reduced interval before the final rounding.
 template <>
 EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(const Packet4d& x) {
   const __m256i bits = _mm256_castpd_si256(x);
@@ -75,7 +76,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(con
   const Packet4d scale = pselect(j_is_two, pset1<Packet4d>(0.6299605249474366),
                                  pselect(j_is_one, pset1<Packet4d>(0.79370052598409979), one));
 
-  // Estrin evaluation of the inverse cube root seed on [0.5, 1].
+  // Estrin evaluation of a degree-six relative Remez fit to m^(-1/3) on [0.5, 1].
+  // python3 scripts/generate_cbrt_seed.py reproduces the binary64 coefficients using 75 decimal digits.
   constexpr double c[] = {2.3683759611198685, -5.0028369232691947, 9.9633714496342254, -12.834623865684151,
                           10.119441486803904, -4.4513957707001701, 0.83766855496838499};
   const Packet4d m2 = pmul(m, m);
@@ -94,6 +96,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet4d pcbrt<Packet4d>(con
   const Packet4d q = pmul(p, y);
   const Packet4d q_lo = pmadd(pmsub(a, y, p), y, pmsub(p, y, q));
   const Packet4d r = pnmadd(q_lo, y, pnmadd(q, y, one));
+  // Three binary64 steps above rounded 2/3, selected by screening rounding mismatches on hard inputs.
   const Packet4d low = pmadd(pmul(q, pset1<Packet4d>(0.66666666666666696)), r, q_lo);
 
   // The restored root is normal. Adjusting its exponent and sign is exact.
