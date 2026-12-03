@@ -98,12 +98,7 @@ struct sparse_selfadjoint_diagonal_product_impl {
       for (MatrixIterator it(matrixEval, outer); it; ++it) countEntry(count, it.row(), it.col());
     }
 
-    Index nnz = count.sum();
-    dest.resizeNonZeros(nnz);
-    dest.outerIndexPtr()[0] = 0;
-    for (Index outer = 0; outer < size; ++outer)
-      dest.outerIndexPtr()[outer + 1] = dest.outerIndexPtr()[outer] + count[outer];
-    for (Index outer = 0; outer < size; ++outer) count[outer] = dest.outerIndexPtr()[outer];
+    sparse_allocate_counted_entries(dest, count);
 
     for (Index outer = 0; outer < selfadjoint.matrix().outerSize(); ++outer) {
       for (MatrixIterator it(matrixEval, outer); it; ++it) {
@@ -130,10 +125,10 @@ struct sparse_selfadjoint_diagonal_product_impl {
 
   static void countEntry(VectorI& count, Index row, Index col) {
     if (isStored(row, col)) {
-      ++count[outerIndex(row, col)];
+      sparse_count_entry(count[outerIndex(row, col)]);
     }
     if (mirrorsStoredEntry(row, col)) {
-      ++count[outerIndex(col, row)];
+      sparse_count_entry(count[outerIndex(col, row)]);
     }
   }
 

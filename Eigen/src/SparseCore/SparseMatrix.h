@@ -120,6 +120,28 @@ template <typename Expr>
 using sparse_two_pass_input =
     std::conditional_t<has_compressed_access<Expr>::value, const Expr&, typename Expr::PlainObject>;
 
+template <typename StorageIndex>
+inline void sparse_count_entry(StorageIndex& count) {
+  if (count == NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();
+  ++count;
+}
+
+// Convert per-vector counts into insertion cursors and compressed offsets.
+template <typename Dest, typename Counts>
+void sparse_allocate_counted_entries(Dest& dest, Counts& counts) {
+  using StorageIndex = typename Dest::StorageIndex;
+  Index total = 0;
+  for (Index j = 0; j < counts.size(); ++j) {
+    const auto count = counts[j];
+    if (count > sparse_max_stored_entries<StorageIndex>() - total) throw_std_bad_alloc();
+    counts[j] = StorageIndex(total);
+    total += static_cast<Index>(count);
+  }
+  dest.resizeNonZeros(total);
+  for (Index j = 0; j < counts.size(); ++j) dest.outerIndexPtr()[j] = counts[j];
+  dest.outerIndexPtr()[counts.size()] = StorageIndex(total);
+}
+
 // A reservation size from the user's container as an Index. A negative integer gives -1, since the callers treat every
 // negative size alike; a size above Index's range throws, where narrowing it first could give a small positive value.
 // The upper check is made only for a source type that can exceed Index, which also avoids a comparison that is always
@@ -1542,7 +1564,8 @@ class sparse_transposed_copy_source {
   template <typename DstIndex>
   void count(DstIndex* outer) const {
     for (Index j = 0; j < m_src.outerSize(); ++j)
-      for (typename evaluator<Src>::InnerIterator it(m_eval, j); it; ++it) ++outer[it.index() + 1];
+      for (typename evaluator<Src>::InnerIterator it(m_eval, j); it; ++it)
+        sparse_count_entry(outer[Index(it.index()) + 1]);
   }
 
   template <typename DstIndex, typename Scalar>
@@ -1603,7 +1626,7 @@ class sparse_transposed_copy_source<Src, true> {
  private:
   template <typename DstIndex>
   void count(DstIndex* outer, Index begin, Index end) const {
-    for (Index p = begin; p < end; ++p) ++outer[m_inner[p] + 1];
+    for (Index p = begin; p < end; ++p) sparse_count_entry(outer[Index(m_inner[p]) + 1]);
   }
 
   // Appends entries [begin, end) of source vector j.
@@ -1905,6 +1928,7 @@ SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(const SparseMatrixBase<
     for (Index i = 0; i < destOuterSize; ++i) {
       Index size = internal::convert_index<Index>(outer[i + 1]);
       outer[i + 1] = internal::convert_index<StorageIndex>(count);
+      if (size > internal::sparse_max_stored_entries<StorageIndex>() - count) internal::throw_std_bad_alloc();
       count += size;
     }
     dest.m_data.resize(count);
