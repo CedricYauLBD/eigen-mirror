@@ -45,7 +45,8 @@ static SparseMatrix<double> build_laplacian_1d_B_matrix(Index n, double h) {
   for (int i = 0; i < n; ++i) {
     B.insert(i, i) = 4.0 * h / 6.0;
     if (i + 1 < n) {
-      B.insert(i, i + 1) = B.insert(i + 1, i) = h / 6.0;
+      B.insert(i, i + 1) = h / 6.0;
+      B.insert(i + 1, i) = h / 6.0;
     }
   }
   return B;
