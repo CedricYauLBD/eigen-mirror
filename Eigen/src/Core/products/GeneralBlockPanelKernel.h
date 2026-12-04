@@ -681,7 +681,7 @@ class gebp_traits {
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
+                                const LaneIdType&) const {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     c = cj.pmadd(a, b, c);
@@ -692,9 +692,9 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
+  EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
                                 const LaneIdType& lane) const {
-    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   EIGEN_STRONG_INLINE void acc(const AccPacket& c, const ResPacket& alpha, ResPacket& r) const {
@@ -790,7 +790,7 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
+                                const LaneIdType&) const {
     madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
@@ -812,9 +812,9 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
                                 const LaneIdType& lane) const {
-    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
@@ -988,25 +988,22 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
     dest = ploadu<LhsPacketType>((const typename unpacket_traits<LhsPacketType>::type*)(a));
   }
 
-  template <typename LhsPacketType, typename RhsPacketType, typename ResPacketType, typename TmpType,
-            typename LaneIdType>
+  template <typename LhsPacketType, typename RhsPacketType, typename ResPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE std::enable_if_t<!std::is_same<RhsPacketType, RhsPacketx4>::value> madd(
-      const LhsPacketType& a, const RhsPacketType& b, DoublePacket<ResPacketType>& c, TmpType& /*tmp*/,
-      const LaneIdType&) const {
+      const LhsPacketType& a, const RhsPacketType& b, DoublePacket<ResPacketType>& c, const LaneIdType&) const {
     c.first = pmadd(a, b.first, c.first);
     c.second = pmadd(a, b.second, c.second);
   }
 
   template <typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacket& a, const RhsPacket& b, ResPacket& c, RhsPacket& /*tmp*/,
-                                const LaneIdType&) const {
+  EIGEN_STRONG_INLINE void madd(const LhsPacket& a, const RhsPacket& b, ResPacket& c, const LaneIdType&) const {
     c = cj.pmadd(a, b, c);
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
                                 const LaneIdType& lane) const {
-    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   EIGEN_STRONG_INLINE void acc(const Scalar& c, const Scalar& alpha, Scalar& r) const { r += alpha * c; }
@@ -1109,7 +1106,7 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
+                                const LaneIdType&) const {
     madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
@@ -1131,9 +1128,9 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
                                 const LaneIdType& lane) const {
-    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
@@ -1314,7 +1311,7 @@ struct last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, 
         SRhsPacketQuarter b0;
         straits.loadLhsUnaligned(blB, a0);
         straits.loadRhs(blA, b0);
-        straits.madd(a0, b0, c0, b0, fix<0>);
+        straits.madd(a0, b0, c0, fix<0>);
         blB += SwappedTraits::LhsProgress / 4;
         blA += 1;
       }
@@ -1335,10 +1332,8 @@ struct gebp_rhs_cols;
 // Base case: J >= NrCols, do nothing.
 template <int J, int MrPackets, int NrCols>
 struct gebp_rhs_cols<J, MrPackets, NrCols, false> {
-  template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename RhsPacketType, typename AccArray,
-            typename RhsScalar>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const RhsScalar*, Index, LhsArray&, RhsPanelType&, RhsPacketType&,
-                                      AccArray&) {}
+  template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename AccArray, typename RhsScalar>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const RhsScalar*, Index, LhsArray&, RhsPanelType&, AccArray&) {}
 };
 
 // Active case: J < NrCols.
@@ -1356,10 +1351,9 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
     return panel;
   }
 
-  template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename RhsPacketType, typename AccArray,
-            typename RhsScalar>
+  template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename AccArray, typename RhsScalar>
   static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset, LhsArray& A,
-                                      RhsPanelType& rhs_panel, RhsPacketType& T0, AccArray& C) {
+                                      RhsPanelType& rhs_panel, AccArray& C) {
     constexpr int lane = J % 4;
     EIGEN_IF_CONSTEXPR (lane == 0)
       traits.loadRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
@@ -1367,11 +1361,11 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
       traits.updateRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
 
     const auto& rhs = select_rhs<GEBPTraits>(rhs_panel, 0);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], T0, fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], T0, fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], T0, fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], fix<lane>);
 
-    gebp_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, blB, rhs_offset, A, rhs_panel, T0, C);
+    gebp_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, blB, rhs_offset, A, rhs_panel, C);
   }
 };
 
@@ -1391,16 +1385,16 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
 template <int K, int MrPackets, int NrCols>
 struct gebp_micro_step {
   template <typename GEBPTraits, typename LhsScalar_, typename RhsScalar_, typename LhsArray, typename RhsPanelType,
-            typename RhsPacketType, typename AccArray>
+            typename AccArray>
   static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA, const RhsScalar_* blB, LhsArray& A,
-                                      RhsPanelType& rhs_panel, RhsPacketType& T0, AccArray& C) {
+                                      RhsPanelType& rhs_panel, AccArray& C) {
     constexpr int LhsProg = GEBPTraits::LhsProgress;
 
     EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.loadLhs(&blA[(0 + MrPackets * K) * LhsProg], A[0]);
     EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhs(&blA[(1 + MrPackets * K) * LhsProg], A[1]);
     EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhs(&blA[(2 + MrPackets * K) * LhsProg], A[2]);
 
-    gebp_rhs_cols<0, MrPackets, NrCols>::run(traits, blB, Index(NrCols * K), A, rhs_panel, T0, C);
+    gebp_rhs_cols<0, MrPackets, NrCols>::run(traits, blB, Index(NrCols * K), A, rhs_panel, C);
 #if defined(EIGEN_GEBP_NEON_GCC_WORKAROUNDS) && !defined(EIGEN_DONT_DISABLE_GEBP_INSN_SCHEDULING)
     using AccPacket = typename GEBPTraits::AccPacket;
     constexpr bool kRealPacket = std::is_same<AccPacket, Packet4f>::value || std::is_same<AccPacket, Packet2d>::value;
@@ -1518,9 +1512,9 @@ struct gebp_use_double_accum {
 template <int MrPackets, int NrCols>
 struct gebp_peeled_loop {
   template <typename GEBPTraits, typename LhsScalar_, typename RhsScalar_, typename LhsArray, typename RhsPanelType,
-            typename RhsPacketType, typename AccArray, typename AccArrayD, typename FullLhsPacket>
+            typename AccArray, typename AccArrayD, typename FullLhsPacket>
   static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA, const RhsScalar_* blB, LhsArray& A,
-                                      RhsPanelType& rhs_panel, RhsPacketType& T0, AccArray& C, AccArrayD& D) {
+                                      RhsPanelType& rhs_panel, AccArray& C, AccArrayD& D) {
     constexpr bool use_double_accum = gebp_use_double_accum<typename GEBPTraits::AccPacket, MrPackets, NrCols>::value;
 
     // Prefetch for 4-col paths
@@ -1529,19 +1523,19 @@ struct gebp_peeled_loop {
     }
 
     // Helper to do one step with workarounds
-#define EIGEN_GEBP_DO_STEP(KVAL, ACC)                                                       \
-  do {                                                                                      \
-    gebp_micro_step<KVAL, MrPackets, NrCols>::run(traits, blA, blB, A, rhs_panel, T0, ACC); \
-    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                       \
-    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, ACC);     \
-    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(ACC);  \
-    /* LHS prefetch for 2pX4 and 3pX4 */                                                    \
-    EIGEN_IF_CONSTEXPR ((MrPackets == 2 || MrPackets == 3) && NrCols == 4) {                \
-      internal::prefetch(blA + (MrPackets * KVAL + 16) * GEBPTraits::LhsProgress);          \
-      if (EIGEN_ARCH_ARM || EIGEN_ARCH_MIPS) {                                              \
-        internal::prefetch(blB + (NrCols * KVAL + 16) * GEBPTraits::RhsProgress);           \
-      }                                                                                     \
-    }                                                                                       \
+#define EIGEN_GEBP_DO_STEP(KVAL, ACC)                                                      \
+  do {                                                                                     \
+    gebp_micro_step<KVAL, MrPackets, NrCols>::run(traits, blA, blB, A, rhs_panel, ACC);    \
+    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                      \
+    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, ACC);    \
+    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(ACC); \
+    /* LHS prefetch for 2pX4 and 3pX4 */                                                   \
+    EIGEN_IF_CONSTEXPR ((MrPackets == 2 || MrPackets == 3) && NrCols == 4) {               \
+      internal::prefetch(blA + (MrPackets * (KVAL) + 16) * GEBPTraits::LhsProgress);       \
+      if (EIGEN_ARCH_ARM || EIGEN_ARCH_MIPS) {                                             \
+        internal::prefetch(blB + (NrCols * (KVAL) + 16) * GEBPTraits::RhsProgress);        \
+      }                                                                                    \
+    }                                                                                      \
   } while (false)
 
     auto* odd_acc = use_double_accum ? D : C;
@@ -1636,11 +1630,10 @@ EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMap
 #endif
   for (Index_ k = 0; k < peeled_kc; k += pk) {
     alignas(RhsPanelType) RhsPanelType rhs_panel;
-    alignas(RhsPacketLocal) RhsPacketLocal T0;
 
     gebp_peeled_loop<MrPackets, NrCols>::template run<GEBPTraits, LhsScalar_, RhsScalar_, decltype(A), RhsPanelType,
-                                                      RhsPacketLocal, decltype(C), decltype(D), FullLhsPacket>(
-        traits, blA, blB, A, rhs_panel, T0, C, D);
+                                                      decltype(C), decltype(D), FullLhsPacket>(traits, blA, blB, A,
+                                                                                               rhs_panel, C, D);
 
     blB += pk * NrCols * RhsProg;
     blA += pk * MrPackets * LhsProg;
@@ -1655,9 +1648,8 @@ EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMap
   // ---- Remainder k-loop ----
   for (Index_ k = peeled_kc; k < depth; k++) {
     alignas(RhsPanelType) RhsPanelType rhs_panel;
-    alignas(RhsPacketLocal) RhsPacketLocal T0;
 
-    gebp_micro_step<0, MrPackets, NrCols>::run(traits, blA, blB, A, rhs_panel, T0, C);
+    gebp_micro_step<0, MrPackets, NrCols>::run(traits, blA, blB, A, rhs_panel, C);
 
     blB += NrCols * RhsProg;
     blA += MrPackets * LhsProg;
@@ -2013,15 +2005,15 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadRhsQuad(blA + 0 * spk, B_0);
             straits.loadRhsQuad(blA + 1 * spk, B_1);
-            straits.madd(A0, B_0, C0, B_0, fix<0>);
-            straits.madd(A1, B_1, C1, B_1, fix<0>);
+            straits.madd(A0, B_0, C0, fix<0>);
+            straits.madd(A1, B_1, C1, fix<0>);
 
             straits.loadLhsUnaligned(blB + 2 * SwappedTraits::LhsProgress, A0);
             straits.loadLhsUnaligned(blB + 3 * SwappedTraits::LhsProgress, A1);
             straits.loadRhsQuad(blA + 2 * spk, B_0);
             straits.loadRhsQuad(blA + 3 * spk, B_1);
-            straits.madd(A0, B_0, C2, B_0, fix<0>);
-            straits.madd(A1, B_1, C3, B_1, fix<0>);
+            straits.madd(A0, B_0, C2, fix<0>);
+            straits.madd(A1, B_1, C3, fix<0>);
 
             blB += 4 * SwappedTraits::LhsProgress;
             blA += 4 * spk;
@@ -2033,7 +2025,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadLhsUnaligned(blB, A0);
             straits.loadRhsQuad(blA, B_0);
-            straits.madd(A0, B_0, C0, B_0, fix<0>);
+            straits.madd(A0, B_0, C0, fix<0>);
 
             blB += SwappedTraits::LhsProgress;
             blA += spk;
@@ -2060,7 +2052,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.loadLhsUnaligned(blB, a0);
               straits.loadRhs(blA, b0);
               SAccPacketHalf c0 = predux_half(C0);
-              straits.madd(a0, b0, c0, b0, fix<0>);
+              straits.madd(a0, b0, c0, fix<0>);
               straits.acc(c0, alphav, R);
             } else {
               straits.acc(predux_half(C0), alphav, R);
