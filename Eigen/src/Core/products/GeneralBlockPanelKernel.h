@@ -680,8 +680,7 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                const LaneIdType&) const {
+  static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, LaneIdType) {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     c = cj.pmadd(a, b, c);
