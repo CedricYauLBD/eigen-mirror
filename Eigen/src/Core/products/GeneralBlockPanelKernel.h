@@ -14,6 +14,8 @@
 // IWYU pragma: private
 #include "../InternalHeaderCheck.h"
 
+#include <array>
+
 // C4804: unsafe use of type 'bool' in operation. Unavoidable in generic code
 // instantiated with bool scalars (e.g. += and * on bool).
 #if EIGEN_COMP_MSVC
@@ -544,13 +546,7 @@ struct RhsPanelHelper {
 };
 
 template <typename Packet>
-struct QuadPacket {
-  Packet B_0, B1, B2, B3;
-  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<0>&) const { return B_0; }
-  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<1>&) const { return B1; }
-  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<2>&) const { return B2; }
-  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<3>&) const { return B3; }
-};
+using QuadPacket = std::array<Packet, 4>;
 
 template <int N, typename T1, typename T2, typename T3>
 struct packet_conditional {
@@ -604,6 +600,8 @@ struct packet_conditional<GEBPPacketHalf, T1, T2, T3> {
 template <typename LhsScalar_, typename RhsScalar_, bool ConjLhs_, bool ConjRhs_, int Arch, int PacketSize_>
 class gebp_traits {
  public:
+  // Derived backends can override madd to consume the whole RHS panel and lane.
+  using GenericMaddTraits = gebp_traits;
   using LhsScalar = LhsScalar_;
   using RhsScalar = RhsScalar_;
   using ResScalar = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar>::ReturnType;
@@ -658,7 +656,8 @@ class gebp_traits {
   }
 
   EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
-    pbroadcast4(b, dest.B_0, dest.B1, dest.B2, dest.B3);
+    auto* packets = dest.data();
+    pbroadcast4(b, packets[0], packets[1], packets[2], packets[3]);
   }
 
   template <typename RhsPacketType>
@@ -714,7 +713,7 @@ class gebp_traits {
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
                                 const LaneIdType& lane) const {
-    madd(a, b.get(lane), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
   }
 
   EIGEN_STRONG_INLINE void acc(const AccPacket& c, const ResPacket& alpha, ResPacket& r) const {
@@ -776,7 +775,7 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
   }
 
   EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
-    pbroadcast4(b, dest.B_0, dest.B1, dest.B2, dest.B3);
+    pbroadcast4(b, dest[0], dest[1], dest[2], dest[3]);
   }
 
   template <typename RhsPacketType>
@@ -837,7 +836,7 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
                                 const LaneIdType& lane) const {
-    madd(a, b.get(lane), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
@@ -979,10 +978,10 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
   }
 
   EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
-    loadRhs(b, dest.B_0);
-    loadRhs(b + 1, dest.B1);
-    loadRhs(b + 2, dest.B2);
-    loadRhs(b + 3, dest.B3);
+    loadRhs(b, dest[0]);
+    loadRhs(b + 1, dest[1]);
+    loadRhs(b + 2, dest[2]);
+    loadRhs(b + 3, dest[3]);
   }
 
   // Scalar path
@@ -1029,7 +1028,7 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
                                 const LaneIdType& lane) const {
-    madd(a, b.get(lane), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
   }
 
   EIGEN_STRONG_INLINE void acc(const Scalar& c, const Scalar& alpha, Scalar& r) const { r += alpha * c; }
@@ -1111,7 +1110,7 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   }
 
   EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
-    pbroadcast4(b, dest.B_0, dest.B1, dest.B2, dest.B3);
+    pbroadcast4(b, dest[0], dest[1], dest[2], dest[3]);
   }
 
   template <typename RhsPacketType>
@@ -1159,7 +1158,7 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
                                 const LaneIdType& lane) const {
-    madd(a, b.get(lane), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
@@ -1370,6 +1369,18 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, false> {
 // Active case: J < NrCols.
 template <int J, int MrPackets, int NrCols>
 struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
+  template <typename Traits, typename Packet>
+  static EIGEN_ALWAYS_INLINE
+      std::enable_if_t<std::is_same<Traits, typename Traits::GenericMaddTraits>::value, const Packet&>
+      select_rhs(const QuadPacket<Packet>& panel, int) {
+    return std::get<J % 4>(panel);
+  }
+
+  template <typename Traits, typename Panel>
+  static EIGEN_ALWAYS_INLINE const Panel& select_rhs(const Panel& panel, long) {
+    return panel;
+  }
+
   template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename RhsPacketType, typename AccArray,
             typename RhsScalar>
   static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset, LhsArray& A,
@@ -1380,9 +1391,10 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
     else
       traits.updateRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
 
-    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs_panel, C[J + 0 * NrCols], T0, fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs_panel, C[J + 1 * NrCols], T0, fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs_panel, C[J + 2 * NrCols], T0, fix<lane>);
+    const auto& rhs = select_rhs<GEBPTraits>(rhs_panel, 0);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], T0, fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], T0, fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], T0, fix<lane>);
 
     gebp_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, blB, rhs_offset, A, rhs_panel, T0, C);
   }
@@ -1557,31 +1569,18 @@ struct gebp_peeled_loop {
     }                                                                                       \
   } while (false)
 
-    EIGEN_IF_CONSTEXPR (use_double_accum) {
-      EIGEN_GEBP_DO_STEP(0, C);
-      EIGEN_GEBP_DO_STEP(1, D);
-      EIGEN_GEBP_DO_STEP(2, C);
-      EIGEN_GEBP_DO_STEP(3, D);
-      EIGEN_IF_CONSTEXPR (NrCols == 4) {
-        internal::prefetch(blB + (48 + 16));
-      }
-      EIGEN_GEBP_DO_STEP(4, C);
-      EIGEN_GEBP_DO_STEP(5, D);
-      EIGEN_GEBP_DO_STEP(6, C);
-      EIGEN_GEBP_DO_STEP(7, D);
-    } else {
-      EIGEN_GEBP_DO_STEP(0, C);
-      EIGEN_GEBP_DO_STEP(1, C);
-      EIGEN_GEBP_DO_STEP(2, C);
-      EIGEN_GEBP_DO_STEP(3, C);
-      EIGEN_IF_CONSTEXPR (NrCols == 4 && MrPackets == 2) {
-        internal::prefetch(blB + (48 + 16));
-      }
-      EIGEN_GEBP_DO_STEP(4, C);
-      EIGEN_GEBP_DO_STEP(5, C);
-      EIGEN_GEBP_DO_STEP(6, C);
-      EIGEN_GEBP_DO_STEP(7, C);
+    auto* odd_acc = use_double_accum ? D : C;
+    EIGEN_GEBP_DO_STEP(0, C);
+    EIGEN_GEBP_DO_STEP(1, odd_acc);
+    EIGEN_GEBP_DO_STEP(2, C);
+    EIGEN_GEBP_DO_STEP(3, odd_acc);
+    EIGEN_IF_CONSTEXPR (NrCols == 4 && (use_double_accum || MrPackets == 2)) {
+      internal::prefetch(blB + (48 + 16));
     }
+    EIGEN_GEBP_DO_STEP(4, C);
+    EIGEN_GEBP_DO_STEP(5, odd_acc);
+    EIGEN_GEBP_DO_STEP(6, C);
+    EIGEN_GEBP_DO_STEP(7, odd_acc);
 
 #undef EIGEN_GEBP_DO_STEP
   }

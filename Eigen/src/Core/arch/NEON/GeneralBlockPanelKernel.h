@@ -39,7 +39,7 @@ struct gebp_traits<float, float, false, false, Architecture::NEON, GEBPPacketFul
   template <typename LaneIdType>
   EIGEN_STRONG_INLINE void madd(const Packet4f& a, const QuadPacket<Packet4f>& b, Packet4f& c, Packet4f& tmp,
                                 const LaneIdType& lane) const {
-    madd(a, b.get(lane), c, tmp, lane);
+    madd(a, std::get<LaneIdType::value>(b), c, tmp, lane);
   }
 };
 
