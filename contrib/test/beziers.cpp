@@ -316,7 +316,7 @@ void check_chord_lengths() {
   // underflows.
   using std::sqrt;
   const Scalar scales[] = {Scalar(1), Scalar(16) * sqrt(NumTraits<Scalar>::highest()),
-                           sqrt(std::numeric_limits<Scalar>::denorm_min()) / Scalar(4)};
+                           (std::numeric_limits<Scalar>::min)() * Scalar(16)};
   PointArrayType collinear = PointArrayType::Zero(BezierType::Dimension, 3);
   collinear(0, 1) = Scalar(1);
   collinear(0, 2) = Scalar(3);
