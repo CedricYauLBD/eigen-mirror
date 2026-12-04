@@ -18,6 +18,7 @@
 #include "TensorIndexList.h"
 
 #include <array>
+#include <numeric>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -140,6 +141,9 @@ template <typename T>
 using const_ref_to_ref_t = typename const_ref_to_ref<T>::type;
 }  // namespace internal
 
+template <typename A, typename B>
+class IndexedProduct;
+
 /** \brief This class stores any indexed tensor expression such as
  * my_tensor_expression(i,k,j) or A(i,j)*B(j,k)+C(i,k).
  *
@@ -177,6 +181,10 @@ class IndexedTensor {
   void operator+=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
   void operator-=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
+  template <typename A, typename B>
+  void operator=(IndexedProduct<A, B> const& other) {
+    other.evaluate([this](const auto& r) { *this = r; });
+  }
 
  private:
   ExpressionType m_tensor_expr;
@@ -256,7 +264,6 @@ void indexed_tensor_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, 
   this_->expression().shuffle(Eigen::IndexList<Eigen::type2index<BoundDims>...>{}) =
       other.expression().shuffle(Eigen::IndexList<Eigen::type2index<OtherBoundDims>...>{});
 }
-// Assigns other to *this_ through indexed_tensor_assign().
 template <typename Dest, typename Other>
 void indexed_assign(Dest* this_, const Other& other) {
   indexed_tensor_assign(this_, other);
@@ -364,16 +371,11 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
   return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
 }
 
-}  // namespace internal
-
-/** \brief This is the operator* between two indexed tensors.
- *
- * It can be any combination of tensor contractions and tensor products.
- */
+// a * b, contracted now.
 template <typename Expr1, typename Expr2, int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2,
           DimensionIndex... BoundDims2>
-auto operator*(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> const& a,
-               IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
+auto indexed_contract(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> const& a,
+                      IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
   // make_contraction_indices() computes which dimension goes where,
   // so that we can call TensorBase::contract()
   auto contraction_indices =
@@ -382,6 +384,269 @@ auto operator*(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> 
   auto contracted_indices = contraction_indices.first;
   auto remaining_indices = contraction_indices.second;
   return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
+}
+
+// f(std::integral_constant<size_t, I>{}) for each I of the sequence, in order.
+template <size_t... Is, typename F>
+void indexed_for_each(std::index_sequence<Is...>, F&& f) {
+  const int unused[] = {0, (f(std::integral_constant<size_t, Is>{}), 0)...};
+  EIGEN_UNUSED_VARIABLE(unused);
+}
+
+// then(args...) if the condition holds, else otherwise(args...): only the generic lambda called is instantiated.
+template <bool B, typename Then, typename Else, typename... Args>
+void indexed_if(bool_constant<B>, const Then& then, const Else& otherwise, const Args&... args) {
+  std::get<B ? 0 : 1>(std::tie(then, otherwise))(args...);
+}
+
+template <typename T>
+struct indexed_list;
+template <typename Expr, int... Ids, DimensionIndex... Dims>
+struct indexed_list<IndexedTensor<Expr, BoundTensorIndex<Ids, Dims>...>> {
+  using type = sorted_indices_t<BoundTensorIndex<Ids, Dims>...>;
+  using Scalar = typename remove_all_t<Expr>::Scalar;
+  static constexpr int Layout = traits<remove_all_t<Expr>>::Layout;
+  static constexpr std::array<int, sizeof...(Ids)> ids() { return {{Ids...}}; }
+  static constexpr std::array<DimensionIndex, sizeof...(Ids)> dims() { return {{Dims...}}; }
+};
+
+// The scalar of a product whose indices are all summed; otherwise a type nothing converts to.
+template <typename T>
+struct indexed_scalar {
+  using type = indexed_scalar;
+};
+template <typename Expr>
+struct indexed_scalar<IndexedTensor<Expr>> {
+  using type = typename Expr::Scalar;
+};
+
+template <typename... Indices>
+constexpr int indexed_size(sorted_indices_t<Indices...>) {
+  return sizeof...(Indices);
+}
+inline sorted_indices_t<> indexed_merge() { return {}; }
+template <typename List, typename... Lists>
+auto indexed_merge(List list, Lists... lists) {
+  return sorted_indices_merge(list, indexed_merge(lists...));
+}
+// T indexed by the ids of the list, in id order.
+template <typename T, int... Ids, DimensionIndex... Dims, size_t... Is>
+IndexedTensor<T, BoundTensorIndex<Ids, DimensionIndex(Is)>...> indexed_in_order(
+    sorted_indices_t<BoundTensorIndex<Ids, Dims>...>, std::index_sequence<Is...>);
+// [L,R) of a product contracted into Owned, with View its dimensions in id order.
+template <typename Scalar, int Layout, typename Indices>
+struct TensorIndexInterval {
+  using Owned = Tensor<Scalar, indexed_size(Indices{}), Layout>;
+  using View = decltype(indexed_in_order<Owned>(Indices{}, std::make_index_sequence<indexed_size(Indices{})>{}));
+};
+// out = r, the dimensions of out in id order.
+template <typename Out, typename Expr, int... Ids, DimensionIndex... Dims>
+void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<Ids, Dims>...>& r) {
+  using InOrder = std::is_same<std::integer_sequence<DimensionIndex, Dims...>,
+                               std::make_integer_sequence<DimensionIndex, sizeof...(Dims)>>;
+  indexed_if(
+      bool_constant<InOrder::value>{}, [&out](const auto& e) { out = e; },
+      [&out](const auto& e) { out = e.shuffle(IndexList<type2index<Dims>...>{}); }, r.expression());
+}
+
+/** \brief The cheapest bracketing of N operands: [l,r) splits into [l,s) and [s,r) at s = split[l][r].
+ *
+ * The matrix-chain dynamic program (Cormen et al., Introduction to Algorithms, "Matrix-chain multiplication"):
+ *   cost(l,l+1) = 0,  cost(l,r) = min over allowed(l,s,r) of cost(l,s) + cost(s,r) + volume(l,s,r).
+ * Of equal costs the largest s wins, so that ties give left to right. split[l][r] is 0 if [l,r) has no bracketing.
+ */
+template <int N, typename Allowed, typename Volume>
+std::array<std::array<int, N + 1>, N + 1> indexed_bracketing(const Allowed& allowed, const Volume& volume) {
+  std::array<std::array<Index, N + 1>, N + 1> cost{};
+  std::array<std::array<int, N + 1>, N + 1> split{};
+  const auto none = [](Index c) { return c < 0; };
+  for (int length = 2; length <= N; ++length) {
+    for (int l = 0, r = length; r <= N; ++l, ++r) {
+      cost[l][r] = -1;
+      for (int s = r - 1; s > l; --s) {
+        if (!allowed(l, s, r) || none(cost[l][s]) || none(cost[s][r])) continue;
+        const Index c = cost[l][s] + cost[s][r] + volume(l, s, r);
+        if (none(cost[l][r]) || c < cost[l][r]) {
+          cost[l][r] = c;
+          split[l][r] = s;
+        }
+      }
+    }
+  }
+  return split;
+}
+
+/** \brief Contracts the factors of a product in the bracketing with the fewest multiply-adds.
+ *
+ * As each index is in at most two factors, [l,r) once contracted has the indices in exactly one of its factors, and
+ * contracting [l,s) with [s,r) costs the product of the extents of the indices of either. A side of a split must keep
+ * an index: an indexed scalar is not an operand.
+ */
+template <typename Factors, typename Seq = std::make_index_sequence<std::tuple_size<Factors>::value>>
+struct indexed_chain;
+template <typename... Factors, size_t... Fs>
+struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
+  static constexpr int n = sizeof...(Factors);
+  using Split = std::array<std::array<int, n + 1>, n + 1>;
+
+  // The factors in [l,r) that have id.
+  static constexpr int factors_with(int id, int l, int r) {
+    return arg_sum(int(int(Fs) >= l && int(Fs) < r && indexed_has(typename indexed_list<Factors>::type{}, id))...);
+  }
+  template <int... Ids, DimensionIndex... Dims>
+  static constexpr int ids_open(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>, int l, int r) {
+    return arg_sum(int(factors_with(Ids, l, r) == 1)...);
+  }
+  // Whether [l,r), once contracted, keeps an index.
+  static constexpr bool has_open(int l, int r) {
+    return arg_sum((int(Fs) >= l && int(Fs) < r ? ids_open(typename indexed_list<Factors>::type{}, l, r) : 0)...) > 0;
+  }
+  static constexpr bool allowed(int l, int s, int r) { return has_open(l, s) && has_open(s, r); }
+  template <int... Ids, DimensionIndex... Dims>
+  static constexpr int ids_in_over_two(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>) {
+    return arg_sum(int(factors_with(Ids, 0, n) > 2)...);
+  }
+  static constexpr bool plannable() {
+    return n >= 3 && arg_sum(ids_in_over_two(typename indexed_list<Factors>::type{})...) == 0;
+  }
+
+  static Split plan(const std::tuple<Factors...>& factors) {
+    // (id, extent), the extent 1 at the second factor of id, so that each index counts once.
+    std::array<std::pair<int, Index>, arg_sum(int(indexed_list<Factors>::ids().size())...)> extents;
+    auto next = extents.begin();
+    const auto add_factor = [&](auto f) {
+      const auto& t = std::get<decltype(f)::value>(factors);
+      using List = indexed_list<remove_cvref_t<decltype(t)>>;
+      const DefaultDevice device;
+      const TensorEvaluator<const remove_cvref_t<decltype(t.expression())>, DefaultDevice> e(t.expression(), device);
+      for (size_t d = 0; d < List::ids().size(); ++d) {
+        *next = {List::ids()[d], factors_with(List::ids()[d], 0, f) ? 1 : Index(e.dimensions()[List::dims()[d]])};
+        ++next;
+      }
+    };
+    indexed_for_each(std::index_sequence_for<Factors...>{}, add_factor);
+
+    const auto volume = [&extents](int l, int s, int r) {
+      const auto times_extent = [&](Index v, const std::pair<int, Index>& e) {
+        return factors_with(e.first, l, s) == 1 || factors_with(e.first, s, r) == 1 ? v * e.second : v;
+      };
+      return std::accumulate(extents.begin(), extents.end(), Index{1}, times_extent);
+    };
+    return indexed_bracketing<n>(&allowed, volume);
+  }
+
+  // The indices of factor F open in [L,R).
+  template <size_t F, int L, int R, int... Ids, DimensionIndex... Dims>
+  static auto open_interval_of(sorted_indices_t<BoundTensorIndex<Ids, Dims>...>) -> decltype(indexed_as_list(
+      std::tuple_cat(indexed_keep_if<(int(F) >= L && int(F) < R && factors_with(Ids, L, R) == 1),
+                                     BoundTensorIndex<Ids, 0>>{}...)));
+
+  using First = indexed_list<typename std::tuple_element<0, std::tuple<Factors...>>::type>;
+  template <int L, int R>
+  static auto make_interval() -> TensorIndexInterval<
+      typename First::Scalar, First::Layout,
+      decltype(indexed_merge(open_interval_of<Fs, L, R>(typename indexed_list<Factors>::type{})...))>;
+  template <int L, int R>
+  using Interval = decltype(make_interval<L, R>());
+
+  // [L,R) as an operand: the factor, or the contraction held in tmp.
+  template <int L, int R>
+  static auto operand(std::true_type, const std::tuple<Factors...>& fs, const Split&, typename Interval<L, R>::Owned&) {
+    return std::get<L>(fs);
+  }
+  template <int L, int R>
+  static typename Interval<L, R>::View operand(std::false_type, const std::tuple<Factors...>& fs, const Split& split,
+                                               typename Interval<L, R>::Owned& tmp) {
+    const auto own = [&tmp](const auto& r) { indexed_own(tmp, r); };
+    bracket<L, R>(fs, split, own, std::make_index_sequence<R - L - 1>{});
+    return typename Interval<L, R>::View(tmp);
+  }
+
+  // sink([L,S) * [S,R)); a no-op if S is not an allowed split.
+  template <int L, int S, int R, typename Sink>
+  static void bracket_at(const std::tuple<Factors...>& factors, const Split& split, const Sink& sink) {
+    const auto halves = [&](const auto& fs) {
+      typename Interval<L, S>::Owned a;
+      typename Interval<S, R>::Owned b;
+      sink(indexed_contract(operand<L, S>(bool_constant<S == L + 1>{}, fs, split, a),
+                            operand<S, R>(bool_constant<R == S + 1>{}, fs, split, b)));
+    };
+    const auto skip = [](const auto&) {};
+    indexed_if(bool_constant<allowed(L, S, R)>{}, halves, skip, factors);
+  }
+  // sink([L,R)), R > L + 1, contracted at the split the plan chose.
+  template <int L, int R, typename Sink, size_t... Is>
+  static void bracket(const std::tuple<Factors...>& factors, const Split& split, const Sink& sink,
+                      std::index_sequence<Is...>) {
+    using At = void (*)(const std::tuple<Factors...>&, const Split&, const Sink&);
+    static constexpr At at[] = {&bracket_at<L, L + 1 + int(Is), R, Sink>...};
+    eigen_assert(split[L][R] > L);
+    at[split[L][R] - L - 1](factors, split, sink);
+  }
+};
+
+// The factors of an indexed tensor or product, in order.
+template <typename Expr, typename... BoundIndices>
+std::tuple<IndexedTensor<Expr, BoundIndices...>> indexed_factors(IndexedTensor<Expr, BoundIndices...> const& t) {
+  return std::make_tuple(t);
+}
+template <typename A, typename B>
+const typename IndexedProduct<A, B>::Factors& indexed_factors(IndexedProduct<A, B> const& p) {
+  return p.factors();
+}
+}  // namespace internal
+
+/** \brief The product a * b of indexed tensors or products, such as A(i,j)*B(j,k)*C(k,l).
+ *
+ * Assigned, or converted to a scalar, a product of three or more factors whose indices are each in at most two of
+ * them is contracted in the bracketing with the fewest multiply-adds for its extents. Otherwise, as in a sum, it is
+ * contracted as written.
+ */
+template <typename A, typename B>
+class IndexedProduct : public decltype(internal::indexed_contract(std::declval<const A&>(), std::declval<const B&>())) {
+  using Base = decltype(internal::indexed_contract(std::declval<const A&>(), std::declval<const B&>()));
+
+ public:
+  using Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
+                                          internal::indexed_factors(std::declval<const B&>())));
+
+  IndexedProduct(const A& a, const B& b)
+      : Base(internal::indexed_contract(a, b)),
+        m_factors(std::tuple_cat(internal::indexed_factors(a), internal::indexed_factors(b))) {}
+
+  const Factors& factors() const { return m_factors; }
+
+  // sink(the product), contracted in the planned bracketing.
+  template <typename Sink>
+  void evaluate(const Sink& sink) const {
+    using Chain = internal::indexed_chain<Factors>;
+    const auto planned = [&sink](const auto& factors) {
+      Chain::template bracket<0, Chain::n>(factors, Chain::plan(factors), sink,
+                                           std::make_index_sequence<Chain::n - 1>{});
+    };
+    const auto as_written = [&sink, this](const auto&) { sink(static_cast<const Base&>(*this)); };
+    internal::indexed_if(internal::bool_constant<Chain::plannable()>{}, planned, as_written, m_factors);
+  }
+
+  operator typename internal::indexed_scalar<Base>::type() const {
+    typename internal::indexed_scalar<Base>::type result{};
+    evaluate([&result](const auto& r) { result = r; });
+    return result;
+  }
+
+ private:
+  Factors m_factors;
+};
+
+/** \brief This is the operator* between two indexed tensors, or their products.
+ *
+ * It can be any combination of tensor contractions and tensor products, evaluated as an IndexedProduct.
+ */
+template <typename A, typename B,
+          typename = decltype(internal::indexed_factors(std::declval<const A&>()),
+                              internal::indexed_factors(std::declval<const B&>()))>
+IndexedProduct<A, B> operator*(const A& a, const B& b) {
+  return IndexedProduct<A, B>(a, b);
 }
 
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.

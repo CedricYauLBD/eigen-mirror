@@ -906,6 +906,10 @@ static void test_products() {
   Tensor4 r3542(3, 5, 4, 2);
   r3542(i, k, j, l) = a(i, j) * b(j, k) * dj(j, l);
   verify_indexed(r3542, contract(contract(a, b, P(1, 0)), dj));
+  // With parentheses, b(j,k) * dj(j,l) sums j first; a(i,j) then multiplies it as an outer product.
+  Tensor4 r3442(3, 4, 5, 2);
+  r3442(i, j, k, l) = a(i, j) * (b(j, k) * dj(j, l));
+  verify_indexed(r3442, contract(a, contract(b, dj, P(0, 0))));
 
   // Scalars, sums, expression and chipped factors.
   r32(i, l) = Scalar(2) * a(i, j) * b(j, k) * c(k, l);
@@ -957,6 +961,33 @@ static void test_products() {
   verify_indexed(row, a.chip(1, 0));
 }
 
+// The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
+// is (A0 (A1 A2)) ((A3 A4) A5).
+template <int DataLayout>
+static void test_bracketing() {
+  const auto all = [](int, int, int) { return true; };
+  const std::array<Index, 7> p = {{30, 35, 15, 5, 10, 20, 25}};
+  const auto split = internal::indexed_bracketing<6>(all, [&p](int l, int s, int r) { return p[l] * p[s] * p[r]; });
+  VERIFY_IS_EQUAL(split[0][6], 3);
+  VERIFY_IS_EQUAL(split[0][3], 1);
+  VERIFY_IS_EQUAL(split[3][6], 5);
+  // Ties give left to right.
+  const auto ties = internal::indexed_bracketing<4>(all, [](int, int, int) { return Index(1); });
+  VERIFY_IS_EQUAL(ties[0][4], 3);
+  VERIFY_IS_EQUAL(ties[0][3], 2);
+
+  // x(i,j) * (y(j,k) * z(k,l)): n^2 m + n^2 m multiply-adds against n^3 + n^2 m from the left.
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 x = random_tensor<Tensor2>(16, 16), y = random_tensor<Tensor2>(16, 16),
+                z = random_tensor<Tensor2>(16, 2);
+  const auto product = x(i, j) * y(j, k) * z(k, l);
+  using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
+  VERIFY(Chain::plannable());
+  VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
+  // j in three factors: contracted left to right, as written.
+  VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::plannable());
+}
+
 EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_1(test_indexed_expression<ColMajor>());
   CALL_SUBTEST_1(test_indexed_expression<RowMajor>());
@@ -986,4 +1017,6 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_13((test_products<float, RowMajor>()));
   CALL_SUBTEST_14((test_products<double, ColMajor>()));
   CALL_SUBTEST_14((test_products<std::complex<float>, RowMajor>()));
+  CALL_SUBTEST_15(test_bracketing<ColMajor>());
+  CALL_SUBTEST_15(test_bracketing<RowMajor>());
 }
