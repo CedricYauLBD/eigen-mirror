@@ -155,9 +155,6 @@ void bunch_kaufman_factor(const char *name, const char *uplo, EIGEN_BLAS_INT *n,
   if (query || *n == 0) return;
 
   MatrixType A_map(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
-  // Pass the kernel a Ref, not the Map: its 2x2-pivot update builds blocks of its argument once per trailing column,
-  // and a block nests a Ref by reference but a Map by value. GCC 15 copies the larger blocks through the stack with
-  // narrow stores and wide loads, which defeats store forwarding (3.9x the cycles for complex<double> at n = 64).
   Eigen::Ref<PlainMatrixType, 0, Eigen::OuterStride<>> A(A_map);
   TranspositionsType transpositions(*n);
   ScalarVector subdiag(*n);
