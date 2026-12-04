@@ -296,11 +296,24 @@ try {
   }
 
   $show_stats = $true
-  # Windows builds sometimes fail due heap errors. In that case, try
-  # building the rest, then try to build again with a single thread.
-  cmake --build . ${target} -- -k0 || cmake --build . ${target} -- -k0 -j1
+  # The console gets the build output without MSVC's template context, up to a
+  # byte budget; build.log gets all of it and is published with the build
+  # directory.  See filter_build_log.ps1.
+  . (Join-Path $PSScriptRoot "filter_build_log.ps1")
+  $build_log = Join-Path (Get-Location).Path "build.log"
+  if (Test-Path $build_log) { Remove-Item -Force $build_log }
+  Invoke-FilteredBuild $build_log { cmake --build . ${target} -- -k0 }
+  # Windows builds sometimes fail due to heap errors.  After such a failure the
+  # rest is built by now, so build again with a single thread.  A build that
+  # failed without one has ordinary compile errors, which a second pass would
+  # only repeat, serially.
+  if ($LASTEXITCODE -ne 0 -and $script:build_log_resource_error) {
+    "Build ran out of memory; building again with a single thread."
+    Invoke-FilteredBuild $build_log { cmake --build . ${target} -- -k0 -j1 }
+  }
 
   $success = $LASTEXITCODE
+  Write-BuildLogSummary $build_log
 } finally {
   # Hit/miss summary and daemon teardown. Runs on early exits and failures too:
   # stopping the sccache server releases its Windows file lock on
