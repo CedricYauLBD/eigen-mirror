@@ -526,6 +526,12 @@ struct bunch_kaufman<Lower> {
     const Index n = mat.rows();
     const RealScalar alpha = bunch_kaufman_alpha<RealScalar>();
     Index info = 0;
+    // A row-major `mat` (the transpose that bunch_kaufman<Upper> passes) stores a column with a stride. The 2x2
+    // update then works by rows, from contiguous copies of the two pivot columns and of the conjugated factor
+    // columns: four vectors, on the stack up to EIGEN_STACK_ALLOCATION_LIMIT.
+    constexpr bool is_row_major = MatrixType::IsRowMajor && bool(has_direct_access<MatrixType>::value) &&
+                                  int(MatrixType::InnerStrideAtCompileTime) == 1;
+    ei_declare_aligned_stack_constructed_variable(Scalar, scratch, is_row_major ? 4 * (n - k0) : 0, nullptr);
 
     Index k = k0;
     while (k < n) {
@@ -636,19 +642,56 @@ struct bunch_kaufman<Lower> {
           const RealScalar t = RealScalar(1) / denom;
           auto c0 = mat.col(k).tail(rs);
           auto c1 = mat.col(k + 1).tail(rs);
-          for (Index j = 0; j < rs; ++j) {
-            const Scalar u0 = c0.coeff(j);
-            const Scalar u1 = c1.coeff(j);
-            const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
-            const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
-            const Index len = rs - j;
-            mat.col(k + 2 + j).tail(len) -= numext::conj(l0) * c0.tail(len) + numext::conj(l1) * c1.tail(len);
-            c0.coeffRef(j) = l0;
-            c1.coeffRef(j) = l1;
-            // Keep the updated diagonal exactly real (the correction is Hermitian; roundoff would
-            // otherwise leave a tiny imaginary part).
-            EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
-              mat.coeffRef(k + 2 + j, k + 2 + j) = Scalar(numext::real(mat.coeff(k + 2 + j, k + 2 + j)));
+          // Below 16 rows the copies cost more than the strided column updates do.
+          const bool by_rows = is_row_major && rs >= 16;
+          if (by_rows) {
+            // The same update by rows, which are contiguous here:
+            //   A22(i, 0:i) -= u0_i*conj(l0(0:i))^T + u1_i*conj(l1(0:i))^T.
+            using ScratchVector = Map<Matrix<Scalar, Dynamic, 1>>;
+            using Packet = typename packet_traits<Scalar>::type;
+            const Index PacketSize = unpacket_traits<Packet>::size;
+            ScratchVector u0(scratch, rs), u1(scratch + rs, rs), cl0(scratch + 2 * rs, rs), cl1(scratch + 3 * rs, rs);
+            u0 = c0;
+            u1 = c1;
+            for (Index j = 0; j < rs; ++j) {
+              const Scalar l0 = t * numext::divide(ak * u0.coeff(j) - u1.coeff(j), cjd);
+              const Scalar l1 = t * numext::divide(akm1 * u1.coeff(j) - u0.coeff(j), d21);
+              c0.coeffRef(j) = l0;
+              c1.coeffRef(j) = l1;
+              cl0.coeffRef(j) = numext::conj(l0);
+              cl1.coeffRef(j) = numext::conj(l1);
+            }
+            for (Index i = 0; i < rs; ++i) {
+              const Scalar a0 = u0.coeff(i), a1 = u1.coeff(i);
+              const Packet p0 = pset1<Packet>(a0), p1 = pset1<Packet>(a1);
+              Scalar* row = &mat.coeffRef(k + 2 + i, k + 2);
+              const Index len = i + 1, vectorized_end = len - len % PacketSize;
+              Index j = 0;
+              for (; j < vectorized_end; j += PacketSize) {
+                const Packet update =
+                    padd(pmul(p0, ploadu<Packet>(cl0.data() + j)), pmul(p1, ploadu<Packet>(cl1.data() + j)));
+                pstoreu(row + j, psub(ploadu<Packet>(row + j), update));
+              }
+              for (; j < len; ++j) row[j] -= a0 * cl0.coeff(j) + a1 * cl1.coeff(j);
+              EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+                mat.coeffRef(k + 2 + i, k + 2 + i) = Scalar(numext::real(mat.coeff(k + 2 + i, k + 2 + i)));
+              }
+            }
+          } else {
+            for (Index j = 0; j < rs; ++j) {
+              const Scalar u0 = c0.coeff(j);
+              const Scalar u1 = c1.coeff(j);
+              const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
+              const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
+              const Index len = rs - j;
+              mat.col(k + 2 + j).tail(len) -= numext::conj(l0) * c0.tail(len) + numext::conj(l1) * c1.tail(len);
+              c0.coeffRef(j) = l0;
+              c1.coeffRef(j) = l1;
+              // Keep the updated diagonal exactly real (the correction is Hermitian; roundoff would
+              // otherwise leave a tiny imaginary part).
+              EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+                mat.coeffRef(k + 2 + j, k + 2 + j) = Scalar(numext::real(mat.coeff(k + 2 + j, k + 2 + j)));
+              }
             }
           }
         }
