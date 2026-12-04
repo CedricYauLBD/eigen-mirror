@@ -84,7 +84,7 @@ class Bezier {
   /**
    * \brief Creates a constant zero curve. For curves with dynamic degree the resulting degree is 0.
    */
-  Bezier() : m_ctrls(ControlPointVectorType::Zero(Dimension, Degree == Dynamic ? 1 : Degree + 1)) {}
+  Bezier() = default;
 
   /**
    * \brief Creates a curve from its control points.
@@ -164,12 +164,12 @@ class Bezier {
   void keepRight(Scalar u);
 
  private:
-  ControlPointVectorType m_ctrls; /*!< Control points, one per column. */
+  /*! Control points, one per column. */
+  ControlPointVectorType m_ctrls = ControlPointVectorType::Zero(Dimension, Degree == Dynamic ? 1 : Degree + 1);
 };
 
 template <typename Scalar_, int Dim_, int Degree_>
-typename Bezier<Scalar_, Dim_, Degree_>::BasisVectorType Bezier<Scalar_, Dim_, Degree_>::BasisFunctions(Scalar u,
-                                                                                                        Index degree) {
+auto Bezier<Scalar_, Dim_, Degree_>::BasisFunctions(Scalar u, Index degree) -> BasisVectorType {
   eigen_assert(degree >= 0);
   BasisVectorType N;
   N.resize(degree + 1);
@@ -178,8 +178,7 @@ typename Bezier<Scalar_, Dim_, Degree_>::BasisVectorType Bezier<Scalar_, Dim_, D
 }
 
 template <typename Scalar_, int Dim_, int Degree_>
-typename Bezier<Scalar_, Dim_, Degree_>::BasisVectorType Bezier<Scalar_, Dim_, Degree_>::BasisFunctionDerivatives(
-    Scalar u, Index degree) {
+auto Bezier<Scalar_, Dim_, Degree_>::BasisFunctionDerivatives(Scalar u, Index degree) -> BasisVectorType {
   eigen_assert(degree >= 0);
   BasisVectorType dN = BasisVectorType::Zero(degree + 1);
   if (degree == 0) return dN;
@@ -193,8 +192,8 @@ typename Bezier<Scalar_, Dim_, Degree_>::BasisVectorType Bezier<Scalar_, Dim_, D
 }
 
 template <typename Scalar_, int Dim_, int Degree_>
-typename Bezier<Scalar_, Dim_, Degree_>::BasisDerivativeType Bezier<Scalar_, Dim_, Degree_>::BasisFunctionDerivatives(
-    Scalar u, Index degree, Index order) {
+auto Bezier<Scalar_, Dim_, Degree_>::BasisFunctionDerivatives(Scalar u, Index degree, Index order)
+    -> BasisDerivativeType {
   eigen_assert(degree >= 0 && order >= 0);
   BasisDerivativeType dN = BasisDerivativeType::Zero(order + 1, degree + 1);
 
@@ -220,26 +219,24 @@ typename Bezier<Scalar_, Dim_, Degree_>::BasisDerivativeType Bezier<Scalar_, Dim
 }
 
 template <typename Scalar_, int Dim_, int Degree_>
-typename Bezier<Scalar_, Dim_, Degree_>::DerivativeType Bezier<Scalar_, Dim_, Degree_>::derivatives(Scalar u,
-                                                                                                    Index order) const {
+auto Bezier<Scalar_, Dim_, Degree_>::derivatives(Scalar u, Index order) const -> DerivativeType {
   eigen_assert(order >= 0);
   const Index p = degree();
   DerivativeType der = DerivativeType::Zero(Dimension, order + 1);
 
   // The k-th derivative is a Bezier curve of degree p-k whose control points are the
-  // k-th forward differences of the control points scaled by p!/(p-k)!.
+  // k-th forward differences of the control points scaled by p!/(p-k)!, held in the first p-k+1 columns of diffs.
   Array<Scalar, Dimension, Dynamic> diffs = m_ctrls;
-  Array<Scalar, 1, Dynamic> N;
+  Array<Scalar, 1, Dynamic> N(p + 1);
   const Index maxOrder = numext::mini(order, p);
   for (Index k = 0; k <= maxOrder; ++k) {
     const Index m = p - k;
-    N.resize(m + 1);
-    internal::bernstein_basis(u, m, N);
-    der.col(k) = (diffs.matrix() * N.matrix().transpose()).array();
-    if (k < maxOrder) {
-      Array<Scalar, Dimension, Dynamic> next = Scalar(m) * (diffs.rightCols(m) - diffs.leftCols(m));
-      diffs.swap(next);
-    }
+    auto Nm = N.head(m + 1);
+    internal::bernstein_basis(u, m, Nm);
+    der.col(k) = (diffs.leftCols(m + 1).matrix() * Nm.matrix().transpose()).array();
+    // In place: ascending j reads column j+1 before it is overwritten.
+    if (k < maxOrder)
+      for (Index j = 0; j < m; ++j) diffs.col(j) = Scalar(m) * (diffs.col(j + 1) - diffs.col(j));
   }
   return der;
 }
@@ -258,7 +255,9 @@ void Bezier<Scalar_, Dim_, Degree_>::split(Scalar u, Bezier& left, Bezier& right
   left.m_ctrls.resize(Dimension, p + 1);
   left.m_ctrls.col(0) = w.col(0);
   for (Index r = 1; r <= p; ++r) {
-    for (Index j = 0; j <= p - r; ++j) w.col(j) = u1 * w.col(j) + u * w.col(j + 1);
+    // Overlapping shifted blocks: correct only because Eigen assigns columns in ascending order,
+    // so column j+1 is read before it is overwritten.
+    w.leftCols(p - r + 1) = u1 * w.leftCols(p - r + 1) + u * w.middleCols(1, p - r + 1);
     left.m_ctrls.col(r) = w.col(0);
   }
 }
@@ -278,7 +277,8 @@ void Bezier<Scalar_, Dim_, Degree_>::keepRight(Scalar u) {
   const Scalar u1 = Scalar(1) - u;
   // col(p-r) holds R_{p-r} after level r and is not written again.
   for (Index r = 1; r <= p; ++r)
-    for (Index j = 0; j <= p - r; ++j) m_ctrls.col(j) = u1 * m_ctrls.col(j) + u * m_ctrls.col(j + 1);
+    // rely on ascending colu,n order
+    m_ctrls.leftCols(p - r + 1) = u1 * m_ctrls.leftCols(p - r + 1) + u * m_ctrls.middleCols(1, p - r + 1);
 }
 
 }  // namespace Eigen

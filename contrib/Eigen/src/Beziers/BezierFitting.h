@@ -88,7 +88,7 @@ void BezierFitting<BezierType>::ChordLengths(const PointArrayType& pts, Paramete
   params.resize(n);
   params(0) = Scalar(0);
   // stableNorm avoids overflow/underflow of the squared differences.
-  params.tail(n - 1) = (pts.array().rightCols(n - 1) - pts.array().leftCols(n - 1)).matrix().colwise().stableNorm();
+  params.tail(n - 1) = (pts.rightCols(n - 1) - pts.leftCols(n - 1)).matrix().colwise().stableNorm();
   const Scalar longest = params.tail(n - 1).maxCoeff();
   if (!(longest > Scalar(0))) {
     params = ParameterVectorType::LinSpaced(n, Scalar(0), Scalar(1));
