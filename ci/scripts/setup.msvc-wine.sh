@@ -25,6 +25,24 @@
 # The msvc-wine scripts (ISC licensed) ship in the CI image; fall back to a
 # clone so this also works outside it, e.g. when reproducing a failure locally.
 msvc_wine_dir="${EIGEN_CI_MSVC_WINE_DIR:-/opt/msvc-wine}"
+# The image records its commit beside the scripts.  A clone checks out the one
+# the image is built from, read from the file both sides use so they cannot
+# drift; the Dockerfile has it in its build context.
+if [ -f "${msvc_wine_dir}/vsdownload.py" ]; then
+  msvc_wine_commit=$(cat "${msvc_wine_dir%/}-commit.txt" 2>/dev/null)
+else
+  msvc_wine_commit="${EIGEN_CI_MSVC_WINE_COMMIT}"
+  if [ -z "${msvc_wine_commit}" ]; then
+    commit_file="$(dirname "${BASH_SOURCE[0]}")/../docker"
+    commit_file="${commit_file}/ubuntu-24.04-amd64-msvc-wine-build"
+    msvc_wine_commit=$(cat "${commit_file}/msvc-wine-commit.txt") || return 1
+  fi
+fi
+
+# One Wine prefix per job, created by install.sh's wineboot when it installs the
+# toolchain and otherwise by the first compile; never the user's ~/.wine.
+export WINEDEBUG=-all
+export WINEPREFIX="${WINEPREFIX:-${PWD}/.wine}"
 
 # Resolve from the manifest pinned in the CI image when there is one, so the
 # serviced compiler build only changes when that image is rebuilt.  Outside
@@ -46,16 +64,18 @@ fi
 # A runner can keep the toolchain on its own disk across jobs: set
 # EIGEN_CI_MSVC_CACHE_DIR in its config.toml to a directory on a volume that
 # outlives the job container.  Only a pinned manifest fixes the toolchain, so
-# only then is an install reused, keyed by the manifest and the Visual Studio
-# version.  The install goes to <key>.tmp and is renamed when complete, under a
-# lock, so a directory named <key> is always whole and concurrent jobs install
-# it once.  Old keys are not removed; that is the runner's to prune.
+# only then is an install reused, keyed by the manifest, the Visual Studio
+# version and the msvc-wine commit that generates the wrappers.  The install
+# goes to <key>.tmp and is renamed when complete, under a lock, so a directory
+# named <key> is always whole and concurrent jobs install it once.  Old keys
+# are not removed; that is the runner's to prune.
 msvc_dir="${EIGEN_CI_MSVC_DIR:-${PWD}/.msvc}"
 msvc_install_dir="${msvc_dir}"
 msvc_lock=""
 if [ -z "${EIGEN_CI_MSVC_DIR}" ] && [ -n "${EIGEN_CI_MSVC_CACHE_DIR}" ] && \
-   [ -n "${msvc_manifest_version}" ]; then
-  msvc_dir="${EIGEN_CI_MSVC_CACHE_DIR}/${msvc_manifest_version}-vs${EIGEN_CI_MSVC_VS_VERSION:-17.14}"
+   [ -n "${msvc_manifest_version}" ] && [ -n "${msvc_wine_commit}" ]; then
+  msvc_dir="${EIGEN_CI_MSVC_CACHE_DIR}/${msvc_manifest_version}"
+  msvc_dir="${msvc_dir}-vs${EIGEN_CI_MSVC_VS_VERSION:-17.14}-${msvc_wine_commit:0:12}"
   msvc_install_dir="${msvc_dir}.tmp"
   mkdir -p "${EIGEN_CI_MSVC_CACHE_DIR}"
   exec {msvc_lock}>"${msvc_dir}.lock"
@@ -69,15 +89,6 @@ if [ ! -x "${msvc_dir}/bin/x64/cl" ]; then
     rm -rf "${msvc_install_dir}"
   fi
   if [ ! -f "${msvc_wine_dir}/vsdownload.py" ]; then
-    # Check out the commit the CI image is built from, read from the one file
-    # both sides use so they cannot drift; the Dockerfile has it in its build
-    # context.
-    msvc_wine_commit="${EIGEN_CI_MSVC_WINE_COMMIT}"
-    if [ -z "${msvc_wine_commit}" ]; then
-      commit_file="$(dirname "${BASH_SOURCE[0]}")/../docker"
-      commit_file="${commit_file}/ubuntu-24.04-amd64-msvc-wine-build"
-      msvc_wine_commit=$(cat "${commit_file}/msvc-wine-commit.txt") || return 1
-    fi
     msvc_wine_dir="${PWD}/.msvc-wine"
     rm -rf "${msvc_wine_dir}"
     git clone -q https://github.com/mstorsjo/msvc-wine.git "${msvc_wine_dir}"
@@ -100,7 +111,10 @@ if [ ! -x "${msvc_dir}/bin/x64/cl" ]; then
   # because the image installs 64-bit Wine only, so wineboot cannot register the
   # 32-bit subsystem.  Nothing here needs it -- the compiler, the linker and the
   # tests they produce are all x64 -- and WINEARCH=win64 does not suppress it.
-  "${msvc_wine_dir}/install.sh" "${msvc_install_dir}" &&
+  # It runs without the lock descriptor, which the wineserver its wineboot
+  # starts would otherwise inherit and hold past the install.
+  ( if [ -n "${msvc_lock}" ]; then exec {msvc_lock}>&-; fi
+    "${msvc_wine_dir}/install.sh" "${msvc_install_dir}" ) &&
   # The wrappers find the toolchain relative to themselves, so it can move.
   if [ -n "${msvc_lock}" ]; then
     mv "${msvc_install_dir}" "${msvc_dir}"
@@ -115,5 +129,3 @@ fi
 export EIGEN_CI_MSVC_TOOLSET=$(sed -n 's/^MSVCVER=//p' "${msvc_dir}/bin/x64/msvcenv.sh")
 
 export PATH="${msvc_dir}/bin/x64:${PATH}"
-export WINEDEBUG=-all
-export WINEPREFIX="${WINEPREFIX:-${PWD}/.wine}"

@@ -87,8 +87,8 @@ container:
     volumes = ["/srv/eigen-msvc:/msvc-cache"]
 ```
 
-Each pinned manifest and Visual Studio version installs once (~3 GB) into its
-own subdirectory; `setup.msvc-wine.sh` describes the locking.  Old versions are
+Each pinned manifest, Visual Studio version and msvc-wine commit installs once
+(~3 GB) into its own subdirectory; `setup.msvc-wine.sh` describes the locking.  Old versions are
 not removed.  The toolchain stays on that runner, which the license's
 "dedicated solely to your use" clause requires: never point this at storage
 other runners or projects share.
