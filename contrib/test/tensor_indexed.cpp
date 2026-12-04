@@ -8,6 +8,7 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+#define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
 
 #include <Eigen/Tensor>
@@ -940,6 +941,12 @@ static void test_products() {
   expected = contract(lhs, s1, P(1, 0));
   dest(i, k) = lhs(i, j) * s1(j, k);
   verify_indexed(Tensor2(dest), expected);
+
+  // Bound in the same order and apart in memory: written into the destination without a temporary.
+  internal::set_is_malloc_allowed(false);
+  r3(i) = a(i, j) * v4(j);
+  internal::set_is_malloc_allowed(true);
+  verify_indexed(r3, contract(a, v4, P(1, 0)));
 
   // Every factor above is const; so are a transposed and a chipped source.
   Tensor2 r43(4, 3);

@@ -256,6 +256,37 @@ void indexed_tensor_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, 
   this_->expression().shuffle(Eigen::IndexList<Eigen::type2index<BoundDims>...>{}) =
       other.expression().shuffle(Eigen::IndexList<Eigen::type2index<OtherBoundDims>...>{});
 }
+// Assigns other to *this_ through indexed_tensor_assign().
+template <typename Dest, typename Other>
+void indexed_assign(Dest* this_, const Other& other) {
+  indexed_tensor_assign(this_, other);
+}
+// Both sides bound in the same order: the shuffles cancel, and the contraction is written straight into the
+// destination unless a factor may overlap it.
+template <typename TensorExpr, int... IndexIds, DimensionIndex... BoundDims, typename Dims, typename Lhs, typename Rhs,
+          typename Kernel>
+void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDims>...>* this_,
+                    IndexedTensor<const TensorContractionOp<Dims, Lhs, Rhs, Kernel>,
+                                  BoundTensorIndex<IndexIds, BoundDims>...> const& other) {
+  // [begin, end) of the memory of t; empty if t is an expression.
+  const auto memory = [](const auto& t) {
+    const DefaultDevice device;
+    const TensorEvaluator<const remove_cvref_t<decltype(t)>, DefaultDevice> e(t, device);
+    const void* begin = e.data();
+    return std::make_pair(begin, begin ? static_cast<const void*>(e.data() + e.dimensions().TotalSize()) : begin);
+  };
+  const auto dest = memory(this_->expression());
+  const auto apart = [&](const auto& m) {
+    const std::less<const void*> before;
+    return m.first && !(before(m.first, dest.second) && before(dest.first, m.second));
+  };
+  if (dest.first && apart(memory(other.expression().lhsExpression())) &&
+      apart(memory(other.expression().rhsExpression()))) {
+    this_->expression() = other.expression();
+  } else {
+    indexed_tensor_assign(this_, other);
+  }
+}
 
 }  // namespace internal
 
@@ -263,13 +294,13 @@ template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const&& other) {
-  internal::indexed_tensor_assign(this, other);
+  internal::indexed_assign(this, other);
 }
 template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
-  internal::indexed_tensor_assign(this, other);
+  internal::indexed_assign(this, other);
 }
 
 namespace internal {
