@@ -98,6 +98,15 @@ that the operands' sparsity patterns generate, even one whose sum cancels to exa
 finished values at or below its tolerance. So the two produce different patterns from the same operands, and a test
 written against one does not transfer to the other.
 
+`C += A * B` and `C -= A * B` with sparse `C`, and the same with a scalar factor on the product, pass `C` to the
+kernel as an addend (`sparse_compound_assign` in [`SparseProduct.h`](../Eigen/src/SparseCore/SparseProduct.h)). The
+accumulator sums each vector of `C` after the product terms, so an entry is `p + c`, which equals the `c + p` of a sum
+through a temporary product bit for bit, except where the compiler contracts the last product term with `c` into an
+FMA. Keep the addend after the terms when you change the order in which `sparse_accumulator` sums. `-=` negates each
+rhs value, which is exact, and a factor `alpha` scales each rhs value, so the entry is `c + sum x (alpha y)`, not
+`c + alpha sum x y`. Scalars for which those moves do not hold, such as a scalar whose product does not commute, go
+through a temporary product in the storage order of `C`.
+
 When you change where the predicate runs, apply it only to the finished sum of an index. A partial sum can be small
 while the final sum is large. `prune_inner_vector` therefore filters each inner vector once it is complete.
 

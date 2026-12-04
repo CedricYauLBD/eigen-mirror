@@ -299,6 +299,11 @@ sm3 = sm1 * sm2;
 sm3 = 4 * sm1.adjoint() * sm2;
     \endcode
     The result is compressed, its inner indices are sorted, and its storage holds exactly `sm3.nonZeros()` entries.
+    A product can also be added to or subtracted from a sparse matrix of either storage order, with an optional scalar factor. The product kernel then reads the destination as one more term of each row or column, so neither the product nor the sum is held in a temporary matrix:
+    \code
+sm3 += sm1 * sm2;
+sm3 -= 2 * (sm1 * sm2);
+    \endcode
     The second form drops the explicit zeros, or the values smaller than a given threshold, as each row or column of the result is completed, so they never take storage. It is enabled and controlled through the `pruned()` function:
     \code
 sm3 = (sm1 * sm2).pruned();                  // removes numerical zeros
