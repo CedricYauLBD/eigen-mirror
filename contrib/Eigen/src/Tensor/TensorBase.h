@@ -1022,6 +1022,16 @@ class TensorBase<Derived, ReadOnlyAccessors>
     #include EIGEN_READONLY_TENSORBASE_PLUGIN
     #endif
 
+    // Einstein notation
+    template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
+    inline auto operator()(IndexTypes... indices) {
+      return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
+    }
+    template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
+    inline auto operator()(IndexTypes... indices) const {
+      return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
+    }
+
     EIGEN_DEVICE_FUNC
     EIGEN_STRONG_INLINE const Derived& derived() const { return *static_cast<const Derived*>(this); }
 
@@ -1251,6 +1261,16 @@ class TensorBase : public TensorBase<Derived, ReadOnlyAccessors> {
     #ifdef EIGEN_TENSORBASE_PLUGIN
     #include EIGEN_TENSORBASE_PLUGIN
     #endif
+
+    // Einstein notation
+    template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
+    inline auto operator()(IndexTypes... indices) {
+      return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
+    }
+    template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
+    inline auto operator()(IndexTypes... indices) const {
+      return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
+    }
 
  protected:
     EIGEN_DEFAULT_EMPTY_CONSTRUCTOR_AND_DESTRUCTOR(TensorBase)

@@ -91,7 +91,9 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
   struct isOfNormalIndex {
     static constexpr bool is_array = std::is_base_of<array<Index, NumIndices>, CustomIndices>::value;
     static constexpr bool is_int = NumTraits<CustomIndices>::IsInteger;
-    static constexpr bool value = is_array | is_int;
+    static constexpr bool is_TensorIndex =
+        std::is_base_of<TensorIndexBase, internal::remove_all_t<CustomIndices>>::value;
+    static constexpr bool value = is_array | is_int | is_TensorIndex;
   };
 
  public:
@@ -220,6 +222,9 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     eigen_assert(internal::indices_fit<Index>(otherIndices...));
     return operator()(array<Index, NumIndices>{{firstIndex, secondIndex, static_cast<Index>(otherIndices)...}});
   }
+
+  // Einstein notation
+  using TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexType_>>::operator();
 
   // normal indices
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator()(const array<Index, NumIndices>& indices) {
