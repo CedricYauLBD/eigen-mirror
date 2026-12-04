@@ -405,13 +405,13 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
     std::istringstream iss(eigs_sigma);
     iss.imbue(std::locale::classic());
     double value;
-    iss >> value;
+    iss >> std::noskipws >> value;
     const bool parse_failed = iss.fail();  // no conversion, or out of range
     const bool all_read = iss.eof();       // nothing else must remain
 
     // convert to RealScalar and check
     sigma = static_cast<RealScalar>(value);
-    if (parse_failed || !all_read || !(std::isfinite)(sigma)) {
+    if (parse_failed || !all_read || !(numext::isfinite)(sigma)) {
       m_info = InvalidInput;
       return *this;
     }
