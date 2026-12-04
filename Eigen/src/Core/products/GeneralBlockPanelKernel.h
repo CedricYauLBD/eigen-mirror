@@ -546,10 +546,10 @@ struct RhsPanelHelper {
 template <typename Packet>
 struct QuadPacket {
   Packet B_0, B1, B2, B3;
-  const Packet& get(const FixedInt<0>&) const { return B_0; }
-  const Packet& get(const FixedInt<1>&) const { return B1; }
-  const Packet& get(const FixedInt<2>&) const { return B2; }
-  const Packet& get(const FixedInt<3>&) const { return B3; }
+  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<0>&) const { return B_0; }
+  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<1>&) const { return B1; }
+  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<2>&) const { return B2; }
+  EIGEN_ALWAYS_INLINE const Packet& get(const FixedInt<3>&) const { return B3; }
 };
 
 template <int N, typename T1, typename T2, typename T3>
@@ -666,17 +666,17 @@ class gebp_traits {
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_ALWAYS_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
   EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const { dest = ploadquad<RhsPacket>(b); }
 
   template <typename LhsPacketType>
-  EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_ALWAYS_INLINE void loadLhs(const LhsScalar* a, LhsPacketType& dest) const {
     dest = pload<LhsPacketType>(a);
   }
 
   template <typename LhsPacketType>
-  EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_ALWAYS_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
     dest = ploadu<LhsPacketType>(a);
   }
 
@@ -697,7 +697,7 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename Conjugator>
-  EIGEN_STRONG_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+  EIGEN_ALWAYS_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
                                         RhsPacketType& tmp, const Conjugator& cj, std::true_type) const {
     tmp = b;
     tmp = cj.pmul(a, tmp);
@@ -705,14 +705,14 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename Conjugator>
-  EIGEN_STRONG_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+  EIGEN_ALWAYS_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
                                         RhsPacketType& tmp, const Conjugator& cj, std::false_type) const {
     EIGEN_UNUSED_VARIABLE(tmp);
     c = padd(c, cj.pmul(a, b));
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
+  EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c, RhsPacket& tmp,
                                 const LaneIdType& lane) const {
     madd(a, b.get(lane), c, tmp, lane);
   }
