@@ -165,10 +165,21 @@ void bunch_kaufman_factor(const char *name, const char *uplo, EIGEN_BLAS_INT *n,
   } else {
     // Reflect the upper triangle across the anti-diagonal. Its transpose then exposes J A J
     // to the lower kernel, with positive strides and without accessing the unused triangle.
+    // The reflection runs in 8 x 8 tiles: one side of each swap walks along a row, and the 8 cache lines a tile
+    // touches there fit one L1 cache set even when the leading dimension is a multiple of the page size.
     const auto reflect_upper = [&] {
-      for (Eigen::Index j = 0; j < A.cols(); ++j)
-        for (Eigen::Index i = 0; i <= j && i < A.rows() - 1 - j; ++i)
-          std::swap(A(i, j), A(A.rows() - 1 - j, A.cols() - 1 - i));
+      const Eigen::Index size = A.rows(), ld = A.outerStride(), tile = 8;
+      Scalar *a = A.data();
+      for (Eigen::Index j0 = 0; j0 < size; j0 += tile)
+        for (Eigen::Index i0 = 0; i0 <= j0 + tile - 1 && i0 < size - 1 - j0; i0 += tile) {
+          const Eigen::Index j1 = std::min(j0 + tile, size);
+          for (Eigen::Index j = j0; j < j1; ++j) {
+            const Eigen::Index i1 = std::min(std::min(i0 + tile, j + 1), size - 1 - j);
+            Scalar *src = a + j * ld;                            // A(i, j)
+            Scalar *dst = a + (size - 1) * ld + (size - 1 - j);  // A(size-1-j, size-1-i) is dst[-i * ld]
+            for (Eigen::Index i = i0; i < i1; ++i) std::swap(src[i], dst[-i * ld]);
+          }
+        }
     };
     reflect_upper();
     auto reversed = A.transpose();

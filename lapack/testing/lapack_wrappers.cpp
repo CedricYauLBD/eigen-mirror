@@ -483,6 +483,34 @@ void test_bunch_kaufman() {
   }
 }
 
+// With LDA > N the factorization works on the leading N rows and leaves the rest of the array alone. The sizes
+// straddle the 8 x 8 tiles in which UPLO = 'U' reflects the upper triangle.
+template <typename Scalar>
+void test_bunch_kaufman_padded_lda() {
+  for (char uplo : {'L', 'U'}) {
+    for (Int n : {1, 7, 8, 9, 16, 23, 70}) {
+      const Mat<Scalar> A0 = random_hermitian<Scalar>(n);
+      Mat<Scalar> A = A0;
+      poison_opposite(A, uplo);
+      const Int pad = 3;
+      Int size = n, lda = n + pad, lwork = n, info = -99;
+      Mat<Scalar> padded = Mat<Scalar>::Constant(lda, n, make_nan<Scalar>());
+      padded.topRows(n) = A;
+      const Mat<Scalar> before = padded;
+      std::vector<Int> ipiv(n, 0);
+      std::vector<Scalar> work(lwork);
+      Lapack<Scalar>::bktrf(&uplo, &size, rp(padded.data()), &lda, ipiv.data(), rp(work.data()), &lwork, &info);
+      VERIFY_IS_EQUAL(info, 0);
+      check_ipiv(uplo, ipiv);
+      VERIFY(same_bits(Mat<Scalar>(padded.bottomRows(pad)), Mat<Scalar>(before.bottomRows(pad))));
+      const Mat<Scalar> F = padded.topRows(n);
+      VERIFY(opposite_untouched(F, A, uplo));
+      check_bk_factor(uplo, A0, F, ipiv);
+      check_bktrs(uplo, A0, F, ipiv);
+    }
+  }
+}
+
 // The reference xHETRF reads only the real part of the diagonal.
 template <typename Scalar>
 void test_hetrf_ignores_imaginary_diagonal() {
@@ -1269,6 +1297,7 @@ EIGEN_DECLARE_TEST(lapack_wrappers) {
   for (Int i = 0; i < g_repeat; ++i) {
     LW_FOR_ALL_SCALARS(test_pstrf);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman);
+    LW_FOR_ALL_SCALARS(test_bunch_kaufman_padded_lda);
     LW_FOR_ALL_SCALARS(test_hetrf_ignores_imaginary_diagonal);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman_reference_pivots);
     LW_FOR_ALL_SCALARS(test_bunch_kaufman_scaled_2x2);
