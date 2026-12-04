@@ -123,6 +123,31 @@ static void BM_Contraction_RowMajor(benchmark::State& state) {
       benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
 }
 
+// --- The same product in indexed notation ---
+static void BM_IndexedContraction(benchmark::State& state) {
+  const int M = state.range(0);
+  const int N = state.range(1);
+  const int K = state.range(2);
+
+  Tensor<Scalar, 2> A(M, K);
+  Tensor<Scalar, 2> B(K, N);
+  Tensor<Scalar, 2> C(M, N);
+  A.setRandom();
+  B.setRandom();
+
+  TensorIndex<0> i;
+  TensorIndex<1> j;
+  TensorIndex<2> k;
+
+  for (auto _ : state) {
+    C(i, k) = A(i, j) * B(j, k);
+    benchmark::DoNotOptimize(C.data());
+    benchmark::ClobberMemory();
+  }
+  state.counters["GFLOPS"] =
+      benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
+}
+
 // --- Scalar type and layout variants, on DefaultDevice (threads == 0) or ThreadPoolDevice ---
 // AutoDiffScalar requires initialization, so the contraction constructs its packed blocks and temporaries.
 template <typename T>
@@ -206,6 +231,7 @@ static void BM_ContractionTyped(benchmark::State& state) {
 
 BENCHMARK(BM_Contraction) CONTRACTION_SIZES;
 BENCHMARK(BM_Contraction_RowMajor) CONTRACTION_SIZES;
+BENCHMARK(BM_IndexedContraction) CONTRACTION_SIZES;
 BENCHMARK(BM_Contraction_ThreadPool) CONTRACTION_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK(BM_BatchContraction) BATCH_SIZES;
 BENCHMARK_TEMPLATE(BM_ContractionTyped, float, ColMajor) TYPED_SIZES->UseRealTime();
