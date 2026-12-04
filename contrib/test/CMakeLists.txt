@@ -75,6 +75,7 @@ ei_add_test(arpack_stub)
 
 find_package(ARPACK)
 if(ARPACK_FOUND)
+  ei_add_property(EIGEN_TESTED_BACKENDS "arpack, ")
   ei_add_test(arpack "" "${ARPACK_LIBRARIES}")
 else()
   ei_add_property(EIGEN_MISSING_BACKENDS "arpack, ")
