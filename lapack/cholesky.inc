@@ -155,7 +155,7 @@ void bunch_kaufman_factor(const char *name, const char *uplo, EIGEN_BLAS_INT *n,
   if (query || *n == 0) return;
 
   MatrixType A_map(reinterpret_cast<Scalar *>(pa), *n, *n, *lda);
-  Eigen::Ref<PlainMatrixType, 0, Eigen::OuterStride<>> A(A_map);
+  RefMatrixType A(A_map);
   TranspositionsType transpositions(*n);
   ScalarVector subdiag(*n);
   PlainMatrixType workspace;
