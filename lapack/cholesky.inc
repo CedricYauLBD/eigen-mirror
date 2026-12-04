@@ -162,13 +162,19 @@ void bunch_kaufman_factor(const char *name, const char *uplo, EIGEN_BLAS_INT *n,
     Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked(A, transpositions, subdiag, workspace);
     *info = bunch_kaufman_to_lapack(A, transpositions, subdiag, ipiv);
   } else {
-    // J A J in place: the upper triangle becomes the lower one that the kernel factors, and the strictly lower
-    // triangle, which the kernel does not touch, returns to its place when the reversal is undone. The last of equal
-    // pivot candidates in the reversed order is xSYTRF's first in the original order.
-    A.reverseInPlace();
-    Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked</*LastOnTies=*/true>(A, transpositions, subdiag, workspace);
-    const EIGEN_BLAS_INT reversed_info = bunch_kaufman_to_lapack(A, transpositions, subdiag, ipiv);
-    A.reverseInPlace();
+    // Reflect the upper triangle across the anti-diagonal. Its transpose then exposes J A J
+    // to the lower kernel, with positive strides and without accessing the unused triangle.
+    const auto reflect_upper = [&] {
+      for (Eigen::Index j = 0; j < A.cols(); ++j)
+        for (Eigen::Index i = 0; i <= j && i < A.rows() - 1 - j; ++i)
+          std::swap(A(i, j), A(A.rows() - 1 - j, A.cols() - 1 - i));
+    };
+    reflect_upper();
+    auto reversed = A.transpose();
+    Eigen::internal::bunch_kaufman<Eigen::Lower>::blocked</*LastOnTies=*/true>(reversed, transpositions, subdiag,
+                                                                               workspace);
+    const EIGEN_BLAS_INT reversed_info = bunch_kaufman_to_lapack(reversed, transpositions, subdiag, ipiv);
+    reflect_upper();
     std::reverse(ipiv, ipiv + *n);
     for (EIGEN_BLAS_INT i = 0; i < *n; ++i) ipiv[i] = reversed_pivot(ipiv[i], *n);
     *info = reversed_info == 0 ? 0 : *n + 1 - reversed_info;
