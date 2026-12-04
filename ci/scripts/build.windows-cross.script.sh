@@ -9,6 +9,12 @@ rootdir=$(pwd)
 
 # Puts the MSVC wrappers (cl, link, ...) on PATH.
 . "${rootdir}/ci/scripts/setup.msvc-wine.sh"
+# Without set -e a failed download or install would surface only as CMake's
+# missing compiler.
+if [ ! -x "${msvc_dir}/bin/x64/cl" ]; then
+  echo "MSVC toolchain setup failed; see the installer output above." >&2
+  exit 1
+fi
 
 # Record the toolset these binaries were built with, so the Windows test job can
 # report it next to the runtime it actually has.
@@ -31,6 +37,5 @@ export NPROC=${NPROC:-$(nproc)}
 export EIGEN_CI_C_COMPILER=cl
 export EIGEN_CI_CXX_COMPILER=cl
 export EIGEN_CI_ADDITIONAL_ARGS="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_BUILD_TYPE=MinSizeRel \
--DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded \
 -DEIGEN_TEST_CUSTOM_CXX_FLAGS=${EIGEN_CI_TEST_CUSTOM_CXX_FLAGS} ${EIGEN_CI_ADDITIONAL_ARGS}"
 . "${rootdir}/ci/scripts/build.linux.script.sh"
