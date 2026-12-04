@@ -78,15 +78,14 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    * \param[in] B Self-adjoint matrix for the generalized eigenvalue problem.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
-   * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
-   *    respective meanings to find the largest magnitude, smallest magnitude,
-   *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
-   *    point value in string form, to find the eigenvalues closest to that value,
-   *    allows to extract values around a given value of sigma. Passing shifts inside or
-   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
-   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
-   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
-   *    eigenvalue fails in the factorization.
+   * \param[in] eigs_sigma One of "LM", "SM", "LA", "SA" or "BE" (in upper or lower case), to find the
+   *    eigenvalues of largest magnitude, of smallest magnitude, the largest algebraic, the smallest
+   *    algebraic, or eigenvalues from both ends of the spectrum; or a finite floating point value in
+   *    string form, such as "1.5", to find the eigenvalues closest to that shift. For any other string
+   *    compute() returns with info() equal to #InvalidInput. For a shift inside or above the spectrum,
+   *    \p A - sigma * \p B is not positive definite, so the default \p SimplicialLLT solver returns
+   *    #NumericalIssue: use a solver for indefinite matrices (\p SimplicialLDLT, \p SparseLU). A shift
+   *    equal to an eigenvalue fails in the factorization.
    * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
@@ -116,15 +115,14 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    *    through the template parameter.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
-   * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
-   *    respective meanings to find the largest magnitude, smallest magnitude,
-   *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
-   *    point value in string form, to find the eigenvalues closest to that value,
-   *    allows to extract values around a given value of sigma. Passing shifts inside or
-   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
-   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
-   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
-   *    eigenvalue fails in the factorization.
+   * \param[in] eigs_sigma One of "LM", "SM", "LA", "SA" or "BE" (in upper or lower case), to find the
+   *    eigenvalues of largest magnitude, of smallest magnitude, the largest algebraic, the smallest
+   *    algebraic, or eigenvalues from both ends of the spectrum; or a finite floating point value in
+   *    string form, such as "1.5", to find the eigenvalues closest to that shift. For any other string
+   *    compute() returns with info() equal to #InvalidInput. For a shift inside or above the spectrum,
+   *    \p A - sigma * \p B is not positive definite, so the default \p SimplicialLLT solver returns
+   *    #NumericalIssue: use a solver for indefinite matrices (\p SimplicialLDLT, \p SparseLU). A shift
+   *    equal to an eigenvalue fails in the factorization.
    * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
@@ -153,15 +151,14 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    * \param[in] B Selfadjoint matrix for generalized eigenvalues.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
-   * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
-   *    respective meanings to find the largest magnitude, smallest magnitude,
-   *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
-   *    point value in string form, to find the eigenvalues closest to that value,
-   *    allows to extract values around a given value of sigma. Passing shifts inside or
-   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
-   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
-   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
-   *    eigenvalue fails in the factorization.
+   * \param[in] eigs_sigma One of "LM", "SM", "LA", "SA" or "BE" (in upper or lower case), to find the
+   *    eigenvalues of largest magnitude, of smallest magnitude, the largest algebraic, the smallest
+   *    algebraic, or eigenvalues from both ends of the spectrum; or a finite floating point value in
+   *    string form, such as "1.5", to find the eigenvalues closest to that shift. For any other string
+   *    compute() returns with info() equal to #InvalidInput. For a shift inside or above the spectrum,
+   *    \p A - sigma * \p B is not positive definite, so the default \p SimplicialLLT solver returns
+   *    #NumericalIssue: use a solver for indefinite matrices (\p SimplicialLDLT, \p SparseLU). A shift
+   *    equal to an eigenvalue fails in the factorization.
    * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
@@ -187,15 +184,14 @@ class ArpackGeneralizedSelfAdjointEigenSolver {
    * \param[in] A Selfadjoint matrix whose eigendecomposition is to be computed.
    * \param[in] nbrEigenvalues The number of eigenvalues / eigenvectors to compute.
    *    Must be less than the size of the input matrix, or an error is returned.
-   * \param[in] eigs_sigma String containing either "LM", "SM", "LA", or "SA", with
-   *    respective meanings to find the largest magnitude, smallest magnitude,
-   *    largest algebraic, or smallest algebraic eigenvalues. Passing a floating
-   *    point value in string form, to find the eigenvalues closest to that value,
-   *    allows to extract values around a given value of sigma. Passing shifts inside or
-   *    above the spectrum will produce indefinite \p A-sigma*B matrix, so the default
-   *    \p SimplicialLLT matrix solver will return #NumericalIssue. Such shifts needs a solver
-   *    for indefinite matrices (SimplicialLDLT, SparseLU). Moreover, a shift equal to an
-   *    eigenvalue fails in the factorization.
+   * \param[in] eigs_sigma One of "LM", "SM", "LA", "SA" or "BE" (in upper or lower case), to find the
+   *    eigenvalues of largest magnitude, of smallest magnitude, the largest algebraic, the smallest
+   *    algebraic, or eigenvalues from both ends of the spectrum; or a finite floating point value in
+   *    string form, such as "1.5", to find the eigenvalues closest to that shift. For any other string
+   *    compute() returns with info() equal to #InvalidInput. For a shift inside or above the spectrum,
+   *    \p A - sigma * \p B is not positive definite, so the default \p SimplicialLLT solver returns
+   *    #NumericalIssue: use a solver for indefinite matrices (\p SimplicialLDLT, \p SparseLU). A shift
+   *    equal to an eigenvalue fails in the factorization.
    * \param[in] options Can be #ComputeEigenvectors (default) or #EigenvaluesOnly.
    * \param[in] tol What tolerance to find the eigenvalues to. Default is 0, which
    *    means machine precision.
