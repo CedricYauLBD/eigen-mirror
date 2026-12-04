@@ -81,7 +81,7 @@ change needing broad platform coverage, recommend `affected-tests` with `all-pla
 expands to the full suite when needed.
 
 The tiers do not stack: `affected-tests` and `all-tests` each turn off the smoke jobs. The MSVC smoke pair is the
-exception: it stays in the affected tier unless `windows-tests` or `all-platforms` adds the native Windows jobs. The affected tier's four
+exception: it runs in every tier, because the native Windows jobs use an older toolset. The affected tier's four
 unconditional jobs use the smoke compilers, gcc-10 and clang-14, on x86-64 and aarch64. Two smoke configurations run in
 the affected tier only with a label: riscv64 (`rvv-tests` or `all-platforms`), and x86-64 gcc at baseline ISA
 (`sse-tests` or `all-platforms`), because the unconditional gcc job builds for AVX2.
