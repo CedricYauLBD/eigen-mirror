@@ -16,6 +16,8 @@
 #   winbind      - Wine needs it for the separate-PDB debug info CMake probes with
 #   msitools     - unpacks the MSI/CAB packages vsdownload.py downloads
 #   python3      - runs vsdownload.py
+#   curl         - fetches sccache/ccache and probes the sccache GCS credential
+#                  server in build.linux.script.sh
 #
 # Rebuild and push when this file or msvc-wine-commit.txt changes:
 #   docker buildx build --platform linux/amd64 \
@@ -29,7 +31,7 @@ ARG MSVC_VS_MAJOR=17
 
 RUN apt-get update -y && \
     apt-get install -y --no-install-recommends \
-      ca-certificates cmake git ninja-build python3 \
+      ca-certificates cmake curl git ninja-build python3 \
       msitools winbind wine wine64 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
