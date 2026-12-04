@@ -680,34 +680,15 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, RhsPacketType& tmp,
-                                const LaneIdType&) const {
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
-    // It would be a lot cleaner to call pmadd all the time. Unfortunately if we
-    // let gcc allocate the register in which to store the result of the pmul
-    // (in the case where there is no FMA) gcc fails to figure out how to avoid
-    // spilling register.
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
-    EIGEN_UNUSED_VARIABLE(tmp);
     c = cj.pmadd(a, b, c);
 #else
-    madd_unfused(a, b, c, tmp, cj, bool_constant<std::is_same<RhsPacketType, decltype(cj.pmul(a, b))>::value>());
-#endif
-  }
-
-  template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename Conjugator>
-  EIGEN_ALWAYS_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                        RhsPacketType& tmp, const Conjugator& cj, std::true_type) const {
-    tmp = b;
-    tmp = cj.pmul(a, tmp);
-    c = padd(c, tmp);
-  }
-
-  template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename Conjugator>
-  EIGEN_ALWAYS_INLINE void madd_unfused(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                        RhsPacketType& tmp, const Conjugator& cj, std::false_type) const {
-    EIGEN_UNUSED_VARIABLE(tmp);
+    // Preserve separate multiplication and accumulator-first addition on the unfused path.
     c = padd(c, cj.pmul(a, b));
+#endif
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
@@ -808,27 +789,24 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, RhsPacketType& tmp,
-                                const LaneIdType&) const {
-    madd_impl(a, b, c, tmp, bool_constant<Vectorizable>());
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
+    madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType>
   EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                     RhsPacketType& tmp, const std::true_type&) const {
+                                     const std::true_type&) const {
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
-    EIGEN_UNUSED_VARIABLE(tmp);
     // Conjugation is deferred to acc().
     conj_helper<LhsPacketType, RhsPacketType, false, false> cj;
     c = cj.pmadd(a, b, c);
 #else
-    tmp = b;
-    tmp = pmul(a.v, tmp);
-    c.v = padd(c.v, tmp);
+    c.v = padd(c.v, pmul(a.v, b));
 #endif
   }
 
-  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c, RhsScalar& /*tmp*/,
+  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
                                      const std::false_type&) const {
     c += a * b;
   }
@@ -1130,27 +1108,24 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, RhsPacketType& tmp,
-                                const LaneIdType&) const {
-    madd_impl(a, b, c, tmp, bool_constant<Vectorizable>());
+  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                RhsPacketType& /*tmp*/, const LaneIdType&) const {
+    madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType>
   EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                     RhsPacketType& tmp, const std::true_type&) const {
+                                     const std::true_type&) const {
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
-    EIGEN_UNUSED_VARIABLE(tmp);
     // Conjugation is deferred to acc().
     conj_helper<LhsPacketType, RhsPacketType, false, false> cj;
     c = cj.pmadd(a, b, c);
 #else
-    tmp = b;
-    tmp.v = pmul(a, tmp.v);
-    c = padd(c, tmp);
+    c.v = padd(c.v, pmul(a, b.v));
 #endif
   }
 
-  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c, RhsScalar& /*tmp*/,
+  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
                                      const std::false_type&) const {
     c += a * b;
   }
