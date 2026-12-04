@@ -415,9 +415,6 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
       m_info = InvalidInput;
       return *this;
     }
-
-    // valid value, assign to sigma
-    sigma = static_cast<RealScalar>(value);
   }
 
   // "I" means normal eigenvalue problem, "G" means generalized
