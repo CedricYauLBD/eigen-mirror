@@ -261,6 +261,38 @@ void test_arpack_bad_sigma() {
   VERIFY(solver.info() == Success);
 }
 
+// a shift for the standard problem A x = lambda x, which factorizes A - sigma * I
+template <class T>
+void test_arpack_sigma_standard() {
+  const Index n = 200;
+  const Index nev = 6;
+  const double sig_val = 1.05;
+  const SparseMatrix<double> A = build_laplacian_1d_A_matrix(n, 1.0);
+  ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<double>, T> solver;
+
+  solver.compute(A, nev, "1.05");
+  VERIFY(solver.info() == Success);
+
+  // the eigenvalues of tridiag(-1, 2, -1) are 2 - 2 cos(k pi / (n + 1))
+  std::vector<double> ref(n);
+  for (int k = 1; k <= n; ++k) ref[k - 1] = 2.0 - 2.0 * std::cos(k * EIGEN_PI / (n + 1));
+  std::sort(ref.begin(), ref.end(), [&](double a, double b) { return std::abs(a - sig_val) < std::abs(b - sig_val); });
+  ref.resize(nev);
+  std::sort(ref.begin(), ref.end());
+  for (int i = 0; i < nev; ++i) {
+    VERIFY_IS_APPROX(solver.eigenvalues()[i], ref[i]);
+  }
+}
+
+// a shift that is finite as a double but overflows the solver's float is rejected
+void test_arpack_sigma_overflows_float() {
+  const SparseMatrix<float> A = build_laplacian_1d_A_matrix(200, 1.0).cast<float>();
+  ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<float>> solver;
+
+  solver.compute(A, 6, "1e39");
+  VERIFY(solver.info() == InvalidInput);
+}
+
 EIGEN_DECLARE_TEST(arpack) {
   // largest magnitude, with SimplicialLLT matrix solver
   CALL_SUBTEST_1(test_arpack_sigma_LM<SimplicialLLT<SparseMatrix<double>>>());
@@ -281,4 +313,11 @@ EIGEN_DECLARE_TEST(arpack) {
 
   // testing for bad values
   CALL_SUBTEST_1(test_arpack_bad_sigma<SimplicialLLT<SparseMatrix<double>>>());
+
+  // testing shift for standard problem A x = lambda x
+  CALL_SUBTEST_1(test_arpack_sigma_standard<SimplicialLDLT<SparseMatrix<double>>>());
+  CALL_SUBTEST_1(test_arpack_sigma_standard<SparseLU<SparseMatrix<double>>>());
+
+  // testing for sigma overflow with float
+  CALL_SUBTEST_1(test_arpack_sigma_overflows_float());
 }

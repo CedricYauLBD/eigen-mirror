@@ -483,7 +483,7 @@ ArpackGeneralizedSelfAdjointEigenSolver<MatrixType, MatrixSolver, BisSPD>::compu
   if (mode == 1 || mode == 2) {
     if (!isBempty) OP.compute(B);
   } else if (mode == 3) {
-    if (sigma == 0.0) {
+    if (sigma == static_cast<RealScalar>(0.0)) {
       OP.compute(A);
     } else {
       if (isBempty) {
