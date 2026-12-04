@@ -120,6 +120,9 @@ void check_evaluation() {
   const BezierType zero;
   VERIFY_IS_EQUAL(zero.degree(), Index(0));
   VERIFY_IS_EQUAL(zero(Scalar(0.3)).matrix().norm(), Scalar(0));
+  const Bezier<Scalar, BezierType::Dimension, 3> zero3;
+  VERIFY_IS_EQUAL(zero3.degree(), Index(3));
+  VERIFY_IS_EQUAL(zero3.ctrls().matrix().norm(), Scalar(0));
 
   // End point interpolation.
   VERIFY_IS_APPROX(bezier(Scalar(0)), PointType(bezier.ctrls().col(0)));
