@@ -39,6 +39,14 @@ results template also registers `JUnitTestResults_*.xml` through `artifacts:repo
 failures in the job's Tests tab and in the merge request widget, not only in the log. A job that needs neither, such as
 `test:linux:buildsystem`, extends the base alone and publishes nothing.
 
+The Windows build jobs print a filtered build log. A failing MSVC translation unit prints about 50 KB, mostly template
+context, and a header error once filled the runner's 4 MiB job log after 80 failures.
+[`filter_build_log.ps1`](../ci/scripts/filter_build_log.ps1) drops the `note:` lines and the `with [ ... ]` blocks, cuts
+long lines, and stops printing at a byte budget. The complete output is `build.log` in the build directory artifact.
+When a Windows diagnostic needs its instantiation trace, read it there. The build script repeats a failed build with one
+thread only when the first pass reported that the compiler or linker ran out of memory. When you add a diagnostic that
+signals memory exhaustion, add it to the pattern in that script; otherwise such a failure gets no second pass.
+
 A job that failed and then passed on retry still reports the failed first attempt and exits 42; [`ci.md`](ci.md)
 describes what a reader of the report sees. The cause is that the report is converted from the dashboard file
 `Test.xml`, and the retry runs `--rerun-failed` without `-T test`, so it never rewrites that file.
