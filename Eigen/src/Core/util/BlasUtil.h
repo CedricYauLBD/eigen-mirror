@@ -641,9 +641,12 @@ struct has_layout_of
 // of Constant(...).cwiseProduct(NestedXpr) need not have it, and then nothing is popped.
 template <typename XprType, typename NestedXpr, bool Pop = has_layout_of<XprType, NestedXpr>::value>
 struct left_scalar_multiple_blas_traits : default_blas_traits<XprType> {};
-template <typename XprType, typename NestedXpr>
-struct left_scalar_multiple_blas_traits<XprType, NestedXpr, true> : blas_traits<NestedXpr> {
+// The parameter is not named XprType: blas_traits<NestedXpr> can have a member of that name, and MSVC without
+// /permissive- finds that member first.
+template <typename ProductXpr, typename NestedXpr>
+struct left_scalar_multiple_blas_traits<ProductXpr, NestedXpr, true> : blas_traits<NestedXpr> {
   enum { HasScalarFactor = true };
+  using XprType = ProductXpr;
   using Scalar = typename traits<XprType>::Scalar;
   using Base = blas_traits<NestedXpr>;
   using ExtractType = typename Base::ExtractType;
