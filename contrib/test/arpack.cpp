@@ -204,11 +204,9 @@ void test_arpack_sigma_above() {
   }
 }
 
-// extraction of eigenvalues close to sigma, which is above the spectrum
-//  - LLT matrix solvers fails because the A-sig*M is negative definite
-//  - LU matrix solvers works
-//  - checks whether the solver returns success
-//  - checks whether the extracted eigenvalues match w.r.t. theory
+// invalid values of sigma
+//  - a string that is neither a mode nor a finite number gives InvalidInput
+//  - a valid shift or mode afterwards succeeds
 template <class T>
 void test_arpack_bad_sigma() {
   const Index n = 200;
