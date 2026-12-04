@@ -79,7 +79,9 @@ class Bezier {
   EIGEN_STATIC_ASSERT(Dim_ > 0, YOU_MADE_A_PROGRAMMING_MISTAKE)
   EIGEN_STATIC_ASSERT(Degree_ == Dynamic || Degree_ >= 0, YOU_MADE_A_PROGRAMMING_MISTAKE)
 
+#ifndef EIGEN_PARSED_BY_DOXYGEN
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW_IF(bool(ControlPointVectorType::NeedsToAlign))
+#endif
 
   /**
    * \brief Creates a constant zero curve. For curves with dynamic degree the resulting degree is 0.

@@ -186,9 +186,11 @@ template <typename PointArrayType>
 typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::SquaredResidual(
     const PointArrayType& pts, Index degree, const ParameterVectorType& params) {
   const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
-  const MatrixType X = pts.matrix().transpose();
+  MatrixType X = pts.matrix().transpose();
   const ColPivHouseholderQR<MatrixType> qr(A);
-  return (X - A * qr.solve(X)).squaredNorm();
+  const Index r = qr.nonzeroPivots();
+  X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
+  return X.bottomRows(X.rows() - r).squaredNorm();
 }
 
 template <typename BezierType>
