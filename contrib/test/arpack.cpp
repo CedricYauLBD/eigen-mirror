@@ -224,7 +224,7 @@ void test_arpack_bad_sigma() {
   solver.compute(A, B, nev, "x");
   VERIFY(solver.info() == InvalidInput);
 
-  // test for empty space in sigma (should fail)
+  // test for non-supported string sigma (should fail)
   solver.compute(A, B, nev, "AB");
   VERIFY(solver.info() == InvalidInput);
 
@@ -303,18 +303,18 @@ EIGEN_DECLARE_TEST(arpack) {
   // sigma below the spectrum, with SimplicialLLT matrix solver
   CALL_SUBTEST_1(test_arpack_sigma_below<SimplicialLLT<SparseMatrix<double>>>());
 
-  // sigma inside the spectrum, with SimplicialLLT matrix solver
+  // sigma inside the spectrum, with SimplicialLLT and SparseLU matrix solvers
   CALL_SUBTEST_1(test_arpack_sigma_inside<SimplicialLLT<SparseMatrix<double>>>());
   CALL_SUBTEST_1(test_arpack_sigma_inside<SparseLU<SparseMatrix<double>>>());
 
-  // sigma above the spectrum, with SimplicialLLT matrix solver
+  // sigma above the spectrum, with SimplicialLLT and SparseLU matrix solvers
   CALL_SUBTEST_1(test_arpack_sigma_above<SimplicialLLT<SparseMatrix<double>>>());
   CALL_SUBTEST_1(test_arpack_sigma_above<SparseLU<SparseMatrix<double>>>());
 
   // testing for bad values
   CALL_SUBTEST_1(test_arpack_bad_sigma<SimplicialLLT<SparseMatrix<double>>>());
 
-  // testing shift for standard problem A x = lambda x
+  // testing shift for standard problem A x = lambda x, with SimplicialLLT and SparseLU matrix solvers
   CALL_SUBTEST_1(test_arpack_sigma_standard<SimplicialLDLT<SparseMatrix<double>>>());
   CALL_SUBTEST_1(test_arpack_sigma_standard<SparseLU<SparseMatrix<double>>>());
 
