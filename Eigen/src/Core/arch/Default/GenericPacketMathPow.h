@@ -83,8 +83,10 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet cbrt_decompose(const 
   // 2^(kMantissaBits + 1) is normal.
   const Packet is_subnormal = pandnot(pcmp_eq(biased_exponent, pzero(abs_x)), is_zero);
   if (predux_any(is_subnormal)) {
-    const Packet scale = pset1<Packet>(Scalar(ScalarUI(1) << (kMantissaBits + 1)));
-    normalized = pselect(is_subnormal, pmul(abs_x, scale), abs_x);
+    // The other lanes are scaled by 1, so that a large finite one does not overflow.
+    const Packet scale =
+        pselect(is_subnormal, pset1<Packet>(Scalar(ScalarUI(1) << (kMantissaBits + 1))), pset1<Packet>(Scalar(1)));
+    normalized = pmul(abs_x, scale);
     biased_exponent = pfrexp_generic_get_biased_exponent(normalized);
     exponent_offset =
         pselect(is_subnormal, pset1<Packet>(Scalar(1 - kExponentBias - (kMantissaBits + 1))), exponent_offset);
