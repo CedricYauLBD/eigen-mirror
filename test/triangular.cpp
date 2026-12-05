@@ -429,6 +429,19 @@ void triangular_dense_sum_mixed() {
   VERIFY_IS_EQUAL((a1 + t1.triangularView<Upper>()).sum(), a1(0) + t1(0));
   VERIFY_IS_EQUAL((a1 - t1.triangularView<UnitLower>()).sum(), a1(0) - 1.0f);
   VERIFY_IS_EQUAL((t1.triangularView<StrictlyUpper>() - a1).sum(), -a1(0));
+
+  // A vector-shaped view has no linear access; its coefficients are read by (row, column).
+  using Vector4 = Matrix<double, 4, 1>;
+  using RowVector4 = Matrix<double, 1, 4>;
+  const Vector4 av = Vector4::Random();
+  const Vector4 tv = Vector4::Random();
+  const Vector4 tvDense = tv.triangularView<Upper>().toDenseMatrix();
+  VERIFY_IS_EQUAL((av + tv.triangularView<Upper>()).eval(), Vector4(av + tvDense));
+  VERIFY_IS_EQUAL((tv.triangularView<Upper>() - av)(2, 0), tvDense(2) - av(2));
+  const RowVector4 aw = av.transpose();
+  const RowVector4 tw = tv.transpose();
+  VERIFY_IS_EQUAL((aw - tw.triangularView<UnitLower>()).eval(),
+                  RowVector4(aw - tw.triangularView<UnitLower>().toDenseMatrix()));
 }
 
 template <typename MatrixType>

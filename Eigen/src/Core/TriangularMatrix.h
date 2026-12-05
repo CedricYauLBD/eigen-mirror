@@ -908,7 +908,7 @@ struct unary_evaluator<TriangularView<MatrixType, Mode>, IndexBased> : evaluator
 };
 
 // Index-based evaluator of the dense expression of a view. Coefficients outside the stored triangle are
-// synthesized, so there is no packet or direct access, and linear access only for a vector-shaped view.
+// synthesized, so there is no packet, direct, or linear access.
 template <typename ViewType>
 struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDenseView<ViewType>> {
   using XprType = TriangularDenseView<ViewType>;
@@ -934,10 +934,6 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
       return (Mode & UnitDiag) != 0 ? Scalar(1) : (Mode & ZeroDiag) != 0 ? Scalar(0) : Scalar(m_nested.coeff(row, col));
     if ((Mode & Upper) != 0 ? row < col : row > col) return m_nested.coeff(row, col);
     return (Mode & SelfAdjoint) != 0 ? Scalar(numext::conj(m_nested.coeff(col, row))) : Scalar(0);
-  }
-
-  EIGEN_DEVICE_FUNC Scalar coeff(Index index) const {
-    return XprType::RowsAtCompileTime == 1 ? coeff(0, index) : coeff(index, 0);
   }
 
  protected:
