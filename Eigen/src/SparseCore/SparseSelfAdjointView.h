@@ -497,7 +497,8 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
   // reserve space
   dest.resizeNonZeros(nnz);
   dest.outerIndexPtr()[0] = 0;
-  for (Index j = 0; j < size; ++j) dest.outerIndexPtr()[j + 1] = dest.outerIndexPtr()[j] + count[j];
+  for (Index j = 0; j < size; ++j)
+    dest.outerIndexPtr()[j + 1] = internal::convert_index<DestIndex>(dest.outerIndexPtr()[j] + count[j]);
   for (Index j = 0; j < size; ++j) count[j] = dest.outerIndexPtr()[j];
 
   // copy data
