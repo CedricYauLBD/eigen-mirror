@@ -801,6 +801,61 @@ void sparse_permutation_narrow_destination() {
   }
 }
 
+// Products of a transposition sequence with a sparse matrix, for both storage orders of the matrix and of the
+// destination, against the same products of the dense matrix.
+template <typename Scalar, int SrcOrder, int DstOrder, typename Tr>
+void sparse_transposition_products(const Tr& tr) {
+  using SrcMatrix = SparseMatrix<Scalar, SrcOrder>;
+  using DstMatrix = SparseMatrix<Scalar, DstOrder>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index n = tr.size();
+  const DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.3).select(DenseMat::Random(n, n), Scalar(0));
+  const SrcMatrix A = D.sparseView();
+  DstMatrix R;
+  auto check = [&](const DenseMat& expected) {
+    VERIFY(is_sorted(R));
+    VERIFY_IS_APPROX(DenseMat(R), expected);
+  };
+  VERIFY((std::is_same<decltype(tr * A), SrcMatrix>::value));
+  VERIFY((std::is_same<decltype(A * tr.transpose()), SrcMatrix>::value));
+
+  R = tr * A;
+  check(tr * D);
+  R = A * tr;
+  check(D * tr);
+  R = tr.transpose() * A;
+  check(tr.transpose() * D);
+  R = A * tr.inverse();
+  check(D * tr.inverse());
+  R = tr * A * tr.transpose();
+  check(tr * D * tr.transpose());
+  R = tr.adjoint() * (A * tr);
+  check(tr.adjoint() * (D * tr).eval());
+  R = tr * (Scalar(2) * A);
+  check(tr * (Scalar(2) * D).eval());
+  R = (tr * A) + A * tr;
+  check(DenseMat(tr * D) + DenseMat(D * tr));
+  VERIFY_IS_APPROX(DenseMat(tr * A), DenseMat(tr * D));
+}
+
+template <typename Scalar, int SrcOrder, int DstOrder>
+void sparse_transposition_product_cases() {
+  for (Index n : {Index(0), Index(1), Index(7), Index(20)}) {
+    Transpositions<Dynamic> dynamic(n);
+    Transpositions<Dynamic, 20, std::int8_t> narrow(n);
+    for (Index i = 0; i < n; ++i) {
+      dynamic.coeffRef(i) = internal::random<int>(0, int(n) - 1);
+      narrow.coeffRef(i) = std::int8_t(dynamic.coeff(i));
+    }
+    sparse_transposition_products<Scalar, SrcOrder, DstOrder>(dynamic);
+    sparse_transposition_products<Scalar, SrcOrder, DstOrder>(narrow);
+    const Map<Transpositions<Dynamic>> mapped(dynamic.indices().data(), n);
+    sparse_transposition_products<Scalar, SrcOrder, DstOrder>(mapped);
+    const TranspositionsWrapper<VectorXi> wrapper(dynamic.indices());
+    sparse_transposition_products<Scalar, SrcOrder, DstOrder>(wrapper);
+  }
+}
+
 EIGEN_DECLARE_TEST(sparse_permutations) {
   for (int i = 0; i < g_repeat; i++) {
     int s = Eigen::internal::random<int>(1, 50);
@@ -812,6 +867,10 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
     CALL_SUBTEST_1((sparse_permutation_products<ColMajor, RowMajor>()));
     CALL_SUBTEST_1((sparse_permutation_products<RowMajor, ColMajor>()));
     CALL_SUBTEST_1((sparse_permutation_products<RowMajor, RowMajor>()));
+    CALL_SUBTEST_1((sparse_transposition_product_cases<double, ColMajor, ColMajor>()));
+    CALL_SUBTEST_1((sparse_transposition_product_cases<double, ColMajor, RowMajor>()));
+    CALL_SUBTEST_2((sparse_transposition_product_cases<std::complex<double>, RowMajor, ColMajor>()));
+    CALL_SUBTEST_2((sparse_transposition_product_cases<std::complex<double>, RowMajor, RowMajor>()));
   }
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1((sparse_permutation_nesting<ColMajor, int>()));
