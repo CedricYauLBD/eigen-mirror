@@ -295,7 +295,7 @@ struct unary_evaluator<Transpose<ArgType>, IndexBased> : evaluator_base<Transpos
     return m_argImpl.coeff(col, row);
   }
 
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE CoeffReturnType coeff(Index index) const {
     return m_argImpl.coeff(index);
   }
 
@@ -1367,7 +1367,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
     return m_data[col * colStride() + row * rowStride()];
   }
 
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE CoeffReturnType coeff(Index index) const {
     return m_data[index * m_innerStride.value()];
   }
 
