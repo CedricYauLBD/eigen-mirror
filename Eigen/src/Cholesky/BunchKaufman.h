@@ -527,11 +527,20 @@ struct bunch_kaufman<Lower> {
     const RealScalar alpha = bunch_kaufman_alpha<RealScalar>();
     Index info = 0;
     // A row-major `mat` (the transpose that bunch_kaufman<Upper> passes) stores a column with a stride. The 2x2
-    // update then works by rows, from contiguous copies of the two pivot columns and of the conjugated factor
-    // columns: four vectors, on the stack up to EIGEN_STACK_ALLOCATION_LIMIT.
+    // update then works by rows, from contiguous copies of the two conjugated factor columns. Below 16 rows the
+    // copies cost more than the strided column updates do. The copies go on the stack; where they do not fit there,
+    // the update stays by columns, so that this kernel never allocates on the heap.
     constexpr bool is_row_major = MatrixType::IsRowMajor && bool(has_direct_access<MatrixType>::value) &&
                                   int(MatrixType::InnerStrideAtCompileTime) == 1;
-    ei_declare_aligned_stack_constructed_variable(Scalar, scratch, is_row_major ? 4 * (n - k0) : 0, nullptr);
+    constexpr Index kMinRowsByRows = 16;
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
+    constexpr std::size_t kStackScalars = std::size_t(EIGEN_STACK_ALLOCATION_LIMIT) / sizeof(Scalar);
+#else
+    constexpr std::size_t kStackScalars = 0;
+#endif
+    const Index max_rs = n - k0 - 2;  // the most rows a 2x2 pivot updates
+    const bool use_rows = is_row_major && max_rs >= kMinRowsByRows && std::size_t(2 * max_rs) <= kStackScalars;
+    ei_declare_aligned_stack_constructed_variable_if(use_rows, Scalar, scratch, use_rows ? 2 * max_rs : 0, nullptr);
 
     Index k = k0;
     while (k < n) {
@@ -642,39 +651,38 @@ struct bunch_kaufman<Lower> {
           const RealScalar t = RealScalar(1) / denom;
           auto c0 = mat.col(k).tail(rs);
           auto c1 = mat.col(k + 1).tail(rs);
-          // Below 16 rows the copies cost more than the strided column updates do.
-          const bool by_rows = is_row_major && rs >= 16;
-          if (by_rows) {
-            // The same update by rows, which are contiguous here:
-            //   A22(i, 0:i) -= u0_i*conj(l0(0:i))^T + u1_i*conj(l1(0:i))^T.
-            using ScratchVector = Map<Matrix<Scalar, Dynamic, 1>>;
+          if (use_rows && rs >= kMinRowsByRows) {
+            // The same update by rows, which are contiguous here: with cl = conj(l),
+            //   A22(i, 0:i) -= u0_i*cl0(0:i)^T + u1_i*cl1(0:i)^T.
             using Packet = typename packet_traits<Scalar>::type;
-            const Index PacketSize = unpacket_traits<Packet>::size;
-            ScratchVector u0(scratch, rs), u1(scratch + rs, rs), cl0(scratch + 2 * rs, rs), cl1(scratch + 3 * rs, rs);
-            u0 = c0;
-            u1 = c1;
-            for (Index j = 0; j < rs; ++j) {
-              const Scalar l0 = t * numext::divide(ak * u0.coeff(j) - u1.coeff(j), cjd);
-              const Scalar l1 = t * numext::divide(akm1 * u1.coeff(j) - u0.coeff(j), d21);
-              c0.coeffRef(j) = l0;
-              c1.coeffRef(j) = l1;
-              cl0.coeffRef(j) = numext::conj(l0);
-              cl1.coeffRef(j) = numext::conj(l1);
-            }
+            constexpr Index PacketSize = unpacket_traits<Packet>::size;
+            Scalar* cl0 = scratch;
+            Scalar* cl1 = scratch + rs;
             for (Index i = 0; i < rs; ++i) {
-              const Scalar a0 = u0.coeff(i), a1 = u1.coeff(i);
-              const Packet p0 = pset1<Packet>(a0), p1 = pset1<Packet>(a1);
+              const Scalar u0 = c0.coeff(i);
+              const Scalar u1 = c1.coeff(i);
+              const Scalar l0 = t * numext::divide(ak * u0 - u1, cjd);
+              const Scalar l1 = t * numext::divide(akm1 * u1 - u0, d21);
+              c0.coeffRef(i) = l0;
+              c1.coeffRef(i) = l1;
+              cl0[i] = numext::conj(l0);
+              cl1[i] = numext::conj(l1);
               Scalar* row = &mat.coeffRef(k + 2 + i, k + 2);
-              const Index len = i + 1, vectorized_end = len - len % PacketSize;
+              const Index len = i + 1;
               Index j = 0;
-              for (; j < vectorized_end; j += PacketSize) {
-                const Packet update =
-                    padd(pmul(p0, ploadu<Packet>(cl0.data() + j)), pmul(p1, ploadu<Packet>(cl1.data() + j)));
-                pstoreu(row + j, psub(ploadu<Packet>(row + j), update));
+              EIGEN_IF_CONSTEXPR (packet_traits<Scalar>::Vectorizable) {
+                const Packet p0 = pset1<Packet>(u0), p1 = pset1<Packet>(u1);
+                const Index vectorized_end = len - len % PacketSize;
+                for (; j < vectorized_end; j += PacketSize) {
+                  Packet r = ploadu<Packet>(row + j);
+                  r = pnmadd(p0, ploadu<Packet>(cl0 + j), r);
+                  r = pnmadd(p1, ploadu<Packet>(cl1 + j), r);
+                  pstoreu(row + j, r);
+                }
               }
-              for (; j < len; ++j) row[j] -= a0 * cl0.coeff(j) + a1 * cl1.coeff(j);
+              for (; j < len; ++j) row[j] -= u0 * cl0[j] + u1 * cl1[j];
               EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
-                mat.coeffRef(k + 2 + i, k + 2 + i) = Scalar(numext::real(mat.coeff(k + 2 + i, k + 2 + i)));
+                row[i] = Scalar(numext::real(row[i]));
               }
             }
           } else {
