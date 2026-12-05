@@ -741,7 +741,20 @@ void sparse_block(const SparseMatrixType& ref) {
   }
 }
 
+template <int Order>
+void check_sparse_vector_block_assignment() {
+  SparseMatrix<double, Order> matrix(Order == RowMajor ? 3 : 5, Order == RowMajor ? 5 : 3);
+  SparseVector<double, Order == RowMajor ? ColMajor : RowMajor> source(5);
+  source.insert(1) = 1;
+  source.insert(3) = 2;
+  matrix.innerVector(1) = source;
+  VERIFY_IS_EQUAL(matrix.nonZeros(), 2);
+  VERIFY_IS_EQUAL(MatrixXd(matrix.innerVector(1)), MatrixXd(source.transpose()));
+}
+
 EIGEN_DECLARE_TEST(sparse_block) {
+  CALL_SUBTEST_1(check_sparse_vector_block_assignment<RowMajor>());
+  CALL_SUBTEST_1(check_sparse_vector_block_assignment<ColMajor>());
   for (int i = 0; i < g_repeat; i++) {
     int r = Eigen::internal::random<int>(1, 200), c = Eigen::internal::random<int>(1, 200);
     if (Eigen::internal::random<int>(0, 4) == 0) {

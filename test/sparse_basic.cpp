@@ -2002,7 +2002,53 @@ void sparse_reserve_bad_alloc() {
 #endif
 }
 
+template <int Order>
+void sparse_wide_outer_triplets() {
+  using SpMat = SparseMatrix<double, Order, signed char>;
+  auto triplet = [](int outer, int inner, double value) {
+    return Triplet<double>(Order == RowMajor ? outer : inner, Order == RowMajor ? inner : outer, value);
+  };
+  SpMat m(Order == RowMajor ? 300 : 3, Order == RowMajor ? 3 : 300);
+  std::vector<Triplet<double>> entries = {triplet(250, 1, 1), triplet(5, 0, 2), triplet(250, 1, 10),
+                                          triplet(299, 2, 3)};
+  auto subtract = [](double a, double b) { return a - b; };
+  for (bool sorted : {false, true}) {
+    if (sorted) {
+      std::swap(entries[0], entries[1]);
+      m.setFromSortedTriplets(entries.begin(), entries.end(), subtract);
+    } else {
+      m.setFromTriplets(entries.begin(), entries.end(), subtract);
+    }
+    VERIFY_IS_EQUAL(m.nonZeros(), 3);
+    VERIFY_IS_EQUAL(m.coeff(entries[2].row(), entries[2].col()), -9);
+    m.prune([](Index row, Index col, double) { return (Order == RowMajor ? row : col) < 260; });
+    VERIFY_IS_EQUAL(m.nonZeros(), 2);
+    VERIFY_IS_EQUAL(m.coeff(entries.back().row(), entries.back().col()), 0);
+  }
+}
+
 EIGEN_DECLARE_TEST(sparse_basic) {
+  CALL_SUBTEST_3(sparse_wide_outer_triplets<ColMajor>());
+  CALL_SUBTEST_3(sparse_wide_outer_triplets<RowMajor>());
+  CALL_SUBTEST_3(([] {
+    SparseMatrix<double, ColMajor, Index> s = MatrixXd::Random(50, 50).sparseView(0.5, 1.0).selfadjointView<Lower>();
+    VERIFY_IS_EQUAL(MatrixXd(s), MatrixXd(s.transpose()));
+  }()));
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_2(([] {
+    using Source = Eigen::SparseMatrix<double, RowMajor>;
+    Source source(128, 1);
+    for (Index i = 0; i < 128; ++i) source.insert(i, 0) = 1;
+    bool threw = false;
+    try {
+      Eigen::SparseMatrix<double, ColMajor, signed char> dest(source);
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    VERIFY(threw);
+  }()));
+#endif
+
   g_dense_op_sparse_count = 0;  // Suppresses compiler warning.
   for (int i = 0; i < g_repeat; i++) {
     int r = Eigen::internal::random<int>(1, 200), c = Eigen::internal::random<int>(1, 200);
