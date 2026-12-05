@@ -18,8 +18,7 @@ namespace Eigen {
 
 namespace internal {
 
-// Compile-time bandwidth of a sum and of a product of two band matrices.
-constexpr int band_size_max(int a, int b) { return (a == Dynamic || b == Dynamic) ? Dynamic : (a > b ? a : b); }
+// Compile-time bandwidth of a product of two band matrices; that of a sum is max_size_prefer_dynamic.
 constexpr int band_size_sum(int a, int b) { return (a == Dynamic || b == Dynamic) ? Dynamic : a + b; }
 
 template <typename Derived>
@@ -45,8 +44,8 @@ class BandMatrixBase : public EigenBase<Derived> {
   static constexpr bool IsSelfAdjoint = (int(Options) & int(SelfAdjoint)) != 0;
   // Bandwidths of the matrix itself. A self-adjoint band matrix stores the diagonals of one side only; the other
   // side mirrors them, conjugated.
-  static constexpr int FullSupers = IsSelfAdjoint ? band_size_max(Supers, Subs) : int(Supers);
-  static constexpr int FullSubs = IsSelfAdjoint ? band_size_max(Supers, Subs) : int(Subs);
+  static constexpr int FullSupers = IsSelfAdjoint ? max_size_prefer_dynamic(Supers, Subs) : int(Supers);
+  static constexpr int FullSubs = IsSelfAdjoint ? max_size_prefer_dynamic(Supers, Subs) : int(Subs);
 
   // Plain band results. A product or a sum of self-adjoint matrices is not self-adjoint in general, so they store
   // both sides.
@@ -58,8 +57,8 @@ class BandMatrixBase : public EigenBase<Derived> {
       PlainBandType<typename traits<DiagonalDerived>::Scalar, ColsAtCompileTime, FullSupers, FullSubs>;
   template <typename OtherDerived>
   using BandSumType = PlainBandType<typename traits<OtherDerived>::Scalar, ColsAtCompileTime,
-                                    band_size_max(FullSupers, BandMatrixBase<OtherDerived>::FullSupers),
-                                    band_size_max(FullSubs, BandMatrixBase<OtherDerived>::FullSubs)>;
+                                    max_size_prefer_dynamic(FullSupers, BandMatrixBase<OtherDerived>::FullSupers),
+                                    max_size_prefer_dynamic(FullSubs, BandMatrixBase<OtherDerived>::FullSubs)>;
   template <typename OtherDerived>
   using BandProductType = PlainBandType<typename traits<OtherDerived>::Scalar, traits<OtherDerived>::ColsAtCompileTime,
                                         band_size_sum(FullSupers, BandMatrixBase<OtherDerived>::FullSupers),
