@@ -398,8 +398,9 @@ class sparse_product_addend {
   // Adds s(lhs * rhs) to the values of dst, one vector after the other, while the vector of the product lies in the
   // pattern of the vector of dst, and returns how many vectors it added: all of them, or those before the first that
   // would gain an entry, which it leaves unchanged. Returns -1, adding none, if dst is not a compressed SparseMatrix
-  // or an operand may read its values. A vector of dst must have sorted indices, as a vector of res has. An entry is
-  // (sum of the terms in order) + c, as in res, so it does not depend on where its vector was added.
+  // with at least innerSize() entries, or an operand may read its values. A vector of dst must have sorted indices, as
+  // a vector of res has. An entry is (sum of the terms in order) + c, as in res, so without FMA contraction it does
+  // not depend on where its vector was added.
   template <bool ReverseProduct, typename Lhs, typename Rhs>
   Index addInPlace(const Lhs& lhs, const evaluator<Lhs>& lhsEval, const Rhs& rhs, const evaluator<Rhs>& rhsEval) const {
     using AddsInPlace = bool_constant<!PruneProduct && sparse_product_adds_in_place<Dst>::value>;
@@ -436,6 +437,8 @@ class sparse_product_addend {
     const StorageIndex* inner = m_dst.innerIndexPtr();
     Scalar* values = m_dst.valuePtr();
     Index outerSize = m_dst.outerSize();
+    // The marker below takes innerSize() entries: no more than dst holds, which res would copy.
+    if (Index(outer[outerSize]) < m_dst.innerSize()) return -1;
     if (sparse_may_read_values(lhs, values, values + outer[outerSize]) ||
         sparse_may_read_values(rhs, values, values + outer[outerSize]))
       return -1;

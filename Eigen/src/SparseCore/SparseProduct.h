@@ -146,7 +146,9 @@ struct Assignment<
 // dst = dst + s(lhs * rhs) for sparse dst, lhs and rhs: dst is the addend of the product kernel, so neither the
 // product nor the sum is a temporary. Each entry is p + c, with p the sum of the terms of s(lhs * rhs) and c the entry
 // of dst, which equals the c + p of dst + s(lhs * rhs) through a temporary product bit for bit, unless the compiler
-// contracts the last term with c into an FMA.
+// contracts the last term with c into an FMA. A compressed dst that holds the pattern of a vector of the product takes
+// it in place (sparse_product_addend::addInPlace). If an exception leaves the kernel after that, dst stays a valid
+// matrix whose leading vectors may already hold their sums.
 template <bool PruneProduct = false, typename Dst, typename Lhs, typename Rhs, typename Scale,
           typename Keep = sparse_product_keep_all>
 void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale, const Keep& keep = Keep()) {
@@ -168,18 +170,22 @@ struct sparse_product_takes_addend
                      std::is_same<typename evaluator_traits<Rhs>::Shape, SparseTriangularShape>::value) &&
                     std::is_same<DstScalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>::value> {};
 
-// Whether -y is exact and x * (-y) = -(x * y) for the scalars x of Lhs and y of Rhs: a signed scalar. Not an unsigned
-// type, on which -y draws MSVC warning C4146.
+// Whether -y is exact and x * (-y) = -(x * y) for the scalars x of Lhs and y of Rhs: a signed scalar that is not an
+// integer. Not an unsigned type, on which -y draws MSVC warning C4146, nor a signed integer, whose most negative value
+// has no negation where c - x * y may still be defined.
 template <typename Lhs, typename Rhs>
 struct sparse_product_moves_negation
-    : bool_constant<NumTraits<typename Lhs::Scalar>::IsSigned && NumTraits<typename Rhs::Scalar>::IsSigned> {};
+    : bool_constant<NumTraits<typename Lhs::Scalar>::IsSigned && NumTraits<typename Rhs::Scalar>::IsSigned &&
+                    !NumTraits<typename Lhs::Scalar>::IsInteger && !NumTraits<typename Rhs::Scalar>::IsInteger> {};
 
 // Whether x * (alpha * y) may replace alpha * (x * y), up to rounding: every scalar of lhs * rhs is Scalar, a signed
-// arithmetic type or std::complex of one, whose product commutes. Not a custom Scalar, whose product may not.
+// floating-point type or std::complex of one, whose product commutes. Not a custom Scalar, whose product may not, nor
+// an integer, for which alpha * y may overflow where alpha * (x * y) does not.
 template <typename Scalar, typename Lhs, typename Rhs, typename Real = typename NumTraits<Scalar>::Real>
 struct sparse_product_moves_scale
     : bool_constant<std::is_same<typename Lhs::Scalar, Scalar>::value &&
                     std::is_same<typename Rhs::Scalar, Scalar>::value && NumTraits<Real>::IsSigned &&
+                    !NumTraits<Real>::IsInteger &&
                     (is_arithmetic<Scalar>::value ||
                      (is_arithmetic<Real>::value && std::is_same<Scalar, std::complex<Real>>::value))> {};
 
