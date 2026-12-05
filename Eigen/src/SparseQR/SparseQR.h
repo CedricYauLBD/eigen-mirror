@@ -408,7 +408,6 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   IndexVector Ridx(n), Qidx((std::max)(m, StorageIndex(1)));
   Index nzcolR, nzcolQ;          // Number of nonzero for the current column of R and Q
   ScalarVector tval = ScalarVector::Zero(m);  // The dense vector used to compute the current column
-  IndexVector valueColumn = IndexVector::Constant(m, -1), touched(m);
   ScalarVector tvalLookAhead(m);
   Matrix<Scalar, Dynamic, Dynamic> replacementBasis;
 
@@ -488,13 +487,6 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
   // Left looking rank-revealing QR factorization: compute a column of R and Q at a time
   for (StorageIndex col = 0; col < n; ++col) {
-    Index touchedCount = 0;
-    const auto touch = [&](Index row) {
-      if (valueColumn(row) != col) {
-        touched(touchedCount++) = StorageIndex(row);
-        valueColumn(row) = col;
-      }
-    };
     m_R.startVec(col);
     mark(nonzeroCol) = col;
     Qidx(0) = nonzeroCol;
@@ -532,7 +524,6 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       for (Index i = 0; i < nt / 2; i++) std::swap(Ridx(bi + i), Ridx(nzcolR - i - 1));
 
       // Copy the current (curIdx,pcol) value of the input matrix
-      touch(curIdx);
       if (itp)
         tval(curIdx) = itp.value();
       else
@@ -552,11 +543,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
       // Apply the curIdx-th householder vector to the current column (temporarily stored into tval)
       const Scalar tdot = m_Q.col(curIdx).dot(tval) * m_hcoeffs(curIdx);
-      for (typename QRMatrixType::InnerIterator itq(m_Q, curIdx); itq; ++itq) {
-        const Index row = itq.row();
-        touch(row);
-        tval(row) -= tdot * itq.value();
-      }
+      tval -= tdot * m_Q.col(curIdx);
 
       // Detect fill-in for the current column of Q
       if (m_etree(Ridx(i)) == nonzeroCol) {
@@ -687,6 +674,11 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       nonzeroCol++;
       if (nonzeroCol < diagSize) m_Q.startVec(nonzeroCol);
     } else {
+      // A rejected column skips the Q insertion that clears these rows. On wide matrices Qidx(0) can equal m.
+      for (Index itq = 0; itq < nzcolQ; ++itq) {
+        const Index row = Qidx(itq);
+        if (row < m) tval(row) = Scalar(0);
+      }
       // Zero pivot found: move implicitly this column to the end
       for (Index j = nonzeroCol; j < n - 1; j++) std::swap(m_pivotperm.indices()(j), m_pivotperm.indices()[j + 1]);
 
@@ -694,7 +686,6 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       internal::coletree(m_pmat, m_etree, m_firstRowElt, m_pivotperm.indices().data());
       m_isEtreeOk = false;
     }
-    for (Index i = 0; i < touchedCount; ++i) tval(touched(i)) = Scalar(0);
   }
 
   m_hcoeffs.tail(diagSize - nonzeroCol).setZero();
