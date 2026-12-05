@@ -1158,6 +1158,39 @@ struct coeff_based_product_evaluator : evaluator_base<Product<Lhs, Rhs, LazyProd
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff_reduced(Index row, Index col,
                                                                                 std::false_type) const {
+    using Multiply = fast_mult_op<LhsScalar, RhsScalar>;
+    using Terms = remove_all_t<decltype(m_lhs.row(row).transpose().binaryExpr(m_rhs.col(col), Multiply()))>;
+    using Reduction = redux_traits<scalar_sum_op<Scalar, Scalar>, redux_evaluator<Terms>>;
+    // Reuse the operand evaluators for short scalar reductions. Longer reductions retain the row/column
+    // expression: GCC schedules its six-term float product faster in optimized builds.
+    constexpr bool direct =
+        Terms::SizeAtCompileTime > 0 && Terms::SizeAtCompileTime <= 3 &&
+        int(Reduction::Unrolling) == int(CompleteUnrolling) &&
+        (int(Reduction::Traversal) == int(DefaultTraversal) || int(Reduction::Traversal) == int(LinearTraversal)) &&
+        std::is_same<LhsNestedCleaned, typename LhsNestedCleaned::PlainObject>::value &&
+        std::is_same<RhsNestedCleaned, typename RhsNestedCleaned::PlainObject>::value;
+    return sum_products(row, col, bool_constant<direct>());
+  }
+
+  struct ProductTerms {
+    using Scalar = typename XprType::Scalar;
+    const LhsEtorType& lhs;
+    const RhsEtorType& rhs;
+    Index row, col;
+
+    EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr Scalar coeff(Index k) const {
+      return fast_mult_op<LhsScalar, RhsScalar>()(lhs.coeff(row, k), rhs.coeff(k, col));
+    }
+  };
+
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType sum_products(Index row, Index col,
+                                                                               std::true_type) const {
+    using Sum = scalar_sum_op<Scalar, Scalar>;
+    return redux_novec_linear_unroller<Sum, ProductTerms, 0, InnerSize>::run({m_lhsImpl, m_rhsImpl, row, col}, Sum());
+  }
+
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType sum_products(Index row, Index col,
+                                                                               std::false_type) const {
     // fast_mult_op is cwiseProduct's scalar_product_op with a pmul-based scalar path, so the
     // reduction (and its precision) is unchanged but complex scalars avoid std::complex::operator*
     // (the slow libgcc __mul?c3). See fast_mult_op.
