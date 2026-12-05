@@ -722,6 +722,33 @@ void transposition_base_operand(const TranspositionsBase<Derived>& base) {
   VERIFY_IS_APPROX(Dense(a.selfadjointView<Upper>() * transposed), Dense(a.selfadjointView<Upper>() * tr.transpose()));
 }
 
+// A wrapper over 129 narrow swap partners is a valid sequence, though 129 is not an int8_t index range of size.
+void transposition_products_over_narrow_indices() {
+  using Dense = MatrixXd;
+  const Index n = 129;
+  Matrix<std::int8_t, Dynamic, 1> partners = Matrix<std::int8_t, Dynamic, 1>::LinSpaced(n, 0, 127);
+  partners(3) = 100;
+  partners(128) = 7;
+  const TranspositionsWrapper<Matrix<std::int8_t, Dynamic, 1>> tr(partners);
+  const Dense identity = Dense::Identity(n, n);
+  const Dense left = tr * identity, right = identity * tr;
+  PermutationMatrix<Dynamic> q(n);
+  randomPermutationVector(q.indices(), n);
+  const Dense Q(q);
+  const VectorXd d = VectorXd::Random(n);
+  const Dense D = d.asDiagonal();
+  const auto scaled = q * d.asDiagonal();
+  VERIFY_IS_EQUAL(Dense(tr * q), left * Q);
+  VERIFY_IS_EQUAL(Dense(q * tr), Q * right);
+  VERIFY_IS_EQUAL(Dense(tr.transpose() * q.inverse()), right * Q.transpose());
+  VERIFY_IS_EQUAL(Dense(q.inverse() * tr.transpose()), Q.transpose() * left);
+  VERIFY_IS_APPROX(Dense(tr * d.asDiagonal()), left * D);
+  VERIFY_IS_APPROX(Dense(d.asDiagonal() * tr), D * right);
+  VERIFY_IS_APPROX(Dense(tr * scaled), left * Dense(scaled));
+  VERIFY_IS_APPROX(Dense(scaled * tr), Dense(scaled) * right);
+  VERIFY(sizeof(decltype(tr * q)::StorageIndex) >= sizeof(int));
+}
+
 EIGEN_DECLARE_TEST(permutationmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(permutationmatrices(Matrix<float, 1, 1>()));
@@ -781,6 +808,7 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
         internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
   }
   CALL_SUBTEST_12(transposition_side_asymmetry());
+  CALL_SUBTEST_12(transposition_products_over_narrow_indices());
   {
     const int n = internal::random<int>(1, 12);
     Transpositions<Dynamic> dynamic(n);
