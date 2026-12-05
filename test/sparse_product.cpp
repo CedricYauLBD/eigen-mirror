@@ -1394,6 +1394,83 @@ void test_selfadjoint_diagonal_narrow_index() {
   VERIFY_IS_EQUAL(farCoeff(right), SpMat::IsRowMajor ? 6.0 : 0.0);
 }
 
+// Checks the expressions that nest the sparse product xpr against the dense reference ref. A lazily evaluated
+// sparse product is iterated in the storage order of its evaluator, which its traits have to report.
+template <typename Xpr, typename DenseMat>
+void check_nested_lazy_sparse_product(const Xpr& xpr, const DenseMat& ref) {
+  using Scalar = typename Xpr::Scalar;
+  const bool rowMajor = (int(internal::evaluator<Xpr>::Flags) & RowMajorBit) != 0;
+  VERIFY_IS_EQUAL((int(internal::traits<Xpr>::Flags) & RowMajorBit) != 0, rowMajor);
+  VERIFY_IS_EQUAL(bool(xpr.eval().IsRowMajor), rowMajor);
+  VERIFY_IS_APPROX(xpr.eval().toDense(), ref);
+
+  const Scalar factor = internal::random<Scalar>();
+  SparseMatrix<Scalar, ColMajor> colRes;
+  SparseMatrix<Scalar, RowMajor> rowRes;
+  DenseMat denseRes;
+  VERIFY_IS_APPROX(colRes = xpr, ref);
+  VERIFY_IS_APPROX(rowRes = xpr, ref);
+  VERIFY_IS_APPROX(denseRes = xpr, ref);
+  VERIFY_IS_APPROX(colRes = xpr.transpose(), ref.transpose());
+  VERIFY_IS_APPROX(rowRes = xpr.transpose(), ref.transpose());
+  VERIFY_IS_APPROX(colRes = xpr.adjoint(), ref.adjoint());
+  VERIFY_IS_APPROX(colRes = xpr + xpr, ref + ref);
+  VERIFY_IS_APPROX(rowRes = xpr - xpr * factor, ref - ref * factor);
+  VERIFY_IS_APPROX(colRes = -xpr, -ref);
+  VERIFY_IS_APPROX(colRes = xpr.cwiseProduct(xpr), ref.cwiseProduct(ref));
+  VERIFY_IS_APPROX(colRes = xpr.template triangularView<Upper>(), DenseMat(ref.template triangularView<Upper>()));
+  VERIFY_IS_APPROX(rowRes = xpr.block(1, 0, ref.rows() - 1, ref.cols()), ref.block(1, 0, ref.rows() - 1, ref.cols()));
+  const DenseMat x = DenseMat::Random(ref.cols(), 2);
+  VERIFY_IS_APPROX(denseRes = xpr * x, ref * x);
+  VERIFY_IS_APPROX(colRes = xpr * factor, ref * factor);
+  // factor * (a * b) is evaluated as (factor * a) * b, a product that does not outlive the evaluator's construction.
+  VERIFY_IS_APPROX(colRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(rowRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(denseRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(colRes = (factor * xpr).transpose(), factor * ref.transpose());
+  VERIFY_IS_APPROX(rowRes = factor * xpr + factor * xpr, factor * ref + factor * ref);
+}
+
+// The operands are expressions whose evaluators refer to them: blocks, a sparse view and a triangular view.
+template <typename Scalar, int Order>
+void test_sparse_diagonal_product_nesting() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  const Index rows = internal::random<Index>(4, 12), cols = internal::random<Index>(4, 12);
+  DenseMat refS = DenseMat::Zero(rows, cols);
+  SparseMat s(rows, cols);
+  initSparse<Scalar>(0.5, refS, s);
+  const DenseVec dr = DenseVec::Random(rows), dc = DenseVec::Random(cols);
+  const DiagonalMatrix<Scalar, Dynamic> diagRows(dr), diagCols(dc);
+  const Index r0 = internal::random<Index>(0, rows - 2), nr = internal::random<Index>(1, rows - r0);
+  const Index c0 = internal::random<Index>(0, cols - 2), nc = internal::random<Index>(1, cols - c0);
+  const Index n = (std::min)(rows, cols);
+
+  check_nested_lazy_sparse_product(diagRows * s, DenseMat(diagRows * refS));
+  check_nested_lazy_sparse_product(s * diagCols, DenseMat(refS * diagCols));
+  check_nested_lazy_sparse_product(dc.asDiagonal() * s.transpose(), DenseMat(dc.asDiagonal() * refS.transpose()));
+  check_nested_lazy_sparse_product(s.adjoint() * dr.asDiagonal(), DenseMat(refS.adjoint() * dr.asDiagonal()));
+  check_nested_lazy_sparse_product(diagRows * s.middleCols(c0, nc), DenseMat(diagRows * refS.middleCols(c0, nc)));
+  check_nested_lazy_sparse_product(s.middleRows(r0, nr) * diagCols, DenseMat(refS.middleRows(r0, nr) * diagCols));
+  check_nested_lazy_sparse_product(dr.segment(r0, nr).asDiagonal() * s.middleRows(r0, nr),
+                                   DenseMat(dr.segment(r0, nr).asDiagonal() * refS.middleRows(r0, nr)));
+  check_nested_lazy_sparse_product(s.middleCols(c0, nc) * dc.segment(c0, nc).asDiagonal(),
+                                   DenseMat(refS.middleCols(c0, nc) * dc.segment(c0, nc).asDiagonal()));
+  check_nested_lazy_sparse_product(s.block(r0, c0, nr, nc) * dc.segment(c0, nc).asDiagonal(),
+                                   DenseMat(refS.block(r0, c0, nr, nc) * dc.segment(c0, nc).asDiagonal()));
+  check_nested_lazy_sparse_product((dr + dr).asDiagonal() * (s + s), DenseMat((dr + dr).asDiagonal() * (refS + refS)));
+  const Scalar factor = internal::random<Scalar>();
+  SparseMat res;
+  VERIFY_IS_APPROX(res = factor * (diagRows * refS.sparseView()), factor * (diagRows * refS));
+  VERIFY_IS_APPROX(res = factor * (refS.sparseView() * diagCols), factor * (refS * diagCols));
+  const DenseMat refUpper = refS.topLeftCorner(n, n).template triangularView<Upper>();
+  check_nested_lazy_sparse_product(dr.head(n).asDiagonal() * s.topLeftCorner(n, n).template triangularView<Upper>(),
+                                   DenseMat(dr.head(n).asDiagonal() * refUpper));
+  check_nested_lazy_sparse_product(s.topLeftCorner(n, n).template triangularView<Upper>() * dc.head(n).asDiagonal(),
+                                   DenseMat(refUpper * dc.head(n).asDiagonal()));
+}
+
 // Pruned selects the pruned product and drops the entries whose product row or column is empty.
 template <bool Pruned, int LOrder, int ROrder, int DstOrder>
 void test_sparse_product_operand_order() {
@@ -2251,6 +2328,10 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_selfadjoint_diagonal_narrow_index<RowMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_product_evaluates_diagonal_once<ColMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_product_evaluates_diagonal_once<RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<double, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<double, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, ColMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, RowMajor, ColMajor>()));

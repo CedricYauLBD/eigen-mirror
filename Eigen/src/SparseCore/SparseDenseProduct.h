@@ -627,7 +627,7 @@ struct sparse_dense_outer_product_evaluator {
   using ActualLhs = std::conditional_t<std::is_same<typename internal::traits<Lhs1>::StorageKind, Sparse>::value, Lhs1,
                                        SparseView<Lhs1>>;
   using LhsArg = std::conditional_t<std::is_same<typename internal::traits<Lhs1>::StorageKind, Sparse>::value,
-                                    const Lhs1&, SparseView<Lhs1>>;
+                                    typename ref_selector<Lhs1>::type, SparseView<Lhs1>>;
 
   using LhsEval = evaluator<ActualLhs>;
   using RhsEval = evaluator<ActualRhs>;
@@ -670,18 +670,21 @@ struct sparse_dense_outer_product_evaluator {
   };
 
   sparse_dense_outer_product_evaluator(const Lhs1& lhs, const ActualRhs& rhs)
-      : m_lhs(lhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(rhs) {
+      : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
   // transpose case
   sparse_dense_outer_product_evaluator(const ActualRhs& rhs, const Lhs1& lhs)
-      : m_lhs(lhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(rhs) {
+      : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
  protected:
+  // The evaluators refer to their expressions, and "scalar * (a * b)" is evaluated from the temporary product
+  // "(scalar * a) * b": hold the operands here, as the product does.
   const LhsArg m_lhs;
+  typename ref_selector<ActualRhs>::type m_rhs;
   evaluator<ActualLhs> m_lhsXprImpl;
   evaluator<ActualRhs> m_rhsXprImpl;
 };
