@@ -328,6 +328,7 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 
   /** \sa MapBase::innerStride() */
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const noexcept {
+    EIGEN_IF_CONSTEXPR (BlockType::InnerStrideAtCompileTime != Dynamic) return BlockType::InnerStrideAtCompileTime;
     return internal::traits<BlockType>::HasSameStorageOrderAsXprType ? m_xpr.innerStride() : m_xpr.outerStride();
   }
 
@@ -340,6 +341,7 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 
  protected:
   EIGEN_DEVICE_FUNC static constexpr Index outer_stride(const XprType& xpr) {
+    EIGEN_IF_CONSTEXPR (BlockType::OuterStrideAtCompileTime != Dynamic) return BlockType::OuterStrideAtCompileTime;
     return internal::traits<BlockType>::HasSameStorageOrderAsXprType ? xpr.outerStride() : xpr.innerStride();
   }
 

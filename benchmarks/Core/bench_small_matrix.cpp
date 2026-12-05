@@ -29,6 +29,35 @@ static void BM_MatMul(benchmark::State& state) {
   }
 }
 
+// A matrix view passed to a kernel that consumes its diagonal.
+static void BM_DiagonalProduct(benchmark::State& state) {
+  Matrix3f lhs = Matrix3f::Random();
+  Array33f rhs = Array33f::Random();
+  Vector3f result;
+  const Ref<const Matrix3f, Unaligned, Stride<0, 1>> view(rhs.matrix());
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(lhs.data());
+    benchmark::DoNotOptimize(rhs.data());
+    result.noalias() = lhs.transpose() * view.diagonal();
+    benchmark::DoNotOptimize(result.data());
+    benchmark::ClobberMemory();
+  }
+}
+
+static void BM_StridedRealProduct(benchmark::State& state) {
+  Matrix<std::complex<float>, 6, 3> storage = Matrix<std::complex<float>, 6, 3>::Random();
+  const Map<const Matrix3cf, Unaligned, Stride<6, 2>> mapped(storage.data());
+  const Vector3f rhs = Vector3f::Random();
+  Vector3f result;
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(storage.data());
+    benchmark::DoNotOptimize(rhs.data());
+    result.noalias() = mapped.real() * rhs;
+    benchmark::DoNotOptimize(result.data());
+    benchmark::ClobberMemory();
+  }
+}
+
 // Matrix-vector multiply
 template <typename Scalar, int N>
 static void BM_MatVec(benchmark::State& state) {
@@ -290,6 +319,8 @@ BENCHMARK(BM_MatMul<double, 2>);
 BENCHMARK(BM_MatMul<double, 3>);
 BENCHMARK(BM_MatMul<double, 4>);
 BENCHMARK(BM_MatMul<double, 6>);
+BENCHMARK(BM_DiagonalProduct);
+BENCHMARK(BM_StridedRealProduct);
 
 // Matrix-vector multiply
 BENCHMARK(BM_MatVec<float, 3>);
