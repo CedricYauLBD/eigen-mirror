@@ -26,7 +26,7 @@ namespace internal {
 // 2014): a bijection on 64-bit words with full avalanche, Stafford's "Mix13" variant of the MurmurHash3 finalizer.
 // Applied to a Weyl sequence (state += 0x9E3779B97F4A7C15) it is the SplitMix64 generator; applied to a seed plus
 // an index it seeds independent per-index streams.
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE numext::uint64_t splitmix64_mix(numext::uint64_t z) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr numext::uint64_t splitmix64_mix(numext::uint64_t z) {
   z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
   z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
   return z ^ (z >> 31);
@@ -50,7 +50,7 @@ inline Scalar random() {
 
 // PCG-XSH-RS: minimal, fast, high-quality 32-bit PRNG.
 // Shared step function used by both core Random and TensorRandom.
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE unsigned pcg_xsh_rs_step(uint64_t* state, uint64_t increment) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr unsigned pcg_xsh_rs_step(uint64_t* state, uint64_t increment) {
   uint64_t current = *state;
   *state = current * 6364136223846793005ULL + (increment | 1);
   return static_cast<unsigned>((current ^ (current >> 22)) >> (22 + (current >> 61)));
@@ -157,7 +157,7 @@ EIGEN_DEVICE_FUNC inline BitsType getRandomBits(int numRandomBits) {
 template <typename Scalar, bool BuiltIn = std::is_floating_point<Scalar>::value>
 struct random_float_impl {
   using BitsType = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
-  static constexpr EIGEN_DEVICE_FUNC inline int mantissaBits() {
+  static constexpr EIGEN_DEVICE_FUNC int mantissaBits() {
     const int digits = NumTraits<Scalar>::digits();
     return digits - 1;
   }

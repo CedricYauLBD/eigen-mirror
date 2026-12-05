@@ -91,7 +91,7 @@ struct umeyama_transform_matrix_type {
  * infinite, and when the coordinates are finite but so large that their products overflow.
  */
 template <typename Derived, typename OtherDerived>
-typename internal::umeyama_transform_matrix_type<Derived, OtherDerived>::type umeyama(
+constexpr typename internal::umeyama_transform_matrix_type<Derived, OtherDerived>::type umeyama(
     const MatrixBase<Derived>& src, const MatrixBase<OtherDerived>& dst, bool with_scaling = true) {
   using TransformationMatrixType = typename internal::umeyama_transform_matrix_type<Derived, OtherDerived>::type;
   using Scalar = typename internal::traits<TransformationMatrixType>::Scalar;

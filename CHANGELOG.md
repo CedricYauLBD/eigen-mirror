@@ -66,6 +66,8 @@ Bug fixes:
 - `deserialize()` accepted buffers that made later operations write or read out of bounds: a `SparseMatrix` header whose `rows * cols` wraps in 64 bits, a `SparseMatrix` or `SparseVector` with unsorted or repeated inner indices, a dense size that differs from that of a `Map`, `Ref` or `Block` destination (a destination with strides now receives the coefficients one by one instead of through one `memcpy` that wrote outside it), and a `bool` coefficient whose byte is neither 0 nor 1. It now sorts unsorted inner indices, so such an object does not round-trip byte for byte, and rejects the others. `serialize()` wrote the padding bytes of the `SparseMatrix` header, of x87 `long double` coefficients and the reserved slots of an uncompressed `SparseMatrix` as it found them; it now zeroes them [#3240, #3241, #3283, #3309, #3340, !3633]
 
 Breaking changes:
+- Eigen requires GCC 9, Clang 9, Apple Clang 12 or MSVC 19.25 (Visual Studio 2019 16.5) or later: constant evaluation relies on `__builtin_is_constant_evaluated`, which GCC 9, Clang 9 and MSVC 19.25 introduced [!1713]
+- `Ref<const SparseMatrix>` and `Ref<const SparseVector>` are no longer copy-assignable, like the dense `Ref<const T>`; the implicit assignment copied the temporary such a reference may own byte for byte, so that both references freed its storage [!1713]
 - `PaStiXSupport` now requires PaStiX 6.x; version 5 is no longer supported. `FindPASTIX.cmake` uses pkg-config metadata
   instead of dependency-selection components. Removed the unused `FindBLASEXT`, `FindHWLOC`, `FindSCOTCH` and
   `FindPTSCOTCH` modules. Renamed `FindMetis.cmake` to `FindMETIS.cmake` to match `find_package(METIS)` [#2256, !3467]
