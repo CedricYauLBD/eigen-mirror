@@ -545,10 +545,10 @@ class PermutationWrapper : public PermutationBase<PermutationWrapper<IndicesType
   using IndicesType = typename Traits::IndicesType;
 #endif
 
-  inline PermutationWrapper(const IndicesType& indices) : m_indices(indices) {}
+  EIGEN_DEVICE_FUNC inline PermutationWrapper(const IndicesType& indices) : m_indices(indices) {}
 
   /** const version of indices(). */
-  const internal::remove_all_t<typename IndicesType::Nested>& indices() const { return m_indices; }
+  EIGEN_DEVICE_FUNC const internal::remove_all_t<typename IndicesType::Nested>& indices() const { return m_indices; }
 
  protected:
   typename IndicesType::Nested m_indices;
