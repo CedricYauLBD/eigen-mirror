@@ -159,8 +159,9 @@ class CompressedStorage {
   inline Scalar& atWithInsertion(Index key, const Scalar& defaultValue = Scalar(0)) {
     Index id = searchLowerIndex(0, m_size, key);
     if (id >= m_size || m_indices[id] != key) {
+      if (EIGEN_PREDICT_FALSE(m_size >= maxSize())) internal::throw_std_bad_alloc();
       if (m_allocatedSize < m_size + 1) {
-        Index newAllocatedSize = 2 * (m_size + 1);
+        const Index newAllocatedSize = m_size >= maxSize() / 2 ? maxSize() : 2 * (m_size + 1);
         reallocate(newAllocatedSize);
       }
       if (m_size > id) {
