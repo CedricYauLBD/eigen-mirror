@@ -1603,13 +1603,14 @@ class sparse_transposed_copy_source<Src, true> {
 
   template <typename DstIndex>
   void count(DstIndex* outer) const {
+    Index counted = 0;
     if (m_outer == nullptr) {
-      count(outer, 0, m_vectorNonZeros);
+      count(outer, 0, m_vectorNonZeros, counted);
     } else if (m_innerNonZeros == nullptr) {
-      count(outer, convert_index<Index>(m_outer[0]), convert_index<Index>(m_outer[m_outerSize]));
+      count(outer, convert_index<Index>(m_outer[0]), convert_index<Index>(m_outer[m_outerSize]), counted);
     } else {
       for (Index j = 0; j < m_outerSize; ++j)
-        count(outer, convert_index<Index>(m_outer[j]), convert_index<Index>(m_outer[j] + m_innerNonZeros[j]));
+        count(outer, convert_index<Index>(m_outer[j]), convert_index<Index>(m_outer[j] + m_innerNonZeros[j]), counted);
     }
   }
 
@@ -1627,8 +1628,11 @@ class sparse_transposed_copy_source<Src, true> {
 
  private:
   template <typename DstIndex>
-  void count(DstIndex* outer, Index begin, Index end) const {
-    for (Index p = begin; p < end; ++p) sparse_count_entry(outer[Index(m_inner[p]) + 1]);
+  void count(DstIndex* outer, Index begin, Index end, Index& counted) const {
+    // Every destination count is bounded by the total number of entries visited.
+    if (end - begin > sparse_max_stored_entries<DstIndex>() - counted) throw_std_bad_alloc();
+    counted += end - begin;
+    for (Index p = begin; p < end; ++p) ++outer[Index(m_inner[p]) + 1];
   }
 
   // Appends entries [begin, end) of source vector j.
@@ -1930,7 +1934,10 @@ SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(const SparseMatrixBase<
     for (Index i = 0; i < destOuterSize; ++i) {
       Index size = internal::convert_index<Index>(outer[i + 1]);
       outer[i + 1] = internal::convert_index<StorageIndex>(count);
-      if (size > internal::sparse_max_stored_entries<StorageIndex>() - count) internal::throw_std_bad_alloc();
+      // Storage-backed sources already bounded the total while counting their ranges.
+      EIGEN_IF_CONSTEXPR (!internal::has_compressed_access<OtherCopy_>::value) {
+        if (size > internal::sparse_max_stored_entries<StorageIndex>() - count) internal::throw_std_bad_alloc();
+      }
       count += size;
     }
     dest.m_data.resize(count);

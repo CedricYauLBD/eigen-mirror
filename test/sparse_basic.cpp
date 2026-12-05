@@ -2419,6 +2419,55 @@ void sparse_wide_outer_triplets() {
   }
 }
 
+#ifdef EIGEN_EXCEPTIONS
+void sparse_assembly_count_boundaries() {
+  using Narrow = SparseMatrix<double, ColMajor, signed char>;
+  using Wide = SparseMatrix<double, RowMajor>;
+  for (bool compressed : {false, true}) {
+    Wide source(128, 1);
+    for (Index i = 0; i < 127; ++i) source.insert(i, 0) = 1;
+    if (compressed) source.makeCompressed();
+    VERIFY_IS_EQUAL(Narrow(source).nonZeros(), 127);
+    // The scaled expression takes the entry-by-entry counting path.
+    VERIFY_IS_EQUAL(Narrow(2.0 * source).nonZeros(), 127);
+    source.insert(127, 0) = 1;
+    if (compressed) source.makeCompressed();
+    VERIFY_IS_EQUAL(source.isCompressed(), compressed);
+    const auto checkOverflow = [](const auto& input) {
+      bool threw = false;
+      try {
+        Narrow dest(input);
+      } catch (const std::bad_alloc&) {
+        threw = true;
+      }
+      VERIFY(threw);
+    };
+    checkOverflow(source);
+    checkOverflow(2.0 * source);
+  }
+
+  // The conservative bound exceeds 127 even for the diagonal, but only the off-diagonal entries are mirrored.
+  Narrow lower(100, 100);
+  lower.setIdentity();
+  Narrow full = lower.selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(full.nonZeros(), 100);
+  lower.coeffRef(99, 99) = 0;
+  lower.prune(0.0);
+  for (Index j = 0; j < 14; ++j) lower.coeffRef(j + 1, j) = 2;
+  full = lower.selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(full.nonZeros(), 127);
+  VERIFY_IS_EQUAL(full.coeff(13, 14), 2);
+  lower.coeffRef(99, 99) = 1;
+  bool threw = false;
+  try {
+    full = lower.selfadjointView<Lower>();
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VERIFY(threw);
+}
+#endif
+
 EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_3(sparse_wide_outer_triplets<ColMajor>());
   CALL_SUBTEST_3(sparse_wide_outer_triplets<RowMajor>());
@@ -2427,18 +2476,7 @@ EIGEN_DECLARE_TEST(sparse_basic) {
     VERIFY_IS_EQUAL(MatrixXd(s), MatrixXd(s.transpose()));
   }()));
 #ifdef EIGEN_EXCEPTIONS
-  CALL_SUBTEST_2(([] {
-    using Source = Eigen::SparseMatrix<double, RowMajor>;
-    Source source(128, 1);
-    for (Index i = 0; i < 128; ++i) source.insert(i, 0) = 1;
-    bool threw = false;
-    try {
-      Eigen::SparseMatrix<double, ColMajor, signed char> dest(source);
-    } catch (const std::bad_alloc&) {
-      threw = true;
-    }
-    VERIFY(threw);
-  }()));
+  CALL_SUBTEST_2(sparse_assembly_count_boundaries());
 #endif
 
   g_dense_op_sparse_count = 0;  // Suppresses compiler warning.
