@@ -856,6 +856,19 @@ void sparse_transposition_product_cases() {
   }
 }
 
+// A sequence whose size differs from the matrix dimension it multiplies is rejected, as for a permutation.
+template <int Order>
+void sparse_transposition_shape_mismatch() {
+  SparseMatrix<double, Order> A(5, 5);
+  A.setIdentity();
+  Transpositions<Dynamic> tr(3);
+  tr.setIdentity();
+  VERIFY_RAISES_ASSERT(A * tr);
+  VERIFY_RAISES_ASSERT(tr * A);
+  VERIFY_RAISES_ASSERT(A * tr.transpose());
+  VERIFY_RAISES_ASSERT(tr.transpose() * A);
+}
+
 EIGEN_DECLARE_TEST(sparse_permutations) {
   for (int i = 0; i < g_repeat; i++) {
     int s = Eigen::internal::random<int>(1, 50);
@@ -882,6 +895,8 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<ColMajor>()));
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<RowMajor>()));
   }
+  CALL_SUBTEST_1(sparse_transposition_shape_mismatch<ColMajor>());
+  CALL_SUBTEST_1(sparse_transposition_shape_mismatch<RowMajor>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<ColMajor, ColMajor, int, long long>()));
     CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<ColMajor, RowMajor, long long, int>()));
