@@ -930,6 +930,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void resize_if_allowed(DstXprTyp
 template <typename DstXprType, typename SrcXprType, typename T1, typename T2>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void resize_if_allowed(DstXprType& dst, const SrcXprType& src,
                                                                        const internal::assign_op<T1, T2>& /*func*/) {
+  EIGEN_IF_CONSTEXPR (matching_shapes<DstXprType, SrcXprType>::Proven) return;
   Index dstRows = src.rows();
   Index dstCols = src.cols();
   if (((dst.rows() != dstRows) || (dst.cols() != dstCols))) {
