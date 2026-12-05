@@ -21,6 +21,22 @@ class ProductImpl;
 
 namespace internal {
 
+template <typename LhsIndex, typename RhsIndex, typename LhsKind, typename RhsKind>
+struct product_storage_index {
+  using type = typename promote_index_type<LhsIndex, RhsIndex>::type;
+};
+
+// A permutation only renumbers the entries of a sparse operand, so the product has that operand's index type. A
+// permutation index of another width or signedness does not apply to the product's entries.
+template <typename LhsIndex, typename RhsIndex>
+struct product_storage_index<LhsIndex, RhsIndex, PermutationStorage, Sparse> {
+  using type = RhsIndex;
+};
+template <typename LhsIndex, typename RhsIndex>
+struct product_storage_index<LhsIndex, RhsIndex, Sparse, PermutationStorage> {
+  using type = LhsIndex;
+};
+
 template <typename Lhs, typename Rhs, int Option>
 struct traits<Product<Lhs, Rhs, Option>> {
   using LhsCleaned = remove_all_t<Lhs>;
@@ -35,7 +51,8 @@ struct traits<Product<Lhs, Rhs, Option>> {
       typename product_promote_storage_type<typename LhsTraits::StorageKind, typename RhsTraits::StorageKind,
                                             internal::product_type<Lhs, Rhs>::value>::ret;
   using StorageIndex =
-      typename promote_index_type<typename LhsTraits::StorageIndex, typename RhsTraits::StorageIndex>::type;
+      typename product_storage_index<typename LhsTraits::StorageIndex, typename RhsTraits::StorageIndex,
+                                     typename LhsTraits::StorageKind, typename RhsTraits::StorageKind>::type;
 
   enum {
     RowsAtCompileTime = LhsTraits::RowsAtCompileTime,

@@ -30,6 +30,7 @@ static long int nb_temporaries;
     VERIFY((#XPR) && nb_temporaries == N);                                                \
   }
 
+#include <cstdint>
 #include "sparse.h"
 #include "sparse_test_helpers.h"
 
@@ -458,16 +459,35 @@ void sparse_permutation_nesting() {
   check_nested_permutation_product(one * row, DenseMat(D.row(0)));
   check_nested_permutation_product(col * one, DenseMat(D.col(0)));
 
-  // The product has the storage order of its sparse operand, so it combines with that operand.
-  using PlainProduct = SparseMatrix<double, Order, typename internal::promote_index_type<StorageIndex, int>::type>;
-  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((A * q).eval())>, PlainProduct>::value));
-  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((p.inverse() * A).eval())>, PlainProduct>::value));
+  // The product has the storage order and the index type of its sparse operand, whatever the permutation's index
+  // type, so that it combines with that operand and the evaluator can move the permuted matrix into place.
+  using UnsignedPerm = PermutationMatrix<Dynamic, Dynamic, std::uint32_t>;
+  using WidePerm = PermutationMatrix<Dynamic, Dynamic, long long>;
+  const UnsignedPerm up(pi.template cast<std::uint32_t>());
+  const WidePerm wp(pi.template cast<long long>());
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((A * q).eval())>, SparseType>::value));
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((p.inverse() * A).eval())>, SparseType>::value));
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((up * A).eval())>, SparseType>::value));
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((A * up.inverse()).eval())>, SparseType>::value));
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((wp * A).eval())>, SparseType>::value));
+  STATIC_CHECK((std::is_same<internal::remove_all_t<decltype((A * wp).eval())>, SparseType>::value));
   SparseType R = A * q + A;
   VERIFY(is_sorted(R));
   VERIFY_IS_APPROX(DenseMat(R), DenseMat(D * Q + D));
   R = A - p * A;
   VERIFY(is_sorted(R));
   VERIFY_IS_APPROX(DenseMat(R), DenseMat(D - P * D));
+  R = up * A + A;
+  VERIFY(is_sorted(R));
+  VERIFY_IS_APPROX(DenseMat(R), DenseMat(P * D + D));
+  R = A * up.inverse() + A;
+  VERIFY(is_sorted(R));
+  VERIFY_IS_APPROX(DenseMat(R), DenseMat(D * P.transpose() + D));
+  R = A - wp.inverse() * A;
+  VERIFY(is_sorted(R));
+  VERIFY_IS_APPROX(DenseMat(R), DenseMat(D - P.transpose() * D));
+  check_nested_permutation_product(up * A, DenseMat(P * D));
+  check_nested_permutation_product(A * up, DenseMat(D * P));
 }
 
 EIGEN_DECLARE_TEST(sparse_permutations) {
