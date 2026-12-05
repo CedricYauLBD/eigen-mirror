@@ -13,9 +13,7 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h. The Hermitian update takes REAL alpha and beta.
+// The Hermitian update takes REAL alpha and beta.
 extern "C" {
 void ssyrk_(const char* uplo, const char* trans, const eigen_bench::BlasInt* n, const eigen_bench::BlasInt* k,
             const float* alpha, const float* a, const eigen_bench::BlasInt* lda, const float* beta, float* c,
@@ -79,8 +77,6 @@ struct ReferenceSyrkKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runSyrk(benchmark::State& state, Kernel kernel) {
   const Index n = static_cast<Index>(state.range(0));
@@ -134,8 +130,6 @@ static void BM_SyrkEigen(benchmark::State& state) {
   runSyrk<Scalar>(state, EigenSyrkKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_SyrkReference(benchmark::State& state) {
@@ -143,41 +137,17 @@ static void BM_SyrkReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. n is the order of C, k the number of columns of A.
+// n is the order of C, k the number of columns of A.
+static const std::vector<std::string> kSyrkDimNames = {"n", "k"};
 // clang-format off
-#define SYRK_DIM_NAMES {"n", "k"}
-
-#define SYRK_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(SYRK, f32, float,              BM_SyrkEigen, BM_SyrkReference, SYRK_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYRK, f64, double,             BM_SyrkEigen, BM_SyrkReference, SYRK_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYRK, c32, eigen_bench::c32_t, BM_SyrkEigen, BM_SyrkReference, SYRK_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYRK, c64, eigen_bench::c64_t, BM_SyrkEigen, BM_SyrkReference, SYRK_DIM_NAMES, __VA_ARGS__)
-
-#define SYRK_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* xlarge */ \
-  POINT(6144,6144) POINT(8192,8192) POINT(12288,12288) POINT(16384,16384) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* a few columns update a large matrix */ \
-  POINT(4096,8) POINT(4096,64) POINT(4096,256) POINT(4096,1024) \
-  /* the Gram matrix of a short, wide factor */ \
-  POINT(64,4096) POINT(256,4096) POINT(1024,4096)
-
-SYRK_SIZES(SYRK_POINT)
-
-#undef SYRK_SIZES
-#undef SYRK_POINT
-#undef SYRK_DIM_NAMES
-// clang-format on
+#define SYRK_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(SYRK, BM_SyrkEigen, BM_SyrkReference, kSyrkDimNames, __VA_ARGS__)
+#define SYRK_SQUARE(n) SYRK_POINT(n, n)
+EIGEN_BENCH_SIZES_SQUARE(SYRK_SQUARE)
+/* a few columns update a large matrix */
+SYRK_POINT(4096,8) SYRK_POINT(4096,64) SYRK_POINT(4096,256) SYRK_POINT(4096,1024)
+/* the Gram matrix of a short, wide factor */
+SYRK_POINT(64,4096) SYRK_POINT(256,4096) SYRK_POINT(1024,4096)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

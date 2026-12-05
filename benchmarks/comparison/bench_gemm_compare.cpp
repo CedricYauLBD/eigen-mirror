@@ -16,9 +16,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void sgemm_(const char* transa, const char* transb, const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n,
             const eigen_bench::BlasInt* k, const float* alpha, const float* a, const eigen_bench::BlasInt* lda,
@@ -91,8 +88,6 @@ struct ReferenceGemmKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGemm(benchmark::State& state, Kernel kernel) {
   const Index m = static_cast<Index>(state.range(0));
@@ -152,8 +147,6 @@ static void BM_GemmEigen(benchmark::State& state) {
   runGemm<Scalar>(state, EigenGemmKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GemmReference(benchmark::State& state) {
@@ -161,50 +154,22 @@ static void BM_GemmReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. A list macro rather than an arrow chain because the two
-// arms of a shape must be adjacent (see REGISTER_COMPARISON_POINT).
+static const std::vector<std::string> kGemmDimNames = {"m", "n", "k"};
 // clang-format off
-#define GEMM_DIM_NAMES {"m", "n", "k"}
-
-#define GEMM_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(GEMM, f32, float,              BM_GemmEigen, BM_GemmReference, GEMM_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMM, f64, double,             BM_GemmEigen, BM_GemmReference, GEMM_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMM, c32, eigen_bench::c32_t, BM_GemmEigen, BM_GemmReference, GEMM_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMM, c64, eigen_bench::c64_t, BM_GemmEigen, BM_GemmReference, GEMM_DIM_NAMES, __VA_ARGS__)
-
-#define GEMM_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2,2) POINT(3,3,3) POINT(4,4,4) POINT(6,6,6) POINT(8,8,8) \
-  POINT(12,12,12) POINT(16,16,16) \
-  /* small */ \
-  POINT(24,24,24) POINT(32,32,32) POINT(48,48,48) POINT(64,64,64) \
-  POINT(96,96,96) POINT(128,128,128) \
-  /* medium */ \
-  POINT(192,192,192) POINT(256,256,256) POINT(384,384,384) POINT(512,512,512) \
-  POINT(768,768,768) POINT(1024,1024,1024) \
-  /* large */ \
-  POINT(1536,1536,1536) POINT(2048,2048,2048) POINT(3072,3072,3072) POINT(4096,4096,4096) \
-  /* xlarge */ \
-  POINT(6144,6144,6144) POINT(8192,8192,8192) POINT(12288,12288,12288) POINT(16384,16384,16384) \
-  /* legacy_square_sweep */ \
-  POINT(160,160,160) POINT(224,224,224) POINT(288,288,288) POINT(320,320,320) POINT(448,448,448) \
-  /* aliasing */ \
-  POINT(100,100,100) POINT(200,200,200) POINT(257,257,257) POINT(500,500,500) \
-  POINT(1000,1000,1000) POINT(1001,1001,1001) POINT(4097,4097,4097) \
-  /* nonsquare */ \
-  POINT(64,64,1024) POINT(1024,64,64) POINT(64,1024,64) POINT(256,256,1024) POINT(1024,256,256) \
-  /* tall_skinny_cache */ \
-  POINT(4096,96,96) POINT(4096,128,128) POINT(4096,144,144) POINT(4096,160,160) \
-  POINT(4096,176,176) POINT(8192,128,128) \
-  /* tall_skinny_extreme */ \
-  POINT(10000,8,8) POINT(10000,100,100) POINT(10000,1000,1000) POINT(10000,4000,4000)
-
-GEMM_SIZES(GEMM_POINT)
-
-#undef GEMM_SIZES
-#undef GEMM_POINT
-#undef GEMM_DIM_NAMES
-// clang-format on
+#define GEMM_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GEMM, BM_GemmEigen, BM_GemmReference, kGemmDimNames, __VA_ARGS__)
+#define GEMM_CUBE(n) GEMM_POINT(n, n, n)
+EIGEN_BENCH_SIZES_TO_4096(GEMM_CUBE) EIGEN_BENCH_SIZES_XLARGE(GEMM_CUBE)
+/* legacy_square_sweep */
+GEMM_CUBE(160) GEMM_CUBE(224) GEMM_CUBE(288) GEMM_CUBE(320) GEMM_CUBE(448)
+EIGEN_BENCH_SIZES_ALIASING(GEMM_CUBE) GEMM_CUBE(4097)
+/* nonsquare */
+GEMM_POINT(64,64,1024) GEMM_POINT(1024,64,64) GEMM_POINT(64,1024,64) GEMM_POINT(256,256,1024) GEMM_POINT(1024,256,256)
+/* tall_skinny_cache */
+GEMM_POINT(4096,96,96) GEMM_POINT(4096,128,128) GEMM_POINT(4096,144,144) GEMM_POINT(4096,160,160)
+GEMM_POINT(4096,176,176) GEMM_POINT(8192,128,128)
+/* tall_skinny_extreme */
+GEMM_POINT(10000,8,8) GEMM_POINT(10000,100,100) GEMM_POINT(10000,1000,1000) GEMM_POINT(10000,4000,4000)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

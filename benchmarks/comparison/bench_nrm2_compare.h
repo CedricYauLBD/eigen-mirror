@@ -19,9 +19,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 float snrm2_(const eigen_bench::BlasInt* n, const float* x, const eigen_bench::BlasInt* incx)
     EIGEN_BENCH_FORTRAN_SYMBOL(snrm2);
@@ -67,8 +64,6 @@ struct ReferenceNrm2Kernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 void runNrm2(benchmark::State& state, Kernel kernel) {
   using RealScalar = typename Eigen::NumTraits<Scalar>::Real;
@@ -104,8 +99,6 @@ void runNrm2(benchmark::State& state, Kernel kernel) {
   eigen_bench::setFlopRate(state, eigen_bench::nrm2Flops<Scalar>(n));
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 void BM_Nrm2Reference(benchmark::State& state) {
@@ -113,31 +106,6 @@ void BM_Nrm2Reference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a length absent
-// here is out of reach. The lengths are DOT's.
-// clang-format off
-#define EIGEN_BENCH_NRM2_DIM_NAMES {"n"}
-
-#define EIGEN_BENCH_NRM2_POINT(MNEMONIC, EIGEN_FN, ...)                                                                             \
-  REGISTER_COMPARISON_POINT(MNEMONIC, f32, float,              EIGEN_FN, BM_Nrm2Reference, EIGEN_BENCH_NRM2_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(MNEMONIC, f64, double,             EIGEN_FN, BM_Nrm2Reference, EIGEN_BENCH_NRM2_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(MNEMONIC, c32, eigen_bench::c32_t, EIGEN_FN, BM_Nrm2Reference, EIGEN_BENCH_NRM2_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(MNEMONIC, c64, eigen_bench::c64_t, EIGEN_FN, BM_Nrm2Reference, EIGEN_BENCH_NRM2_DIM_NAMES, __VA_ARGS__)
-
-#define EIGEN_BENCH_NRM2_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* streaming */ \
-  POINT(32768) POINT(65536) POINT(131072) POINT(262144) POINT(524288) POINT(1048576) \
-  POINT(2097152) POINT(4194304) POINT(8388608) POINT(16777216) \
-  /* aliasing */ \
-  POINT(100) POINT(1000) POINT(1001) POINT(10000) POINT(100000) POINT(1000000)
-// clang-format on
+static const std::vector<std::string> kNrm2DimNames = {"n"};
 
 #endif  // EIGEN_BENCHMARKS_COMPARISON_BENCH_NRM2_COMPARE_H

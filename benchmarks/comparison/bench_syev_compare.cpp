@@ -4,9 +4,6 @@
 // Cross-library comparison benchmarks for SYEV (HEEV for a complex scalar), the
 // eigendecomposition of a symmetric (Hermitian) matrix, eigenvectors included.
 //
-// The reference here is a LAPACK routine rather than a BLAS one; CMakeLists.txt
-// reads the marker below and builds this source Eigen-only when the reference
-// library supplies no LAPACK.
 // EIGEN_BENCH_REFERENCE_FAMILY: lapack
 //
 // Both arms reduce to tridiagonal form and run the implicit QR iteration on it,
@@ -26,9 +23,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void ssyev_(const char* jobz, const char* uplo, const eigen_bench::BlasInt* n, float* a,
             const eigen_bench::BlasInt* lda, float* w, float* work, const eigen_bench::BlasInt* lwork,
@@ -128,8 +122,6 @@ class ReferenceSyevKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runSyev(benchmark::State& state) {
   const Index n = static_cast<Index>(state.range(0));
@@ -181,8 +173,6 @@ static void BM_SyevEigen(benchmark::State& state) {
   runSyev<Scalar, EigenSyevKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_SyevReference(benchmark::State& state) {
@@ -190,35 +180,12 @@ static void BM_SyevReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. The grid stops at 4096: an O(9 n^3) solver at 8192 is
-// minutes per call.
+// The grid stops at 4096: an O(9 n^3) solver at 8192 is minutes per call.
+static const std::vector<std::string> kSyevDimNames = {"n"};
 // clang-format off
-#define SYEV_DIM_NAMES {"n"}
-
-#define SYEV_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(SYEV, f32, float,              BM_SyevEigen, BM_SyevReference, SYEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYEV, f64, double,             BM_SyevEigen, BM_SyevReference, SYEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYEV, c32, eigen_bench::c32_t, BM_SyevEigen, BM_SyevReference, SYEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYEV, c64, eigen_bench::c64_t, BM_SyevEigen, BM_SyevReference, SYEV_DIM_NAMES, __VA_ARGS__)
-
-#define SYEV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) \
-  /* aliasing */ \
-  POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001)
-
-SYEV_SIZES(SYEV_POINT)
-
-#undef SYEV_SIZES
-#undef SYEV_POINT
-#undef SYEV_DIM_NAMES
-// clang-format on
+#define SYEV_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(SYEV, BM_SyevEigen, BM_SyevReference, kSyevDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_TO_4096(SYEV_POINT) EIGEN_BENCH_SIZES_ALIASING(SYEV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

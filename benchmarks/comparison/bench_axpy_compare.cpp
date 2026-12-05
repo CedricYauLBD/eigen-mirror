@@ -15,9 +15,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void saxpy_(const eigen_bench::BlasInt* n, const float* alpha, const float* x, const eigen_bench::BlasInt* incx,
             float* y, const eigen_bench::BlasInt* incy) EIGEN_BENCH_FORTRAN_SYMBOL(saxpy);
@@ -80,8 +77,6 @@ struct ReferenceAxpyKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runAxpy(benchmark::State& state, Kernel kernel) {
   const Index n = static_cast<Index>(state.range(0));
@@ -123,8 +118,6 @@ static void BM_AxpyEigen(benchmark::State& state) {
   runAxpy<Scalar>(state, EigenAxpyKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_AxpyReference(benchmark::State& state) {
@@ -132,38 +125,11 @@ static void BM_AxpyReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a length absent
-// here is out of reach. The streaming lengths carry the operands through L2 and
-// L3 into DRAM: 16 Mi doubles are 128 MiB per vector.
+static const std::vector<std::string> kAxpyDimNames = {"n"};
 // clang-format off
-#define AXPY_DIM_NAMES {"n"}
-
-#define AXPY_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(AXPY, f32, float,              BM_AxpyEigen, BM_AxpyReference, AXPY_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(AXPY, f64, double,             BM_AxpyEigen, BM_AxpyReference, AXPY_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(AXPY, c32, eigen_bench::c32_t, BM_AxpyEigen, BM_AxpyReference, AXPY_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(AXPY, c64, eigen_bench::c64_t, BM_AxpyEigen, BM_AxpyReference, AXPY_DIM_NAMES, __VA_ARGS__)
-
-#define AXPY_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* streaming */ \
-  POINT(32768) POINT(65536) POINT(131072) POINT(262144) POINT(524288) POINT(1048576) \
-  POINT(2097152) POINT(4194304) POINT(8388608) POINT(16777216) \
-  /* aliasing */ \
-  POINT(100) POINT(1000) POINT(1001) POINT(10000) POINT(100000) POINT(1000000)
-
-AXPY_SIZES(AXPY_POINT)
-
-#undef AXPY_SIZES
-#undef AXPY_POINT
-#undef AXPY_DIM_NAMES
-// clang-format on
+#define AXPY_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(AXPY, BM_AxpyEigen, BM_AxpyReference, kAxpyDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_VECTOR(AXPY_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

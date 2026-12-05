@@ -83,9 +83,12 @@ with the shape and the per-repetition flop rates in flops per second.
 ## Adding an operation
 
 Copy one of the `bench_*_compare.cpp` files: declare the Fortran routine, write the Eigen and the
-reference kernels, validate the reference result against Eigen outside the timed loop, report the
-flop count through `eigen_bench::setFlopRate` with a formula from `bench_common.h`, and register the
-grid with `REGISTER_COMPARISON_POINT`, which registers both arms of each point adjacently so a ratio is
-never formed across minutes of drift. A source whose reference is a LAPACK routine carries the
-`// EIGEN_BENCH_REFERENCE_FAMILY: lapack` marker, alone on its line, so it is built Eigen-only against
-a library with no LAPACK. `ctest` runs one iteration of every tiny cell, which exercises the validation.
+reference kernels, and run both through one driver, so that allocation, fill, validation, the timed
+region and the counter cannot drift apart between the arms. Validate the reference result against
+Eigen outside the timed loop and report the flop count through `eigen_bench::setFlopRate` with a
+formula from `bench_common.h`. Register the grid with `REGISTER_COMPARISON_SCALARS`, composing it
+from the `EIGEN_BENCH_SIZES_*` lists in `bench_compare.h`; it registers both arms of each point
+adjacently so a ratio is never formed across minutes of drift. A source whose reference is a LAPACK
+routine carries the `// EIGEN_BENCH_REFERENCE_FAMILY: lapack` marker, alone on its line, so it is
+built Eigen-only against a library with no LAPACK. `ctest` runs one iteration of every tiny cell,
+which exercises the validation.

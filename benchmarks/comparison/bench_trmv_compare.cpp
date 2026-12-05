@@ -15,9 +15,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void strmv_(const char* uplo, const char* trans, const char* diag, const eigen_bench::BlasInt* n, const float* a,
             const eigen_bench::BlasInt* lda, float* x, const eigen_bench::BlasInt* incx)
@@ -81,8 +78,6 @@ struct ReferenceTrmvKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runTrmv(benchmark::State& state, Kernel kernel) {
   const Index n = static_cast<Index>(state.range(0));
@@ -128,8 +123,6 @@ static void BM_TrmvEigen(benchmark::State& state) {
   runTrmv<Scalar>(state, EigenTrmvKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_TrmvReference(benchmark::State& state) {
@@ -137,36 +130,11 @@ static void BM_TrmvReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach.
+static const std::vector<std::string> kTrmvDimNames = {"n"};
 // clang-format off
-#define TRMV_DIM_NAMES {"n"}
-
 #define TRMV_POINT(...) \
-  REGISTER_COMPARISON_POINT(TRMV, f32, float,              BM_TrmvEigen, BM_TrmvReference, TRMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRMV, f64, double,             BM_TrmvEigen, BM_TrmvReference, TRMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRMV, c32, eigen_bench::c32_t, BM_TrmvEigen, BM_TrmvReference, TRMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRMV, c64, eigen_bench::c64_t, BM_TrmvEigen, BM_TrmvReference, TRMV_DIM_NAMES, __VA_ARGS__)
-
-#define TRMV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) \
-  /* xlarge */ \
-  POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* aliasing */ \
-  POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001) POINT(4097)
-
-TRMV_SIZES(TRMV_POINT)
-
-#undef TRMV_SIZES
-#undef TRMV_POINT
-#undef TRMV_DIM_NAMES
-// clang-format on
+  REGISTER_COMPARISON_SCALARS(TRMV, BM_TrmvEigen, BM_TrmvReference, kTrmvDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_SQUARE(TRMV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

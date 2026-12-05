@@ -18,8 +18,7 @@ static void BM_Nrm2Eigen(benchmark::State& state) {
   runNrm2<Scalar>(state, EigenNrm2Kernel());
 }
 
-#define NRM2_POINT(...) EIGEN_BENCH_NRM2_POINT(NRM2, BM_Nrm2Eigen, __VA_ARGS__)
-EIGEN_BENCH_NRM2_SIZES(NRM2_POINT)
-#undef NRM2_POINT
+#define NRM2_POINT(...) REGISTER_COMPARISON_SCALARS(NRM2, BM_Nrm2Eigen, BM_Nrm2Reference, kNrm2DimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_VECTOR(NRM2_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

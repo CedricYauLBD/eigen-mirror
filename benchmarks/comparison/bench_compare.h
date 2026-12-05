@@ -23,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 // EIGEN_BENCH_REFERENCE_ARM is the only macro that changes what is registered,
 // and CMake passes it as a BARE TOKEN (-DEIGEN_BENCH_REFERENCE_ARM=openblas) so
@@ -54,7 +55,7 @@
 // would put minutes of thermal and background drift between the two numbers a
 // ratio is formed from, always in the same direction.
 //
-// DIM_NAMES must arrive as the NAME of an object-like macro, never as a literal
+// DIM_NAMES is the name of a std::vector<std::string>, never a literal
 // {"m", "n"}: braces do not protect commas from macro argument splitting. For
 // the same reason SCALAR_TYPE is one argument; eigen_bench::c32_t and c64_t
 // below exist so a comma-spelled type can be passed.
@@ -76,6 +77,40 @@
       ->Args({__VA_ARGS__});
 #endif
 
+// One grid point for the four scalar types. REF_FN is defined only with a vendor
+// linked; without one REGISTER_COMPARISON_POINT drops the argument, so the name
+// is never substituted.
+#define REGISTER_COMPARISON_SCALARS(MNEMONIC, EIGEN_FN, REF_FN, DIM_NAMES, ...)                          \
+  REGISTER_COMPARISON_POINT(MNEMONIC, f32, float, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)              \
+  REGISTER_COMPARISON_POINT(MNEMONIC, f64, double, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)             \
+  REGISTER_COMPARISON_POINT(MNEMONIC, c32, eigen_bench::c32_t, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__) \
+  REGISTER_COMPARISON_POINT(MNEMONIC, c64, eigen_bench::c64_t, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)
+
+// The sizes the grids share, as POINT(n). A source maps POINT onto its own
+// shape, lists the pieces in the order they are to run, and appends the shapes
+// that are its own. run.py narrows a grid with --benchmark_filter, so a shape
+// absent from a source is out of reach.
+// clang-format off
+#define EIGEN_BENCH_SIZES_TO_4096(POINT) \
+  /* fixed_tiny */ POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
+  /* small */      POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
+  /* medium */     POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
+  /* large */      POINT(1536) POINT(2048) POINT(3072) POINT(4096)
+#define EIGEN_BENCH_SIZES_XLARGE(POINT) POINT(6144) POINT(8192) POINT(12288) POINT(16384)
+#define EIGEN_BENCH_SIZES_ALIASING(POINT) POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001)
+#define EIGEN_BENCH_SIZES_SQUARE(POINT) \
+  EIGEN_BENCH_SIZES_TO_4096(POINT) EIGEN_BENCH_SIZES_XLARGE(POINT) EIGEN_BENCH_SIZES_ALIASING(POINT) POINT(4097)
+// Vector lengths. The streaming ones carry the operands through L2 and L3 into
+// DRAM: 16 Mi doubles are 128 MiB per vector.
+#define EIGEN_BENCH_SIZES_VECTOR(POINT) \
+  EIGEN_BENCH_SIZES_TO_4096(POINT) EIGEN_BENCH_SIZES_XLARGE(POINT) \
+  /* streaming */ \
+  POINT(32768) POINT(65536) POINT(131072) POINT(262144) POINT(524288) POINT(1048576) \
+  POINT(2097152) POINT(4194304) POINT(8388608) POINT(16777216) \
+  /* aliasing */ \
+  POINT(100) POINT(1000) POINT(1001) POINT(10000) POINT(100000) POINT(1000000)
+// clang-format on
+
 namespace eigen_bench {
 
 // Aliases for the scalar tags whose C++ spelling contains a comma.
@@ -87,7 +122,9 @@ using c64_t = std::complex<double>;
 // EIGEN_64BIT_BLAS; aliasing it keeps ONE BLAS integer width in the binary. Two
 // independent switches would let these benchmarks and Eigen's own BLAS backend
 // disagree, which passes the compiler and the linker and then corrupts every
-// by-pointer Fortran argument.
+// by-pointer Fortran argument. A source declares the Fortran routines it calls
+// with this type rather than including a vendor header, so a build needs the
+// reference library but not its development headers.
 using BlasInt = Eigen::BlasIndex;
 
 #ifdef EIGEN_BENCH_REFERENCE_ILP64

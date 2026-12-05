@@ -5,9 +5,6 @@
 // decomposition by divide and conquer of an m-by-n matrix with m >= n, with
 // the thin U (m-by-n) and V (n-by-n).
 //
-// The reference here is a LAPACK routine rather than a BLAS one; CMakeLists.txt
-// reads the marker below and builds this source Eigen-only when the reference
-// library supplies no LAPACK.
 // EIGEN_BENCH_REFERENCE_FAMILY: lapack
 //
 // BDCSVD is Eigen's divide-and-conquer SVD, so ?gesdd with jobz = 'S' is its
@@ -27,9 +24,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void sgesdd_(const char* jobz, const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n, float* a,
              const eigen_bench::BlasInt* lda, float* s, float* u, const eigen_bench::BlasInt* ldu, float* vt,
@@ -163,8 +157,6 @@ class ReferenceGesddKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGesdd(benchmark::State& state) {
   const Index m = static_cast<Index>(state.range(0));
@@ -215,8 +207,6 @@ static void BM_GesddEigen(benchmark::State& state) {
   runGesdd<Scalar, EigenGesddKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GesddReference(benchmark::State& state) {
@@ -224,38 +214,17 @@ static void BM_GesddReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. Every shape has m >= n. The square grid stops at 4096:
-// an O(22 n^3) solver at 8192 is minutes per call.
+// Every shape has m >= n. The square grid stops at 4096: an O(22 n^3) solver
+// at 8192 is minutes per call.
+static const std::vector<std::string> kGesddDimNames = {"m", "n"};
 // clang-format off
-#define GESDD_DIM_NAMES {"m", "n"}
-
-#define GESDD_POINT(...)                                                                                              \
-  REGISTER_COMPARISON_POINT(GESDD, f32, float,              BM_GesddEigen, BM_GesddReference, GESDD_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GESDD, f64, double,             BM_GesddEigen, BM_GesddReference, GESDD_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GESDD, c32, eigen_bench::c32_t, BM_GesddEigen, BM_GesddReference, GESDD_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GESDD, c64, eigen_bench::c64_t, BM_GesddEigen, BM_GesddReference, GESDD_DIM_NAMES, __VA_ARGS__)
-
-#define GESDD_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) POINT(1000,1000) POINT(1001,1001) \
-  /* tall and skinny */ \
-  POINT(4096,64) POINT(4096,256) POINT(4096,1024) \
-  POINT(10000,8) POINT(10000,100) POINT(10000,1000)
-
-GESDD_SIZES(GESDD_POINT)
-
-#undef GESDD_SIZES
-#undef GESDD_POINT
-#undef GESDD_DIM_NAMES
-// clang-format on
+#define GESDD_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GESDD, BM_GesddEigen, BM_GesddReference, kGesddDimNames, __VA_ARGS__)
+#define GESDD_SQUARE(n) GESDD_POINT(n, n)
+EIGEN_BENCH_SIZES_TO_4096(GESDD_SQUARE) EIGEN_BENCH_SIZES_ALIASING(GESDD_SQUARE)
+/* tall and skinny */
+GESDD_POINT(4096,64) GESDD_POINT(4096,256) GESDD_POINT(4096,1024)
+GESDD_POINT(10000,8) GESDD_POINT(10000,100) GESDD_POINT(10000,1000)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

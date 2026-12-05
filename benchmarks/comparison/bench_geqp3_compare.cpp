@@ -19,9 +19,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 // The complex routines take a real workspace of 2*n that the real ones do not.
 void sgeqp3_(const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n, float* a, const eigen_bench::BlasInt* lda,
@@ -136,8 +133,6 @@ class ReferenceGeqp3Kernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGeqp3(benchmark::State& state) {
   const Index m = static_cast<Index>(state.range(0));
@@ -189,8 +184,6 @@ static void BM_Geqp3Eigen(benchmark::State& state) {
   runGeqp3<Scalar, EigenGeqp3Kernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_Geqp3Reference(benchmark::State& state) {
@@ -198,41 +191,17 @@ static void BM_Geqp3Reference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. Every shape has m >= n, the case the flop count is for.
+// Every shape has m >= n, the case the flop count is for.
+static const std::vector<std::string> kGeqp3DimNames = {"m", "n"};
 // clang-format off
-#define GEQP3_DIM_NAMES {"m", "n"}
-
-#define GEQP3_POINT(...)                                                                                              \
-  REGISTER_COMPARISON_POINT(GEQP3, f32, float,              BM_Geqp3Eigen, BM_Geqp3Reference, GEQP3_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQP3, f64, double,             BM_Geqp3Eigen, BM_Geqp3Reference, GEQP3_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQP3, c32, eigen_bench::c32_t, BM_Geqp3Eigen, BM_Geqp3Reference, GEQP3_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQP3, c64, eigen_bench::c64_t, BM_Geqp3Eigen, BM_Geqp3Reference, GEQP3_DIM_NAMES, __VA_ARGS__)
-
-#define GEQP3_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* xlarge */ \
-  POINT(6144,6144) POINT(8192,8192) POINT(12288,12288) POINT(16384,16384) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* tall and skinny */ \
-  POINT(4096,8) POINT(4096,64) POINT(4096,256) POINT(4096,1024) \
-  POINT(10000,8) POINT(10000,100) POINT(10000,1000) POINT(10000,4000) \
-  POINT(100000,8) POINT(100000,64) POINT(100000,256)
-
-GEQP3_SIZES(GEQP3_POINT)
-
-#undef GEQP3_SIZES
-#undef GEQP3_POINT
-#undef GEQP3_DIM_NAMES
-// clang-format on
+#define GEQP3_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GEQP3, BM_Geqp3Eigen, BM_Geqp3Reference, kGeqp3DimNames, __VA_ARGS__)
+#define GEQP3_SQUARE(n) GEQP3_POINT(n, n)
+EIGEN_BENCH_SIZES_SQUARE(GEQP3_SQUARE)
+/* tall and skinny */
+GEQP3_POINT(4096,8) GEQP3_POINT(4096,64) GEQP3_POINT(4096,256) GEQP3_POINT(4096,1024)
+GEQP3_POINT(10000,8) GEQP3_POINT(10000,100) GEQP3_POINT(10000,1000) GEQP3_POINT(10000,4000)
+GEQP3_POINT(100000,8) GEQP3_POINT(100000,64) GEQP3_POINT(100000,256)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

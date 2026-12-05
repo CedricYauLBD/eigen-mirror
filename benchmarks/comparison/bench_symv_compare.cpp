@@ -14,9 +14,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void ssymv_(const char* uplo, const eigen_bench::BlasInt* n, const float* alpha, const float* a,
             const eigen_bench::BlasInt* lda, const float* x, const eigen_bench::BlasInt* incx, const float* beta,
@@ -87,8 +84,6 @@ struct ReferenceSymvKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runSymv(benchmark::State& state, Kernel kernel) {
   const Index n = static_cast<Index>(state.range(0));
@@ -138,8 +133,6 @@ static void BM_SymvEigen(benchmark::State& state) {
   runSymv<Scalar>(state, EigenSymvKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_SymvReference(benchmark::State& state) {
@@ -147,36 +140,11 @@ static void BM_SymvReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach.
+static const std::vector<std::string> kSymvDimNames = {"n"};
 // clang-format off
-#define SYMV_DIM_NAMES {"n"}
-
-#define SYMV_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(SYMV, f32, float,              BM_SymvEigen, BM_SymvReference, SYMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYMV, f64, double,             BM_SymvEigen, BM_SymvReference, SYMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYMV, c32, eigen_bench::c32_t, BM_SymvEigen, BM_SymvReference, SYMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(SYMV, c64, eigen_bench::c64_t, BM_SymvEigen, BM_SymvReference, SYMV_DIM_NAMES, __VA_ARGS__)
-
-#define SYMV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) \
-  /* xlarge */ \
-  POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* aliasing */ \
-  POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001) POINT(4097)
-
-SYMV_SIZES(SYMV_POINT)
-
-#undef SYMV_SIZES
-#undef SYMV_POINT
-#undef SYMV_DIM_NAMES
-// clang-format on
+#define SYMV_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(SYMV, BM_SymvEigen, BM_SymvReference, kSymvDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_SQUARE(SYMV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

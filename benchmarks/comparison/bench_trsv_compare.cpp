@@ -14,9 +14,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void strsv_(const char* uplo, const char* trans, const char* diag, const eigen_bench::BlasInt* n, const float* a,
             const eigen_bench::BlasInt* lda, float* x, const eigen_bench::BlasInt* incx)
@@ -82,8 +79,6 @@ struct ReferenceTrsvKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runTrsv(benchmark::State& state, Kernel kernel) {
   using RealScalar = typename Eigen::NumTraits<Scalar>::Real;
@@ -132,8 +127,6 @@ static void BM_TrsvEigen(benchmark::State& state) {
   runTrsv<Scalar>(state, EigenTrsvKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_TrsvReference(benchmark::State& state) {
@@ -141,36 +134,11 @@ static void BM_TrsvReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach.
+static const std::vector<std::string> kTrsvDimNames = {"n"};
 // clang-format off
-#define TRSV_DIM_NAMES {"n"}
-
 #define TRSV_POINT(...) \
-  REGISTER_COMPARISON_POINT(TRSV, f32, float,              BM_TrsvEigen, BM_TrsvReference, TRSV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRSV, f64, double,             BM_TrsvEigen, BM_TrsvReference, TRSV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRSV, c32, eigen_bench::c32_t, BM_TrsvEigen, BM_TrsvReference, TRSV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(TRSV, c64, eigen_bench::c64_t, BM_TrsvEigen, BM_TrsvReference, TRSV_DIM_NAMES, __VA_ARGS__)
-
-#define TRSV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) \
-  /* xlarge */ \
-  POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* aliasing */ \
-  POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001) POINT(4097)
-
-TRSV_SIZES(TRSV_POINT)
-
-#undef TRSV_SIZES
-#undef TRSV_POINT
-#undef TRSV_DIM_NAMES
-// clang-format on
+  REGISTER_COMPARISON_SCALARS(TRSV, BM_TrsvEigen, BM_TrsvReference, kTrsvDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_SQUARE(TRSV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

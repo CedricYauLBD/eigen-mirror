@@ -21,9 +21,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 float sdot_(const eigen_bench::BlasInt* n, const float* x, const eigen_bench::BlasInt* incx, const float* y,
             const eigen_bench::BlasInt* incy) EIGEN_BENCH_FORTRAN_SYMBOL(sdot);
@@ -62,8 +59,6 @@ struct ReferenceDotKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runDot(benchmark::State& state, Kernel kernel) {
   const Index n = static_cast<Index>(state.range(0));
@@ -101,8 +96,6 @@ static void BM_DotEigen(benchmark::State& state) {
   runDot<Scalar>(state, EigenDotKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_DotReference(benchmark::State& state) {
@@ -110,36 +103,12 @@ static void BM_DotReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a length absent
-// here is out of reach. The streaming lengths carry the operands through L2 and
-// L3 into DRAM: 16 Mi doubles are 128 MiB per vector.
+static const std::vector<std::string> kDotDimNames = {"n"};
 // clang-format off
-#define DOT_DIM_NAMES {"n"}
-
-#define DOT_POINT(...)                                                                                      \
-  REGISTER_COMPARISON_POINT(DOT, f32, float,  BM_DotEigen, BM_DotReference, DOT_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(DOT, f64, double, BM_DotEigen, BM_DotReference, DOT_DIM_NAMES, __VA_ARGS__)
-
-#define DOT_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) POINT(6144) POINT(8192) POINT(12288) POINT(16384) \
-  /* streaming */ \
-  POINT(32768) POINT(65536) POINT(131072) POINT(262144) POINT(524288) POINT(1048576) \
-  POINT(2097152) POINT(4194304) POINT(8388608) POINT(16777216) \
-  /* aliasing */ \
-  POINT(100) POINT(1000) POINT(1001) POINT(10000) POINT(100000) POINT(1000000)
-
-DOT_SIZES(DOT_POINT)
-
-#undef DOT_SIZES
-#undef DOT_POINT
-#undef DOT_DIM_NAMES
-// clang-format on
+#define DOT_POINT(...)                                                                                  \
+  REGISTER_COMPARISON_POINT(DOT, f32, float,  BM_DotEigen, BM_DotReference, kDotDimNames, __VA_ARGS__) \
+  REGISTER_COMPARISON_POINT(DOT, f64, double, BM_DotEigen, BM_DotReference, kDotDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_VECTOR(DOT_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

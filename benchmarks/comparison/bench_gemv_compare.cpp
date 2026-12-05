@@ -16,9 +16,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Declared rather than included, so the build needs the reference library but not
-// its development headers. The integer width is eigen_bench::BlasInt; see the
-// static_assert in bench_compare.h.
 extern "C" {
 void sgemv_(const char* trans, const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n, const float* alpha,
             const float* a, const eigen_bench::BlasInt* lda, const float* x, const eigen_bench::BlasInt* incx,
@@ -92,8 +89,6 @@ struct ReferenceGemvKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGemv(benchmark::State& state, Kernel kernel) {
   const Index m = static_cast<Index>(state.range(0));
@@ -153,8 +148,6 @@ static void BM_GemvEigen(benchmark::State& state) {
   runGemv<Scalar>(state, EigenGemvKernel());
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GemvReference(benchmark::State& state) {
@@ -162,42 +155,16 @@ static void BM_GemvReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. A list macro rather than an arrow chain because the two
-// arms of a shape must be adjacent (see REGISTER_COMPARISON_POINT).
+static const std::vector<std::string> kGemvDimNames = {"m", "n"};
 // clang-format off
-#define GEMV_DIM_NAMES {"m", "n"}
-
-#define GEMV_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(GEMV, f32, float,              BM_GemvEigen, BM_GemvReference, GEMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMV, f64, double,             BM_GemvEigen, BM_GemvReference, GEMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMV, c32, eigen_bench::c32_t, BM_GemvEigen, BM_GemvReference, GEMV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEMV, c64, eigen_bench::c64_t, BM_GemvEigen, BM_GemvReference, GEMV_DIM_NAMES, __VA_ARGS__)
-
-#define GEMV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* xlarge */ \
-  POINT(6144,6144) POINT(8192,8192) POINT(12288,12288) POINT(16384,16384) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* tall_skinny */ \
-  POINT(10000,8) POINT(10000,100) POINT(10000,1000) POINT(10000,4000) \
-  /* short_fat */ \
-  POINT(8,10000) POINT(100,10000) POINT(1000,10000) POINT(4000,10000)
-
-GEMV_SIZES(GEMV_POINT)
-
-#undef GEMV_SIZES
-#undef GEMV_POINT
-#undef GEMV_DIM_NAMES
-// clang-format on
+#define GEMV_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GEMV, BM_GemvEigen, BM_GemvReference, kGemvDimNames, __VA_ARGS__)
+#define GEMV_SQUARE(n) GEMV_POINT(n, n)
+EIGEN_BENCH_SIZES_SQUARE(GEMV_SQUARE)
+/* tall_skinny */
+GEMV_POINT(10000,8) GEMV_POINT(10000,100) GEMV_POINT(10000,1000) GEMV_POINT(10000,4000)
+/* short_fat */
+GEMV_POINT(8,10000) GEMV_POINT(100,10000) GEMV_POINT(1000,10000) GEMV_POINT(4000,10000)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

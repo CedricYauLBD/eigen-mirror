@@ -19,8 +19,7 @@ static void BM_NormEigen(benchmark::State& state) {
   runNrm2<Scalar>(state, EigenNormKernel());
 }
 
-#define NORM_POINT(...) EIGEN_BENCH_NRM2_POINT(NORM, BM_NormEigen, __VA_ARGS__)
-EIGEN_BENCH_NRM2_SIZES(NORM_POINT)
-#undef NORM_POINT
+#define NORM_POINT(...) REGISTER_COMPARISON_SCALARS(NORM, BM_NormEigen, BM_Nrm2Reference, kNrm2DimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_VECTOR(NORM_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

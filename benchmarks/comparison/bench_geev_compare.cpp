@@ -4,9 +4,6 @@
 // Cross-library comparison benchmarks for GEEV, the eigendecomposition of a
 // general (nonsymmetric) matrix with its right eigenvectors.
 //
-// The reference here is a LAPACK routine rather than a BLAS one; CMakeLists.txt
-// reads the marker below and builds this source Eigen-only when the reference
-// library supplies no LAPACK.
 // EIGEN_BENCH_REFERENCE_FAMILY: lapack
 //
 // Hessenberg reduction, QR iteration to the Schur form, then back-substitution
@@ -29,9 +26,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void sgeev_(const char* jobvl, const char* jobvr, const eigen_bench::BlasInt* n, float* a,
             const eigen_bench::BlasInt* lda, float* wr, float* wi, float* vl, const eigen_bench::BlasInt* ldvl,
@@ -192,8 +186,6 @@ class ReferenceGeevKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGeev(benchmark::State& state) {
   const Index n = static_cast<Index>(state.range(0));
@@ -242,8 +234,6 @@ static void BM_GeevEigen(benchmark::State& state) {
   runGeev<Scalar, EigenGeevKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GeevReference(benchmark::State& state) {
@@ -251,35 +241,12 @@ static void BM_GeevReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. The grid stops at 4096: an O(25 n^3) solver at 8192 is
-// minutes per call.
+// The grid stops at 4096: an O(25 n^3) solver at 8192 is minutes per call.
+static const std::vector<std::string> kGeevDimNames = {"n"};
 // clang-format off
-#define GEEV_DIM_NAMES {"n"}
-
-#define GEEV_POINT(...)                                                                                            \
-  REGISTER_COMPARISON_POINT(GEEV, f32, float,              BM_GeevEigen, BM_GeevReference, GEEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEEV, f64, double,             BM_GeevEigen, BM_GeevReference, GEEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEEV, c32, eigen_bench::c32_t, BM_GeevEigen, BM_GeevReference, GEEV_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEEV, c64, eigen_bench::c64_t, BM_GeevEigen, BM_GeevReference, GEEV_DIM_NAMES, __VA_ARGS__)
-
-#define GEEV_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2) POINT(3) POINT(4) POINT(6) POINT(8) POINT(12) POINT(16) \
-  /* small */ \
-  POINT(24) POINT(32) POINT(48) POINT(64) POINT(96) POINT(128) \
-  /* medium */ \
-  POINT(192) POINT(256) POINT(384) POINT(512) POINT(768) POINT(1024) \
-  /* large */ \
-  POINT(1536) POINT(2048) POINT(3072) POINT(4096) \
-  /* aliasing */ \
-  POINT(100) POINT(200) POINT(257) POINT(500) POINT(1000) POINT(1001)
-
-GEEV_SIZES(GEEV_POINT)
-
-#undef GEEV_SIZES
-#undef GEEV_POINT
-#undef GEEV_DIM_NAMES
-// clang-format on
+#define GEEV_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GEEV, BM_GeevEigen, BM_GeevReference, kGeevDimNames, __VA_ARGS__)
+EIGEN_BENCH_SIZES_TO_4096(GEEV_POINT) EIGEN_BENCH_SIZES_ALIASING(GEEV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

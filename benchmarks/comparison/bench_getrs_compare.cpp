@@ -20,9 +20,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void sgetrf_(const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n, float* a, const eigen_bench::BlasInt* lda,
              eigen_bench::BlasInt* ipiv, eigen_bench::BlasInt* info) EIGEN_BENCH_FORTRAN_SYMBOL(sgetrf);
@@ -117,8 +114,6 @@ class ReferenceGetrsKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGetrs(benchmark::State& state) {
   using RealScalar = typename Eigen::NumTraits<Scalar>::Real;
@@ -177,8 +172,6 @@ static void BM_GetrsEigen(benchmark::State& state) {
   runGetrs<Scalar, EigenGetrsKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GetrsReference(benchmark::State& state) {
@@ -186,45 +179,22 @@ static void BM_GetrsReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. n is the order of the system, nrhs the number of
-// right-hand sides. The grid stops at 4097 because every entry factorizes
-// first: beyond it the untimed factorization costs minutes per entry.
+// n is the order of the system, nrhs the number of right-hand sides. The grid
+// stops at 4097 because every entry factorizes first: beyond it the untimed
+// factorization costs minutes per entry.
+static const std::vector<std::string> kGetrsDimNames = {"n", "nrhs"};
 // clang-format off
-#define GETRS_DIM_NAMES {"n", "nrhs"}
-
 #define GETRS_POINT(...) \
-  REGISTER_COMPARISON_POINT(GETRS, f32, float,              BM_GetrsEigen, BM_GetrsReference, GETRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GETRS, f64, double,             BM_GetrsEigen, BM_GetrsReference, GETRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GETRS, c32, eigen_bench::c32_t, BM_GetrsEigen, BM_GetrsReference, GETRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GETRS, c64, eigen_bench::c64_t, BM_GetrsEigen, BM_GetrsReference, GETRS_DIM_NAMES, __VA_ARGS__)
-
-#define GETRS_SIZES(POINT) \
-  /* one right-hand side */ \
-  POINT(2,1) POINT(3,1) POINT(4,1) POINT(6,1) POINT(8,1) POINT(12,1) POINT(16,1) \
-  POINT(24,1) POINT(32,1) POINT(48,1) POINT(64,1) POINT(96,1) POINT(128,1) \
-  POINT(192,1) POINT(256,1) POINT(384,1) POINT(512,1) POINT(768,1) POINT(1024,1) \
-  POINT(1536,1) POINT(2048,1) POINT(3072,1) POINT(4096,1) \
-  /* as many right-hand sides as unknowns: fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* few right-hand sides against a large system */ \
-  POINT(1024,8) POINT(1024,64) POINT(1024,256) \
-  POINT(4096,8) POINT(4096,64) POINT(4096,256) POINT(4096,1024)
-
-GETRS_SIZES(GETRS_POINT)
-
-#undef GETRS_SIZES
-#undef GETRS_POINT
-#undef GETRS_DIM_NAMES
-// clang-format on
+  REGISTER_COMPARISON_SCALARS(GETRS, BM_GetrsEigen, BM_GetrsReference, kGetrsDimNames, __VA_ARGS__)
+#define GETRS_SINGLE(n) GETRS_POINT(n, 1)
+#define GETRS_SQUARE(n) GETRS_POINT(n, n)
+/* one right-hand side */
+EIGEN_BENCH_SIZES_TO_4096(GETRS_SINGLE)
+/* as many right-hand sides as unknowns */
+EIGEN_BENCH_SIZES_TO_4096(GETRS_SQUARE) EIGEN_BENCH_SIZES_ALIASING(GETRS_SQUARE) GETRS_SQUARE(4097)
+/* few right-hand sides against a large system */
+GETRS_POINT(1024,8) GETRS_POINT(1024,64) GETRS_POINT(1024,256)
+GETRS_POINT(4096,8) GETRS_POINT(4096,64) GETRS_POINT(4096,256) GETRS_POINT(4096,1024)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

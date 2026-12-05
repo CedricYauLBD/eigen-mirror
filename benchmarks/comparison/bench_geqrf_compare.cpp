@@ -4,9 +4,6 @@
 // Cross-library comparison benchmarks for GEQRF, the Householder QR
 // factorization of an m-by-n matrix with m >= n.
 //
-// The reference here is a LAPACK routine rather than a BLAS one; CMakeLists.txt
-// reads the marker below and builds this source Eigen-only when the reference
-// library supplies no LAPACK.
 // EIGEN_BENCH_REFERENCE_FAMILY: lapack
 //
 // Destructive, and handled as GETRF is: both arms copy the operand into a
@@ -28,9 +25,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void sgeqrf_(const eigen_bench::BlasInt* m, const eigen_bench::BlasInt* n, float* a, const eigen_bench::BlasInt* lda,
              float* tau, float* work, const eigen_bench::BlasInt* lwork, eigen_bench::BlasInt* info)
@@ -122,8 +116,6 @@ class ReferenceGeqrfKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runGeqrf(benchmark::State& state) {
   const Index m = static_cast<Index>(state.range(0));
@@ -173,8 +165,6 @@ static void BM_GeqrfEigen(benchmark::State& state) {
   runGeqrf<Scalar, EigenGeqrfKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_GeqrfReference(benchmark::State& state) {
@@ -182,41 +172,17 @@ static void BM_GeqrfReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. Every shape has m >= n, the case the flop count is for.
+// Every shape has m >= n, the case the flop count is for.
+static const std::vector<std::string> kGeqrfDimNames = {"m", "n"};
 // clang-format off
-#define GEQRF_DIM_NAMES {"m", "n"}
-
-#define GEQRF_POINT(...)                                                                                              \
-  REGISTER_COMPARISON_POINT(GEQRF, f32, float,              BM_GeqrfEigen, BM_GeqrfReference, GEQRF_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQRF, f64, double,             BM_GeqrfEigen, BM_GeqrfReference, GEQRF_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQRF, c32, eigen_bench::c32_t, BM_GeqrfEigen, BM_GeqrfReference, GEQRF_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(GEQRF, c64, eigen_bench::c64_t, BM_GeqrfEigen, BM_GeqrfReference, GEQRF_DIM_NAMES, __VA_ARGS__)
-
-#define GEQRF_SIZES(POINT) \
-  /* fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* xlarge */ \
-  POINT(6144,6144) POINT(8192,8192) POINT(12288,12288) POINT(16384,16384) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* tall and skinny */ \
-  POINT(4096,8) POINT(4096,64) POINT(4096,256) POINT(4096,1024) \
-  POINT(10000,8) POINT(10000,100) POINT(10000,1000) POINT(10000,4000) \
-  POINT(100000,8) POINT(100000,64) POINT(100000,256)
-
-GEQRF_SIZES(GEQRF_POINT)
-
-#undef GEQRF_SIZES
-#undef GEQRF_POINT
-#undef GEQRF_DIM_NAMES
-// clang-format on
+#define GEQRF_POINT(...) \
+  REGISTER_COMPARISON_SCALARS(GEQRF, BM_GeqrfEigen, BM_GeqrfReference, kGeqrfDimNames, __VA_ARGS__)
+#define GEQRF_SQUARE(n) GEQRF_POINT(n, n)
+EIGEN_BENCH_SIZES_SQUARE(GEQRF_SQUARE)
+/* tall and skinny */
+GEQRF_POINT(4096,8) GEQRF_POINT(4096,64) GEQRF_POINT(4096,256) GEQRF_POINT(4096,1024)
+GEQRF_POINT(10000,8) GEQRF_POINT(10000,100) GEQRF_POINT(10000,1000) GEQRF_POINT(10000,4000)
+GEQRF_POINT(100000,8) GEQRF_POINT(100000,64) GEQRF_POINT(100000,256)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on

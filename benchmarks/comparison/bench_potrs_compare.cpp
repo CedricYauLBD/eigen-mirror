@@ -19,9 +19,6 @@
 #include "benchmarks/comparison/bench_compare.h"
 
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-// Fortran LAPACK, declared here rather than pulled from a vendor header so that
-// the build needs only the library. See the note in bench_gemm_compare.cpp on
-// the integer width.
 extern "C" {
 void spotrf_(const char* uplo, const eigen_bench::BlasInt* n, float* a, const eigen_bench::BlasInt* lda,
              eigen_bench::BlasInt* info) EIGEN_BENCH_FORTRAN_SYMBOL(spotrf);
@@ -118,8 +115,6 @@ class ReferencePotrsKernel {
 };
 #endif
 
-// Both arms run through this one driver so that allocation, fill, validation,
-// the timed region and the counter cannot drift apart between them.
 template <typename Scalar, typename Kernel>
 static void runPotrs(benchmark::State& state) {
   using RealScalar = typename Eigen::NumTraits<Scalar>::Real;
@@ -181,8 +176,6 @@ static void BM_PotrsEigen(benchmark::State& state) {
   runPotrs<Scalar, EigenPotrsKernel<Scalar>>(state);
 }
 
-// Defined only with a vendor linked; REGISTER_COMPARISON_POINT then drops its
-// reference-arm argument, so the name is never substituted.
 #ifdef EIGEN_BENCH_REFERENCE_ARM
 template <typename Scalar>
 static void BM_PotrsReference(benchmark::State& state) {
@@ -190,45 +183,22 @@ static void BM_PotrsReference(benchmark::State& state) {
 }
 #endif
 
-// The whole grid: run.py narrows it with --benchmark_filter, so a shape absent
-// here is out of reach. n is the order of the system, nrhs the number of
-// right-hand sides. The grid stops at 4097 because every entry factorizes
-// first: beyond it the untimed factorization costs minutes per entry.
+// n is the order of the system, nrhs the number of right-hand sides. The grid
+// stops at 4097 because every entry factorizes first: beyond it the untimed
+// factorization costs minutes per entry.
+static const std::vector<std::string> kPotrsDimNames = {"n", "nrhs"};
 // clang-format off
-#define POTRS_DIM_NAMES {"n", "nrhs"}
-
 #define POTRS_POINT(...) \
-  REGISTER_COMPARISON_POINT(POTRS, f32, float,              BM_PotrsEigen, BM_PotrsReference, POTRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(POTRS, f64, double,             BM_PotrsEigen, BM_PotrsReference, POTRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(POTRS, c32, eigen_bench::c32_t, BM_PotrsEigen, BM_PotrsReference, POTRS_DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(POTRS, c64, eigen_bench::c64_t, BM_PotrsEigen, BM_PotrsReference, POTRS_DIM_NAMES, __VA_ARGS__)
-
-#define POTRS_SIZES(POINT) \
-  /* one right-hand side */ \
-  POINT(2,1) POINT(3,1) POINT(4,1) POINT(6,1) POINT(8,1) POINT(12,1) POINT(16,1) \
-  POINT(24,1) POINT(32,1) POINT(48,1) POINT(64,1) POINT(96,1) POINT(128,1) \
-  POINT(192,1) POINT(256,1) POINT(384,1) POINT(512,1) POINT(768,1) POINT(1024,1) \
-  POINT(1536,1) POINT(2048,1) POINT(3072,1) POINT(4096,1) \
-  /* as many right-hand sides as unknowns: fixed_tiny */ \
-  POINT(2,2) POINT(3,3) POINT(4,4) POINT(6,6) POINT(8,8) POINT(12,12) POINT(16,16) \
-  /* small */ \
-  POINT(24,24) POINT(32,32) POINT(48,48) POINT(64,64) POINT(96,96) POINT(128,128) \
-  /* medium */ \
-  POINT(192,192) POINT(256,256) POINT(384,384) POINT(512,512) POINT(768,768) POINT(1024,1024) \
-  /* large */ \
-  POINT(1536,1536) POINT(2048,2048) POINT(3072,3072) POINT(4096,4096) \
-  /* aliasing */ \
-  POINT(100,100) POINT(200,200) POINT(257,257) POINT(500,500) \
-  POINT(1000,1000) POINT(1001,1001) POINT(4097,4097) \
-  /* few right-hand sides against a large system */ \
-  POINT(1024,8) POINT(1024,64) POINT(1024,256) \
-  POINT(4096,8) POINT(4096,64) POINT(4096,256) POINT(4096,1024)
-
-POTRS_SIZES(POTRS_POINT)
-
-#undef POTRS_SIZES
-#undef POTRS_POINT
-#undef POTRS_DIM_NAMES
-// clang-format on
+  REGISTER_COMPARISON_SCALARS(POTRS, BM_PotrsEigen, BM_PotrsReference, kPotrsDimNames, __VA_ARGS__)
+#define POTRS_SINGLE(n) POTRS_POINT(n, 1)
+#define POTRS_SQUARE(n) POTRS_POINT(n, n)
+/* one right-hand side */
+EIGEN_BENCH_SIZES_TO_4096(POTRS_SINGLE)
+/* as many right-hand sides as unknowns */
+EIGEN_BENCH_SIZES_TO_4096(POTRS_SQUARE) EIGEN_BENCH_SIZES_ALIASING(POTRS_SQUARE) POTRS_SQUARE(4097)
+/* few right-hand sides against a large system */
+POTRS_POINT(1024,8) POTRS_POINT(1024,64) POTRS_POINT(1024,256)
+POTRS_POINT(4096,8) POTRS_POINT(4096,64) POTRS_POINT(4096,256) POTRS_POINT(4096,1024)
 
 EIGEN_BENCH_COMPARISON_MAIN();
+// clang-format on
