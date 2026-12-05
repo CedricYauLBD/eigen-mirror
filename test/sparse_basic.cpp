@@ -1616,6 +1616,55 @@ void sparse_insert_full_index_range() {
   }
 }
 
+// Appending fills storage that reserve() sized without growing it. Assignment from a matrix of the same storage order
+// and the low-level fill API both append, and must still refuse more than highest() entries.
+template <int Options>
+void sparse_append_full_index_range() {
+#ifdef EIGEN_EXCEPTIONS
+  using Narrow = SparseMatrix<double, Options, signed char>;
+  using Wide = SparseMatrix<double, Options, int>;
+  const Index highest = NumTraits<signed char>::highest();
+  const Index n = 16;
+
+  for (Index extra = 0; extra < 2; ++extra) {
+    Wide wide(n, n);
+    for (Index k = 0; k < highest + extra; ++k) insert_by_outer(wide, k / n, k % n) = double(k + 1);
+    wide.makeCompressed();
+    Narrow narrow(n, n);
+    insert_by_outer(narrow, 1, 2) = -1.0;
+    bool threw = false;
+    try {
+      narrow = wide;
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    VERIFY_IS_EQUAL(threw, extra == 1);
+    if (threw) {
+      VERIFY_IS_EQUAL(narrow.nonZeros(), 1);
+      VERIFY_IS_EQUAL(coeff_by_outer(narrow, 1, 2), -1.0);
+    } else {
+      VERIFY_IS_EQUAL(narrow.nonZeros(), highest);
+      VERIFY_IS_EQUAL(MatrixXd(narrow), MatrixXd(wide));
+    }
+  }
+
+  Narrow m(n, n);
+  m.reserve(2 * highest);
+  Index appended = 0;
+  bool threw = false;
+  try {
+    for (Index j = 0; j < n; ++j) {
+      m.startVec(j);
+      for (Index i = 0; i < n; ++i, ++appended) m.insertBackByOuterInner(j, i) = 1.0;
+    }
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VERIFY(threw);
+  VERIFY_IS_EQUAL(appended, highest);
+#endif
+}
+
 // Reads `m` through its iterators into a dense matrix, so that the inner indices are compared along with the values.
 template <typename SparseType>
 void verify_movable_entries(const SparseType& m, const MatrixXd& ref) {
@@ -2046,6 +2095,8 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_2((sparse_insert_narrow_index<RowMajor>()));
   CALL_SUBTEST_2((sparse_insert_full_index_range<ColMajor>()));
   CALL_SUBTEST_2((sparse_insert_full_index_range<RowMajor>()));
+  CALL_SUBTEST_2((sparse_append_full_index_range<ColMajor>()));
+  CALL_SUBTEST_2((sparse_append_full_index_range<RowMajor>()));
   CALL_SUBTEST_1((sparse_shift_moves<ColMajor>()));
   CALL_SUBTEST_1((sparse_shift_moves<RowMajor>()));
   CALL_SUBTEST_1((sparse_shift_copy_only<false, 1, ColMajor>()));

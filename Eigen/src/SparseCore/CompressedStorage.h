@@ -68,16 +68,20 @@ class CompressedStorage {
     if (m_allocatedSize > m_size) reallocate(m_size);
   }
 
+  // The largest size(): entry counts and positions are computed in Index and stored as StorageIndex.
+  static Index maxSize() {
+    using SmallerIndexType = std::conditional_t<static_cast<size_t>((std::numeric_limits<Index>::max)()) <
+                                                    static_cast<size_t>((std::numeric_limits<StorageIndex>::max)()),
+                                                Index, StorageIndex>;
+    return static_cast<Index>(NumTraits<SmallerIndexType>::highest());
+  }
+
   void resize(Index size, double reserveSizeFactor = 0) {
+    // Checked on every call, not only when growing: reserve() bounds the capacity by Index alone.
+    if (EIGEN_PREDICT_FALSE(size > maxSize())) internal::throw_std_bad_alloc();
     if (m_allocatedSize < size) {
-      // Avoid underflow on the std::min<Index> call by choosing the smaller index type.
-      using SmallerIndexType = std::conditional_t<static_cast<size_t>((std::numeric_limits<Index>::max)()) <
-                                                      static_cast<size_t>((std::numeric_limits<StorageIndex>::max)()),
-                                                  Index, StorageIndex>;
-      Index realloc_size =
-          (std::min<Index>)(NumTraits<SmallerIndexType>::highest(), size + Index(reserveSizeFactor * double(size)));
-      if (realloc_size < size) internal::throw_std_bad_alloc();
-      reallocate(realloc_size);
+      const Index spare = Index(reserveSizeFactor * double(size));
+      reallocate(spare > maxSize() - size ? maxSize() : size + spare);
     }
     m_size = size;
   }
