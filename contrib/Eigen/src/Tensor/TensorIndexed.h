@@ -130,15 +130,9 @@ constexpr auto sorted_indices_merge(
 
 // Transforms any T const& to T& and leaves anything else unchanged.
 template <typename T>
-struct const_ref_to_ref {
-  using type = T;
-};
-template <typename T>
-struct const_ref_to_ref<T const&> {
-  using type = T&;
-};
-template <typename T>
-using const_ref_to_ref_t = typename const_ref_to_ref<T>::type;
+using const_ref_to_ref_t =
+    std::conditional_t<std::is_lvalue_reference<T>::value && std::is_const<std::remove_reference_t<T>>::value,
+                       std::remove_const_t<std::remove_reference_t<T>>&, T>;
 }  // namespace internal
 
 template <typename A, typename B>
