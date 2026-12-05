@@ -956,12 +956,15 @@ struct reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>
 template <typename UnaryOp, typename Arg>
 struct reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>> : reads_mirrored_coefficients<remove_all_t<Arg>> {};
 
-template <typename BinaryOp, typename Lhs, typename Rhs>
-struct evaluator_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>
-    : reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>> {};
-template <typename UnaryOp, typename Arg>
-struct evaluator_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>> : reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>> {
-};
+// Added to the aliasing the evaluator of the whole expression already assumes (a product, say).
+template <typename BinaryOp, typename Lhs, typename Rhs, typename Func>
+struct assignment_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>, Func>
+    : bool_constant<evaluator_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>::value ||
+                    reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>::value> {};
+template <typename UnaryOp, typename Arg, typename Func>
+struct assignment_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>, Func>
+    : bool_constant<evaluator_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>>::value ||
+                    reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>>::value> {};
 
 // Additional assignment kinds:
 struct Triangular2Triangular {};
