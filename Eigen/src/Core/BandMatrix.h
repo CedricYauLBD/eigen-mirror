@@ -55,6 +55,11 @@ class BandMatrixBase : public EigenBase<Derived> {
   template <typename DiagonalDerived>
   using DiagonalProductType =
       PlainBandType<typename traits<DiagonalDerived>::Scalar, ColsAtCompileTime, FullSupers, FullSubs>;
+  // The diagonal matrix is the left factor: its scalar comes first in the product traits.
+  template <typename DiagonalDerived>
+  using LeftDiagonalProductType =
+      BandMatrix<typename ScalarBinaryOpTraits<typename traits<DiagonalDerived>::Scalar, Scalar>::ReturnType,
+                 RowsAtCompileTime, ColsAtCompileTime, FullSupers, FullSubs, int(Options) & ~int(SelfAdjoint)>;
   template <typename OtherDerived>
   using BandSumType = PlainBandType<typename traits<OtherDerived>::Scalar, ColsAtCompileTime,
                                     max_size_prefer_dynamic(FullSupers, BandMatrixBase<OtherDerived>::FullSupers),
@@ -271,16 +276,16 @@ class BandMatrixBase : public EigenBase<Derived> {
   template <typename DiagonalDerived>
   DiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& rhs) const {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, rhs);
-    return diagonalProduct(rhs.derived(), OnTheRight);
+    return diagonalProduct<OnTheRight, DiagonalProductType<DiagonalDerived>>(rhs.derived());
   }
 
   /** \returns the product of the diagonal matrix \a lhs and the band matrix \a rhs, a band matrix of the same
    * bandwidths */
   template <typename DiagonalDerived>
-  friend DiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& lhs,
-                                                        const BandMatrixBase& rhs) {
+  friend LeftDiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& lhs,
+                                                            const BandMatrixBase& rhs) {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(lhs, rhs);
-    return rhs.diagonalProduct(lhs.derived(), OnTheLeft);
+    return rhs.template diagonalProduct<OnTheLeft, LeftDiagonalProductType<DiagonalDerived>>(lhs.derived());
   }
 
   /** \returns the product with the band matrix \a other, a band matrix whose bandwidths are the sums of those of
@@ -357,14 +362,18 @@ class BandMatrixBase : public EigenBase<Derived> {
   }
 
  protected:
-  // (B * D)(i, j) = B(i, j) * D(j) and (D * B)(i, j) = D(i) * B(i, j): each diagonal of B times a segment of D.
-  template <typename DiagonalDerived>
-  DiagonalProductType<DiagonalDerived> diagonalProduct(const DiagonalDerived& diag, int side) const {
+  // (B * D)(i, j) = B(i, j) * D(j) and (D * B)(i, j) = D(i) * B(i, j): each diagonal of B times a segment of D, with
+  // the factors in that order.
+  template <int Side, typename ResultType, typename DiagonalDerived>
+  ResultType diagonalProduct(const DiagonalDerived& diag) const {
     typename nested_eval<typename DiagonalDerived::DiagonalVectorType, Dynamic>::type diagVector(diag.diagonal());
-    DiagonalProductType<DiagonalDerived> res(rows(), cols(), fullSupers(), fullSubs());
-    forEachDiagonal([&res, &diagVector, side](Index k, const auto& d) {
-      const Index start = numext::maxi<Index>(0, side == OnTheRight ? k : -k);
-      res.diagonal(k) = d * diagVector.segment(start, d.size()).asDiagonal();
+    ResultType res(rows(), cols(), fullSupers(), fullSubs());
+    forEachDiagonal([&res, &diagVector](Index k, const auto& d) {
+      const auto scales = diagVector.segment(numext::maxi<Index>(0, Side == OnTheRight ? k : -k), d.size()).transpose();
+      EIGEN_IF_CONSTEXPR (Side == OnTheRight)
+        res.diagonal(k) = d.cwiseProduct(scales);
+      else
+        res.diagonal(k) = scales.cwiseProduct(d);
     });
     return res;
   }

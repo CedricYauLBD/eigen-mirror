@@ -10,6 +10,7 @@
 
 #define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
+#include "NonCommutativeScalar.h"
 
 template <typename MatrixType>
 void bandmatrix(const MatrixType& _m) {
@@ -392,6 +393,91 @@ void bandmatrix_selfadjoint_dense() {
   VERIFY_IS_EQUAL(dense.diagonal(1), dense.diagonal(-1).conjugate());
 }
 
+// Products keep the operand order for a scalar whose multiplication does not commute.
+template <int>
+void bandmatrix_noncommutative() {
+  using Q = noncommutative_scalar::Quaternion;
+  using DenseType = Matrix<Q, Dynamic, Dynamic>;
+  using VectorType = Matrix<Q, Dynamic, 1>;
+  const auto randomQ = []() {
+    return Q(internal::random<int>(-3, 3), internal::random<int>(-3, 3), internal::random<int>(-3, 3),
+             internal::random<int>(-3, 3));
+  };
+  const auto randomDense = [&randomQ](Index rows, Index cols) {
+    DenseType m(rows, cols);
+    for (Index j = 0; j < cols; ++j)
+      for (Index i = 0; i < rows; ++i) m(i, j) = randomQ();
+    return m;
+  };
+  const auto multiply = [](const DenseType& lhs, const DenseType& rhs) {
+    DenseType res = DenseType::Zero(lhs.rows(), rhs.cols());
+    for (Index i = 0; i < lhs.rows(); ++i)
+      for (Index j = 0; j < rhs.cols(); ++j)
+        for (Index k = 0; k < lhs.cols(); ++k) res(i, j) += lhs(i, k) * rhs(k, j);
+    return res;
+  };
+  const auto scaled = [](const Q& alpha, const DenseType& m) {
+    DenseType res = m;
+    for (Index j = 0; j < m.cols(); ++j)
+      for (Index i = 0; i < m.rows(); ++i) res(i, j) = alpha * m(i, j);
+    return res;
+  };
+  const auto equal = [](const DenseType& a, const DenseType& b) { return (a.array() == b.array()).all(); };
+
+  const Index shapes[][4] = {{6, 6, 2, 1}, {5, 8, 1, 2}, {8, 5, 3, 0}, {7, 7, 0, 3}, {4, 9, 6, 7}};
+  for (const auto& shape : shapes) {
+    BandMatrix<Q> band(shape[0], shape[1], shape[2], shape[3]);
+    band.coeffs() = randomDense(band.coeffs().rows(), band.coeffs().cols());
+    const Index rows = band.rows(), cols = band.cols();
+    const DenseType ref = referenceDense(band);
+
+    // Diagonal * band scales the rows from the left, band * diagonal the columns from the right.
+    const VectorType left = randomDense(rows, 1), right = randomDense(cols, 1);
+    DenseType scaledRows = ref, scaledCols = ref, scaledBoth = ref;
+    for (Index j = 0; j < cols; ++j)
+      for (Index i = 0; i < rows; ++i) {
+        scaledRows(i, j) = left(i) * ref(i, j);
+        scaledCols(i, j) = ref(i, j) * right(j);
+        scaledBoth(i, j) = left(i) * ref(i, j) * right(j);
+      }
+    VERIFY(equal(referenceDense(left.asDiagonal() * band), scaledRows));
+    VERIFY(equal(referenceDense(band * right.asDiagonal()), scaledCols));
+    VERIFY(equal(referenceDense((left.asDiagonal() * band) * right.asDiagonal()), scaledBoth));
+    VERIFY(equal(referenceDense(left.asDiagonal() * (band * right.asDiagonal())), scaledBoth));
+
+    // Band * band and sums of band matrices.
+    BandMatrix<Q> afterBand(cols, 4, 2, 1), beforeBand(3, rows, 1, 2);
+    afterBand.coeffs() = randomDense(afterBand.coeffs().rows(), afterBand.coeffs().cols());
+    beforeBand.coeffs() = randomDense(beforeBand.coeffs().rows(), beforeBand.coeffs().cols());
+    VERIFY(equal(referenceDense(band * afterBand), multiply(ref, referenceDense(afterBand))));
+    VERIFY(equal(referenceDense(beforeBand * band), multiply(referenceDense(beforeBand), ref)));
+    BandMatrix<Q> same(rows, cols, 1, 2);
+    same.coeffs() = randomDense(same.coeffs().rows(), same.coeffs().cols());
+    const DenseType sameRef = referenceDense(same);
+    VERIFY(equal(referenceDense(band + same), DenseType(ref + sameRef)));
+    VERIFY(equal(referenceDense(band - same), DenseType(ref - sameRef)));
+
+    // Band * dense and dense * band, also scaled and accumulated.
+    const Q alpha(1, -2, 3, 1);
+    const DenseType x = randomDense(cols, 3), u = randomDense(2, rows), a = randomDense(rows, cols);
+    DenseType res = band * x;
+    VERIFY(equal(res, multiply(ref, x)));
+    res = u * band;
+    VERIFY(equal(res, multiply(u, ref)));
+    res = DenseType::Zero(rows, 3);
+    res.noalias() += alpha * (band * x);
+    VERIFY(equal(res, scaled(alpha, multiply(ref, x))));
+    res = DenseType::Zero(2, cols);
+    res.noalias() += alpha * (u * band);
+    VERIFY(equal(res, scaled(alpha, multiply(u, ref))));
+    res = DenseType::Zero(2, cols);
+    res.noalias() -= alpha * (u * band);
+    VERIFY(equal(res, -scaled(alpha, multiply(u, ref))));
+    VERIFY(equal(a + band, DenseType(a + ref)));
+    VERIFY(equal(band - a, DenseType(ref - a)));
+  }
+}
+
 // Fixed sizes and fixed bandwidths, and operands of another scalar type.
 template <int>
 void bandmatrix_composition_fixed() {
@@ -441,6 +527,7 @@ EIGEN_DECLARE_TEST(bandmatrix) {
   CALL_SUBTEST_1(bandmatrix_selfadjoint_dense<std::complex<double>>());
   for (int i = 0; i < 10 * g_repeat; i++) CALL_SUBTEST_1(bandmatrix_random_shape<0>());
   CALL_SUBTEST_2(bandmatrix_composition_fixed<0>());
+  CALL_SUBTEST_5(bandmatrix_noncommutative<0>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_3(bandmatrix_composition_types<float>());
     CALL_SUBTEST_4(bandmatrix_composition_types<std::complex<double>>());
