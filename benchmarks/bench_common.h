@@ -5,10 +5,7 @@
 //
 // Cross-library and cross-benchmark numbers are only comparable when every
 // benchmark reports the same counter computed the same way, so the flop
-// formulas live here rather than being restated per file. Each helper
-// reproduces the value the corresponding benchmark already publishes; see the
-// note on trmvFlops for the one place where that means preserving a known
-// overcount.
+// formulas live here rather than being restated per file.
 
 #ifndef EIGEN_BENCHMARKS_BENCH_COMMON_H
 #define EIGEN_BENCHMARKS_BENCH_COMMON_H
@@ -52,6 +49,14 @@ double axpyFlops(Index n) {
   return flopScale<Scalar>() * static_cast<double>(n);
 }
 
+// Euclidean norm: one multiply-add pair per REAL component, so 2n for a real
+// vector and 4n for a complex one, not the 8n of n complex multiply-adds.
+template <typename Scalar>
+double nrm2Flops(Index n) {
+  const double real_components = Eigen::NumTraits<Scalar>::IsComplex ? 2.0 : 1.0;
+  return 2.0 * real_components * static_cast<double>(n);
+}
+
 // ---- Level 2 -------------------------------------------------------------
 
 template <typename Scalar>
@@ -65,14 +70,19 @@ double symvFlops(Index n) {
   return flopScale<Scalar>() * dn * dn;
 }
 
-// The exact count for a triangular matrix-vector product is
-// flopScale * n * (n + 1) / 2; Core/bench_trmv.cpp has always reported
-// flopScale * n * n, roughly 2x that. The helper preserves the published value
-// so that adopting it moves no number; correcting it is a separate change.
+// Triangular matrix-vector product: one multiply-add pair for each of the
+// n*(n+1)/2 stored entries.
 template <typename LhsScalar, typename RhsScalar = LhsScalar>
 double trmvFlops(Index n) {
   const double dn = static_cast<double>(n);
-  return flopScale<LhsScalar, RhsScalar>() * dn * dn;
+  return flopScale<LhsScalar, RhsScalar>() * dn * (dn + 1.0) / 2.0;
+}
+
+// Triangular solve with one right-hand side: trsmFlops with n = 1, the same
+// pair per stored entry.
+template <typename Scalar>
+double trsvFlops(Index n) {
+  return trmvFlops<Scalar>(n);
 }
 
 template <typename Scalar>
@@ -135,6 +145,24 @@ double geqrfFlops(Index m, Index n) {
   const double dm = static_cast<double>(m);
   const double dn = static_cast<double>(n);
   return complexFactor<Scalar>() * (2.0 * dm * dn * dn - 2.0 * dn * dn * dn / 3.0);
+}
+
+// Solve from an LU factorization, n-by-n with nrhs right-hand sides: a unit
+// lower and a non-unit upper triangular solve, n^2 multiplications and
+// divisions and n^2 - n additions per right-hand side (LAWN 41, DGETRS).
+template <typename Scalar>
+double getrsFlops(Index n, Index nrhs) {
+  const double dn = static_cast<double>(n);
+  return complexFactor<Scalar>() * static_cast<double>(nrhs) * (2.0 * dn * dn - dn);
+}
+
+// Solve from a Cholesky factorization: two non-unit triangular solves,
+// n^2 + n multiplications and divisions and n^2 - n additions per right-hand
+// side (LAWN 41, DPOTRS).
+template <typename Scalar>
+double potrsFlops(Index n, Index nrhs) {
+  const double dn = static_cast<double>(n);
+  return complexFactor<Scalar>() * static_cast<double>(nrhs) * 2.0 * dn * dn;
 }
 
 // The counts below are the textbook figures for the classical algorithms
