@@ -120,6 +120,8 @@ template <typename Expr>
 using sparse_two_pass_input =
     std::conditional_t<has_compressed_access<Expr>::value, const Expr&, typename Expr::PlainObject>;
 
+// The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
+// StorageIndex can be wider than Index (long long with a 32-bit Index).
 template <typename StorageIndex>
 inline void sparse_count_entry(StorageIndex& count) {
   if (count == NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();

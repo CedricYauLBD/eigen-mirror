@@ -752,7 +752,25 @@ void check_sparse_vector_block_assignment() {
   VERIFY_IS_EQUAL(MatrixXd(matrix.innerVector(1)), MatrixXd(source.transpose()));
 }
 
+void check_sparse_vector_middle_block_assignment() {
+  SparseVector<double> v(3);
+  v.insert(0) = 1;
+  v.insert(2) = 3;
+  VectorXd expected(6);
+  expected << 0, 0, 1, 0, 3, 0;
+
+  SparseMatrix<double, RowMajor> column(6, 1);
+  column.middleRows(2, 3) = v;
+  VERIFY_IS_EQUAL(MatrixXd(column), expected);
+
+  SparseVector<double, RowMajor> w = v.transpose();
+  SparseMatrix<double, ColMajor> row(1, 6);
+  row.middleCols(2, 3) = w;
+  VERIFY_IS_EQUAL(MatrixXd(row), expected.transpose());
+}
+
 EIGEN_DECLARE_TEST(sparse_block) {
+  CALL_SUBTEST_1(check_sparse_vector_middle_block_assignment());
   CALL_SUBTEST_1(check_sparse_vector_block_assignment<RowMajor>());
   CALL_SUBTEST_1(check_sparse_vector_block_assignment<ColMajor>());
   for (int i = 0; i < g_repeat; i++) {

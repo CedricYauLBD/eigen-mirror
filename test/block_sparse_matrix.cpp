@@ -873,7 +873,9 @@ EIGEN_DECLARE_TEST(block_sparse_matrix) {
     target = std::move(moved);
     VERIFY_IS_EQUAL(target.rows(), 4);
     VERIFY_IS_EQUAL(target.cols(), 6);
-    VERIFY_IS_EQUAL(moved.nonZeroBlocks(), 0);  // NOLINT(bugprone-use-after-move)
+    VERIFY_IS_EQUAL(moved.rows(), 8);  // NOLINT(bugprone-use-after-move)
+    VERIFY_IS_EQUAL(moved.cols(), 10);
+    VERIFY_IS_EQUAL(moved.nonZeroBlocks(), 0);
   }
   // ColMajor, real double, various block sizes and matrix sizes
   CALL_SUBTEST_1((test_block_sparse<1, 1, ColMajor>(6, 8)));

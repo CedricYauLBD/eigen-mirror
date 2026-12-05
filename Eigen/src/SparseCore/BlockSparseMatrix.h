@@ -214,6 +214,7 @@ class BlockSparseMatrix
     return *this;
   }
 
+  /** Swaps the contents of two matrices in constant time. */
   void swap(BlockSparseMatrix& other) noexcept {
     using std::swap;
     swap(m_blockOuterSize, other.m_blockOuterSize);
