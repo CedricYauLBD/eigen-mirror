@@ -393,16 +393,10 @@ struct transpositions_factor_traits<Transpose<TranspositionsBase<Sequence> >, fa
 template <int Side, typename Factor>
 typename transpositions_factor_traits<Factor>::PermutationType transpositions_as_permutation(const Factor& factor) {
   using FactorTraits = transpositions_factor_traits<Factor>;
-  const typename FactorTraits::SequenceType& tr = FactorTraits::sequence(factor);
-  const Index size = tr.size();
-  typename FactorTraits::PermutationType result(size);
-  result.setIdentity();
-  EIGEN_IF_CONSTEXPR (FactorTraits::Transposed != (Side == OnTheRight)) {
-    for (Index k = 0; k < size; ++k) result.applyTranspositionOnTheRight(k, convert_index<Index>(tr.coeff(k)));
-  } else {
-    for (Index k = size; k > 0; --k) result.applyTranspositionOnTheRight(k - 1, convert_index<Index>(tr.coeff(k - 1)));
-  }
-  return result;
+  using PermutationType = typename FactorTraits::PermutationType;
+  PermutationType permutation(FactorTraits::sequence(factor));  // P
+  EIGEN_IF_CONSTEXPR (FactorTraits::Transposed != (Side == OnTheRight)) return PermutationType(permutation.inverse());
+  return permutation;
 }
 
 }  // end namespace internal
