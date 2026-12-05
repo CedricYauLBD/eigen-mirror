@@ -1115,10 +1115,12 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
     Index n = diagXpr.size();
 
-    const bool overwrite = std::is_same<Func, internal::assign_op<Scalar, Scalar>>::value;
+    // Any source scalar type: a real diagonal assigned to a complex matrix overwrites it too.
+    const bool overwrite = internal::is_assign_op<Func>::value;
     if (overwrite) {
       if ((m_outerSize != n) || (m_innerSize != n) || (n == 0)) resize(n, n);
     }
+    eigen_assert(m_outerSize == n && m_innerSize == n);
 
     if (m_data.size() == 0 || overwrite) {
       internal::conditional_aligned_delete_auto<StorageIndex, true>(m_innerNonZeros, m_outerSize);

@@ -1186,6 +1186,41 @@ void sparse_sub_assign_eigenbase() {
   VERIFY_IS_APPROX(MatrixXd(A), refA);
 }
 
+// Regression test: assigning a diagonal matrix whose scalar type differs from the destination's overwrites the
+// destination as a same-scalar one does. The stored coefficients off the diagonal are dropped and the destination is
+// resized.
+template <int Options>
+void sparse_assign_diagonal_other_scalar() {
+  using Complex = std::complex<double>;
+  using SparseType = SparseMatrix<Complex, Options>;
+  const Index n = 7;
+  const VectorXd d = VectorXd::Random(n);
+  const MatrixXcd ref = d.cast<Complex>().asDiagonal();
+
+  SparseType full = MatrixXcd::Ones(n, n).sparseView();
+  VERIFY_IS_EQUAL(full.nonZeros(), n * n);
+  full = d.asDiagonal();
+  VERIFY_IS_EQUAL(full.nonZeros(), n);
+  VERIFY_IS_APPROX(MatrixXcd(full), ref);
+
+  SparseType resized(n - 3, n + 2);
+  resized = d.asDiagonal();
+  VERIFY_IS_EQUAL(resized.rows(), n);
+  VERIFY_IS_EQUAL(resized.cols(), n);
+  VERIFY_IS_EQUAL(resized.nonZeros(), n);
+  VERIFY_IS_APPROX(MatrixXcd(resized), ref);
+
+  const SparseType constructed(d.asDiagonal());
+  VERIFY_IS_EQUAL(constructed.nonZeros(), n);
+  VERIFY_IS_APPROX(MatrixXcd(constructed), ref);
+
+  // Compound assignment keeps the other stored coefficients.
+  full = MatrixXcd::Ones(n, n).sparseView();
+  full += d.asDiagonal();
+  VERIFY_IS_EQUAL(full.nonZeros(), n * n);
+  VERIFY_IS_APPROX(MatrixXcd(full), MatrixXcd(MatrixXcd::Ones(n, n) + ref));
+}
+
 // Regression test: the source of a selfadjoint view assignment may refer to the destination or to a block of it, so
 // the destination must not be cleared and refilled while the source is read.
 template <typename Scalar, int Options>
@@ -2058,6 +2093,8 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_1((sparse_isapprox_extreme_scales<double, RowMajor>()));
   CALL_SUBTEST_1((sparse_isapprox_extreme_scales<std::complex<double>, ColMajor>()));
   CALL_SUBTEST_1(sparse_sub_assign_eigenbase<0>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_other_scalar<ColMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_other_scalar<RowMajor>());
   for (int i = 0; i < g_repeat; ++i) {
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<double, ColMajor>()));
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<std::complex<double>, RowMajor>()));
