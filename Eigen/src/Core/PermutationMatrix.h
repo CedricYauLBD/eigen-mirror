@@ -780,8 +780,7 @@ struct AssignmentKind<DenseShape, PermutationShape> {
   using Kind = Permutation2Dense;
 };
 
-// dst(i, j) = func(dst(i, j), 1) at the n ones of a permutation, which has them at (indices(k), k), or of its
-// inverse, which has them at (k, indices(k)).
+// dst(i, j) = func(dst(i, j), 1) at the n ones of a permutation, which are at (indices(k), k).
 template <typename Dst, typename PermutationType, typename Functor>
 EIGEN_DEVICE_FUNC void permutation_dense_update(Dst& dst, const PermutationBase<PermutationType>& perm,
                                                 const Functor& func) {
@@ -790,13 +789,12 @@ EIGEN_DEVICE_FUNC void permutation_dense_update(Dst& dst, const PermutationBase<
   for (Index k = 0; k < perm.size(); ++k)
     func.assignCoeff(dstEval.coeffRef(Index(perm.indices().coeff(k)), k), Scalar(1));
 }
+// The inverse is the transpose: the same update of the transposed destination.
 template <typename Dst, typename PermutationType, typename Functor>
 EIGEN_DEVICE_FUNC void permutation_dense_update(Dst& dst, const Inverse<PermutationType>& inverse,
                                                 const Functor& func) {
-  using Scalar = typename Dst::Scalar;
-  const auto& indices = inverse.nestedExpression().indices();
-  evaluator<Dst> dstEval(dst);
-  for (Index k = 0; k < indices.size(); ++k) func.assignCoeff(dstEval.coeffRef(k, Index(indices.coeff(k))), Scalar(1));
+  auto transposed = dst.transpose();
+  permutation_dense_update(transposed, inverse.nestedExpression(), func);
 }
 
 // Dense ?= permutation or inverse permutation. Assignment resizes the destination and writes the whole matrix;
