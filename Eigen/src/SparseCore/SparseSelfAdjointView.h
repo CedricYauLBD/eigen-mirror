@@ -44,11 +44,10 @@ void permute_symm_to_symm(
     SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& _dest,
     const typename MatrixType::StorageIndex* perm = 0);
 
-template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder>
-void permute_symm_to_fullsymm(
-    const MatrixType& mat,
-    SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& _dest,
-    const typename MatrixType::StorageIndex* perm = 0);
+template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
+void permute_symm_to_fullsymm(const MatrixType& mat,
+                              SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                              const typename MatrixType::StorageIndex* perm = 0);
 
 }  // namespace internal
 
@@ -278,9 +277,8 @@ struct Assignment<DstXprType, SrcXprType, Functor, SparseSelfAdjoint2Sparse> {
   static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
                   const AssignOpType& /*func*/) {
     // src may refer to dst, as in A = (A + B).selfadjointView<Lower>(), and permute_symm_to_fullsymm() clears dst
-    // before it reads src: eval through a temporary. It has the scalar and index types of src, as the kernel
-    // requires; dst may have another StorageIndex.
-    SparseMatrix<typename SrcXprType::Scalar, StorageOrder, typename SrcXprType::StorageIndex> tmp;
+    // before it reads src: eval through a temporary. It has the scalar type of src, as the kernel requires.
+    SparseMatrix<typename SrcXprType::Scalar, StorageOrder, StorageIndex> tmp;
     internal::permute_symm_to_fullsymm<SrcXprType::Mode, false>(src.matrix(), tmp);
     dst = tmp.markAsRValue();
   }
@@ -455,15 +453,15 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
  ***************************************************************************/
 namespace internal {
 
-template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder>
-void permute_symm_to_fullsymm(
-    const MatrixType& mat,
-    SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& _dest,
-    const typename MatrixType::StorageIndex* perm) {
-  using StorageIndex = typename MatrixType::StorageIndex;
+// The destination has an index type of its own: the full matrix has up to twice the entries of the stored triangle,
+// so they are counted in Index and must fit DestIndex, or std::bad_alloc is thrown as by the other insertion paths.
+template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
+void permute_symm_to_fullsymm(const MatrixType& mat,
+                              SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                              const typename MatrixType::StorageIndex* perm) {
   using Scalar = typename MatrixType::Scalar;
-  using Dest = SparseMatrix<Scalar, DestOrder, StorageIndex>;
-  using VectorI = Matrix<StorageIndex, Dynamic, 1>;
+  using Dest = SparseMatrix<Scalar, DestOrder, DestIndex>;
+  using VectorI = Matrix<Index, Dynamic, 1>;
   using MatEval = evaluator<MatrixType>;
   using MatIterator = typename evaluator<MatrixType>::InnerIterator;
 
@@ -493,7 +491,8 @@ void permute_symm_to_fullsymm(
       }
     }
   }
-  Index nnz = internal::convert_index<Index>(count.sum());
+  const Index nnz = count.sum();
+  if (nnz > sparse_max_stored_entries<DestIndex>()) throw_std_bad_alloc();
 
   // reserve space
   dest.resizeNonZeros(nnz);
@@ -513,20 +512,20 @@ void permute_symm_to_fullsymm(
       Index ip = perm ? internal::convert_index<Index>(perm[i]) : i;
 
       EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower)) {
-        StorageIndex k = count[StorageOrderMatch ? jp : ip]++;
-        dest.innerIndexPtr()[k] = internal::convert_index<StorageIndex>(StorageOrderMatch ? ip : jp);
+        Index k = count[StorageOrderMatch ? jp : ip]++;
+        dest.innerIndexPtr()[k] = internal::convert_index<DestIndex>(StorageOrderMatch ? ip : jp);
         dest.valuePtr()[k] = it.value();
       } else if (r == c) {
-        StorageIndex k = count[ip]++;
-        dest.innerIndexPtr()[k] = internal::convert_index<StorageIndex>(ip);
+        Index k = count[ip]++;
+        dest.innerIndexPtr()[k] = internal::convert_index<DestIndex>(ip);
         dest.valuePtr()[k] = it.value();
       } else if (((Mode & Lower) == Lower && r > c) || ((Mode & Upper) == Upper && r < c)) {
         EIGEN_IF_CONSTEXPR (!StorageOrderMatch) std::swap(ip, jp);
-        StorageIndex k = count[jp]++;
-        dest.innerIndexPtr()[k] = internal::convert_index<StorageIndex>(ip);
+        Index k = count[jp]++;
+        dest.innerIndexPtr()[k] = internal::convert_index<DestIndex>(ip);
         dest.valuePtr()[k] = it.value();
         k = count[ip]++;
-        dest.innerIndexPtr()[k] = internal::convert_index<StorageIndex>(jp);
+        dest.innerIndexPtr()[k] = internal::convert_index<DestIndex>(jp);
         dest.valuePtr()[k] = (NonHermitian ? it.value() : numext::conj(it.value()));
       }
     }

@@ -30,6 +30,7 @@ inline void on_dense_temporary_creation(long int size, int) {
 #include "sparse.h"
 #include <map>
 #include <set>
+#include <functional>
 
 #define EIGEN_TEST_ANNOYING_SCALAR_DONT_THROW
 #include "AnnoyingScalar.h"
@@ -1510,6 +1511,53 @@ void test_sparse_selfadjoint_other_index() {
                    factor * (refT.adjoint() * refA));
 }
 
+// The full matrix has up to twice the entries of the stored triangle. With short indices, the 19900 entries above the
+// diagonal of a 200 by 200 matrix make 39800, which fit a long long index and not a short one: a short destination
+// throws std::bad_alloc.
+template <int Order>
+void test_sparse_selfadjoint_index_limit() {
+  using ShortMat = SparseMatrix<double, Order, short>;
+  const Index size = 200;
+  ShortMat up(size, size);
+  Matrix<double, Dynamic, Dynamic> ref = Matrix<double, Dynamic, Dynamic>::Zero(size, size);
+  std::vector<Triplet<double, short>> triplets;
+  for (Index j = 0; j < size; ++j)
+    for (Index i = 0; i < j; ++i) {
+      const double value = double(1 + i + size * j);
+      triplets.emplace_back(short(i), short(j), value);
+      ref(i, j) = ref(j, i) = value;
+    }
+  up.setFromTriplets(triplets.begin(), triplets.end());
+  VERIFY_IS_EQUAL(up.nonZeros(), size * (size - 1) / 2);
+  const Matrix<double, Dynamic, Dynamic> refSym = ref.template selfadjointView<Upper>();
+
+  SparseMatrix<double, Order, long long> wide;
+  wide = up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(wide.nonZeros(), size * (size - 1));
+  VERIFY_IS_EQUAL(wide.toDense(), refSym);
+  wide.setZero();
+  wide += up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(wide.toDense(), refSym);
+
+  SparseMatrix<double, Order, int> mid;
+  mid = up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(mid.toDense(), refSym);
+
+#ifdef EIGEN_EXCEPTIONS
+  const auto throwsBadAlloc = [](const std::function<void()>& assign) {
+    try {
+      assign();
+    } catch (const std::bad_alloc&) {
+      return true;
+    }
+    return false;
+  };
+  ShortMat narrow;
+  VERIFY(throwsBadAlloc([&] { narrow = up.template selfadjointView<Upper>(); }));
+  VERIFY(throwsBadAlloc([&] { narrow += up.template selfadjointView<Upper>(); }));
+#endif
+}
+
 // Pruned selects the pruned product and drops the entries whose product row or column is empty.
 template <bool Pruned, int LOrder, int ROrder, int DstOrder>
 void test_sparse_product_operand_order() {
@@ -2432,6 +2480,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<double, RowMajor>()));
     CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, ColMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, RowMajor, ColMajor>()));
