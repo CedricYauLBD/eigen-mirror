@@ -214,12 +214,12 @@ struct product_evaluator<Product<Lhs, Rhs, AliasFreeProduct>, ProductTag, Sparse
 };
 
 /** \internal
- * Product of a sparse matrix S and a scaled permutation Q = P D, as a plain sparse matrix of the storage order of
- * S. With tau = Q.indices() and v = Q.scales():
- *   (S Q)(i, k) = S(i, tau(k)) v_k,   (Q S)(tau(k), j) = v_k S(k, j).
- * The sparse permutation kernel moves the entries, which are then scaled in place. The product is evaluated rather
- * than returned as an expression: a scaled permutation has dense storage, so Product<> of it and a sparse operand
- * is a dense expression.
+ * Types of the product of a sparse matrix S and a scaled permutation Q = P D, a plain sparse matrix with the
+ * storage order and index type of S. With tau = Q.indices() and v = Q.scales():
+ *   (S Q)(i, k) = S(i, tau(k)) v_k,   (Q S)(tau(k), j) = v_k S(k, j),
+ * that is S Q = (S P) D and Q S = (P D P^T) (P S): a sparse-permutation product followed by a sparse-diagonal one.
+ * The product is evaluated rather than returned as an expression: a scaled permutation has dense storage, so
+ * Product<> of it and a sparse operand is a dense expression.
  */
 template <typename SparseDerived, typename ScaledDerived, int Side>
 struct sparse_scaled_permutation_product {
@@ -227,32 +227,9 @@ struct sparse_scaled_permutation_product {
   using ScaleScalar = typename ScaledDerived::Scalar;
   using Scalar = typename std::conditional_t<Side == OnTheLeft, ScalarBinaryOpTraits<ScaleScalar, SparseScalar>,
                                              ScalarBinaryOpTraits<SparseScalar, ScaleScalar>>::ReturnType;
-  // The operand itself when it already has the result's scalar type.
-  using CastType = remove_all_t<typename SparseDerived::template CastXpr<Scalar>::Type>;
-  using PermutationProduct = permutation_matrix_product<CastType, Side, false, SparseShape>;
-  using ReturnType = typename PermutationProduct::ReturnType;
-
-  static ReturnType run(const SparseDerived& matrix, const ScaledDerived& scaled) {
-    ReturnType result;
-    PermutationProduct::run(result, scaled.permutation(), matrix.template cast<Scalar>());
-    scale(result, scaled, bool_constant<Side == OnTheLeft>());
-    return result;
-  }
-
- private:
-  // Row tau(k) of the result is row k of S.
-  static void scale(ReturnType& result, const ScaledDerived& scaled, std::true_type) {
-    const typename ScaledDerived::ScalesType rowScales = scaled.permutation() * scaled.scales();
-    for (Index j = 0; j < result.outerSize(); ++j)
-      for (typename ReturnType::InnerIterator it(result, j); it; ++it)
-        it.valueRef() = rowScales.coeff(it.row()) * it.value();
-  }
-
-  static void scale(ReturnType& result, const ScaledDerived& scaled, std::false_type) {
-    for (Index j = 0; j < result.outerSize(); ++j)
-      for (typename ReturnType::InnerIterator it(result, j); it; ++it)
-        it.valueRef() = it.value() * scaled.scales().coeff(it.col());
-  }
+  // S with its rows or columns permuted, as the sparse permutation kernel returns it.
+  using Permuted = typename permutation_matrix_product<SparseDerived, Side, false, SparseShape>::ReturnType;
+  using ReturnType = SparseMatrix<Scalar, Permuted::IsRowMajor ? RowMajor : ColMajor, typename Permuted::StorageIndex>;
 };
 
 }  // end namespace internal
@@ -299,8 +276,9 @@ template <typename SparseDerived, typename ScaledDerived>
 typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::ReturnType operator*(
     const SparseMatrixBase<SparseDerived>& matrix, const ScaledPermutationBase<ScaledDerived>& scaled) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, scaled);
-  return internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::run(matrix.derived(),
-                                                                                                    scaled.derived());
+  using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>;
+  const typename Types::Permuted permuted = matrix.derived() * scaled.derived().permutation();
+  return typename Types::ReturnType(permuted * scaled.derived().scales().asDiagonal());
 }
 
 /** \returns the product of the scaled permutation \a scaled \f$ = P D \f$ and the sparse matrix \a matrix: the
@@ -313,8 +291,11 @@ template <typename ScaledDerived, typename SparseDerived>
 typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::ReturnType operator*(
     const ScaledPermutationBase<ScaledDerived>& scaled, const SparseMatrixBase<SparseDerived>& matrix) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(scaled, matrix);
-  return internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::run(matrix.derived(),
-                                                                                                   scaled.derived());
+  using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>;
+  const typename Types::Permuted permuted = scaled.derived().permutation() * matrix.derived();
+  // Row tau(k) of the permuted matrix is row k of S.
+  const typename ScaledDerived::ScalesType rowScales = scaled.derived().permutation() * scaled.derived().scales();
+  return typename Types::ReturnType(rowScales.asDiagonal() * permuted);
 }
 
 }  // end namespace Eigen
