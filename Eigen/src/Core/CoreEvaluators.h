@@ -135,28 +135,25 @@ struct evaluator_base {
 // Here we directly specialize evaluator. This is not really a unary expression, and it is, by definition, dense,
 // so no need for more sophisticated dispatching.
 
-// this helper permits to completely eliminate m_outerStride if it is known at compiletime.
+// Store the outer stride only when it is dynamic.
 template <typename Scalar, int OuterStride>
 class plainobjectbase_evaluator_data {
  public:
-  EIGEN_DEVICE_FUNC constexpr plainobjectbase_evaluator_data(const Scalar* ptr, Index outerStride) : data(ptr) {
-    EIGEN_UNUSED_VARIABLE(outerStride);
-    eigen_internal_assert(outerStride == OuterStride);
+  EIGEN_DEVICE_FUNC constexpr plainobjectbase_evaluator_data(const Scalar* ptr, Index stride) : data(ptr) {
+    EIGEN_UNUSED_VARIABLE(stride);
+    eigen_internal_assert(stride == OuterStride);
   }
-  EIGEN_DEVICE_FUNC constexpr Index outerStride() const noexcept { return OuterStride; }
+  static constexpr Index outerStride = OuterStride;
   const Scalar* data;
 };
 
 template <typename Scalar>
 class plainobjectbase_evaluator_data<Scalar, Dynamic> {
  public:
-  EIGEN_DEVICE_FUNC constexpr plainobjectbase_evaluator_data(const Scalar* ptr, Index outerStride)
-      : data(ptr), m_outerStride(outerStride) {}
-  EIGEN_DEVICE_FUNC constexpr Index outerStride() const { return m_outerStride; }
+  EIGEN_DEVICE_FUNC constexpr plainobjectbase_evaluator_data(const Scalar* ptr, Index stride)
+      : data(ptr), outerStride(stride) {}
   const Scalar* data;
-
- protected:
-  Index m_outerStride;
+  Index outerStride;
 };
 
 template <typename Derived>
@@ -252,7 +249,7 @@ struct evaluator<PlainObjectBase<Derived>> : evaluator_base<Derived> {
 
  private:
   EIGEN_DEVICE_FUNC constexpr Index getIndex(Index row, Index col) const {
-    return IsRowMajor ? row * m_d.outerStride() + col : row + col * m_d.outerStride();
+    return IsRowMajor ? row * m_d.outerStride + col : row + col * m_d.outerStride;
   }
 };
 
