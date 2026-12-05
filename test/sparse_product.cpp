@@ -1464,6 +1464,42 @@ void test_sparse_product_add_assign() {
   DenseVector vd = v.toDense();
   v += a * w;
   VERIFY_IS_EQUAL(DenseVector(v.toDense()), DenseVector(vd + ad * w.toDense()));
+
+  // A compressed dst whose pattern holds the product's takes it into its own values, keeping its storage.
+  Dst held = c;
+  held += a * b;
+  held.makeCompressed();
+  Dense heldd = held.toDense();
+  const Scalar* heldValues = held.valuePtr();
+  held += a * b;
+  VERIFY(held.valuePtr() == heldValues);
+  VERIFY_IS_EQUAL(held.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(Dense(held.toDense()), Dense(heldd + ad * bd));
+  held -= alpha * (a * b);
+  VERIFY(held.valuePtr() == heldValues);
+  VERIFY_IS_EQUAL(Dense(held.toDense()), Dense(heldd + ad * bd - alpha * (ad * bd)));
+
+  // A vector of the product outside the pattern of dst ends the in-place sum: dst gains the entry, and the vectors
+  // before it, already summed, are not summed again.
+  Dst partial = held;
+  partial.prune([](Index i, Index j, const Scalar&) { return !(i == 4 && j == 4); });
+  VERIFY(partial.isCompressed());
+  Dense partiald = partial.toDense();
+  partial += a * b;
+  VERIFY_IS_EQUAL(partial.innerIndicesAreSorted(), partial.outerSize());
+  VERIFY_IS_EQUAL(partial.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(Dense(partial.toDense()), Dense(partiald + ad * bd));
+
+  // dst in an operand is summed out of place, whatever its pattern.
+  Dst diagonal(4, 4);
+  for (Index k = 0; k < 4; ++k) diagonal.insert(k, k) = Scalar(k + 2);
+  diagonal.makeCompressed();
+  Dense diagonald = diagonal.toDense();
+  diagonal += diagonal * diagonal;
+  VERIFY_IS_EQUAL(Dense(diagonal.toDense()), Dense(diagonald + diagonald * diagonald));
+  diagonald = diagonal.toDense();
+  diagonal -= diagonal.transpose() * diagonal.innerVectors(0, 4);
+  VERIFY_IS_EQUAL(Dense(diagonal.toDense()), Dense(diagonald - diagonald.transpose() * diagonald));
 }
 
 // Which compound assignments take dst as an addend: the sum of a sparse product of the scalar of dst always, the
@@ -2612,12 +2648,15 @@ void sparse_product_large() {
     };
     sum += lhs * rhs;
     check(SparseMatrix<double, ResOrder>(addend + ref));
+    // sum now holds the pattern of the product, so the rest add in place, to the same sums as out of place.
+    const double* values = sum.valuePtr();
     sum -= 2.0 * (lhs * rhs);
     check(SparseMatrix<double, ResOrder>(addend - ref));
     sum += (lhs * rhs) * 2.0;
     check(SparseMatrix<double, ResOrder>(addend + ref));
     sum -= lhs * rhs;
     check(SparseMatrix<double, ResOrder>(addend + 0.0 * ref));
+    VERIFY(sum.valuePtr() == values);
   }
 }
 

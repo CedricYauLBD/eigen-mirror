@@ -107,6 +107,12 @@ rhs value, which is exact, and a factor `alpha` scales each rhs value, so the en
 `c + alpha sum x y`. Scalars for which those moves do not hold, such as a scalar whose product does not commute, go
 through a temporary product in the storage order of `C`.
 
+A compressed `SparseMatrix` `C` with sorted vectors, whose values neither operand can read, first takes the product
+into its own values, vector by vector, while the vector of the product lies in the pattern of the vector of `C`
+(`sparse_product_addend::addInPlace`). At the first vector that would gain an entry, the kernel builds the result out
+of place, copying the vectors already added. An entry added in place is also `(sum of the terms in order) + c`, so a
+result does not depend on how many vectors were added in place; keep the two paths summing in the same order.
+
 When you change where the predicate runs, apply it only to the finished sum of an index. A partial sum can be small
 while the final sum is large. `prune_inner_vector` therefore filters each inner vector once it is complete.
 

@@ -73,7 +73,9 @@ static SpMat identity(int n, double value) {
 }
 
 // D = C + A * B. The addend C has the pattern of an operand (a shifted operator, M + K^2), of the product itself (a
-// product accumulated again into its own pattern), the diagonal (A^T A + lambda I), or a random one.
+// product accumulated again into its own pattern), the diagonal (A^T A + lambda I), or a random one. Where C holds the
+// pattern of the product, D takes the product into its own values. The last cases hold it with random entries more,
+// and in all its vectors but the last, which D then gains after adding the others in place.
 struct AddCase {
   std::string name;
   SpMat A, B, C;
@@ -107,10 +109,16 @@ static std::vector<AddCase>& addcases() {
     c.push_back({"lap2d100^2+L", Ls, Ls, Ls});
     c.push_back(
         {"narrow400_2x7+rand2", randmat(400, 5000, 2, 10), randmat(5000, 20000, 7, 11), randmat(400, 20000, 2, 12)});
+    c.push_back({"rand200k_8^2+R^2+N", R, R, SpMat(SpMat(R * R) + randmat(200000, 200000, 1, 13))});
+    c.push_back({"fehex16^2+H^2", H, H, SpMat(H * H)});
+    SpMat cut = L * L;
+    Index last = cut.outerSize() - 1;
+    cut.prune([last](Index, Index j, double) { return j != last; });
+    c.push_back({"lap2d500^2+L^2-lastcol", L, L, cut});
   }
   return c;
 }
-static constexpr int kLastCase = 11;
+static constexpr int kLastCase = 14;
 static constexpr double kAlpha = 0.5;
 
 // D must equal C + alpha * (A * B), with the same pattern: every entry of C and of the product, cancelled sums kept.

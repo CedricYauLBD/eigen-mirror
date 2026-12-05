@@ -604,6 +604,20 @@ struct sparse_empty_term {
   void addTo(Scalar&) const {}
 };
 
+// No terms, for a sum that is its addend alone.
+template <typename StorageIndex>
+struct sparse_no_terms {
+  constexpr Index count() const { return 0; }
+  constexpr Index maxEntries() const { return 0; }
+  template <typename ResStorageIndex>
+  void range(ResStorageIndex&, ResStorageIndex&) const {}
+  template <typename ResStorageIndex>
+  void termRanges(ResStorageIndex*, ResStorageIndex*) const {}
+  sparse_empty_term<StorageIndex> term(Index) const { return sparse_empty_term<StorageIndex>(); }
+  template <typename Func>
+  void forEachTerm(const Func&) const {}
+};
+
 // The terms of a sum followed by an addend, for the paths of sparse_accumulator that visit each term once in order.
 template <typename Terms, typename Addend>
 class sparse_terms_with_addend {

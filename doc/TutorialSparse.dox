@@ -299,7 +299,7 @@ sm3 = sm1 * sm2;
 sm3 = 4 * sm1.adjoint() * sm2;
     \endcode
     The result is compressed, its inner indices are sorted, and its storage holds exactly `sm3.nonZeros()` entries.
-    A product can also be added to or subtracted from a sparse matrix of either storage order, with an optional scalar factor. The product kernel then reads the destination as one more term of each row or column, so neither the product nor the sum is held in a temporary matrix:
+    A product can also be added to or subtracted from a sparse matrix of either storage order, with an optional scalar factor. The product kernel then reads the destination as one more term of each row or column, so neither the product nor the sum is held in a temporary matrix. A compressed destination whose pattern already holds that of the product is updated in its own storage:
     \code
 sm3 += sm1 * sm2;
 sm3 -= 2 * (sm1 * sm2);
