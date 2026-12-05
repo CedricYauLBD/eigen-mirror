@@ -1471,6 +1471,45 @@ void test_sparse_diagonal_product_nesting() {
                                    DenseMat(refUpper * dc.head(n).asDiagonal()));
 }
 
+// A sparse selfadjoint view is assigned to a sparse matrix of another StorageIndex, and multiplied by one. The
+// scaled product is such a product: (factor * t) has the StorageIndex of the dense constant.
+template <typename Scalar, int Order>
+void test_sparse_selfadjoint_other_index() {
+  using SparseMat = SparseMatrix<Scalar, Order, int>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index size = internal::random<Index>(2, 12);
+  DenseMat refT = DenseMat::Zero(size, size), refUp = DenseMat::Zero(size, size);
+  SparseMat t(size, size), up(size, size);
+  initSparse<Scalar>(0.5, refT, t);
+  initSparse<Scalar>(0.5, refUp, up, ForceRealDiag | MakeUpperTriangular);
+  const DenseMat refA = refUp.template selfadjointView<Upper>();
+  const Scalar factor = internal::random<Scalar>();
+
+  SparseMatrix<Scalar, Order, long long> wide = up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(wide.toDense(), refA);
+  SparseMatrix<Scalar, Order, short> narrow = up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(narrow.toDense(), refA);
+  wide += up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(wide.toDense(), refA + refA);
+  narrow -= up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(narrow.toDense(), DenseMat::Zero(size, size));
+
+  const SparseMatrix<Scalar, Order, long long> wideT = t;
+  VERIFY_IS_APPROX(wide = wideT * up.template selfadjointView<Upper>(), refT * refA);
+  VERIFY_IS_APPROX(wide = up.template selfadjointView<Upper>() * wideT, refA * refT);
+
+  SparseMat res;
+  VERIFY_IS_APPROX(res = factor * (t * up.template selfadjointView<Upper>()), factor * (refT * refA));
+  VERIFY_IS_APPROX(res = factor * (up.template selfadjointView<Upper>() * t), factor * (refA * refT));
+  VERIFY_IS_APPROX(res = (factor * (t * up.template selfadjointView<Upper>())).transpose(),
+                   (factor * (refT * refA)).transpose());
+  VERIFY_IS_APPROX(
+      res = factor * (t * up.template selfadjointView<Upper>()) + factor * (up.template selfadjointView<Upper>() * t),
+      factor * (refT * refA) + factor * (refA * refT));
+  VERIFY_IS_APPROX(res = factor * (t.adjoint() * up.template selfadjointView<Upper>()),
+                   factor * (refT.adjoint() * refA));
+}
+
 // Pruned selects the pruned product and drops the entries whose product row or column is empty.
 template <bool Pruned, int LOrder, int ROrder, int DstOrder>
 void test_sparse_product_operand_order() {
@@ -2364,6 +2403,10 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<double, RowMajor>()));
     CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<double, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<double, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, ColMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, RowMajor, ColMajor>()));

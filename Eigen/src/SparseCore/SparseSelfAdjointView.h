@@ -278,8 +278,9 @@ struct Assignment<DstXprType, SrcXprType, Functor, SparseSelfAdjoint2Sparse> {
   static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
                   const AssignOpType& /*func*/) {
     // src may refer to dst, as in A = (A + B).selfadjointView<Lower>(), and permute_symm_to_fullsymm() clears dst
-    // before it reads src: eval through a temporary
-    SparseMatrix<DestScalar, StorageOrder, StorageIndex> tmp;
+    // before it reads src: eval through a temporary. It has the scalar and index types of src, as the kernel
+    // requires; dst may have another StorageIndex.
+    SparseMatrix<typename SrcXprType::Scalar, StorageOrder, typename SrcXprType::StorageIndex> tmp;
     internal::permute_symm_to_fullsymm<SrcXprType::Mode, false>(src.matrix(), tmp);
     dst = tmp.markAsRValue();
   }
