@@ -188,27 +188,27 @@ struct evaluator<PlainObjectBase<Derived>> : evaluator_base<Derived> {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CoeffReturnType coeff(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr CoeffReturnType coeff(Index row, Index col) const {
     return coeff(getIndex(row, col));
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CoeffReturnType coeff(Index index) const { return m_d.data[index]; }
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr CoeffReturnType coeff(Index index) const { return m_d.data[index]; }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar& coeffRef(Index row, Index col) {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr Scalar& coeffRef(Index row, Index col) {
     return coeffRef(getIndex(row, col));
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Scalar& coeffRef(Index index) {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr Scalar& coeffRef(Index index) {
     return const_cast<Scalar*>(m_d.data)[index];
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE PacketType packet(Index row, Index col) const {
     return packet<LoadMode, PacketType>(getIndex(row, col));
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE PacketType packet(Index index) const {
     return ploadt<PacketType, LoadMode>(m_d.data + index);
   }
 
@@ -248,7 +248,7 @@ struct evaluator<PlainObjectBase<Derived>> : evaluator_base<Derived> {
   plainobjectbase_evaluator_data<Scalar, OuterStrideAtCompileTime> m_d;
 
  private:
-  EIGEN_DEVICE_FUNC constexpr Index getIndex(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index getIndex(Index row, Index col) const {
     return IsRowMajor ? row * m_d.outerStride + col : row + col * m_d.outerStride;
   }
 };
