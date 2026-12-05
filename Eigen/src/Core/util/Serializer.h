@@ -112,7 +112,7 @@ class Serializer<T, std::enable_if_t<std::is_trivially_copyable<T>::value && std
   }
 };
 
-// Specialization for DenseBase.
+// Specialization for DenseBase with trivially copyable coefficients.
 // Serializes [rows, cols, data...].
 template <typename Derived>
 class Serializer<DenseBase<Derived>, void> {

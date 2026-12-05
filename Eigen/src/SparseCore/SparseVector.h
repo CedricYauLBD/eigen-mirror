@@ -474,7 +474,7 @@ struct sparse_vector_assign_selector<Dest, Src, SVA_RuntimeSwitch> {
 
 }  // namespace internal
 
-// Specialization for SparseVector.
+// Specialization for SparseVector with trivially copyable coefficients.
 // Serializes [size, numNonZeros, innerIndices, values].
 // deserialize() returns sorted inner indices, so an unsorted vector does not round-trip byte for byte, and rejects a
 // repeated inner index.
