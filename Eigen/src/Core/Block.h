@@ -284,7 +284,11 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 #endif
       return data;
     }
-    return data + startRow * xpr.rowStride() + startCol * xpr.colStride();
+    constexpr bool fullRows = BlockRows != Dynamic && BlockRows == XprType::RowsAtCompileTime;
+    constexpr bool fullCols = BlockCols != Dynamic && BlockCols == XprType::ColsAtCompileTime;
+    EIGEN_IF_CONSTEXPR (!fullRows) data += startRow * xpr.rowStride();
+    EIGEN_IF_CONSTEXPR (!fullCols) data += startCol * xpr.colStride();
+    return data;
   }
 
  public:
