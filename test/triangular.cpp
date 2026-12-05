@@ -350,15 +350,32 @@ void triangular_dense_sum(const MatrixType& m) {
   result = blockView + a;
   VERIFY_IS_EQUAL(result, MatrixType(blockView.toDenseMatrix() + a));
 
-  // The destination may be the dense operand and the nested matrix of a triangular view: coefficient (i, j) of
-  // the sum reads only coefficient (i, j) of each. A self-adjoint view also reads (j, i), like a transpose.
-  if ((Mode & SelfAdjoint) == 0) {
-    result = a;
-    result = result + internal::make_triangular_base_cwise_view<Mode>(result);
-    VERIFY_IS_EQUAL(result, MatrixType(a + internal::make_triangular_base_cwise_view<Mode>(a).toDenseMatrix()));
-    result = a;
-    result = internal::make_triangular_base_cwise_view<Mode>(result) - t;
-    VERIFY_IS_EQUAL(result, MatrixType(internal::make_triangular_base_cwise_view<Mode>(a).toDenseMatrix() - t));
+  // The destination may be the dense operand and the nested matrix of the view. A triangular view reads only
+  // coefficient (i, j) of it, so the sum is evaluated in place. A self-adjoint view also reads (j, i), which makes
+  // the sum evaluate into a temporary first unless noalias() promises there is no alias.
+  const MatrixType viewOfA = internal::make_triangular_base_cwise_view<Mode>(a).toDenseMatrix();
+  result = a;
+  result = result + internal::make_triangular_base_cwise_view<Mode>(result);
+  VERIFY_IS_EQUAL(result, MatrixType(a + viewOfA));
+  result = a;
+  result = internal::make_triangular_base_cwise_view<Mode>(result) - t;
+  VERIFY_IS_EQUAL(result, MatrixType(viewOfA - t));
+  result = a;
+  result = t - internal::make_triangular_base_cwise_view<Mode>(result);
+  VERIFY_IS_EQUAL(result, MatrixType(t - viewOfA));
+  result = a;
+  result += internal::make_triangular_base_cwise_view<Mode>(result) + t;
+  VERIFY_IS_EQUAL(result, MatrixType(a + (viewOfA + t)));
+  result = a;
+  result = Scalar(2) * (internal::make_triangular_base_cwise_view<Mode>(result) - t);
+  VERIFY_IS_EQUAL(result, MatrixType(Scalar(2) * (viewOfA - t)));
+  result = a;
+  result = -((t + internal::make_triangular_base_cwise_view<Mode>(result)) + t);
+  VERIFY_IS_EQUAL(result, MatrixType(-((t + viewOfA) + t)));
+  EIGEN_IF_CONSTEXPR (MatrixType::SizeAtCompileTime == Dynamic) {
+    const int temporaries = (Mode & SelfAdjoint) != 0 ? 1 : 0;
+    VERIFY_EVALUATION_COUNT(result = a + view, temporaries);
+    VERIFY_EVALUATION_COUNT(result = Scalar(2) * (a - view), temporaries);
   }
 }
 

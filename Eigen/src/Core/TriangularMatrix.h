@@ -311,27 +311,34 @@ class TriangularBase : public EigenBase<Derived> {
   // Sums with a dense matrix are dense and lazy: the view is read through internal::TriangularDenseView, which
   // synthesizes the coefficients outside the stored triangle and a unit or zero diagonal. No dense copy of the view
   // is formed, so `A + T` composes with the enclosing expression like `A + B` does. Coefficient (i, j) of a
-  // self-adjoint view may read coefficient (j, i) of its nested expression, so the destination must not alias it.
+  // self-adjoint view also reads coefficient (j, i) of its nested expression, so an assignment of such a sum is
+  // evaluated into a temporary first, unless noalias() promises that the destination is not that expression.
 
-  /** \returns the lazy dense sum of \c *this and the dense matrix \a other */
+  /** \returns the lazy dense sum of \c *this and the dense matrix \a other. Outside the stored triangle the view is
+   * zero, or the conjugate transpose of the stored one for a self-adjoint view. Assigning a sum with a self-adjoint
+   * view evaluates it into a temporary, because the view reads both \c (i,j) and \c (j,i) of its nested matrix and the
+   * destination may be that matrix. Use \c noalias() when it is not. */
   template <typename OtherDerived>
   EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& other) const {
     return internal::TriangularDenseView<Derived>(derived()) + other.derived();
   }
 
-  /** \returns the lazy dense difference of \c *this and the dense matrix \a other */
+  /** \returns the lazy dense difference of \c *this and the dense matrix \a other. The same holds as for the sum: a
+   * self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
   EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& other) const {
     return internal::TriangularDenseView<Derived>(derived()) - other.derived();
   }
 
-  /** \returns the lazy dense sum of the dense matrix \a lhs and the view \a rhs */
+  /** \returns the lazy dense sum of the dense matrix \a lhs and the view \a rhs. The same holds as for the sum
+   * \c view+matrix: a self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
   friend EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
     return lhs.derived() + internal::TriangularDenseView<Derived>(rhs);
   }
 
-  /** \returns the lazy dense difference of the dense matrix \a lhs and the view \a rhs */
+  /** \returns the lazy dense difference of the dense matrix \a lhs and the view \a rhs. The same holds as for the sum
+   * \c view+matrix: a self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
   friend EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
     return lhs.derived() - internal::TriangularDenseView<Derived>(rhs);
@@ -935,6 +942,29 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
 
  protected:
   evaluator<NestedExpression> m_nested;
+};
+
+// Coefficient (i, j) of a self-adjoint view reads coefficient (j, i) of its nested expression, so an assignment
+// that writes the nested expression column by column changes values still to be read. Like a transpose, that
+// expression is assumed to alias its destination, which makes `A = A.selfadjointView<Lower>() - B` evaluate the
+// right-hand side into a temporary first. A triangular view reads only coefficient (i, j), so it needs none.
+template <typename T>
+struct reads_mirrored_coefficients : std::false_type {};
+template <typename ViewType>
+struct reads_mirrored_coefficients<TriangularDenseView<ViewType>>
+    : bool_constant<(int(ViewType::Mode) & int(SelfAdjoint)) != 0> {};
+template <typename BinaryOp, typename Lhs, typename Rhs>
+struct reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>
+    : bool_constant<reads_mirrored_coefficients<remove_all_t<Lhs>>::value ||
+                    reads_mirrored_coefficients<remove_all_t<Rhs>>::value> {};
+template <typename UnaryOp, typename Arg>
+struct reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>> : reads_mirrored_coefficients<remove_all_t<Arg>> {};
+
+template <typename BinaryOp, typename Lhs, typename Rhs>
+struct evaluator_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>
+    : reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>> {};
+template <typename UnaryOp, typename Arg>
+struct evaluator_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>> : reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>> {
 };
 
 // Additional assignment kinds:
