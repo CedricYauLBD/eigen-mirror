@@ -1786,6 +1786,31 @@ void test_sparse_dense_outer_product_nesting() {
   check_nested_lazy_sparse_product((s.col(c) + sparseCol) * (w + w), DenseMat((refS.col(c) + refS.col(c)) * (w + w)));
 }
 
+// An outer product has size1 * size2 entries; the product with a dense operand takes its threaded path (OpenMP) above
+// 20000 of them, and has to estimate the count from the evaluator.
+template <typename Scalar, int Order>
+void test_sparse_dense_outer_product_estimate() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  using RowDenseVec = Matrix<Scalar, 1, Dynamic>;
+  const Index n = 160;
+  DenseMat refS = DenseMat::Zero(n, n);
+  SparseMat s(n, n);
+  initSparse<Scalar>(0.99, refS, s);
+  const DenseVec v = DenseVec::Random(n);
+  const RowDenseVec w = RowDenseVec::Random(n);
+  const DenseMat x = DenseMat::Random(n, 2);
+  const DenseMat refRow = v * refS.row(3), refCol = refS.col(3) * w;
+  DenseMat res;
+  VERIFY_IS_APPROX(res = (v * s.row(3)) * x, refRow * x);
+  VERIFY_IS_APPROX(res = (v * s.row(3)) * x.col(0), refRow * x.col(0));
+  VERIFY_IS_APPROX(res = (s.col(3) * w) * x, refCol * x);
+  VERIFY_IS_APPROX(res = (s.col(3) * w) * x.col(0), refCol * x.col(0));
+  const SparseMatrix<Scalar, RowMajor> rowS = s;
+  VERIFY_IS_APPROX(res = (v * s.row(3) + rowS) * x, (refRow + refS) * x);
+}
+
 template <typename = void>
 void test_sparse_outer_quaternion_order() {
   using Scalar = noncommutative_scalar::Quaternion;
@@ -2436,6 +2461,9 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<double, RowMajor>()));
     CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<ColMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<RowMajor>()));
     CALL_SUBTEST_12((test_sparse_outer_quaternion_order<>()));

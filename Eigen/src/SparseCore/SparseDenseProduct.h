@@ -682,7 +682,19 @@ struct sparse_dense_outer_product_evaluator {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
+  // One entry per pair of entries of the two vectors.
+  Index nonZerosEstimate() const {
+    return lhsNonZerosEstimate(typename internal::traits<Lhs1>::StorageKind()) *
+           rhsNonZerosEstimate(typename internal::traits<ActualRhs>::StorageKind());
+  }
+
  protected:
+  // A SparseView of a dense vector has no estimate: every coefficient is an entry.
+  Index lhsNonZerosEstimate(Sparse) const { return m_lhsXprImpl.nonZerosEstimate(); }
+  Index lhsNonZerosEstimate(Dense) const { return m_lhs.rows() * m_lhs.cols(); }
+  Index rhsNonZerosEstimate(Sparse) const { return m_rhsXprImpl.nonZerosEstimate(); }
+  Index rhsNonZerosEstimate(Dense) const { return m_rhs.size(); }
+
   // The evaluators refer to their expressions, and "scalar * (a * b)" is evaluated from the temporary product
   // "(scalar * a) * b": hold the operands here, as the product does.
   const LhsArg m_lhs;
