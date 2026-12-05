@@ -1116,7 +1116,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     Index n = diagXpr.size();
 
     // Any source scalar type: a real diagonal assigned to a complex matrix overwrites it too.
-    const bool overwrite = internal::is_assign_op<Func>::value;
+    const bool overwrite = internal::is_plain_assign<Func>::value;
     if (overwrite) {
       if ((m_outerSize != n) || (m_innerSize != n) || (n == 0)) resize(n, n);
     }

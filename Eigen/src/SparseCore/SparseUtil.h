@@ -183,12 +183,6 @@ struct glue_shapes<SparseShape, TriangularShape> {
   using type = SparseTriangularShape;
 };
 
-/** \internal Whether \c Func is the plain assignment functor, for any pair of scalar types. */
-template <typename Func>
-struct is_assign_op : std::false_type {};
-template <typename DstScalar, typename SrcScalar>
-struct is_assign_op<assign_op<DstScalar, SrcScalar>> : std::true_type {};
-
 // return type of SparseCompressedBase::lower_bound;
 struct LowerBoundIndex {
   LowerBoundIndex() = default;
