@@ -690,6 +690,38 @@ void transposition_side_asymmetry() {
   VERIFY_IS_EQUAL(Matrix3i(identity * tr.transpose()), P);
 }
 
+// Generic code that holds the base class of a sequence gets the same products as code that holds the derived type.
+template <typename Derived>
+void transposition_base_operand(const TranspositionsBase<Derived>& base) {
+  using Dense = MatrixXd;
+  const Derived& tr = base.derived();
+  const Index n = base.size();
+  PermutationMatrix<Dynamic> q(n);
+  randomPermutationVector(q.indices(), n);
+  const VectorXd d = VectorXd::Random(n);
+  const Dense a = Dense::Random(n, n);
+  const auto scaled = q * d.asDiagonal();
+  const auto transposed = base.transpose();
+  VERIFY((std::is_same<decltype(base * q), decltype(tr * q)>::value));
+  VERIFY((std::is_same<decltype(transposed * q), decltype(tr.transpose() * q)>::value));
+  VERIFY_IS_EQUAL(Dense(base * q), Dense(tr * q));
+  VERIFY_IS_EQUAL(Dense(q * base), Dense(q * tr));
+  VERIFY_IS_EQUAL(Dense(base * q.inverse()), Dense(tr * q.inverse()));
+  VERIFY_IS_EQUAL(Dense(q.inverse() * base), Dense(q.inverse() * tr));
+  VERIFY_IS_EQUAL(Dense(transposed * q), Dense(tr.transpose() * q));
+  VERIFY_IS_EQUAL(Dense(q * transposed), Dense(q * tr.transpose()));
+  VERIFY_IS_APPROX(Dense(base * d.asDiagonal()), Dense(tr * d.asDiagonal()));
+  VERIFY_IS_APPROX(Dense(d.asDiagonal() * base), Dense(d.asDiagonal() * tr));
+  VERIFY_IS_APPROX(Dense(base * scaled), Dense(tr * scaled));
+  VERIFY_IS_APPROX(Dense(scaled * base), Dense(scaled * tr));
+  VERIFY_IS_APPROX(Dense(base * a.triangularView<Lower>()), Dense(tr * a.triangularView<Lower>()));
+  VERIFY_IS_APPROX(Dense(a.triangularView<Upper>() * base), Dense(a.triangularView<Upper>() * tr));
+  VERIFY_IS_APPROX(Dense(base * a.selfadjointView<Lower>()), Dense(tr * a.selfadjointView<Lower>()));
+  VERIFY_IS_APPROX(Dense(a.selfadjointView<Upper>() * base), Dense(a.selfadjointView<Upper>() * tr));
+  VERIFY_IS_APPROX(Dense(transposed * a.triangularView<Lower>()), Dense(tr.transpose() * a.triangularView<Lower>()));
+  VERIFY_IS_APPROX(Dense(a.selfadjointView<Upper>() * transposed), Dense(a.selfadjointView<Upper>() * tr.transpose()));
+}
+
 EIGEN_DECLARE_TEST(permutationmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(permutationmatrices(Matrix<float, 1, 1>()));
@@ -749,4 +781,13 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
         internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
   }
   CALL_SUBTEST_12(transposition_side_asymmetry());
+  {
+    const int n = internal::random<int>(1, 12);
+    Transpositions<Dynamic> dynamic(n);
+    for (int i = 0; i < n; ++i) dynamic.coeffRef(i) = internal::random<int>(0, n - 1);
+    CALL_SUBTEST_12(transposition_base_operand(dynamic));
+    Transpositions<5, 5, short> fixed;
+    for (int i = 0; i < 5; ++i) fixed.coeffRef(i) = internal::random<short>(0, 4);
+    CALL_SUBTEST_12(transposition_base_operand(fixed));
+  }
 }

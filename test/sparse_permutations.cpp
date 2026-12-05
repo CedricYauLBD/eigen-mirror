@@ -856,6 +856,23 @@ void sparse_transposition_product_cases() {
   }
 }
 
+// Generic code that holds the base class of a sequence gets the same sparse products as the derived type.
+template <typename Derived>
+void sparse_transposition_base_operand(const TranspositionsBase<Derived>& base) {
+  using Sparse = SparseMatrix<double>;
+  const Derived& tr = base.derived();
+  const Index n = base.size();
+  using DenseMat = MatrixXd;
+  const DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.3).select(DenseMat::Random(n, n), 0.0);
+  const Sparse A = D.sparseView();
+  const auto transposed = base.transpose();
+  VERIFY((std::is_same<decltype(base * A), Sparse>::value));
+  VERIFY_IS_EQUAL(DenseMat(base * A), DenseMat(tr * A));
+  VERIFY_IS_EQUAL(DenseMat(A * base), DenseMat(A * tr));
+  VERIFY_IS_EQUAL(DenseMat(transposed * A), DenseMat(tr.transpose() * A));
+  VERIFY_IS_EQUAL(DenseMat(A * transposed), DenseMat(A * tr.transpose()));
+}
+
 // A sequence whose size differs from the matrix dimension it multiplies is rejected, as for a permutation.
 template <int Order>
 void sparse_transposition_shape_mismatch() {
@@ -894,6 +911,12 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
     CALL_SUBTEST_1((sparse_permutation_construction_unsorted<RowMajor>()));
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<ColMajor>()));
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<RowMajor>()));
+  }
+  {
+    const int n = internal::random<int>(1, 12);
+    Transpositions<Dynamic> tr(n);
+    for (int i = 0; i < n; ++i) tr.coeffRef(i) = internal::random<int>(0, n - 1);
+    CALL_SUBTEST_1(sparse_transposition_base_operand(tr));
   }
   CALL_SUBTEST_1(sparse_transposition_shape_mismatch<ColMajor>());
   CALL_SUBTEST_1(sparse_transposition_shape_mismatch<RowMajor>());

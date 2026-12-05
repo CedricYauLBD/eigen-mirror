@@ -363,18 +363,32 @@ namespace internal {
 template <typename Factor, bool IsSequence = std::is_base_of<TranspositionsBase<Factor>, Factor>::value>
 struct transpositions_factor_traits : std::false_type {};
 
+// ProductFactor is the type that a Product nests for the factor: the derived sequence or the transpose of the base.
 template <typename Sequence, bool IsTransposed>
 struct transpositions_factor_traits_base : std::true_type {
   using SequenceType = Sequence;
   using IndicesType = typename traits<Sequence>::IndicesType;
   using PermutationType = PermutationMatrix<IndicesType::SizeAtCompileTime, IndicesType::MaxSizeAtCompileTime,
                                             typename IndicesType::Scalar>;
+  using ProductFactor = std::conditional_t<IsTransposed, Transpose<TranspositionsBase<Sequence> >, Sequence>;
   static constexpr bool Transposed = IsTransposed;
 };
 
 template <typename Sequence>
 struct transpositions_factor_traits<Sequence, true> : transpositions_factor_traits_base<Sequence, false> {
   static EIGEN_DEVICE_FUNC const Sequence& sequence(const Sequence& factor) { return factor.derived(); }
+  static EIGEN_DEVICE_FUNC const Sequence& productFactor(const Sequence& factor) { return factor; }
+};
+
+template <typename Sequence>
+struct transpositions_factor_traits<TranspositionsBase<Sequence>, false>
+    : transpositions_factor_traits_base<Sequence, false> {
+  static EIGEN_DEVICE_FUNC const Sequence& sequence(const TranspositionsBase<Sequence>& factor) {
+    return factor.derived();
+  }
+  static EIGEN_DEVICE_FUNC const Sequence& productFactor(const TranspositionsBase<Sequence>& factor) {
+    return factor.derived();
+  }
 };
 
 template <typename Sequence>
@@ -382,6 +396,10 @@ struct transpositions_factor_traits<Transpose<TranspositionsBase<Sequence> >, fa
     : transpositions_factor_traits_base<Sequence, true> {
   static EIGEN_DEVICE_FUNC const Sequence& sequence(const Transpose<TranspositionsBase<Sequence> >& factor) {
     return factor.nestedExpression();
+  }
+  static EIGEN_DEVICE_FUNC const Transpose<TranspositionsBase<Sequence> >& productFactor(
+      const Transpose<TranspositionsBase<Sequence> >& factor) {
+    return factor;
   }
 };
 
@@ -484,9 +502,12 @@ auto operator*(const ScaledPermutationBase<ScaledDerived>& scaled, const Transpo
  * \relates Transpositions */
 template <typename TranspositionsFactor, typename ViewDerived,
           std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
-EIGEN_DEVICE_FUNC const Product<TranspositionsFactor, ViewDerived, AliasFreeProduct> operator*(
-    const TranspositionsFactor& transpositions, const TriangularBase<ViewDerived>& view) {
-  return Product<TranspositionsFactor, ViewDerived, AliasFreeProduct>(transpositions, view.derived());
+EIGEN_DEVICE_FUNC const Product<typename internal::transpositions_factor_traits<TranspositionsFactor>::ProductFactor,
+                                ViewDerived, AliasFreeProduct>
+operator*(const TranspositionsFactor& transpositions, const TriangularBase<ViewDerived>& view) {
+  using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
+  return Product<typename FactorTraits::ProductFactor, ViewDerived, AliasFreeProduct>(
+      FactorTraits::productFactor(transpositions), view.derived());
 }
 
 /** \returns the dense matrix expression of the triangular or self-adjoint view \a view with \a transpositions, a
@@ -494,9 +515,12 @@ EIGEN_DEVICE_FUNC const Product<TranspositionsFactor, ViewDerived, AliasFreeProd
  * \relates Transpositions */
 template <typename ViewDerived, typename TranspositionsFactor,
           std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
-EIGEN_DEVICE_FUNC const Product<ViewDerived, TranspositionsFactor, AliasFreeProduct> operator*(
-    const TriangularBase<ViewDerived>& view, const TranspositionsFactor& transpositions) {
-  return Product<ViewDerived, TranspositionsFactor, AliasFreeProduct>(view.derived(), transpositions);
+EIGEN_DEVICE_FUNC const Product<
+    ViewDerived, typename internal::transpositions_factor_traits<TranspositionsFactor>::ProductFactor, AliasFreeProduct>
+operator*(const TriangularBase<ViewDerived>& view, const TranspositionsFactor& transpositions) {
+  using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
+  return Product<ViewDerived, typename FactorTraits::ProductFactor, AliasFreeProduct>(
+      view.derived(), FactorTraits::productFactor(transpositions));
 }
 
 }  // end namespace Eigen
