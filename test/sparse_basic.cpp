@@ -1219,6 +1219,15 @@ void sparse_assign_diagonal_other_scalar() {
   full += d.asDiagonal();
   VERIFY_IS_EQUAL(full.nonZeros(), n * n);
   VERIFY_IS_APPROX(MatrixXcd(full), MatrixXcd(MatrixXcd::Ones(n, n) + ref));
+  full = MatrixXcd::Ones(n, n).sparseView();
+  full -= d.asDiagonal();
+  VERIFY_IS_EQUAL(full.nonZeros(), n * n);
+  VERIFY_IS_APPROX(MatrixXcd(full), MatrixXcd(MatrixXcd::Ones(n, n) - ref));
+
+  // A compound assignment requires a square destination of matching size.
+  SparseType rectangular(n - 1, n);
+  VERIFY_RAISES_ASSERT(rectangular += d.asDiagonal());
+  VERIFY_RAISES_ASSERT(rectangular -= d.asDiagonal());
 }
 
 // Regression test: the diagonal being assigned may be read from the destination itself, so the destination must not be
