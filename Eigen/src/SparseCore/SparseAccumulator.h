@@ -753,6 +753,48 @@ class sparse_accumulator {
     closeVector(keys, maxKeys);
   }
 
+  // Appends the vector that is the sum of terms without the entries that keep rejects, plus addend, all of whose
+  // entries are kept: an index of both sums to (sum of the terms) + addend. The indices of addend must increase.
+  template <typename Terms, typename Addend, typename Keep>
+  void appendThenAdd(const Terms& terms, const Addend& addend, const Keep& keep) {
+    Index start = m_size;
+    append(terms, keep);
+    Index n = addend.entries();
+    if (n == 0) return;
+    Index kept = m_size - start;
+    reserve(n);
+    StorageIndex* indices = m_data.indexPtr() + start;
+    Scalar* values = m_data.valuePtr() + start;
+    // The kept entries move up by n, so that the merge, which writes at most n entries more than it has read of them,
+    // writes none it has yet to read.
+    std::copy_backward(indices, indices + kept, indices + kept + n);
+    for (Index k = kept; k-- > 0;) values[k + n] = move_if_assignable(values[k]);
+    Index r = n, w = 0, end = n + kept;
+    auto take = [&]() {
+      indices[w] = indices[r];
+      if (w != r) values[w] = move_if_assignable(values[r]);
+      ++r;
+    };
+    EIGEN_STATIC_ASSERT(NumTraits<StorageIndex>::IsSigned, THE_INDEX_TYPE_MUST_BE_A_SIGNED_TYPE)
+    StorageIndex last = -1;  // Below every index, which is nonnegative.
+    for (auto c = addend.term(); c; ++c, ++w) {
+      StorageIndex i = c.index();
+      eigen_assert(last < i && "the inner indices of the addend must increase");
+      last = i;
+      for (; r < end && indices[r] < i; ++w) take();
+      if (r < end && indices[r] == i) {
+        take();
+        c.addTo(values[w]);
+      } else {
+        indices[w] = i;
+        c.assignTo(values[w]);
+      }
+    }
+    for (; r < end; ++w) take();
+    m_size = start + w;
+    if (m_size > NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();
+  }
+
   // Makes the entries written the content of the storage, with no spare capacity.
   void finish() {
     m_data.resize(m_size);

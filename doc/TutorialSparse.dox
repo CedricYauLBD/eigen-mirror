@@ -299,16 +299,17 @@ sm3 = sm1 * sm2;
 sm3 = 4 * sm1.adjoint() * sm2;
     \endcode
     The result is compressed, its inner indices are sorted, and its storage holds exactly `sm3.nonZeros()` entries.
-    A product can also be added to or subtracted from a sparse matrix of either storage order, with an optional scalar factor. The product kernel then reads the destination as one more term of each row or column, so neither the product nor the sum is held in a temporary matrix. A compressed destination whose pattern already holds that of the product is updated in its own storage:
-    \code
-sm3 += sm1 * sm2;
-sm3 -= 2 * (sm1 * sm2);
-    \endcode
     The second form drops the explicit zeros, or the values smaller than a given threshold, as each row or column of the result is completed, so they never take storage. It is enabled and controlled through the `pruned()` function:
     \code
 sm3 = (sm1 * sm2).pruned();                  // removes numerical zeros
 sm3 = (sm1 * sm2).pruned(ref);               // removes elements much smaller than ref
 sm3 = (sm1 * sm2).pruned(ref,epsilon);       // removes elements smaller than ref*epsilon
+    \endcode
+    A product can also be added to or subtracted from a sparse matrix of either storage order, with an optional scalar factor. The product kernel then reads the destination as one more term of each row or column, so neither the product nor the sum is held in a temporary matrix. A compressed destination whose pattern already holds that of the product is updated in its own storage:
+    \code
+sm3 += sm1 * sm2;
+sm3 -= 2 * (sm1 * sm2);
+sm3 += (sm1 * sm2).pruned();  // prunes the product, then adds it: every entry of sm3 stays
     \endcode
 
   - \b permutations. Finally, permutations can be applied to sparse matrices too:

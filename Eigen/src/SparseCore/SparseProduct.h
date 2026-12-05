@@ -147,15 +147,16 @@ struct Assignment<
 // product nor the sum is a temporary. Each entry is p + c, with p the sum of the terms of s(lhs * rhs) and c the entry
 // of dst, which equals the c + p of dst + s(lhs * rhs) through a temporary product bit for bit, unless the compiler
 // contracts the last term with c into an FMA.
-template <typename Dst, typename Lhs, typename Rhs, typename Scale>
-void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale) {
+template <bool PruneProduct = false, typename Dst, typename Lhs, typename Rhs, typename Scale,
+          typename Keep = sparse_product_keep_all>
+void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale, const Keep& keep = Keep()) {
   eigen_assert(dst.rows() == lhs.rows() && dst.cols() == rhs.cols() && "invalid sparse matrix sum");
   using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
   using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
   LhsNested lhsNested(lhs);
   RhsNested rhsNested(rhs);
   conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>, Dst>::run(
-      lhsNested, rhsNested, dst, sparse_product_keep_all(), sparse_product_addend<Dst, Scale>(dst, scale));
+      lhsNested, rhsNested, dst, keep, sparse_product_addend<Dst, Scale, PruneProduct>(dst, scale));
 }
 
 // Whether the conservative kernel takes lhs * rhs into a destination of scalar type DstScalar.
@@ -210,6 +211,28 @@ struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
     sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_negated());
   }
   static void sub(Dst& dst, const Src& src, std::false_type) { sparse_add_product_through_temporary(dst, src, true); }
+};
+
+// dst += (lhs * rhs).pruned(reference, epsilon) and dst -= (lhs * rhs).pruned(reference, epsilon): the product is
+// pruned before dst is added, so dst keeps all its entries and an entry of both is (pruned sum) + c, as dst + pruned
+// product gives. The vectors of dst must have increasing indices, as that sum requires.
+template <typename Dst, typename Lhs, typename Rhs>
+struct sparse_compound_assign<Dst, SparseView<Product<Lhs, Rhs, AliasFreeProduct>>,
+                              std::enable_if_t<sparse_product_takes_addend<typename Dst::Scalar, Lhs, Rhs>::value>> {
+  using Src = SparseView<Product<Lhs, Rhs, AliasFreeProduct>>;
+  static void add(Dst& dst, const Src& src) { run(dst, src, sparse_product_unscaled()); }
+  static void sub(Dst& dst, const Src& src) { sub(dst, src, sparse_product_moves_negation<Lhs, Rhs>()); }
+
+ private:
+  static void sub(Dst& dst, const Src& src, std::true_type) { run(dst, src, sparse_product_negated()); }
+  static void sub(Dst& dst, const Src& src, std::false_type) { sparse_add_product_through_temporary(dst, src, true); }
+  template <typename Scale>
+  static void run(Dst& dst, const Src& src, const Scale& scale) {
+    using RealScalar = typename NumTraits<typename Dst::Scalar>::Real;
+    // |-p| = |p|, so the negated product prunes the entries the product would.
+    sparse_product_keep_above<RealScalar> keep{static_cast<RealScalar>(numext::abs(src.reference()) * src.epsilon())};
+    sparse_product_add_to<true>(dst, src.nestedExpression().lhs(), src.nestedExpression().rhs(), scale, keep);
+  }
 };
 
 // dst += alpha * (lhs * rhs) and dst -= alpha * (lhs * rhs), and the same with alpha on the right: alpha (-alpha for

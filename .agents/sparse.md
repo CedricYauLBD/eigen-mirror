@@ -113,6 +113,11 @@ into its own values, vector by vector, while the vector of the product lies in t
 of place, copying the vectors already added. An entry added in place is also `(sum of the terms in order) + c`, so a
 result does not depend on how many vectors were added in place; keep the two paths summing in the same order.
 
+`C += (A * B).pruned(ref, eps)` and `-=` prune the product, not the sum: `C` keeps every entry, an index of the
+product alone stays only if `keep(p)`, and an index of both is `keep(p) ? p + c : c`. The predicate therefore runs on
+`p` before `C` is added (`sparse_accumulator::appendThenAdd`, which merges the vector of `C` into the pruned vector),
+and this form never adds in place. Pruning `p + c` instead would drop entries of `C`.
+
 When you change where the predicate runs, apply it only to the finished sum of an index. A partial sum can be small
 while the final sum is large. `prune_inner_vector` therefore filters each inner vector once it is complete.
 

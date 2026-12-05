@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: The Eigen Authors
 // SPDX-License-Identifier: MPL-2.0
 
-// Public-API benchmark: D += A * B and D += alpha * (A * B) on sparse matrices, against the same sum through a
-// temporary product, T = A * B; D = C + T, which is how a sparse += of a product was evaluated before. Each timed
-// operation starts from D = C, so each benchmark also times that copy; BM_copy times it alone.
+// Public-API benchmark: D += A * B, D += alpha * (A * B) and D += (A * B).pruned() on sparse matrices, against the same
+// sum through a temporary product, T = A * B; D = C + T, which is how a sparse += of a product was evaluated before.
+// Each timed operation starts from D = C, so each benchmark also times that copy; BM_copy times it alone.
 #include <Eigen/SparseCore>
 #include <benchmark/benchmark.h>
 #include <algorithm>
@@ -120,6 +120,8 @@ static std::vector<AddCase>& addcases() {
 }
 static constexpr int kLastCase = 14;
 static constexpr double kAlpha = 0.5;
+// The pruned product drops the sums of magnitude at most kPruneTolerance.
+static constexpr double kPruneTolerance = 0.01;
 
 // D must equal C + alpha * (A * B), with the same pattern: every entry of C and of the product, cancelled sums kept.
 template <typename M>
@@ -167,6 +169,33 @@ static void BM_add_temporary(benchmark::State& s) {
   check(s, D, k, 1.0);
   s.SetLabel(k.name);
 }
+// D = C; D += (A * B).pruned(): the product is pruned, then C added.
+template <typename M>
+static void BM_add_pruned(benchmark::State& s) {
+  const AddCase& k = addcases()[s.range(0)];
+  M A = k.A, B = k.B, C = k.C, D;
+  for (auto _ : s) {
+    D = C;
+    D += (A * B).pruned(1.0, kPruneTolerance);
+    benchmark::DoNotOptimize(D.valuePtr());
+  }
+  M T = (A * B).pruned(1.0, kPruneTolerance);
+  M ref = C + T;
+  if (D.nonZeros() != ref.nonZeros() || !D.isApprox(ref)) s.SkipWithError("D differs from C + pruned product");
+  s.SetLabel(k.name);
+}
+// T = (A * B).pruned(); D = C + T.
+template <typename M>
+static void BM_add_pruned_temporary(benchmark::State& s) {
+  const AddCase& k = addcases()[s.range(0)];
+  M A = k.A, B = k.B, C = k.C, T, D;
+  for (auto _ : s) {
+    T = (A * B).pruned(1.0, kPruneTolerance);
+    D = C + T;
+    benchmark::DoNotOptimize(D.valuePtr());
+  }
+  s.SetLabel(k.name);
+}
 // D = C alone, the copy that BM_add and BM_add_scaled include.
 static void BM_copy(benchmark::State& s) {
   const AddCase& k = addcases()[s.range(0)];
@@ -182,4 +211,8 @@ BENCHMARK_TEMPLATE(BM_add, SpMatR)->DenseRange(0, kLastCase)->Unit(benchmark::kM
 BENCHMARK(BM_add_scaled)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
 BENCHMARK_TEMPLATE(BM_add_temporary, SpMat)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
 BENCHMARK_TEMPLATE(BM_add_temporary, SpMatR)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_add_pruned, SpMat)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_add_pruned, SpMatR)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_add_pruned_temporary, SpMat)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_add_pruned_temporary, SpMatR)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_copy)->DenseRange(0, kLastCase)->Unit(benchmark::kMillisecond);

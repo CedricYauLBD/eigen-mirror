@@ -314,8 +314,10 @@ bool sparse_may_read_values(const Xpr& xpr, const Scalar* begin, const Scalar* e
 }
 
 // The inner vectors of dst as the addend of res = dst + s(lhs * rhs), which the kernel builds in the storage order of
-// dst. res must not share storage with dst, which is read while res is written.
-template <typename Dst, typename Scale_>
+// dst. res must not share storage with dst, which is read while res is written. With PruneProduct, the entries that
+// keep rejects are pruned from s(lhs * rhs) before dst is added, rather than from the sum, so res keeps every entry
+// of dst; the vectors of dst must then have increasing indices.
+template <typename Dst, typename Scale_, bool PruneProduct = false>
 class sparse_product_addend {
   using DstEvaluator = evaluator<Dst>;
   using DstIterator = typename DstEvaluator::InnerIterator;
@@ -381,7 +383,7 @@ class sparse_product_addend {
 
   template <typename Accumulator, typename Terms, typename Keep>
   EIGEN_ALWAYS_INLINE void append(Accumulator& acc, const Terms& terms, Index j, const Keep& keep) const {
-    acc.append(terms, Vector(m_dstEval, j, entries(j)), keep);
+    append(acc, terms, j, keep, bool_constant<PruneProduct>());
   }
   // Appends the first count vectors of dst unchanged, which addInPlace() has already added to, and sets their starts
   // in outer. Not inlined: inlined, it would enlarge the kernel past inlining the accumulator's main path.
@@ -400,10 +402,22 @@ class sparse_product_addend {
   // (sum of the terms in order) + c, as in res, so it does not depend on where its vector was added.
   template <bool ReverseProduct, typename Lhs, typename Rhs>
   Index addInPlace(const Lhs& lhs, const evaluator<Lhs>& lhsEval, const Rhs& rhs, const evaluator<Rhs>& rhsEval) const {
-    return addInPlace<ReverseProduct>(lhs, lhsEval, rhs, rhsEval, sparse_product_adds_in_place<Dst>());
+    using AddsInPlace = bool_constant<!PruneProduct && sparse_product_adds_in_place<Dst>::value>;
+    return addInPlace<ReverseProduct>(lhs, lhsEval, rhs, rhsEval, AddsInPlace());
   }
 
  private:
+  template <typename Accumulator, typename Terms, typename Keep>
+  EIGEN_ALWAYS_INLINE void append(Accumulator& acc, const Terms& terms, Index j, const Keep& keep,
+                                  std::false_type) const {
+    acc.append(terms, Vector(m_dstEval, j, entries(j)), keep);
+  }
+  template <typename Accumulator, typename Terms, typename Keep>
+  EIGEN_ALWAYS_INLINE void append(Accumulator& acc, const Terms& terms, Index j, const Keep& keep,
+                                  std::true_type) const {
+    acc.appendThenAdd(terms, Vector(m_dstEval, j, entries(j)), keep);
+  }
+
   template <bool ReverseProduct, typename Lhs, typename Rhs>
   Index addInPlace(const Lhs&, const evaluator<Lhs>&, const Rhs&, const evaluator<Rhs>&, std::false_type) const {
     return -1;

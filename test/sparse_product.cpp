@@ -1502,6 +1502,70 @@ void test_sparse_product_add_assign() {
   VERIFY_IS_EQUAL(Dense(diagonal.toDense()), Dense(diagonald - diagonald.transpose() * diagonald));
 }
 
+// dst += (a * b).pruned(reference, epsilon) and -= prune the product before adding dst: an entry of the product alone
+// is kept only above the tolerance, an entry of dst alone always, and an entry of both is the pruned product + c, or c
+// where the product was pruned. The result equals dst + the pruned product, built through a temporary.
+template <typename Scalar, int DstOrder>
+void test_sparse_product_add_assign_pruned() {
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  using Real = typename NumTraits<Scalar>::Real;
+  SparseMatrix<Scalar> a(5, 4), b(4, 6);
+  a.insert(0, 0) = Scalar(1);
+  a.insert(3, 0) = Scalar(Real(1) / Real(1024));
+  a.insert(1, 2) = Scalar(-3);
+  a.insert(4, 3) = Scalar(5);
+  a.insert(2, 3) = Scalar(Real(1) / Real(4096));
+  b.insert(0, 1) = Scalar(2);
+  b.insert(2, 1) = Scalar(1);
+  b.insert(0, 4) = Scalar(-1);
+  b.insert(3, 4) = Scalar(3);
+  b.insert(3, 5) = Scalar(Real(1) / Real(2));
+  // The product: (0,1) 2, (3,1) 1/512, (1,1) -3, (0,4) -1, (3,4) -1/1024, (4,4) 15, (2,4) 3/4096, (4,5) 5/2,
+  // (2,5) 1/8192. A tolerance of 1/100 prunes (3,1), (3,4), (2,4) and (2,5); c shares (3,1), (0,1) and (4,4).
+  // c(3, 1) holds a pruned entry, c(0, 1) cancels a kept one, c(2, 2) is an explicit zero, c(1, 3) is c's alone.
+  Dst c(5, 6);
+  c.insert(3, 1) = Scalar(7);
+  c.insert(0, 1) = Scalar(-2);
+  c.insert(2, 2) = Scalar(0);
+  c.insert(1, 3) = Scalar(Real(1) / Real(4096));
+  c.insert(4, 4) = Scalar(1);
+  c.makeCompressed();
+  for (Real tolerance : {Real(0), Real(1) / Real(100)}) {
+    SparseMatrix<Scalar, DstOrder> product = (a * b).pruned(Real(1), tolerance);
+    Dst expected = c + product;
+    Dst sum = c;
+    sum += (a * b).pruned(Real(1), tolerance);
+    VERIFY(sum.isCompressed());
+    VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+    VERIFY_IS_EQUAL(sum.nonZeros(), expected.nonZeros());
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(tolerance > Real(0) ? 8 : 11));
+    VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(expected.toDense()));
+    VERIFY_IS_EQUAL(sum.coeff(3, 1), Scalar(tolerance > Real(0) ? Scalar(7) : Scalar(7) + Scalar(Real(1) / Real(512))));
+    VERIFY_IS_EQUAL(sum.coeff(1, 3), Scalar(Real(1) / Real(4096)));
+    expected = c - product;
+    sum = c;
+    sum -= (a * b).pruned(Real(1), tolerance);
+    VERIFY_IS_EQUAL(sum.nonZeros(), expected.nonZeros());
+    VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(expected.toDense()));
+    // An uncompressed dst, read through its inner nonzeros.
+    Dst uncompressed = c;
+    uncompressed.reserve(Matrix<Index, Dynamic, 1>::Constant(c.outerSize(), 2));
+    VERIFY(!uncompressed.isCompressed());
+    uncompressed += (a * b).pruned(Real(1), tolerance);
+    VERIFY_IS_EQUAL(Dense(uncompressed.toDense()), Dense((c + product).toDense()));
+  }
+  // The operands may be dst itself.
+  Dst square(4, 4);
+  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Scalar(k + 1);
+  square.insert(2, 2) = Scalar(Real(1) / Real(1024));
+  square.makeCompressed();
+  Dst expected = square + Dst((square * square).pruned(Real(1), Real(1) / Real(100)));
+  square += (square * square).pruned(Real(1), Real(1) / Real(100));
+  VERIFY_IS_EQUAL(square.nonZeros(), expected.nonZeros());
+  VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(expected.toDense()));
+}
+
 // Which compound assignments take dst as an addend: the sum of a sparse product of the scalar of dst always, the
 // difference for signed scalars, and the scaled product for signed arithmetic and complex scalars. The others go
 // through a temporary product.
@@ -2657,6 +2721,18 @@ void sparse_product_large() {
     sum -= lhs * rhs;
     check(SparseMatrix<double, ResOrder>(addend + 0.0 * ref));
     VERIFY(sum.valuePtr() == values);
+
+    // dst ?= (lhs * rhs).pruned() prunes the product, not the sum: every entry of dst stays.
+    for (double tolerance : {0.0, 2.5}) {
+      SparseMatrix<double, ResOrder> prunedRef = ref;
+      prunedRef.prune([tolerance](Index, Index, double v) { return numext::abs(v) > tolerance; });
+      sum = addend;
+      sum += (lhs * rhs).pruned(1.0, tolerance);
+      check(SparseMatrix<double, ResOrder>(addend + prunedRef));
+      sum = addend;
+      sum -= (lhs * rhs).pruned(1.0, tolerance);
+      check(SparseMatrix<double, ResOrder>(addend - prunedRef));
+    }
   }
 }
 
@@ -3023,6 +3099,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_1((test_sparse_product_add_assign<double, ColMajor>()));
     CALL_SUBTEST_1((test_sparse_product_add_assign<double, RowMajor>()));
     CALL_SUBTEST_1((test_sparse_product_add_assign_selection<>()));
+    CALL_SUBTEST_1((test_sparse_product_add_assign_pruned<double, ColMajor>()));
+    CALL_SUBTEST_1((test_sparse_product_add_assign_pruned<double, RowMajor>()));
     CALL_SUBTEST_1((test_sparse_dense_product_empty_blocks<ColMajor, ColMajor>()));
     CALL_SUBTEST_1((test_sparse_dense_product_empty_blocks<ColMajor, RowMajor>()));
     CALL_SUBTEST_1((test_sparse_dense_product_empty_blocks<RowMajor, ColMajor>()));
@@ -3142,6 +3220,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_sparse_scratch_allocator_alignment<>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign<int, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<AnnoyingScalar, ColMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<AnnoyingScalar, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<noncommutative_scalar::Quaternion, ColMajor>()));
