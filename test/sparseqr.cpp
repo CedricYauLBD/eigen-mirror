@@ -444,18 +444,20 @@ template <typename Scalar>
 void test_sparseqr_workspace_fill_in() {
   using Sparse = SparseMatrix<Scalar, ColMajor>;
   using Dense = Matrix<Scalar, Dynamic, Dynamic>;
-  Dense dense(4, 4);
-  dense << 4, 0, 0, 1, 1, 5, 0, 0, 2, 1, 6, 0, 1, 0, 2, 7;
-  // Applying the first reflector to column 1 writes its initially absent row 3.
+  Dense dense(4, 3);
+  dense << 100, 1, 50, 0, 0, 70, 0, 1, 80, 100, 0, 0;
+  // Reflector 0 writes row 3 in rejected column 1. Column 2 has no input entry to overwrite it.
   const Sparse a = dense.sparseView();
   SparseQR<Sparse, NaturalOrdering<int>> qr;
-  qr.compute(a);
+  qr.setPivotThreshold(10);
+  qr.analyzePattern(a);
   for (int repeat = 0; repeat < 2; ++repeat) {
-    VERIFY_IS_EQUAL(qr.info(), Success);
-    VERIFY_IS_EQUAL(qr.rank(), 4);
-    const Dense reconstructed = qr.matrixQ() * Dense(qr.matrixR());
-    VERIFY_IS_APPROX(reconstructed, dense * qr.colsPermutation());
     qr.factorize(a);
+    VERIFY_IS_EQUAL(qr.info(), Success);
+    VERIFY_IS_EQUAL(qr.rank(), 2);
+    const Dense reconstructed = qr.matrixQ() * Dense(qr.matrixR());
+    const Dense permuted = dense * qr.colsPermutation();
+    VERIFY_IS_APPROX(reconstructed.leftCols(2), permuted.leftCols(2));
   }
 }
 
