@@ -512,8 +512,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     eigen_assert((m_outerIndex[outer + 1] - m_outerIndex[outer] == 0 || m_data.index(m_data.size() - 1) < inner) &&
                  "Invalid ordered insertion (invalid inner index)");
     StorageIndex p = m_outerIndex[outer + 1];
+    m_data.append(Scalar(0), inner);  // throws before any index changes if the entry count is out of range
     ++m_outerIndex[outer + 1];
-    m_data.append(Scalar(0), inner);
     return m_data.value(internal::convert_index<Index>(p));
   }
 
@@ -521,8 +521,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    * \warning use it only if you know what you are doing */
   inline Scalar& insertBackByOuterInnerUnordered(Index outer, Index inner) {
     StorageIndex p = m_outerIndex[outer + 1];
-    ++m_outerIndex[outer + 1];
     m_data.append(Scalar(0), inner);
+    ++m_outerIndex[outer + 1];
     return m_data.value(p);
   }
 

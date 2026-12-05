@@ -1648,20 +1648,30 @@ void sparse_append_full_index_range() {
     }
   }
 
-  Narrow m(n, n);
-  m.reserve(2 * highest);
-  Index appended = 0;
-  bool threw = false;
-  try {
-    for (Index j = 0; j < n; ++j) {
-      m.startVec(j);
-      for (Index i = 0; i < n; ++i, ++appended) m.insertBackByOuterInner(j, i) = 1.0;
+  for (int unordered = 0; unordered < 2; ++unordered) {
+    Narrow m(n, n);
+    m.reserve(2 * highest);
+    Index appended = 0;
+    bool threw = false;
+    try {
+      for (Index j = 0; j < n; ++j) {
+        m.startVec(j);
+        for (Index i = 0; i < n; ++i, ++appended) {
+          (unordered ? m.insertBackByOuterInnerUnordered(j, i) : m.insertBackByOuterInner(j, i)) = 1.0;
+        }
+      }
+    } catch (const std::bad_alloc&) {
+      threw = true;
     }
-  } catch (const std::bad_alloc&) {
-    threw = true;
+    VERIFY(threw);
+    VERIFY_IS_EQUAL(appended, highest);
+    // The failed append leaves the outer index consistent with the stored entries.
+    m.finalize();
+    VERIFY_IS_EQUAL(m.nonZeros(), highest);
+    // finalize() does not rewrite the column that was being filled, so check it, and the order, directly.
+    VERIFY_IS_EQUAL(Index(m.outerIndexPtr()[highest / n + 1]), highest);
+    for (Index j = 0; j < n; ++j) VERIFY(m.outerIndexPtr()[j] <= m.outerIndexPtr()[j + 1]);
   }
-  VERIFY(threw);
-  VERIFY_IS_EQUAL(appended, highest);
 #endif
 }
 
