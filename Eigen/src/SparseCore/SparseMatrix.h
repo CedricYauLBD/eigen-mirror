@@ -1117,6 +1117,14 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
     // Any source scalar type: a real diagonal assigned to a complex matrix overwrites it too.
     const bool overwrite = internal::is_plain_assign<Func>::value;
+
+    // diagXpr may read *this, as in A = A.diagonal().asDiagonal(), and is read after the storage is reset: evaluate it
+    // first, unless *this holds no coefficients or diagXpr is already a plain vector.
+    using DiagVector = Matrix<typename DiagXpr::Scalar, Dynamic, 1>;
+    const bool evalFirst = overwrite && m_data.size() != 0 && !std::is_same<DiagXpr, DiagVector>::value;
+    DiagVector diagVector;
+    if (evalFirst) diagVector = diagXpr;
+
     if (overwrite) {
       if ((m_outerSize != n) || (m_innerSize != n) || (n == 0)) resize(n, n);
     }
@@ -1130,7 +1138,10 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       std::iota(m_outerIndex, m_outerIndex + n + 1, StorageIndex(0));
       std::iota(innerIndexPtr(), innerIndexPtr() + n, StorageIndex(0));
       valueMap.setZero();
-      internal::call_assignment_no_alias(valueMap, diagXpr, assignFunc);
+      if (evalFirst)
+        internal::call_assignment_no_alias(valueMap, diagVector, assignFunc);
+      else
+        internal::call_assignment_no_alias(valueMap, diagXpr, assignFunc);
     } else {
       internal::evaluator<DiagXpr> diaEval(diagXpr);
 

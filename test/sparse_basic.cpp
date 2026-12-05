@@ -1221,6 +1221,52 @@ void sparse_assign_diagonal_other_scalar() {
   VERIFY_IS_APPROX(MatrixXcd(full), MatrixXcd(MatrixXcd::Ones(n, n) + ref));
 }
 
+// Regression test: the diagonal being assigned may be read from the destination itself, so the destination must not be
+// cleared before the diagonal is read.
+template <int Options>
+void sparse_assign_diagonal_aliased() {
+  using Complex = std::complex<double>;
+  using SparseType = SparseMatrix<Complex, Options>;
+  for (const Index rows : {Index(6), Index(4), Index(9)}) {
+    const Index cols = 6;
+    const Index n = (std::min)(rows, cols);
+    const MatrixXcd dense = MatrixXcd::Random(rows, cols);
+    const VectorXcd diag = dense.diagonal();
+    const MatrixXcd refDiag = diag.asDiagonal();
+    const MatrixXcd refReal = MatrixXcd(diag.real().cast<Complex>().asDiagonal());
+    for (int compressed = 0; compressed < 2; ++compressed) {
+      SparseType A = dense.sparseView();
+      if (!compressed) A.uncompress();
+
+      // Same scalar type.
+      A = A.diagonal().asDiagonal();
+      VERIFY_IS_EQUAL(A.rows(), n);
+      VERIFY_IS_EQUAL(A.cols(), n);
+      VERIFY_IS_EQUAL(A.nonZeros(), n);
+      VERIFY_IS_APPROX(MatrixXcd(A), refDiag);
+
+      // Real diagonal of a complex matrix.
+      A = dense.sparseView();
+      if (!compressed) A.uncompress();
+      A = A.diagonal().real().asDiagonal();
+      VERIFY_IS_EQUAL(A.rows(), n);
+      VERIFY_IS_EQUAL(A.cols(), n);
+      VERIFY_IS_EQUAL(A.nonZeros(), n);
+      VERIFY_IS_APPROX(MatrixXcd(A), refReal);
+
+      // Compound assignment reads the diagonal entry before it writes it.
+      if (rows == cols) {
+        A = dense.sparseView();
+        if (!compressed) A.uncompress();
+        A += A.diagonal().asDiagonal();
+        MatrixXcd refSum = dense;
+        refSum.diagonal() *= 2.0;
+        VERIFY_IS_APPROX(MatrixXcd(A), refSum);
+      }
+    }
+  }
+}
+
 // Regression test: the source of a selfadjoint view assignment may refer to the destination or to a block of it, so
 // the destination must not be cleared and refilled while the source is read.
 template <typename Scalar, int Options>
@@ -2095,6 +2141,8 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_1(sparse_sub_assign_eigenbase<0>());
   CALL_SUBTEST_1(sparse_assign_diagonal_other_scalar<ColMajor>());
   CALL_SUBTEST_1(sparse_assign_diagonal_other_scalar<RowMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased<ColMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased<RowMajor>());
   for (int i = 0; i < g_repeat; ++i) {
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<double, ColMajor>()));
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<std::complex<double>, RowMajor>()));
