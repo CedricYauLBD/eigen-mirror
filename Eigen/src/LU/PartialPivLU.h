@@ -27,37 +27,6 @@ struct traits<PartialPivLU<MatrixType_, PermutationIndex_> > : traits<MatrixType
   enum { Flags = BaseTraits::Flags & RowMajorBit, CoeffReadCost = Dynamic };
 };
 
-// The lowest and one past the highest address of the coefficients of a non-empty dense object with direct access.
-// A stride can be negative.
-template <typename Xpr>
-EIGEN_DEVICE_FUNC void dense_address_range(const Xpr& xpr, std::uintptr_t& low, std::uintptr_t& high) {
-  const Index row_span = (xpr.rows() - 1) * xpr.rowStride();
-  const Index col_span = (xpr.cols() - 1) * xpr.colStride();
-  low = std::uintptr_t(xpr.data() + numext::mini(row_span, Index(0)) + numext::mini(col_span, Index(0)));
-  high = std::uintptr_t(xpr.data() + numext::maxi(row_span, Index(0)) + numext::maxi(col_span, Index(0)) + 1);
-}
-
-// Whether dst.noalias() = P * rhs reads each coefficient of rhs before overwriting it. That holds when the two share
-// no memory, and when rhs is dst itself, which the permutation product detects and permutes in place.
-template <typename Dst, typename Rhs,
-          std::enable_if_t<has_direct_access<Dst>::value && has_direct_access<Rhs>::value, int> = 0>
-EIGEN_DEVICE_FUNC bool permutes_without_temporary(const Dst& dst, const Rhs& rhs) {
-  if (rhs.size() == 0) return true;
-  // is_same_dense compares the data pointer and the strides, which a transposed view of dst shares with it.
-  if (int(Dst::IsRowMajor) == int(Rhs::IsRowMajor) && is_same_dense(dst, rhs)) return true;
-  std::uintptr_t dst_low, dst_high, rhs_low, rhs_high;
-  dense_address_range(dst, dst_low, dst_high);
-  dense_address_range(rhs, rhs_low, rhs_high);
-  return dst_high <= rhs_low || rhs_high <= dst_low;
-}
-
-// An expression without direct access can read dst while dst is written.
-template <typename Dst, typename Rhs,
-          std::enable_if_t<!(has_direct_access<Dst>::value && has_direct_access<Rhs>::value), int> = 0>
-EIGEN_DEVICE_FUNC bool permutes_without_temporary(const Dst&, const Rhs&) {
-  return false;
-}
-
 }  // end namespace internal
 
 /** \ingroup LU_Module
@@ -304,8 +273,11 @@ class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationInde
      * Step 3: replace c by the solution x to Ux = c.
      */
 
-    // Step 1
-    if (internal::permutes_without_temporary(dst, rhs)) {
+    // Step 1. Two objects that own their storage share no memory unless they are one object, which the permutation
+    // product permutes in place. Any other rhs can read the memory of dst, so P * rhs goes through a temporary.
+    constexpr bool Owning = std::is_base_of<PlainObjectBase<DstType>, DstType>::value &&
+                            std::is_base_of<PlainObjectBase<RhsType>, RhsType>::value;
+    EIGEN_IF_CONSTEXPR (Owning) {
       dst.noalias() = permutationP() * rhs;
     } else {
       dst = permutationP() * rhs;

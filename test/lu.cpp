@@ -162,9 +162,9 @@ void lu_partial_piv(Index size = MatrixType::ColsAtCompileTime) {
   VERIFY(rcond_est > rcond / 10 && rcond_est < rcond * 10);
 }
 
-// solve() writes P * rhs straight into the destination when the two share no memory, and permutes in place when rhs
-// is the destination. Any other rhs that reads the destination's memory (an expression of it, a transposed view, an
-// overlapping block) must still be evaluated before the destination is written.
+// solve() writes P * rhs straight into the destination when both are matrices that own their storage, and permutes
+// in place when they are the same matrix. Any other rhs that reads the destination's memory (an expression of it, a
+// transposed view, an overlapping block) must still be evaluated before the destination is written.
 template <typename Scalar, int StorageOrder>
 void lu_partial_piv_solve_aliasing() {
   using RealScalar = typename NumTraits<Scalar>::Real;
