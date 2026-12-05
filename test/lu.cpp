@@ -708,10 +708,10 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_14((lu_strided_pivots<double, RowMajor>()));
   CALL_SUBTEST_15((lu_strided_pivots<std::complex<double>, RowMajor>()));
 
-  CALL_SUBTEST_11((lu_partial_piv_solve_aliasing<double, ColMajor>()));
-  CALL_SUBTEST_12((lu_partial_piv_solve_aliasing<std::complex<float>, ColMajor>()));
-  CALL_SUBTEST_14((lu_partial_piv_solve_aliasing<double, RowMajor>()));
-  CALL_SUBTEST_15((lu_partial_piv_solve_aliasing<std::complex<double>, RowMajor>()));
+  CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<double, ColMajor>()));
+  CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<std::complex<float>, ColMajor>()));
+  CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<double, RowMajor>()));
+  CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<std::complex<double>, RowMajor>()));
 
   // Blocking and vectorization boundary tests (deterministic, outside g_repeat).
   CALL_SUBTEST_3(lu_blocking_boundary<float>());
