@@ -63,9 +63,9 @@ struct traits<SPQR_QProduct<SPQRType, Derived> > {
  * R is the sparse triangular factor. Use matrixR() to get it as SparseMatrix.
  * NOTE : The storage index type of R is always SuiteSparse_long. You can get it with SPQR::StorageIndex
  *
- * With `SPQR_ORDERING_FIXED`, a rank-deficient factorization can leave dead columns before live pivots.
- * In this case the leading rank-by-rank block of R can have a zero diagonal, and `solve()` returns a zero
- * vector and sets `info()` to NumericalIssue.
+ * A rank-deficient factorization can leave a dead column before a live pivot: with `SPQR_ORDERING_FIXED`, and with
+ * other orderings too when the tolerance is `SPQR_NO_TOL`. The leading rank-by-rank block of R then has a zero
+ * diagonal entry, and `solve()` returns a zero vector and sets `info()` to NumericalIssue.
  *
  * \tparam MatrixType_ The type of the sparse matrix A, must be a column-major SparseMatrix<>
  *
@@ -187,8 +187,8 @@ class SPQR : public SparseSolverBase<SPQR<MatrixType_> > {
     eigen_assert(m_isInitialized && " The QR factorization should be computed first, call compute()");
     eigen_assert(b.cols() == 1 && "This method is for vectors only");
 
-    // A dead column can precede a live pivot under fixed ordering. The leading block
-    // then cannot be used for triangular substitution, even if the reported rank is correct.
+    // A dead column can precede a live pivot (fixed ordering, or SPQR_NO_TOL with other orderings). The leading
+    // block then cannot be used for triangular substitution, even if the reported rank is correct.
     Index rk = this->rank();
     const MatrixType& R = matrixR();
     for (Index k = 0; k < rk; ++k) {
