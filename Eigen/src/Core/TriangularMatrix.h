@@ -912,7 +912,10 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
   static constexpr unsigned int Mode = ViewType::Mode;
   static constexpr int CoeffReadCost =
       int(evaluator<NestedExpression>::CoeffReadCost) + int(NumTraits<Scalar>::AddCost);
-  static constexpr unsigned int Flags = traits<XprType>::Flags;
+  // A nested product is evaluated once into a temporary, as in a dense sum, instead of by every evaluator built
+  // from this expression.
+  static constexpr unsigned int Flags =
+      traits<XprType>::Flags | (evaluator<NestedExpression>::Flags & EvalBeforeNestingBit);
   static constexpr int Alignment = 0;
 
   EIGEN_DEVICE_FUNC explicit evaluator(const XprType& xpr) : m_nested(xpr.nestedView().nestedExpression()) {

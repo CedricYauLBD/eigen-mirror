@@ -362,6 +362,41 @@ void triangular_dense_sum(const MatrixType& m) {
   }
 }
 
+// A product nested in the view is evaluated once, and before the destination is written. The view is rebuilt by
+// each evaluator an enclosing expression makes (one per column of a column-wise reduction), so a view that did not
+// ask for evaluation before nesting would redo the product each time, and the Dense + Diagonal assignment would read
+// the destination while writing it.
+template <unsigned int Mode, typename MatrixType>
+void triangular_dense_sum_nested_product(const MatrixType& m) {
+  using Scalar = typename MatrixType::Scalar;
+  const Index n = m.rows();
+  const MatrixType x = MatrixType::Random(n, n);
+  const MatrixType y = MatrixType::Random(n, n);
+  const MatrixType z = MatrixType::Random(n, n);
+  const Matrix<Scalar, MatrixType::RowsAtCompileTime, 1> d =
+      Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>::Random(n);
+  const MatrixType yz = y * z;
+  const MatrixType viewDense = internal::make_triangular_base_cwise_view<Mode>(yz).toDenseMatrix();
+  const MatrixType denseSum = x + viewDense;
+
+  EIGEN_IF_CONSTEXPR (MatrixType::SizeAtCompileTime == Dynamic) {
+    // The product, and the sum that the column-wise reduction nests as a temporary. Not one product per column.
+    Matrix<Scalar, 1, Dynamic> sums(n);
+    VERIFY_EVALUATION_COUNT(sums = (x + internal::make_triangular_base_cwise_view<Mode>(y * z)).colwise().sum(), 2);
+    VERIFY_IS_APPROX(sums, denseSum.colwise().sum());
+  }
+
+  // The destination is the left operand of the nested product.
+  MatrixType c = y;
+  c = (x + internal::make_triangular_base_cwise_view<Mode>(c * z)) + d.asDiagonal();
+  VERIFY_IS_APPROX(c, MatrixType(x + internal::make_triangular_base_cwise_view<Mode>(y * z).toDenseMatrix() +
+                                 MatrixType(d.asDiagonal())));
+  c = z;
+  c = (internal::make_triangular_base_cwise_view<Mode>(y * c) - x) - d.asDiagonal();
+  VERIFY_IS_APPROX(c, MatrixType(internal::make_triangular_base_cwise_view<Mode>(y * z).toDenseMatrix() - x -
+                                 MatrixType(d.asDiagonal())));
+}
+
 // A real dense operand with a complex view, and a 1x1 view.
 template <int>
 void triangular_dense_sum_mixed() {
@@ -426,6 +461,9 @@ void triangular_square(const MatrixType& m) {
   triangular_dense_sum<UnitLower>(m);
   triangular_dense_sum<Upper | SelfAdjoint>(m);
   triangular_dense_sum<Lower | SelfAdjoint>(m);
+  triangular_dense_sum_nested_product<Upper>(m);
+  triangular_dense_sum_nested_product<UnitLower>(m);
+  triangular_dense_sum_nested_product<Lower | SelfAdjoint>(m);
   triangular_setters(m);
 
   RealScalar largerEps = 10 * test_precision<RealScalar>();
