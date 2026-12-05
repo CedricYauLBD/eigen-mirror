@@ -192,6 +192,13 @@ else()
 endif()
 list(SORT _comparison_sources)
 
+# run.py's THREAD_ENV_VARS.
+set(_smoke_single_thread_env "")
+foreach(_var OMP_NUM_THREADS OPENBLAS_NUM_THREADS GOTO_NUM_THREADS MKL_NUM_THREADS BLIS_NUM_THREADS
+             NVPL_BLAS_NUM_THREADS ARMPL_NUM_THREADS VECLIB_MAXIMUM_THREADS ACCELERATE_MAXIMUM_THREADS)
+  list(APPEND _smoke_single_thread_env "${_var}=1")
+endforeach()
+
 foreach(_source IN LISTS _comparison_sources)
   get_filename_component(_target "${_source}" NAME_WE)
 
@@ -229,6 +236,9 @@ foreach(_source IN LISTS _comparison_sources)
   add_test(NAME ${_target}_smoke COMMAND ${_target} --benchmark_min_time=1x --benchmark_repetitions=1
            "--benchmark_filter=:(2|3|4|6|8|12|16)(/|$)")
   set_tests_properties(${_target}_smoke PROPERTIES TIMEOUT 300 FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
+  # One thread, as run.py sets: a threaded library oversubscribes a busy host
+  # under ctest -j, and the tiny cells then run into the timeout.
+  set_property(TEST ${_target}_smoke PROPERTY ENVIRONMENT ${_smoke_single_thread_env})
 endforeach()
 
 # ---------------------------------------------------------------------------
