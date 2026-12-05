@@ -846,17 +846,28 @@ struct binary_evaluator<CwiseBinaryOp<scalar_disjunction_op<DupFunc, T1, T2>, Lh
  * Implementation of SparseMatrixBase and SparseCwise functions/operators
  ***************************************************************************/
 
+namespace internal {
+// Scalar type of the coefficients of a structured operand met by a sparse one of scalar type SparseScalar: its own,
+// or SparseScalar for a permutation, whose scalar type is void. The compound assignment functors, unlike
+// assign_op, cannot be instantiated with void.
+template <typename SparseScalar, typename StructuredScalar>
+using structured_operand_scalar =
+    std::conditional_t<std::is_void<StructuredScalar>::value, SparseScalar, StructuredScalar>;
+}  // namespace internal
+
 template <typename Derived>
 template <typename OtherDerived>
 Derived& SparseMatrixBase<Derived>::operator+=(const EigenBase<OtherDerived>& other) {
-  call_assignment(derived(), other.derived(), internal::add_assign_op<Scalar, typename OtherDerived::Scalar>());
+  using SrcScalar = internal::structured_operand_scalar<Scalar, typename OtherDerived::Scalar>;
+  call_assignment(derived(), other.derived(), internal::add_assign_op<Scalar, SrcScalar>());
   return derived();
 }
 
 template <typename Derived>
 template <typename OtherDerived>
 Derived& SparseMatrixBase<Derived>::operator-=(const EigenBase<OtherDerived>& other) {
-  call_assignment(derived(), other.derived(), internal::sub_assign_op<Scalar, typename OtherDerived::Scalar>());
+  using SrcScalar = internal::structured_operand_scalar<Scalar, typename OtherDerived::Scalar>;
+  call_assignment(derived(), other.derived(), internal::sub_assign_op<Scalar, SrcScalar>());
   return derived();
 }
 
@@ -941,6 +952,86 @@ EIGEN_STRONG_INLINE const
     operator-(const SparseMatrixBase<SparseDerived>& a, const MatrixBase<DenseDerived>& b) {
   return CwiseBinaryOp<internal::scalar_difference_op<typename SparseDerived::Scalar, typename DenseDerived::Scalar>,
                        const SparseDerived, const DenseDerived>(a.derived(), b.derived());
+}
+
+namespace internal {
+/** \internal
+ * Types of a sum or difference of the sparse expression \c SparseDerived and the diagonal, permutation or scaled
+ * permutation \c StructuredDerived. The structured operand is converted to \c StructuredSparse, in the storage order
+ * of the sparse operand as the sparse sum requires, and the sum is evaluated into \c ReturnType.
+ */
+template <typename SparseDerived, typename StructuredDerived>
+struct sparse_structured_sum {
+  using SparseScalar = typename traits<SparseDerived>::Scalar;
+  using StructuredScalar = structured_operand_scalar<SparseScalar, typename traits<StructuredDerived>::Scalar>;
+  using Scalar = typename ScalarBinaryOpTraits<SparseScalar, StructuredScalar>::ReturnType;
+  using StorageIndex = typename traits<SparseDerived>::StorageIndex;
+  static constexpr int Options = SparseDerived::IsRowMajor ? RowMajor : ColMajor;
+  using StructuredSparse = SparseMatrix<StructuredScalar, Options, StorageIndex>;
+  using ReturnType = SparseMatrix<Scalar, Options, StorageIndex>;
+};
+}  // namespace internal
+
+// Sums of a sparse matrix and a diagonal, permutation or scaled permutation matrix are evaluated: a lazy expression
+// would have to hold the sparse form of the structured operand, which is a temporary of these functions.
+
+/** \returns the sum of the sparse matrix \a sparse and the diagonal, permutation or scaled permutation matrix
+ * \a structured, as a sparse matrix with the storage order of \a sparse.
+ *
+ * The result has sorted inner indices and stores the coefficients of both operands. It costs one merge,
+ * \f$O(\mathrm{nnz} + n)\f$.
+ *
+ * \relates SparseMatrixBase
+ */
+template <typename SparseDerived, typename StructuredDerived,
+          std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
+typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator+(
+    const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
+  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+  const typename Sum::StructuredSparse structuredSparse(structured.derived());
+  return typename Sum::ReturnType(sparse.derived() + structuredSparse);
+}
+
+/** \returns the sum of the diagonal, permutation or scaled permutation matrix \a structured and the sparse matrix
+ * \a sparse, as a sparse matrix with the storage order of \a sparse.
+ *
+ * \relates SparseMatrixBase
+ */
+template <typename StructuredDerived, typename SparseDerived,
+          std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
+typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator+(
+    const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
+  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+  const typename Sum::StructuredSparse structuredSparse(structured.derived());
+  return typename Sum::ReturnType(structuredSparse + sparse.derived());
+}
+
+/** \returns the difference of the sparse matrix \a sparse and the diagonal, permutation or scaled permutation matrix
+ * \a structured, as a sparse matrix with the storage order of \a sparse.
+ *
+ * \relates SparseMatrixBase
+ */
+template <typename SparseDerived, typename StructuredDerived,
+          std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
+typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator-(
+    const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
+  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+  const typename Sum::StructuredSparse structuredSparse(structured.derived());
+  return typename Sum::ReturnType(sparse.derived() - structuredSparse);
+}
+
+/** \returns the difference of the diagonal, permutation or scaled permutation matrix \a structured and the sparse
+ * matrix \a sparse, as a sparse matrix with the storage order of \a sparse.
+ *
+ * \relates SparseMatrixBase
+ */
+template <typename StructuredDerived, typename SparseDerived,
+          std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
+typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator-(
+    const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
+  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+  const typename Sum::StructuredSparse structuredSparse(structured.derived());
+  return typename Sum::ReturnType(structuredSparse - sparse.derived());
 }
 
 }  // end namespace Eigen

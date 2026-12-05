@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: The Eigen Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Sparse matrices assigned from and summed with diagonal, permutation and scaled permutation matrices.
+
+#include "sparse.h"
+
+template <typename SparseType>
+Matrix<bool, Dynamic, Dynamic> stored_pattern(const SparseType& sparse) {
+  Matrix<bool, Dynamic, Dynamic> pattern =
+      Matrix<bool, Dynamic, Dynamic>::Constant(sparse.rows(), sparse.cols(), false);
+  for (Index outer = 0; outer < sparse.outerSize(); ++outer)
+    for (typename SparseType::InnerIterator it(sparse, outer); it; ++it) pattern(it.row(), it.col()) = true;
+  return pattern;
+}
+
+// The sums under test perform one addition per coefficient, on the operands the dense reference adds, so the
+// comparison is exact. `pattern` is the union of the operands' stored coefficients.
+template <typename SparseType, typename DenseType>
+void check_sparse(const SparseType& result, const DenseType& reference, const Matrix<bool, Dynamic, Dynamic>& pattern,
+                  bool expectCompressed = true) {
+  VERIFY_IS_EQUAL(result.rows(), reference.rows());
+  VERIFY_IS_EQUAL(result.cols(), reference.cols());
+  if (expectCompressed) VERIFY(result.isCompressed());
+  VERIFY_IS_EQUAL(result.innerIndicesAreSorted(), result.outerSize());
+  VERIFY_IS_EQUAL(result.nonZeros(), pattern.count());
+  VERIFY(stored_pattern(result) == pattern);
+  VERIFY_IS_EQUAL(DenseType(result), reference);
+}
+
+// Every operation that combines the sparse matrix `sparse` with the structured matrix `structured`. `refStructured`
+// and `structuredPattern` are its dense value and its stored coefficients.
+template <typename SparseType, typename Structured, typename DenseType>
+void check_structured(const SparseType& sparse, const DenseType& refSparse, const Structured& structured,
+                      const DenseType& refStructured, const Matrix<bool, Dynamic, Dynamic>& structuredPattern) {
+  using Scalar = typename DenseType::Scalar;
+  using ResultType =
+      SparseMatrix<Scalar, SparseType::IsRowMajor ? RowMajor : ColMajor, typename SparseType::StorageIndex>;
+  using TransposedResultType =
+      SparseMatrix<Scalar, SparseType::IsRowMajor ? ColMajor : RowMajor, typename SparseType::StorageIndex>;
+  using Pattern = Matrix<bool, Dynamic, Dynamic>;
+  const Index n = refSparse.rows();
+  const Pattern sparsePattern = stored_pattern(sparse);
+  const Pattern sumPattern = sparsePattern || structuredPattern;
+
+  STATIC_CHECK((std::is_same<decltype(sparse + structured), ResultType>::value));
+  STATIC_CHECK((std::is_same<decltype(structured + sparse), ResultType>::value));
+  STATIC_CHECK((std::is_same<decltype(sparse - structured), ResultType>::value));
+  STATIC_CHECK((std::is_same<decltype(structured - sparse), ResultType>::value));
+  STATIC_CHECK((std::is_same<decltype(sparse.transpose() + structured), TransposedResultType>::value));
+
+  check_sparse(sparse + structured, DenseType(refSparse + refStructured), sumPattern);
+  check_sparse(structured + sparse, DenseType(refStructured + refSparse), sumPattern);
+  check_sparse(sparse - structured, DenseType(refSparse - refStructured), sumPattern);
+  check_sparse(structured - sparse, DenseType(refStructured - refSparse), sumPattern);
+
+  // Sparse expression operands, including one of the other storage order.
+  check_sparse(sparse.transpose() + structured, DenseType(refSparse.transpose() + refStructured),
+               Pattern(sparsePattern.transpose() || structuredPattern));
+  check_sparse(structured - sparse.transpose(), DenseType(refStructured - refSparse.transpose()),
+               Pattern(sparsePattern.transpose() || structuredPattern));
+  check_sparse(-sparse + structured, DenseType(-refSparse + refStructured), sumPattern);
+  check_sparse((sparse + sparse) - structured, DenseType((refSparse + refSparse) - refStructured), sumPattern);
+
+  // Aliasing: the operators return an evaluated matrix.
+  ResultType aliased = sparse.template cast<Scalar>();
+  aliased = aliased + structured;
+  check_sparse(aliased, DenseType(refSparse + refStructured), sumPattern);
+  aliased = structured - aliased;
+  check_sparse(aliased, DenseType(refStructured - (refSparse + refStructured)), sumPattern);
+
+  // Construction and assignment, into empty, differently sized, nonempty and uncompressed destinations.
+  check_sparse(ResultType(structured), refStructured, structuredPattern);
+  ResultType assigned;
+  assigned = structured;
+  check_sparse(assigned, refStructured, structuredPattern);
+  assigned.resize(n + 2, n + 3);
+  assigned = structured;
+  check_sparse(assigned, refStructured, structuredPattern);
+  assigned = sparse.template cast<Scalar>();
+  assigned = structured;
+  check_sparse(assigned, refStructured, structuredPattern);
+  assigned = sparse.template cast<Scalar>();
+  assigned.uncompress();
+  assigned = structured;
+  check_sparse(assigned, refStructured, structuredPattern);
+
+  // Compound assignment, into compressed, uncompressed and empty destinations. The in-place diagonal kernel
+  // keeps the destination's storage mode.
+  for (int uncompress = 0; uncompress < 2; ++uncompress) {
+    ResultType compound = sparse.template cast<Scalar>();
+    if (uncompress)
+      compound.uncompress();
+    else
+      compound.makeCompressed();
+    compound += structured;
+    check_sparse(compound, DenseType(refSparse + refStructured), sumPattern, false);
+    compound -= structured;
+    check_sparse(compound, DenseType((refSparse + refStructured) - refStructured), sumPattern, false);
+    compound = sparse.template cast<Scalar>();
+    if (uncompress) compound.uncompress();
+    compound -= structured;
+    check_sparse(compound, DenseType(refSparse - refStructured), sumPattern, false);
+  }
+  ResultType empty(n, n);
+  empty += structured;
+  check_sparse(empty, refStructured, structuredPattern, false);
+  empty.setZero();
+  empty -= structured;
+  check_sparse(empty, DenseType(-refStructured), structuredPattern, false);
+}
+
+template <typename PermutationType>
+void set_random_permutation(PermutationType& permutation, Index n) {
+  permutation.setIdentity(n);
+  for (Index i = 0; i < n; ++i) permutation.applyTranspositionOnTheRight(i, internal::random<Index>(i, n - 1));
+}
+
+template <typename Scalar>
+Matrix<Scalar, Dynamic, 1> random_nonzero_vector(Index n) {
+  Matrix<Scalar, Dynamic, 1> v = Matrix<Scalar, Dynamic, 1>::Random(n);
+  for (Index i = 0; i < n; ++i)
+    if (numext::is_exactly_zero(v(i))) v(i) = Scalar(1);
+  return v;
+}
+
+// A random sparse matrix with an empty inner vector, a missing diagonal coefficient and a stored coefficient where
+// `permutation` has a one, together with its dense value. initSparse leaves the matrix uncompressed.
+template <typename SparseType, typename DenseType, typename PermutationType>
+void init_operand(SparseType& sparse, DenseType& reference, const PermutationType& permutation) {
+  using Scalar = typename SparseType::Scalar;
+  const Index n = reference.rows();
+  reference.setZero();
+  sparse.resize(n, n);
+  initSparse<Scalar>(0.3, reference, sparse);
+  if (n < 3) return;
+  const Index emptied = internal::random<Index>(0, n - 1);
+  const Index noDiagonal = (emptied + 1) % n;
+  Index shared = (emptied + 2) % n;
+  // The stored coefficient must not be the one removed from the diagonal or lie in the emptied row or column.
+  for (Index tries = 0; tries < n; ++tries, shared = (shared + 1) % n) {
+    const Index row = Index(permutation.indices()(shared));
+    if (shared != emptied && row != emptied && !(row == noDiagonal && shared == noDiagonal)) break;
+  }
+  sparse.prune([&](Index row, Index col, const Scalar&) {
+    return row != emptied && col != emptied && !(row == noDiagonal && col == noDiagonal);
+  });
+  reference.row(emptied).setZero();
+  reference.col(emptied).setZero();
+  reference(noDiagonal, noDiagonal) = Scalar(0);
+  const Index sharedRow = Index(permutation.indices()(shared));
+  if (shared != emptied && sharedRow != emptied && !(sharedRow == noDiagonal && shared == noDiagonal)) {
+    sparse.coeffRef(sharedRow, shared) = Scalar(3);
+    reference(sharedRow, shared) = Scalar(3);
+  }
+}
+
+template <typename DenseType, typename Indices>
+DenseType dense_permutation(const Indices& indices) {
+  const Index n = indices.size();
+  DenseType dense = DenseType::Zero(n, n);
+  for (Index k = 0; k < n; ++k) dense(Index(indices(k)), k) = typename DenseType::Scalar(1);
+  return dense;
+}
+
+// SparseScalar and StructuredScalar differ in the mixed real/complex cases; the results take the promoted type.
+template <typename SparseScalar, typename StructuredScalar, int Options, typename StorageIndex,
+          typename PermutationIndex>
+void sparse_structured_sums(Index n) {
+  using Scalar = typename ScalarBinaryOpTraits<SparseScalar, StructuredScalar>::ReturnType;
+  using SparseType = SparseMatrix<SparseScalar, Options, StorageIndex>;
+  using DenseType = Matrix<Scalar, Dynamic, Dynamic>;
+  using OperandDenseType = Matrix<SparseScalar, Dynamic, Dynamic>;
+  using Pattern = Matrix<bool, Dynamic, Dynamic>;
+  using PermutationType = PermutationMatrix<Dynamic, Dynamic, PermutationIndex>;
+
+  PermutationType permutation;
+  set_random_permutation(permutation, n);
+  const OperandDenseType refOperandPermutation = dense_permutation<OperandDenseType>(permutation.indices());
+  const Pattern permutationPattern = (refOperandPermutation.array() != SparseScalar(0)).matrix();
+  const Pattern diagonalPattern = Pattern::Identity(n, n);
+
+  OperandDenseType refOperand(n, n);
+  SparseType uncompressed(n, n);
+  init_operand(uncompressed, refOperand, permutation);
+  SparseType compressed = uncompressed;
+  compressed.makeCompressed();
+  VERIFY(compressed.isCompressed());
+  if (n >= 3) VERIFY(!uncompressed.isCompressed());
+  const DenseType refSparse = refOperand.template cast<Scalar>();
+
+  const Matrix<StructuredScalar, Dynamic, 1> diagonal = random_nonzero_vector<StructuredScalar>(n);
+  const DenseType refDiagonal = DenseType(diagonal.template cast<Scalar>().asDiagonal());
+  const DiagonalMatrix<StructuredScalar, Dynamic> diagonalMatrix(diagonal);
+  const Matrix<StructuredScalar, Dynamic, 1> scales = random_nonzero_vector<StructuredScalar>(n);
+  const ScaledPermutationMatrix<StructuredScalar, Dynamic, Dynamic, PermutationIndex> scaled(permutation.indices(),
+                                                                                             scales);
+  DenseType refScaled = DenseType::Zero(n, n);
+  for (Index k = 0; k < n; ++k) refScaled(Index(permutation.indices()(k)), k) = Scalar(scales(k));
+
+  for (const SparseType* sparse : {&compressed, &uncompressed}) {
+    check_structured(*sparse, refSparse, diagonalMatrix, refDiagonal, diagonalPattern);
+    check_structured(*sparse, refSparse, diagonal.asDiagonal(), refDiagonal, diagonalPattern);
+    check_structured(*sparse, refSparse, scaled, refScaled, permutationPattern);
+    // A permutation has no scalar type: the result has the sparse operand's.
+    check_structured(*sparse, refOperand, permutation, refOperandPermutation, permutationPattern);
+    check_structured(*sparse, refOperand, permutation.inverse(), OperandDenseType(refOperandPermutation.transpose()),
+                     Pattern(permutationPattern.transpose()));
+    check_structured(*sparse, refOperand, permutation.indices().asPermutation(), refOperandPermutation,
+                     permutationPattern);
+    const Map<PermutationType> mapped(permutation.indices().data(), n);
+    check_structured(*sparse, refOperand, mapped, refOperandPermutation, permutationPattern);
+  }
+}
+
+template <typename Scalar, int Options>
+void sparse_structured_sums_fixed_size() {
+  constexpr int kSize = 6;
+  using SparseType = SparseMatrix<Scalar, Options>;
+  using DenseType = Matrix<Scalar, Dynamic, Dynamic>;
+  using Pattern = Matrix<bool, Dynamic, Dynamic>;
+
+  PermutationMatrix<kSize> permutation;
+  set_random_permutation(permutation, kSize);
+  const DenseType refPermutation = dense_permutation<DenseType>(permutation.indices());
+  const Pattern permutationPattern = (refPermutation.array() != Scalar(0)).matrix();
+
+  DenseType refSparse(kSize, kSize);
+  SparseType sparse(kSize, kSize);
+  init_operand(sparse, refSparse, permutation);
+
+  const Matrix<Scalar, kSize, 1> diagonal = random_nonzero_vector<Scalar>(kSize);
+  const DiagonalMatrix<Scalar, kSize> diagonalMatrix(diagonal);
+  const ScaledPermutationMatrix<Scalar, kSize> scaled(permutation, diagonalMatrix);
+  DenseType refScaled = DenseType::Zero(kSize, kSize);
+  for (Index k = 0; k < kSize; ++k) refScaled(permutation.indices()(k), k) = diagonal(k);
+
+  check_structured(sparse, refSparse, diagonalMatrix, DenseType(diagonal.asDiagonal()),
+                   Pattern::Identity(kSize, kSize));
+  check_structured(sparse, refSparse, permutation, refPermutation, permutationPattern);
+  check_structured(sparse, refSparse, permutation.transpose(), DenseType(refPermutation.transpose()),
+                   Pattern(permutationPattern.transpose()));
+  check_structured(sparse, refSparse, scaled, refScaled, permutationPattern);
+  check_structured(sparse, refSparse, scaled.transpose(), DenseType(refScaled.transpose()),
+                   Pattern(permutationPattern.transpose()));
+}
+
+void structured_shape_traits() {
+  using internal::is_sparse_assignable_structured;
+  STATIC_CHECK((is_sparse_assignable_structured<DiagonalMatrix<double, 3>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<DiagonalWrapper<const VectorXd>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<PermutationMatrix<Dynamic>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<Inverse<PermutationMatrix<Dynamic>>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<PermutationWrapper<VectorXi>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<ScaledPermutationMatrix<float, 4>>::value));
+  // Dense and sparse expressions keep their own sums, and the other structured types have no sparse kernel.
+  STATIC_CHECK((!is_sparse_assignable_structured<MatrixXd>::value));
+  STATIC_CHECK((!is_sparse_assignable_structured<SparseMatrix<double>>::value));
+  STATIC_CHECK((!is_sparse_assignable_structured<TriangularView<MatrixXd, Upper>>::value));
+  STATIC_CHECK((!is_sparse_assignable_structured<SelfAdjointView<MatrixXd, Lower>>::value));
+  STATIC_CHECK((!is_sparse_assignable_structured<SkewSymmetricMatrix3<double>>::value));
+  // Sums of two sparse or of a sparse and a dense expression stay lazy.
+  STATIC_CHECK((!std::is_same<decltype(std::declval<SparseMatrix<double>>() + std::declval<SparseMatrix<double>>()),
+                              SparseMatrix<double>>::value));
+  STATIC_CHECK(
+      (!std::is_same<decltype(std::declval<SparseMatrix<double>>() + std::declval<MatrixXd>()), MatrixXd>::value));
+}
+
+EIGEN_DECLARE_TEST(sparse_structured_sums) {
+  for (int i = 0; i < g_repeat; i++) {
+    // Sizes 0 to 2 have no room for the forced empty vector, missing diagonal and shared coefficient.
+    const Index n = i < 3 ? Index(i) : internal::random<Index>(3, 40);
+    EIGEN_UNUSED_VARIABLE(n);
+    CALL_SUBTEST_1((sparse_structured_sums<double, double, ColMajor, int, int>(n)));
+    CALL_SUBTEST_1((sparse_structured_sums<double, double, RowMajor, int, int>(n)));
+    CALL_SUBTEST_2((sparse_structured_sums<std::complex<double>, std::complex<double>, ColMajor, short, int>(n)));
+    CALL_SUBTEST_2(
+        (sparse_structured_sums<std::complex<double>, std::complex<double>, RowMajor, std::ptrdiff_t, short>(n)));
+    CALL_SUBTEST_3((sparse_structured_sums<float, float, RowMajor, short, std::ptrdiff_t>(n)));
+    CALL_SUBTEST_3((sparse_structured_sums<float, float, ColMajor, std::ptrdiff_t, signed char>(n)));
+    // Mixed real and complex operands.
+    CALL_SUBTEST_4((sparse_structured_sums<std::complex<double>, double, ColMajor, int, int>(n)));
+    CALL_SUBTEST_4((sparse_structured_sums<double, std::complex<double>, RowMajor, int, int>(n)));
+    CALL_SUBTEST_5((sparse_structured_sums_fixed_size<double, ColMajor>()));
+    CALL_SUBTEST_5((sparse_structured_sums_fixed_size<std::complex<double>, RowMajor>()));
+  }
+  CALL_SUBTEST_5((structured_shape_traits()));
+}

@@ -389,6 +389,92 @@ struct Assignment<DstXprType, SrcXprType, Functor, Diagonal2Sparse> {
     dst.derived().diagonal() -= src.diagonal();
   }
 };
+
+/** \internal
+ * The n stored coefficients of a permutation-like source: coefficient k is value(k), at (index(k), k), or at
+ * (k, index(k)) when \c Transposed. A permutation has no scalar type, so its ones take the destination's.
+ */
+template <typename Src, typename Scalar, typename Shape = typename evaluator_traits<Src>::Shape>
+struct sparse_permutation_entries {
+  static constexpr bool Transposed = false;
+  explicit sparse_permutation_entries(const Src &src) : m_indices(src.indices()) {}
+  Index index(Index k) const { return Index(m_indices.coeff(k)); }
+  Scalar value(Index) const { return Scalar(1); }
+  const typename Src::IndicesType &m_indices;
+};
+
+template <typename PermutationType, typename Scalar>
+struct sparse_permutation_entries<Inverse<PermutationType>, Scalar, PermutationShape> {
+  static constexpr bool Transposed = true;
+  explicit sparse_permutation_entries(const Inverse<PermutationType> &src)
+      : m_indices(src.nestedExpression().indices()) {}
+  Index index(Index k) const { return Index(m_indices.coeff(k)); }
+  Scalar value(Index) const { return Scalar(1); }
+  const typename PermutationType::IndicesType &m_indices;
+};
+
+template <typename Src, typename Scalar>
+struct sparse_permutation_entries<Src, Scalar, ScaledPermutationShape> {
+  static constexpr bool Transposed = false;
+  explicit sparse_permutation_entries(const Src &src) : m_src(src) {}
+  Index index(Index k) const { return Index(m_src.indices().coeff(k)); }
+  Scalar value(Index k) const { return m_src.scales().coeff(k); }
+  const Src &m_src;
+};
+
+struct Permutation2Sparse {};
+
+template <>
+struct AssignmentKind<SparseShape, PermutationShape> {
+  using Kind = Permutation2Sparse;
+};
+
+template <>
+struct AssignmentKind<SparseShape, ScaledPermutationShape> {
+  using Kind = Permutation2Sparse;
+};
+
+template <typename DstXprType, typename SrcXprType, typename Functor>
+struct Assignment<DstXprType, SrcXprType, Functor, Permutation2Sparse> {
+  using Scalar = typename DstXprType::Scalar;
+  using StorageIndex = typename DstXprType::StorageIndex;
+  using PlainObject = SparseMatrix<Scalar, DstXprType::IsRowMajor ? RowMajor : ColMajor, StorageIndex>;
+
+  // Each inner vector holds exactly one coefficient, so entry `outer` of the compressed arrays belongs to inner
+  // vector `outer` and the inner indices are trivially sorted. O(n), in either storage order.
+  static PlainObject toSparse(const SrcXprType &src) {
+    using Entries = sparse_permutation_entries<SrcXprType, Scalar>;
+    constexpr bool kOuterIsEntry = bool(Entries::Transposed) == bool(PlainObject::IsRowMajor);
+    const Entries entries(src);
+    const Index n = src.rows();
+    eigen_assert(n <= Index(NumTraits<StorageIndex>::highest()));
+    PlainObject result(n, n);
+    result.resizeNonZeros(n);
+    std::iota(result.outerIndexPtr(), result.outerIndexPtr() + n + 1, StorageIndex(0));
+    for (Index k = 0; k < n; ++k) {
+      const Index i = entries.index(k);
+      const Index outer = kOuterIsEntry ? k : i;
+      result.innerIndexPtr()[outer] = StorageIndex(kOuterIsEntry ? i : k);
+      result.valuePtr()[outer] = entries.value(k);
+    }
+    return result;
+  }
+
+  template <typename SrcScalar>
+  static void run(DstXprType &dst, const SrcXprType &src, const internal::assign_op<Scalar, SrcScalar> & /*func*/) {
+    dst = toSparse(src);
+  }
+
+  template <typename SrcScalar>
+  static void run(DstXprType &dst, const SrcXprType &src, const internal::add_assign_op<Scalar, SrcScalar> & /*func*/) {
+    dst += toSparse(src);
+  }
+
+  template <typename SrcScalar>
+  static void run(DstXprType &dst, const SrcXprType &src, const internal::sub_assign_op<Scalar, SrcScalar> & /*func*/) {
+    dst -= toSparse(src);
+  }
+};
 }  // end namespace internal
 
 }  // end namespace Eigen
