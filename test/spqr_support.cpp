@@ -275,10 +275,10 @@ void test_spqr_fixed_ordering_missing_pivot() {
 }
 
 EIGEN_DECLARE_TEST(spqr_support) {
-  CALL_SUBTEST(test_spqr_fixed_ordering_missing_pivot<double>());
-  CALL_SUBTEST(test_spqr_fixed_ordering_missing_pivot<std::complex<double>>());
+  CALL_SUBTEST_1(test_spqr_fixed_ordering_missing_pivot<double>());
   CALL_SUBTEST_1(test_spqr_scalar<double>());
   CALL_SUBTEST_1(test_spqr_matrix_without_entries<double>());
+  CALL_SUBTEST_2(test_spqr_fixed_ordering_missing_pivot<std::complex<double>>());
   CALL_SUBTEST_2(test_spqr_scalar<std::complex<double> >());
   CALL_SUBTEST_2(test_spqr_matrix_without_entries<std::complex<double> >());
   CALL_SUBTEST_3(test_spqr_fixed_ordering_uses_identity_permutation<>());
