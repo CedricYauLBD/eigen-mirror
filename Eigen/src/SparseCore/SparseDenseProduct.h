@@ -637,7 +637,9 @@ struct sparse_dense_outer_product_evaluator {
   using ProductOp = sparse_scalar_product_op<typename ActualLhs::Scalar, FactorScalar, NeedToTranspose>;
 
  public:
-  enum { Flags = NeedToTranspose ? RowMajorBit : 0, CoeffReadCost = HugeCost };
+  static constexpr unsigned int Flags = NeedToTranspose ? RowMajorBit : 0;
+  static constexpr int CoeffReadCost = HugeCost;
+  static constexpr int Alignment = 0;
 
   class InnerIterator : public LhsIterator {
    public:

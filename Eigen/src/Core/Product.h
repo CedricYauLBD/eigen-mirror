@@ -63,6 +63,14 @@ struct traits<Product<Lhs, Rhs, Option>> {
     // FIXME: only needed by GeneralMatrixMatrixTriangular
     InnerSize = min_size_prefer_fixed(LhsTraits::ColsAtCompileTime, RhsTraits::RowsAtCompileTime),
 
+    // The outer product of a dense and a sparse vector is not materialized: it is iterated in the storage order of
+    // the sparse factor.
+    LhsIsDense = std::is_same<typename LhsTraits::StorageKind, Dense>::value,
+    RhsIsDense = std::is_same<typename RhsTraits::StorageKind, Dense>::value,
+    SparseDenseOuter = std::is_same<StorageKind, Sparse>::value && LhsIsDense != RhsIsDense &&
+                       int(internal::product_type<Lhs, Rhs>::value) == OuterProduct,
+    SparseFactorRowMajor = ((LhsIsDense ? int(RhsTraits::Flags) : int(LhsTraits::Flags)) & RowMajorBit) != 0,
+
     // Products served by the coefficient-based evaluator are evaluated in the storage order reported below, which
     // Reverse, Redux, Block, FindCoeff and others use to index their packets and coefficients. Row-major * row-major
     // is row-major there, so that the rhs rows can be vectorized. A dense product of inner size 1 is served by it in
@@ -79,7 +87,8 @@ struct traits<Product<Lhs, Rhs, Option>> {
                                (LhsTraits::Flags & RowMajorBit))),
 
     // For other products the storage order is somewhat arbitrary: their evaluators materialize a PlainObject of it.
-    Flags = (MaxRowsAtCompileTime == 1 && MaxColsAtCompileTime != 1)   ? RowMajorBit
+    Flags = SparseDenseOuter ? (SparseFactorRowMajor ? RowMajorBit : NoPreferredStorageOrderBit)
+            : (MaxRowsAtCompileTime == 1 && MaxColsAtCompileTime != 1) ? RowMajorBit
             : (MaxColsAtCompileTime == 1 && MaxRowsAtCompileTime != 1) ? 0
             : (((LhsTraits::Flags & NoPreferredStorageOrderBit) && (RhsTraits::Flags & RowMajorBit)) ||
                ((RhsTraits::Flags & NoPreferredStorageOrderBit) && (LhsTraits::Flags & RowMajorBit)) ||

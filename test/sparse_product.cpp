@@ -1715,6 +1715,38 @@ void test_sparse_outer_operand_types() {
   }
 }
 
+template <typename Scalar, int Order>
+void test_sparse_dense_outer_product_nesting() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  using RowDenseVec = Matrix<Scalar, 1, Dynamic>;
+  const Index rows = internal::random<Index>(2, 12), cols = internal::random<Index>(2, 12);
+  const Index r = internal::random<Index>(0, rows - 1), c = internal::random<Index>(0, cols - 1);
+  DenseMat refS = DenseMat::Zero(rows, cols);
+  SparseMat s(rows, cols);
+  initSparse<Scalar>(0.5, refS, s);
+  const DenseVec v = DenseVec::Random(rows);
+  const RowDenseVec w = RowDenseVec::Random(cols);
+  const SparseVector<Scalar> sparseCol = s.col(c);
+  const SparseVector<Scalar, RowMajor> sparseRow = s.row(r);
+
+  // dense column * sparse row
+  check_nested_lazy_sparse_product(v * s.row(r), DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * s.middleRows(r, 1), DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * sparseRow, DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * s.col(c).transpose(), DenseMat(v * refS.col(c).transpose()));
+  check_nested_lazy_sparse_product(v * sparseCol.adjoint(), DenseMat(v * refS.col(c).adjoint()));
+  check_nested_lazy_sparse_product((v + v) * (s.row(r) + sparseRow), DenseMat((v + v) * (refS.row(r) + refS.row(r))));
+  // sparse column * dense row
+  check_nested_lazy_sparse_product(s.col(c) * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(s.middleCols(c, 1) * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(sparseCol * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(s.row(r).transpose() * w, DenseMat(refS.row(r).transpose() * w));
+  check_nested_lazy_sparse_product(sparseRow.adjoint() * w, DenseMat(refS.row(r).adjoint() * w));
+  check_nested_lazy_sparse_product((s.col(c) + sparseCol) * (w + w), DenseMat((refS.col(c) + refS.col(c)) * (w + w)));
+}
+
 template <typename = void>
 void test_sparse_outer_quaternion_order() {
   using Scalar = noncommutative_scalar::Quaternion;
@@ -2357,6 +2389,10 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_9((test_sparse_product_narrow_index<RowMajor, RowMajor, ColMajor, int>()));
     CALL_SUBTEST_9((test_sparse_product_narrow_index<RowMajor, RowMajor, RowMajor, int>()));
     CALL_SUBTEST_10((test_sparse_outer_operand_types<>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<double, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<double, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<ColMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<RowMajor>()));
     CALL_SUBTEST_12((test_sparse_outer_quaternion_order<>()));
