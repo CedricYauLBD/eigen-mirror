@@ -57,6 +57,37 @@ make_triangular_base_cwise_view(const Expression& expression) {
   return ReturnType(expression);
 }
 
+template <typename ViewType>
+class TriangularDenseView;
+
+template <typename ViewType>
+struct traits<TriangularDenseView<ViewType>> : traits<typename traits<ViewType>::FullMatrixType> {
+  static constexpr unsigned int Flags = traits<typename traits<ViewType>::FullMatrixType>::Flags & RowMajorBit;
+};
+
+/** \internal
+ * Dense expression of a triangular or self-adjoint view, for coefficient-wise expressions that mix the view with a
+ * dense operand. With the view's triangle \f$ T \f$ and nested expression \f$ A \f$, coefficient \f$ (i,j) \f$ is
+ * \f$ A_{ij} \f$ in the strict part of \f$ T \f$, and outside \f$ T \f$ it is 0 for a triangular view and
+ * \f$ \overline{A_{ji}} \f$ for a self-adjoint one. The diagonal is \f$ A_{ii} \f$, or the implicit 1 or 0 of
+ * the #UnitDiag and #ZeroDiag modes. The view is not copied to a dense matrix.
+ */
+template <typename ViewType>
+class TriangularDenseView : public MatrixBase<TriangularDenseView<ViewType>> {
+ public:
+  using Base = MatrixBase<TriangularDenseView>;
+  EIGEN_DENSE_PUBLIC_INTERFACE(TriangularDenseView)
+
+  EIGEN_DEVICE_FUNC explicit TriangularDenseView(const ViewType& view) : m_view(view) {}
+
+  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return m_view.rows(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return m_view.cols(); }
+  EIGEN_DEVICE_FUNC constexpr const ViewType& nestedView() const noexcept { return m_view; }
+
+ protected:
+  const ViewType m_view;
+};
+
 }  // namespace internal
 
 /** \class TriangularBase
@@ -275,6 +306,35 @@ class TriangularBase : public EigenBase<Derived> {
             std::enable_if_t<(int(Mode_) & (int(UnitDiag) | int(ZeroDiag))) == 0, int> = 0>
   friend EIGEN_DEVICE_FUNC inline auto operator-(const DiagonalBase<OtherDerived>& lhs, const Derived& rhs) {
     return internal::make_triangular_base_cwise_view<Mode>(lhs.derived() - rhs.nestedExpression());
+  }
+
+  // Sums with a dense matrix are dense and lazy: the view is read through internal::TriangularDenseView, which
+  // synthesizes the coefficients outside the stored triangle and a unit or zero diagonal. No dense copy of the view
+  // is formed, so `A + T` composes with the enclosing expression like `A + B` does. Coefficient (i, j) of a
+  // self-adjoint view may read coefficient (j, i) of its nested expression, so the destination must not alias it.
+
+  /** \returns the lazy dense sum of \c *this and the dense matrix \a other */
+  template <typename OtherDerived>
+  EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& other) const {
+    return internal::TriangularDenseView<Derived>(derived()) + other.derived();
+  }
+
+  /** \returns the lazy dense difference of \c *this and the dense matrix \a other */
+  template <typename OtherDerived>
+  EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& other) const {
+    return internal::TriangularDenseView<Derived>(derived()) - other.derived();
+  }
+
+  /** \returns the lazy dense sum of the dense matrix \a lhs and the view \a rhs */
+  template <typename OtherDerived>
+  friend EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
+    return lhs.derived() + internal::TriangularDenseView<Derived>(rhs);
+  }
+
+  /** \returns the lazy dense difference of the dense matrix \a lhs and the view \a rhs */
+  template <typename OtherDerived>
+  friend EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
+    return lhs.derived() - internal::TriangularDenseView<Derived>(rhs);
   }
 
   template <typename OtherDerived>
@@ -838,6 +898,40 @@ struct unary_evaluator<TriangularView<MatrixType, Mode>, IndexBased> : evaluator
   using XprType = TriangularView<MatrixType, Mode>;
   using Base = evaluator<internal::remove_all_t<MatrixType>>;
   EIGEN_DEVICE_FUNC unary_evaluator(const XprType& xpr) : Base(xpr.nestedExpression()) {}
+};
+
+// Index-based evaluator of the dense expression of a view. Coefficients outside the stored triangle are
+// synthesized, so there is no packet or direct access, and linear access only for a vector-shaped view.
+template <typename ViewType>
+struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDenseView<ViewType>> {
+  using XprType = TriangularDenseView<ViewType>;
+  using NestedExpression = typename ViewType::NestedExpression;
+  using Scalar = typename XprType::Scalar;
+  using CoeffReturnType = Scalar;
+
+  static constexpr unsigned int Mode = ViewType::Mode;
+  static constexpr int CoeffReadCost =
+      int(evaluator<NestedExpression>::CoeffReadCost) + int(NumTraits<Scalar>::AddCost);
+  static constexpr unsigned int Flags = traits<XprType>::Flags;
+  static constexpr int Alignment = 0;
+
+  EIGEN_DEVICE_FUNC explicit evaluator(const XprType& xpr) : m_nested(xpr.nestedView().nestedExpression()) {
+    EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
+  }
+
+  EIGEN_DEVICE_FUNC Scalar coeff(Index row, Index col) const {
+    if (row == col)
+      return (Mode & UnitDiag) != 0 ? Scalar(1) : (Mode & ZeroDiag) != 0 ? Scalar(0) : Scalar(m_nested.coeff(row, col));
+    if ((Mode & Upper) != 0 ? row < col : row > col) return m_nested.coeff(row, col);
+    return (Mode & SelfAdjoint) != 0 ? Scalar(numext::conj(m_nested.coeff(col, row))) : Scalar(0);
+  }
+
+  EIGEN_DEVICE_FUNC Scalar coeff(Index index) const {
+    return XprType::RowsAtCompileTime == 1 ? coeff(0, index) : coeff(index, 0);
+  }
+
+ protected:
+  evaluator<NestedExpression> m_nested;
 };
 
 // Additional assignment kinds:
