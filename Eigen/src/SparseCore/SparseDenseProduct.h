@@ -597,6 +597,24 @@ template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, DenseShape, SparseTriangularShape, ProductType>
     : generic_product_impl<Lhs, Rhs, DenseShape, SparseShape, ProductType> {};
 
+// Products of a sparse operand with a dense triangular or self-adjoint view: the view is evaluated into a plain
+// dense matrix, its scalar factor extracted, and the product forwarded to the sparse operand's dense kernel.
+#define EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SPARSE_SHAPE, VIEW_SHAPE)                         \
+  template <typename Lhs, typename Rhs, int ProductTag>                                        \
+  struct generic_product_impl<Lhs, Rhs, SPARSE_SHAPE, VIEW_SHAPE, ProductTag>                  \
+      : structured_view_product_impl<Lhs, Rhs, SPARSE_SHAPE, VIEW_SHAPE, ProductTag, true> {}; \
+  template <typename Lhs, typename Rhs, int ProductTag>                                        \
+  struct generic_product_impl<Lhs, Rhs, VIEW_SHAPE, SPARSE_SHAPE, ProductTag>                  \
+      : structured_view_product_impl<Lhs, Rhs, VIEW_SHAPE, SPARSE_SHAPE, ProductTag, false> {};
+
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseShape, SelfAdjointShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseTriangularShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseTriangularShape, SelfAdjointShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, SelfAdjointShape)
+#undef EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL
+
 template <typename LhsT, typename RhsT, bool NeedToTranspose>
 struct sparse_dense_outer_product_evaluator {
  protected:
