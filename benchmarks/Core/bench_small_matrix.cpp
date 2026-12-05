@@ -21,8 +21,11 @@ static void BM_MatMul(benchmark::State& state) {
   a.setRandom();
   b.setRandom();
   for (auto _ : state) {
+    benchmark::DoNotOptimize(a.data());
+    benchmark::DoNotOptimize(b.data());
     c.noalias() = a * b;
     benchmark::DoNotOptimize(c.data());
+    benchmark::ClobberMemory();
   }
 }
 
