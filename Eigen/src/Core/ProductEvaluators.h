@@ -1156,6 +1156,16 @@ struct coeff_based_product_evaluator : evaluator_base<Product<Lhs, Rhs, LazyProd
     return coeff_reduced(row, col, std::false_type());
   }
 
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr const RhsNestedCleaned& rhsColumn(Index col, std::true_type) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(col);
+    eigen_assert(col == 0);
+    return m_rhs;
+  }
+
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr auto rhsColumn(Index col, std::false_type) const {
+    return m_rhs.col(col);
+  }
+
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff_reduced(Index row, Index col,
                                                                                 std::false_type) const {
     using Multiply = fast_mult_op<LhsScalar, RhsScalar>;
@@ -1194,7 +1204,13 @@ struct coeff_based_product_evaluator : evaluator_base<Product<Lhs, Rhs, LazyProd
     // fast_mult_op is cwiseProduct's scalar_product_op with a pmul-based scalar path, so the
     // reduction (and its precision) is unchanged but complex scalars avoid std::complex::operator*
     // (the slow libgcc __mul?c3). See fast_mult_op.
-    return m_lhs.row(row).transpose().binaryExpr(m_rhs.col(col), fast_mult_op<LhsScalar, RhsScalar>()).sum();
+    // A fixed plain vector already is its only column. Keep the column evaluator for other expressions.
+    using PlainColumn = bool_constant<ColsAtCompileTime == 1 && RhsNestedCleaned::RowsAtCompileTime != Dynamic &&
+                                      std::is_same<RhsNestedCleaned, typename RhsNestedCleaned::PlainObject>::value>;
+    return m_lhs.row(row)
+        .transpose()
+        .binaryExpr(rhsColumn(col, PlainColumn()), fast_mult_op<LhsScalar, RhsScalar>())
+        .sum();
   }
 
   /* Allow index-based non-packet access. It is impossible though to allow index-based packed access,
