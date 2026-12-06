@@ -1254,8 +1254,8 @@ void compressed_storage_iterator_assignment() {
   VERIFY_IS_EQUAL((*it).value(), 50.0);
 }
 
-// resize(size, factor) reserves size + factor * size, capped at maxSize(). A factor <= 0 or NaN reserves no spare, and
-// a spare beyond the range of Index is capped instead of converted.
+// resize(size, factor) reserves size + factor * size, capped at sparse_max_stored_entries(). A factor <= 0 or NaN
+// reserves no spare, and a spare beyond the range of Index is capped instead of converted.
 template <int>
 void compressed_storage_resize_factor() {
   using Storage = internal::CompressedStorage<double, signed char>;

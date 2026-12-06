@@ -115,14 +115,6 @@ struct functor_traits<sparse_reserve_op<Scalar>> {
   enum { Cost = 1, PacketAccess = false, IsRepeatable = true };
 };
 
-// The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
-// StorageIndex can be wider than Index (long long with a 32-bit Index).
-template <typename StorageIndex>
-inline Index sparse_max_stored_entries() {
-  using WideIndex = typename std::common_type<Index, StorageIndex>::type;
-  return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
-}
-
 // A reservation size from the user's container as an Index. A negative integer gives -1, since the callers treat every
 // negative size alike; a size above Index's range throws, where narrowing it first could give a small positive value.
 // The upper check is made only for a source type that can exceed Index, which also avoids a comparison that is always

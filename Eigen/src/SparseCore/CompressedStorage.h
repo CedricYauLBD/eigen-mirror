@@ -68,23 +68,16 @@ class CompressedStorage {
     if (m_allocatedSize > m_size) reallocate(m_size);
   }
 
-  // The largest size(): entry counts and positions are computed in Index and stored as StorageIndex.
-  static Index maxSize() {
-    using SmallerIndexType = std::conditional_t<static_cast<size_t>((std::numeric_limits<Index>::max)()) <
-                                                    static_cast<size_t>((std::numeric_limits<StorageIndex>::max)()),
-                                                Index, StorageIndex>;
-    return static_cast<Index>(NumTraits<SmallerIndexType>::highest());
-  }
-
   void resize(Index size, double reserveSizeFactor = 0) {
+    const Index maxSize = sparse_max_stored_entries<StorageIndex>();
     // Checked on every call, not only when growing: reserve() bounds the capacity by Index alone.
-    if (EIGEN_PREDICT_FALSE(size > maxSize())) internal::throw_std_bad_alloc();
+    if (EIGEN_PREDICT_FALSE(size > maxSize)) internal::throw_std_bad_alloc();
     if (m_allocatedSize < size) {
       Index realloc_size = size;
       if (reserveSizeFactor > 0) {
         // Compared in double: the spare count can exceed the range of Index.
         const double spare = reserveSizeFactor * double(size);
-        realloc_size = spare < double(maxSize() - size) ? size + Index(spare) : maxSize();
+        realloc_size = spare < double(maxSize - size) ? size + Index(spare) : maxSize;
       }
       reallocate(realloc_size);
     }
@@ -164,9 +157,10 @@ class CompressedStorage {
   inline Scalar& atWithInsertion(Index key, const Scalar& defaultValue = Scalar(0)) {
     Index id = searchLowerIndex(0, m_size, key);
     if (id >= m_size || m_indices[id] != key) {
-      if (EIGEN_PREDICT_FALSE(m_size >= maxSize())) internal::throw_std_bad_alloc();
+      const Index maxSize = sparse_max_stored_entries<StorageIndex>();
+      if (EIGEN_PREDICT_FALSE(m_size >= maxSize)) internal::throw_std_bad_alloc();
       if (m_allocatedSize < m_size + 1) {
-        const Index newAllocatedSize = m_size >= maxSize() / 2 ? maxSize() : 2 * (m_size + 1);
+        const Index newAllocatedSize = m_size >= maxSize / 2 ? maxSize : 2 * (m_size + 1);
         reallocate(newAllocatedSize);
       }
       if (m_size > id) {
