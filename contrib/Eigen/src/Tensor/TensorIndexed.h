@@ -60,6 +60,7 @@ EIGEN_UNUSED static const TensorIndex<'y'> y;
 EIGEN_UNUSED static const TensorIndex<'z'> z;
 }  // namespace tensor_indices
 
+namespace internal {
 using DimensionIndex = unsigned;
 
 /** BoundTensorIndex<id,dim> links TensorIndex<id> to the dim-th dimension of
@@ -68,7 +69,6 @@ using DimensionIndex = unsigned;
 template <int id, DimensionIndex dim>
 struct BoundTensorIndex {};
 
-namespace internal {
 // True when any of the arguments is a TensorIndex.
 template <typename... Types>
 struct has_tensor_index : bool_constant<(arg_sum(int(std::is_base_of<TensorIndexBase, Types>::value)...) > 0)> {};
@@ -658,15 +658,18 @@ IndexedProduct<A, B> operator*(const A& a, const B& b) {
 
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.
  */
-template <typename Expr, int... IndexIds, DimensionIndex... BoundDims, typename Scalar = typename Expr::Scalar>
-auto operator*(const typename Expr::Scalar& a, IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...> const& b) {
-  return internal::make_indexed_tensor(a * b.expression(),
-                                       internal::sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{});
+template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims,
+          typename Scalar = typename Expr::Scalar>
+auto operator*(const typename Expr::Scalar& a,
+               IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& b) {
+  return internal::make_indexed_tensor(
+      a * b.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
 }
-template <typename Expr, int... IndexIds, DimensionIndex... BoundDims>
-auto operator*(IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...> const& a, const typename Expr::Scalar& b) {
-  return internal::make_indexed_tensor(b * a.expression(),
-                                       internal::sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{});
+template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims>
+auto operator*(IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& a,
+               const typename Expr::Scalar& b) {
+  return internal::make_indexed_tensor(
+      b * a.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
 }
 
 namespace internal {
@@ -702,10 +705,10 @@ auto operator+(IndexedTensor<Expr1, BoundTensorIndices1...> const& a,
 // operator-
 
 /** This is the unary operator- for indexed tensor notation. */
-template <typename Expr1, int... IndexIds, DimensionIndex... BoundDims>
-auto operator-(IndexedTensor<Expr1, BoundTensorIndex<IndexIds, BoundDims>...> const& a) {
-  return internal::make_indexed_tensor(-a.expression(),
-                                       internal::sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{});
+template <typename Expr1, int... IndexIds, internal::DimensionIndex... BoundDims>
+auto operator-(IndexedTensor<Expr1, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& a) {
+  return internal::make_indexed_tensor(
+      -a.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
 }
 
 /** This is the binary operator- for indexed tensor notation. */
