@@ -650,8 +650,8 @@ struct Assignment<DstXprType, SrcXprType, Functor, Band2Dense> {
   }
 
   template <typename SrcScalar>
-  static void update(DstXprType& dst, const SrcXprType& src, const assign_op<DstScalar, SrcScalar>&) {
-    if (dst.rows() != src.rows() || dst.cols() != src.cols()) dst.resize(src.rows(), src.cols());
+  static void update(DstXprType& dst, const SrcXprType& src, const assign_op<DstScalar, SrcScalar>& func) {
+    resize_if_allowed(dst, src, func);
     src.evalTo(dst);
   }
 
