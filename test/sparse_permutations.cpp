@@ -304,6 +304,50 @@ void sparse_permutations_narrow_index() {
   }
 }
 
+// Selfadjoint copies into a destination whose StorageIndex differs from the source's. The scaled expression has a third
+// one: its StorageIndex is Index.
+template <int SrcOrder, int DstOrder, typename SrcIndex, typename DstIndex>
+void sparse_selfadjoint_mixed_index() {
+  using Scalar = std::complex<double>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DstMatrix = SparseMatrix<Scalar, DstOrder, DstIndex>;
+  const Index n = internal::random<Index>(1, 20);
+  DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), Scalar(0));
+  D.diagonal() = D.diagonal().real().template cast<Scalar>();
+  const SparseMatrix<Scalar, SrcOrder, SrcIndex> A = D.sparseView();
+  const DenseMat full = D.template selfadjointView<Lower>();
+  PermutationMatrix<Dynamic, Dynamic, SrcIndex> p(n);
+  p.setIdentity();
+  for (Index i = 0; i < n; ++i) std::swap(p.indices()(i), p.indices()(internal::random<Index>(0, n - 1)));
+  const DenseMat P = p.toDenseMatrix().template cast<Scalar>();
+  const DenseMat twisted = P * full * P.transpose();
+
+  DstMatrix R;
+  auto check = [&](const DenseMat& expected) {
+    VERIFY(is_sorted(R));
+    VERIFY_IS_APPROX(DenseMat(R), expected);
+  };
+  R = A.template selfadjointView<Lower>();
+  check(full);
+  R = (Scalar(2) * A).template selfadjointView<Lower>();
+  check(Scalar(2) * full);
+  R += A.template selfadjointView<Lower>();
+  check(Scalar(3) * full);
+  R -= (Scalar(2) * A).template selfadjointView<Lower>();
+  check(full);
+  R = A.template selfadjointView<Lower>().twistedBy(p);
+  check(twisted);
+
+  // A triangle-to-triangle copy does not sort the inner indices.
+  R.resize(n, n);
+  R.template selfadjointView<Upper>() = A.template selfadjointView<Lower>();
+  VERIFY_IS_APPROX(DenseMat(R), DenseMat(full.template triangularView<Upper>()));
+  R.template selfadjointView<Lower>() = (Scalar(2) * A).template selfadjointView<Lower>();
+  VERIFY_IS_APPROX(DenseMat(R), Scalar(2) * DenseMat(full.template triangularView<Lower>()));
+  R.template selfadjointView<Upper>() = A.template selfadjointView<Lower>().twistedBy(p);
+  VERIFY_IS_APPROX(DenseMat(R), DenseMat(twisted.template triangularView<Upper>()));
+}
+
 template <typename Scalar>
 void sparse_permutations_all(int size) {
   CALL_SUBTEST((sparse_permutations<ColMajor>(SparseMatrix<Scalar, ColMajor>(size, size))));
@@ -658,6 +702,12 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
     CALL_SUBTEST_1((sparse_permutation_construction_unsorted<RowMajor>()));
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<ColMajor>()));
     CALL_SUBTEST_1((sparse_permutation_narrow_destination<RowMajor>()));
+  }
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<ColMajor, ColMajor, int, long long>()));
+    CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<ColMajor, RowMajor, long long, int>()));
+    CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<RowMajor, ColMajor, short, int>()));
+    CALL_SUBTEST_2((sparse_selfadjoint_mixed_index<RowMajor, RowMajor, int, short>()));
   }
   CALL_SUBTEST_1((sparse_permutations_narrow_index<ColMajor, ColMajor>()));
   CALL_SUBTEST_1((sparse_permutations_narrow_index<ColMajor, RowMajor>()));

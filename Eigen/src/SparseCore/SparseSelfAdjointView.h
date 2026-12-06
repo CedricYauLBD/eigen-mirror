@@ -38,11 +38,9 @@ struct traits<SparseSelfAdjointView<MatrixType, Mode> > : traits<MatrixType> {
   static constexpr unsigned int Flags = traits<MatrixType>::Flags & ~NestByRefBit;
 };
 
-template <int SrcMode, int DstMode, bool NonHermitian, typename MatrixType, int DestOrder>
-void permute_symm_to_symm(
-    const MatrixType& mat,
-    SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& _dest,
-    const typename MatrixType::StorageIndex* perm = 0);
+template <int SrcMode, int DstMode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
+void permute_symm_to_symm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                          const typename MatrixType::StorageIndex* perm = 0);
 
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
 void permute_symm_to_fullsymm(const MatrixType& mat,
@@ -191,7 +189,7 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
 
   template <typename SrcMatrixType, unsigned int SrcMode>
   SparseSelfAdjointView& operator=(const SparseSelfAdjointView<SrcMatrixType, SrcMode>& src) {
-    PermutationMatrix<Dynamic, Dynamic, StorageIndex> pnull;
+    PermutationMatrix<Dynamic, Dynamic, typename SrcMatrixType::StorageIndex> pnull;
     return *this = src.twistedBy(pnull);
   }
 
@@ -547,11 +545,10 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
   }
 }
 
-template <int SrcMode_, int DstMode_, bool NonHermitian, typename MatrixType, int DstOrder>
-void permute_symm_to_symm(const MatrixType& mat,
-                          SparseMatrix<typename MatrixType::Scalar, DstOrder, typename MatrixType::StorageIndex>& _dest,
+template <int SrcMode_, int DstMode_, bool NonHermitian, typename MatrixType, int DstOrder, typename DstIndex>
+void permute_symm_to_symm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DstOrder, DstIndex>& _dest,
                           const typename MatrixType::StorageIndex* perm) {
-  using StorageIndex = typename MatrixType::StorageIndex;
+  using StorageIndex = DstIndex;
   using Scalar = typename MatrixType::Scalar;
   SparseMatrix<Scalar, DstOrder, StorageIndex>& dest(_dest.derived());
   using VectorI = Matrix<StorageIndex, Dynamic, 1>;
