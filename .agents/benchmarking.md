@@ -168,14 +168,16 @@ A before/after difference can come from where the hot loop lands in memory. An e
 loop moves it, even when the loop's instructions stay the same. When a difference exceeds the run-to-run variation,
 check that it survives a change of layout before you report it:
 
-1. Build both variants with `-falign-functions=64 -falign-loops=16`. On Intel x86, also pass
+1. Diff the hot function's assembly between the variants. When the instructions differ, for example because an
+   inlining decision changed, investigate that instead: it is not placement, and alignment does not control it.
+2. Build both variants with `-falign-functions=64 -falign-loops=16`. On Skylake-derived Intel cores, also pass
    `-Wa,-mbranches-within-32B-boundaries` to GCC or `-mbranches-within-32B-boundaries` to Clang (the JCC erratum).
-2. Rebuild both variants with `-falign-loops=64` and measure again.
-3. Treat a difference that follows the alignment as placement. Confirm what remains with an instruction count or an
-   assembly diff of the hot loop.
+3. Rebuild both variants with `-falign-loops=64` and measure again.
+4. Treat a difference that follows the alignment as placement.
 
-Function alignment alone is not enough: it fixes where a function starts, not where the loop sits inside it. Do not
-add these flags to a comparison against another library, which reports what a default build gets.
+Report the default build's numbers, with the aligned builds' numbers beside them as the diagnosis. Function alignment
+alone is not enough: it fixes where a function starts, not where the loop sits inside it. Do not add these flags to a
+comparison against another library, which reports what a default build gets.
 
 ## Supporting Performance Evidence
 
