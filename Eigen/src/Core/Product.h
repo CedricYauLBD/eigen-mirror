@@ -54,6 +54,15 @@ struct traits<Product<Lhs, Rhs, Option>> {
       typename product_storage_index<typename LhsTraits::StorageIndex, typename RhsTraits::StorageIndex,
                                      typename LhsTraits::StorageKind, typename RhsTraits::StorageKind>::type;
 
+  // The outer product of a dense and a sparse vector is not materialized: it is iterated in the storage order of the
+  // sparse factor.
+  static constexpr bool LhsIsDense = std::is_same<typename LhsTraits::StorageKind, Dense>::value;
+  static constexpr bool RhsIsDense = std::is_same<typename RhsTraits::StorageKind, Dense>::value;
+  static constexpr bool SparseDenseOuter = std::is_same<StorageKind, Sparse>::value && LhsIsDense != RhsIsDense &&
+                                           int(internal::product_type<Lhs, Rhs>::value) == OuterProduct;
+  static constexpr bool SparseFactorRowMajor =
+      ((LhsIsDense ? int(RhsTraits::Flags) : int(LhsTraits::Flags)) & RowMajorBit) != 0;
+
   enum {
     RowsAtCompileTime = LhsTraits::RowsAtCompileTime,
     ColsAtCompileTime = RhsTraits::ColsAtCompileTime,
@@ -62,14 +71,6 @@ struct traits<Product<Lhs, Rhs, Option>> {
 
     // FIXME: only needed by GeneralMatrixMatrixTriangular
     InnerSize = min_size_prefer_fixed(LhsTraits::ColsAtCompileTime, RhsTraits::RowsAtCompileTime),
-
-    // The outer product of a dense and a sparse vector is not materialized: it is iterated in the storage order of
-    // the sparse factor.
-    LhsIsDense = std::is_same<typename LhsTraits::StorageKind, Dense>::value,
-    RhsIsDense = std::is_same<typename RhsTraits::StorageKind, Dense>::value,
-    SparseDenseOuter = std::is_same<StorageKind, Sparse>::value && LhsIsDense != RhsIsDense &&
-                       int(internal::product_type<Lhs, Rhs>::value) == OuterProduct,
-    SparseFactorRowMajor = ((LhsIsDense ? int(RhsTraits::Flags) : int(LhsTraits::Flags)) & RowMajorBit) != 0,
 
     // Products served by the coefficient-based evaluator are evaluated in the storage order reported below, which
     // Reverse, Redux, Block, FindCoeff and others use to index their packets and coefficients. Row-major * row-major
