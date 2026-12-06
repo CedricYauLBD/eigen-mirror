@@ -930,6 +930,8 @@ static void test_products() {
   verify_indexed(r32, Scalar(2) * abc);
   r32(i, l) = a(i, j) * b(j, k) * c(k, l) * Scalar(2);
   verify_indexed(r32, Scalar(2) * abc);
+  r32(i, l) = Scalar(2) * (a(i, j) * (b(j, k) * c(k, l)));
+  verify_indexed(r32, Scalar(2) * abc);
   r32(i, l) = a(i, j) * b(j, k) * c(k, l) + e(i, l);
   verify_indexed(r32, abc + e);
   r32(i, l) = e(i, l) - a(i, j) * b(j, k) * c(k, l);
@@ -1003,6 +1005,11 @@ static void test_bracketing() {
   using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
   VERIFY(Chain::bracketable());
   VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
+  const auto plan = [](const auto& expr) {
+    return internal::indexed_chain<std::decay_t<decltype(expr.factors())>>::plan(expr.factors());
+  };
+  VERIFY_IS_EQUAL(plan(2.f * product)[0][3], 1);
+  VERIFY_IS_EQUAL(plan(product * 2.f)[0][3], 1);
   // j in three factors: contracted left to right, as written.
   VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::bracketable());
 
