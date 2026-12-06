@@ -959,6 +959,11 @@ static void test_products() {
   verify_indexed(r43, a.shuffle(Order2{{1, 0}}));
   row(j) = a(1, j);
   verify_indexed(row, a.chip(1, 0));
+
+  Tensor2 r34(3, 4), a2 = a;
+  const auto bound = a2(i, j);
+  r34(i, j) = bound;
+  verify_indexed(r34, a);
 }
 
 // The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
