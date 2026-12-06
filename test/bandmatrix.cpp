@@ -485,6 +485,62 @@ void bandmatrix_shared_storage() {
   bandmatrix_shared_strided_update(buf, 60, reversedCols);
 }
 
+// Products without a scale multiply each stored coefficient once: an infinite coefficient times a finite nonzero
+// one gives infinite real and imaginary parts, as in the sum over the band, not the NaN that a unit scale
+// (1, 0) * (inf, 0) = (inf, NaN) would introduce.
+template <int>
+void bandmatrix_complex_infinity() {
+  using Scalar = std::complex<double>;
+  using DenseType = Matrix<Scalar, Dynamic, Dynamic>;
+  const double inf = std::numeric_limits<double>::infinity();
+  BandMatrix<Scalar> band(4, 4, 1, 1);
+  band.coeffs().setConstant(Scalar(2, 3));
+  const DenseType x = DenseType::Constant(4, 2, Scalar(1, 1)), u = DenseType::Constant(2, 4, Scalar(1, -1));
+  DenseType xInf = x, uInf = u;
+  xInf(1, 0) = Scalar(inf, 0);
+  uInf(0, 1) = Scalar(inf, 0);
+  const DenseType ref = referenceDense(band);
+  // Sums over the stored coefficients only.
+  const auto bandTimesDense = [&](const DenseType& lhs, const DenseType& rhs) {
+    DenseType res = DenseType::Zero(lhs.rows(), rhs.cols());
+    for (Index i = 0; i < lhs.rows(); ++i)
+      for (Index j = 0; j < rhs.cols(); ++j)
+        for (Index k = numext::maxi<Index>(0, i - 1); k <= numext::mini<Index>(lhs.cols() - 1, i + 1); ++k)
+          res(i, j) += lhs(i, k) * rhs(k, j);
+    return res;
+  };
+  const auto denseTimesBand = [&](const DenseType& lhs, const DenseType& rhs) {
+    DenseType res = DenseType::Zero(lhs.rows(), rhs.cols());
+    for (Index i = 0; i < lhs.rows(); ++i)
+      for (Index j = 0; j < rhs.cols(); ++j)
+        for (Index k = numext::maxi<Index>(0, j - 1); k <= numext::mini<Index>(rhs.rows() - 1, j + 1); ++k)
+          res(i, j) += lhs(i, k) * rhs(k, j);
+    return res;
+  };
+  const DenseType bandInfRef = bandTimesDense(ref, xInf), denseInfRef = denseTimesBand(uInf, ref);
+  VERIFY((bandInfRef.array().real().isInf() || bandInfRef.array().imag().isInf()).any());
+  VERIFY((denseInfRef.array().real().isInf() || denseInfRef.array().imag().isInf()).any());
+  VERIFY(!bandInfRef.hasNaN() && !denseInfRef.hasNaN());
+  DenseType res = band * xInf;
+  VERIFY_IS_EQUAL(res, bandInfRef);
+  res = uInf * band;
+  VERIFY_IS_EQUAL(res, denseInfRef);
+  res.setZero(4, 2);
+  res += band * xInf;
+  VERIFY_IS_EQUAL(res, bandInfRef);
+  res.setZero(2, 4);
+  res -= uInf * band;
+  VERIFY_IS_EQUAL(res, DenseType(-denseInfRef));
+
+  // An infinite band coefficient.
+  band.coeffs()(1, 2) = Scalar(inf, 0);
+  const DenseType refInf = referenceDense(band);
+  res = band * x;
+  VERIFY_IS_EQUAL(res, bandTimesDense(refInf, x));
+  res = u * band;
+  VERIFY_IS_EQUAL(res, denseTimesBand(u, refInf));
+}
+
 // Diagonal products with scalar types whose product type depends on the operand order: C++14 instantiates only the
 // order of the side taken.
 template <int>
@@ -681,6 +737,7 @@ EIGEN_DECLARE_TEST(bandmatrix) {
   CALL_SUBTEST_5(bandmatrix_mixed_scalar_diagonal<0>());
   CALL_SUBTEST_6(bandmatrix_shared_storage<double>());
   CALL_SUBTEST_6(bandmatrix_shared_storage<std::complex<double>>());
+  CALL_SUBTEST_6(bandmatrix_complex_infinity<0>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_3(bandmatrix_composition_types<float>());
     CALL_SUBTEST_4(bandmatrix_composition_types<std::complex<double>>());
