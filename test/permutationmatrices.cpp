@@ -690,6 +690,25 @@ void transposition_side_asymmetry() {
   VERIFY_IS_EQUAL(Matrix3i(identity * tr.transpose()), P);
 }
 
+// tr.transpose() returns a proxy by value, so a product stored past the end of its statement must hold a copy of it.
+// Nested by reference, the products below read a dead temporary, which AddressSanitizer reports.
+void transposed_sequence_nested_by_value() {
+  using Tr = Transpositions<Dynamic>;
+  using Proxy = Transpose<TranspositionsBase<Tr>>;
+  VERIFY((std::is_same<Product<Proxy, MatrixXd, AliasFreeProduct>::LhsNested, const Proxy>::value));
+  Tr tr(4);
+  tr.indices() << 1, 2, 3, 3;
+  const PermutationMatrix<Dynamic> p(tr);
+  const MatrixXd a = MatrixXd::Random(4, 4);
+  const MatrixXd lower = a.triangularView<Lower>();
+  const auto dense = tr.transpose() * a;
+  const auto left = tr.transpose() * a.triangularView<Lower>();
+  const auto right = a.triangularView<Lower>() * tr.transpose();
+  VERIFY_IS_EQUAL(MatrixXd(dense), MatrixXd(p.inverse() * a));
+  VERIFY_IS_EQUAL(MatrixXd(left), MatrixXd(p.inverse() * lower));
+  VERIFY_IS_EQUAL(MatrixXd(right), MatrixXd(lower * p));
+}
+
 // Generic code that holds the base class of a sequence gets the same products as code that holds the derived type.
 template <typename Derived>
 void transposition_base_operand(const TranspositionsBase<Derived>& base) {
@@ -808,6 +827,7 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
         internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
   }
   CALL_SUBTEST_12(transposition_side_asymmetry());
+  CALL_SUBTEST_12(transposed_sequence_nested_by_value());
   CALL_SUBTEST_12(transposition_products_over_narrow_indices());
   {
     const int n = internal::random<int>(1, 12);

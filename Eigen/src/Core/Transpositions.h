@@ -319,8 +319,11 @@ EIGEN_DEVICE_FUNC const Product<TranspositionsDerived, MatrixDerived, AliasFreeP
 
 namespace internal {
 
+// transpose() returns this proxy by value, so expressions must nest it by value, as they do an inverse permutation.
 template <typename Derived>
-struct traits<Transpose<TranspositionsBase<Derived> > > : traits<Derived> {};
+struct traits<Transpose<TranspositionsBase<Derived> > > : traits<Derived> {
+  static constexpr unsigned int Flags = traits<Derived>::Flags & ~NestByRefBit;
+};
 
 }  // end namespace internal
 
