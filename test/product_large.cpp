@@ -396,10 +396,59 @@ void bug_1622() {
   VERIFY_IS_APPROX(K1, K2);
 }
 
+// The columns of an lhs may overlap, as for the sliding windows of a signal (a Map with outer stride 1), and then
+// rows * depth need not fit Index. With the depth or the columns blocked the rows were not, and the size rows * kc of
+// the packed lhs wrapped.
+template <typename Scalar, typename IndexType>
+void check_packed_lhs_is_countable() {
+  const IndexType highest = NumTraits<IndexType>::highest();
+  // Deep enough for the depth to be blocked, with the columns whole and blocked.
+  for (IndexType cols : {2, 4000}) {
+    IndexType kc = 1 << 16, mc = highest / 2, nc = cols;
+    internal::computeProductBlockingSizes<Scalar, Scalar, IndexType>(kc, mc, nc);
+    VERIFY(kc > 0 && mc > 0 && mc <= highest / kc);
+  }
+}
+
+template <int>
+void product_overlapping_columns() {
+  // A 32-bit index, as on a 32-bit target, and the configured one.
+  check_packed_lhs_is_countable<float, int>();
+  check_packed_lhs_is_countable<std::complex<double>, int>();
+  check_packed_lhs_is_countable<float, Index>();
+
+  using Blocking = internal::gemm_blocking_space<ColMajor, float, float, Dynamic, Dynamic, Dynamic>;
+  const Index rows = NumTraits<Index>::highest() / 2, cols = 2, depth = 1 << 16;
+  Blocking blocking(rows, cols, depth, 1, true);
+  VERIFY(blocking.mc() <= NumTraits<Index>::highest() / blocking.kc());
+  // The threads of a parallel product share one packed lhs of all the rows, which cannot be blocked: the depth is.
+  blocking.initParallel(rows, cols, depth, 2);
+  VERIFY(blocking.kc() > 0 && blocking.mc() <= NumTraits<Index>::highest() / blocking.kc());
+}
+
+template <typename Scalar>
+void gemm_padded_scaled_product() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index rows = 67, cols = 19, depth = 35;
+  Mat a = Mat::Random(rows + 2, depth), b = Mat::Random(depth + 3, cols);
+  Mat storage = Mat::Constant(rows + 1, cols, Scalar(7));
+  auto dst = storage.topRows(rows);
+  const auto lhs = a.topRows(rows);
+  const auto rhs = b.topRows(depth);
+  const Mat expected = lhs.lazyProduct(rhs);
+  dst.setConstant(NumTraits<Scalar>::quiet_NaN());
+  dst.noalias() = lhs * rhs;
+  VERIFY_IS_APPROX(dst, expected);
+  dst.noalias() += Scalar(2) * lhs * rhs;
+  VERIFY_IS_APPROX(dst, Scalar(3) * expected);
+  VERIFY_IS_EQUAL(storage.bottomRows(1), Mat::Constant(1, cols, Scalar(7)));
+}
+
 EIGEN_DECLARE_TEST(product_large) {
 #if (defined(EIGEN_VECTORIZE_ALTIVEC) || defined(EIGEN_VECTORIZE_VSX)) && defined(__unix__)
   CALL_SUBTEST_11(gemv_bfloat16_strided_tail<0>());
 #endif
+  CALL_SUBTEST_2(gemm_padded_scaled_product<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(product(
         MatrixXf(internal::random<int>(1, EIGEN_TEST_MAX_SIZE), internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
@@ -433,6 +482,7 @@ EIGEN_DECLARE_TEST(product_large) {
   }
 
   CALL_SUBTEST_6(product_large_regressions<0>());
+  CALL_SUBTEST_6(product_overlapping_columns<0>());
   CALL_SUBTEST_6(bug_gemv_rowmajor_large_stride<0>());
   CALL_SUBTEST_6(gemv_small_cols_systematic<0>());
   CALL_SUBTEST_6(gemv_rowmajor_large_stride_varied_rows<0>());

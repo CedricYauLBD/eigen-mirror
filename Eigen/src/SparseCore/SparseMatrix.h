@@ -115,6 +115,46 @@ struct functor_traits<sparse_reserve_op<Scalar>> {
   enum { Cost = 1, PacketAccess = false, IsRepeatable = true };
 };
 
+// The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
+// StorageIndex can be wider than Index (long long with a 32-bit Index).
+template <typename StorageIndex>
+inline Index sparse_max_stored_entries() {
+  using WideIndex = typename std::common_type<Index, StorageIndex>::type;
+  return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
+}
+
+// A reservation size from the user's container as an Index. A negative integer gives -1, since the callers treat every
+// negative size alike; a size above Index's range throws, where narrowing it first could give a small positive value.
+// The upper check is made only for a source type that can exceed Index, which also avoids a comparison that is always
+// false for an unsigned type (-Wtype-limits, C4296).
+template <typename Size>
+inline Index sparse_reserve_size_upper(const Size& size, std::true_type /*can exceed Index*/) {
+  if (size > static_cast<Size>(NumTraits<Index>::highest())) throw_std_bad_alloc();
+  return static_cast<Index>(size);
+}
+template <typename Size>
+inline Index sparse_reserve_size_upper(const Size& size, std::false_type /*fits in Index*/) {
+  return static_cast<Index>(size);
+}
+template <typename Size>
+inline Index sparse_reserve_size(const Size& size, std::true_type /*is integer*/, std::true_type /*is signed*/) {
+  if (size < Size(0)) return Index(-1);
+  return sparse_reserve_size_upper(size, bool_constant<(sizeof(Size) > sizeof(Index))>());
+}
+template <typename Size>
+inline Index sparse_reserve_size(const Size& size, std::true_type /*is integer*/, std::false_type /*is signed*/) {
+  return sparse_reserve_size_upper(size, bool_constant<(sizeof(Size) >= sizeof(Index))>());
+}
+template <typename Size, typename IsSigned>
+inline Index sparse_reserve_size(const Size& size, std::false_type /*is integer*/, IsSigned) {
+  return convert_index<Index>(size);
+}
+template <typename Size>
+inline Index sparse_reserve_size(const Size& size) {
+  return sparse_reserve_size(size, bool_constant<NumTraits<Size>::IsInteger>(),
+                             bool_constant<NumTraits<Size>::IsSigned>());
+}
+
 }  // end namespace internal
 
 template <typename Scalar_, int Options_, typename StorageIndex_>
@@ -331,6 +371,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       \endcode
     * for \c i in the [0,this->outerSize()[ range.
     * Typical choices include std::vector<int>, Eigen::VectorXi, Eigen::VectorXi::Constant, etc.
+    *
+    * \throws std::bad_alloc if \c Index or \c StorageIndex cannot hold the number of stored entries plus the
+    * reserved ones; the matrix is then left unchanged.
     */
   template <class SizesType>
   inline void reserve(const SizesType& reserveSizes);
@@ -345,12 +388,24 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
  protected:
   template <class SizesType>
   inline void reserveInnerVectors(const SizesType& reserveSizes) {
+    // Each size is checked against the room left, before anything is modified: the sum itself can wrap around to a
+    // small reservation.
+    const Index maxSize = internal::sparse_max_stored_entries<StorageIndex>();
     if (isCompressed()) {
+      const Index maxReserveSize = maxSize - m_data.size();
       Index totalReserveSize = 0;
-      for (Index j = 0; j < m_outerSize; ++j) totalReserveSize += internal::convert_index<Index>(reserveSizes[j]);
+      for (Index j = 0; j < m_outerSize; ++j) {
+        // Negative: passed as such, or an unsigned size beyond the range of Index.
+        Index reserveSize = internal::sparse_reserve_size(reserveSizes[j]);
+        if (reserveSize < 0 || reserveSize > maxReserveSize - totalReserveSize) internal::throw_std_bad_alloc();
+        totalReserveSize += reserveSize;
+      }
 
       // if reserveSizes is empty, don't do anything!
       if (totalReserveSize == 0) return;
+
+      // Reserve first: if it throws, the matrix is still compressed and unchanged.
+      m_data.reserve(totalReserveSize);
 
       // turn the matrix into non-compressed mode
       m_innerNonZeros = internal::conditional_aligned_new_auto<StorageIndex, true>(m_outerSize);
@@ -361,11 +416,10 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       Index count = 0;
       for (Index j = 0; j < m_outerSize; ++j) {
         newOuterIndex[j] = internal::convert_index<StorageIndex>(count);
-        Index reserveSize = internal::convert_index<Index>(reserveSizes[j]);
+        Index reserveSize = internal::sparse_reserve_size(reserveSizes[j]);
         count += reserveSize + internal::convert_index<Index>(m_outerIndex[j + 1] - m_outerIndex[j]);
       }
 
-      m_data.reserve(totalReserveSize);
       StorageIndex previousOuterIndex = m_outerIndex[m_outerSize];
       for (Index j = m_outerSize - 1; j >= 0; --j) {
         StorageIndex innerNNZ = previousOuterIndex - m_outerIndex[j];
@@ -390,6 +444,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
       m_data.resize(internal::convert_index<Index>(m_outerIndex[m_outerSize]));
     } else {
+      // A size beyond the range of Index throws here, before anything is allocated.
+      for (Index j = 0; j < m_outerSize; ++j) internal::sparse_reserve_size(reserveSizes[j]);
       StorageIndex* newOuterIndex = internal::conditional_aligned_new_auto<StorageIndex, true>(m_outerSize + 1);
 
       Index count = 0;
@@ -397,13 +453,22 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
         newOuterIndex[j] = internal::convert_index<StorageIndex>(count);
         Index alreadyReserved =
             internal::convert_index<Index>(m_outerIndex[j + 1] - m_outerIndex[j] - m_innerNonZeros[j]);
-        Index reserveSize = internal::convert_index<Index>(reserveSizes[j]);
+        Index reserveSize = internal::sparse_reserve_size(reserveSizes[j]);
         Index toReserve = numext::maxi(reserveSize, alreadyReserved);
-        count += toReserve + internal::convert_index<Index>(m_innerNonZeros[j]);
+        Index innerNNZ = internal::convert_index<Index>(m_innerNonZeros[j]);
+        if (toReserve > maxSize - count - innerNNZ) {
+          internal::conditional_aligned_delete_auto<StorageIndex, true>(newOuterIndex, m_outerSize + 1);
+          internal::throw_std_bad_alloc();
+        }
+        count += toReserve + innerNNZ;
       }
       newOuterIndex[m_outerSize] = internal::convert_index<StorageIndex>(count);
 
-      m_data.resize(count);
+      EIGEN_TRY { m_data.resize(count); }
+      EIGEN_CATCH(...) {
+        internal::conditional_aligned_delete_auto<StorageIndex, true>(newOuterIndex, m_outerSize + 1);
+        EIGEN_THROW;
+      }
       for (Index j = m_outerSize - 1; j >= 0; --j) {
         StorageIndex innerNNZ = m_innerNonZeros[j];
         StorageIndex begin = m_outerIndex[j];
@@ -742,10 +807,20 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       for (Index j = 0; j < m_outerSize; j++) {
         Index start = m_outerIndex[j];
         Index end = isCompressed() ? m_outerIndex[j + 1] : start + m_innerNonZeros[j];
-        Index lb = m_data.searchLowerIndex(start, end, newInnerSize);
-        if (lb != end) {
+        // The inner indices need not be sorted (SparseQR::matrixR() returns such a matrix), so a binary search cannot
+        // find the entries to drop: k stops at the first one, and the entries behind it that stay are packed.
+        Index k = start;
+        while (k < end && m_data.index(k) < newInnerSize) ++k;
+        for (Index i = k + 1; i < end; ++i) {
+          if (m_data.index(i) < newInnerSize) {
+            m_data.value(k) = internal::move_if_assignable(m_data.value(i));
+            m_data.index(k) = m_data.index(i);
+            ++k;
+          }
+        }
+        if (k != end) {
           uncompress();
-          m_innerNonZeros[j] = StorageIndex(lb - start);
+          m_innerNonZeros[j] = StorageIndex(k - start);
         }
       }
     }
@@ -809,6 +884,14 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   /** Default constructor yielding an empty \c 0 \c x \c 0 matrix */
   inline SparseMatrix() : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) { resize(0, 0); }
 
+ private:
+  // The target of the delegating constructors below. Delegating makes the object complete before the body runs, so
+  // the destructor frees a partial allocation if the body throws. Unlike the default constructor, this one allocates
+  // nothing, since the body sizes the matrix itself.
+  struct EmptyStorageTag {};
+  explicit SparseMatrix(EmptyStorageTag) : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {}
+
+ public:
   /** Constructs a \a rows \c x \a cols empty matrix */
   inline SparseMatrix(Index rows, Index cols) : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
     resize(rows, cols);
@@ -816,8 +899,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
   /** Constructs a sparse matrix from the sparse expression \a other */
   template <typename OtherDerived>
-  inline SparseMatrix(const SparseMatrixBase<OtherDerived>& other)
-      : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
+  inline SparseMatrix(const SparseMatrixBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     EIGEN_STATIC_ASSERT(
         (std::is_same<Scalar, typename OtherDerived::Scalar>::value),
         YOU_MIXED_DIFFERENT_NUMERIC_TYPES__YOU_NEED_TO_USE_THE_CAST_METHOD_OF_MATRIXBASE_TO_CAST_NUMERIC_TYPES_EXPLICITLY)
@@ -834,8 +916,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
   /** Constructs a sparse matrix from the sparse selfadjoint view \a other */
   template <typename OtherDerived, unsigned int UpLo>
-  inline SparseMatrix(const SparseSelfAdjointView<OtherDerived, UpLo>& other)
-      : m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
+  inline SparseMatrix(const SparseSelfAdjointView<OtherDerived, UpLo>& other) : SparseMatrix(EmptyStorageTag()) {
     Base::operator=(other);
   }
 
@@ -848,23 +929,18 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   }
 
   /** Copy constructor (it performs a deep copy) */
-  inline SparseMatrix(const SparseMatrix& other)
-      : Base(), m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
-    *this = other.derived();
-  }
+  inline SparseMatrix(const SparseMatrix& other) : SparseMatrix(EmptyStorageTag()) { *this = other.derived(); }
 
   /** \brief Copy constructor with in-place evaluation */
   template <typename OtherDerived>
-  SparseMatrix(const ReturnByValue<OtherDerived>& other)
-      : Base(), m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
+  SparseMatrix(const ReturnByValue<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     initAssignment(other);
     other.evalTo(*this);
   }
 
   /** \brief Copy constructor with in-place evaluation */
   template <typename OtherDerived>
-  explicit SparseMatrix(const DiagonalBase<OtherDerived>& other)
-      : Base(), m_outerSize(0), m_innerSize(0), m_outerIndex(0), m_innerNonZeros(0) {
+  explicit SparseMatrix(const DiagonalBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     *this = other.derived();
   }
 
@@ -925,6 +1001,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
   template <typename Lhs, typename Rhs>
   inline SparseMatrix& operator=(const Product<Lhs, Rhs, AliasFreeProduct>& other);
+
+  template <typename Lhs, typename Rhs>
+  inline SparseMatrix& operator=(const SparseView<Product<Lhs, Rhs, AliasFreeProduct>>& other);
 
   template <typename OtherDerived>
   EIGEN_DONT_INLINE SparseMatrix& operator=(const SparseMatrixBase<OtherDerived>& other);
@@ -1180,13 +1259,14 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
   StorageIndex* outer = trmat.outerIndexPtr();
 
   // outer[j + 1] = number of triplets in vector j.
+  const Index maxSize = sparse_max_stored_entries<StorageIndex>();
   Index nonZeros = 0;
   for (InputIterator it(begin); it != end; ++it) {
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
     StorageIndex j = convert_index<StorageIndex>(IsRowMajor ? it->col() : it->row());
-    eigen_assert(nonZeros < NumTraits<StorageIndex>::highest() &&
-                 "non-zero count exceeds StorageIndex range, use a wider StorageIndex (e.g. int64_t)");
-    if (nonZeros >= NumTraits<StorageIndex>::highest()) internal::throw_std_bad_alloc();
+    eigen_assert(nonZeros < maxSize &&
+                 "non-zero count exceeds the range of StorageIndex (use a wider one, e.g. int64_t) or of Index");
+    if (nonZeros >= maxSize) internal::throw_std_bad_alloc();
     ++outer[j + 1];
     nonZeros++;
   }
@@ -1239,6 +1319,7 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
   StorageIndex previous_j = kEmptyIndexValue;
   StorageIndex previous_i = kEmptyIndexValue;
   // scan triplets to determine allocation size before constructing matrix
+  const Index maxSize = sparse_max_stored_entries<StorageIndex>();
   Index nonZeros = 0;
   for (InputIterator it(begin); it != end; ++it) {
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
@@ -1248,9 +1329,9 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
     // identify duplicates by examining previous location
     bool duplicate = (previous_j == j) && (previous_i == i);
     if (!duplicate) {
-      eigen_assert(nonZeros < NumTraits<StorageIndex>::highest() &&
-                   "non-zero count exceeds StorageIndex range, use a wider StorageIndex (e.g. int64_t)");
-      if (nonZeros >= NumTraits<StorageIndex>::highest()) internal::throw_std_bad_alloc();
+      eigen_assert(nonZeros < maxSize &&
+                   "non-zero count exceeds the range of StorageIndex (use a wider one, e.g. int64_t) or of Index");
+      if (nonZeros >= maxSize) internal::throw_std_bad_alloc();
       nonZeros++;
       mat.outerIndexPtr()[j + 1]++;
       previous_j = j;
@@ -1386,9 +1467,10 @@ class sparse_transposed_copy_source<Src, true> {
     if (m_outer == nullptr) {
       count(outer, 0, m_vectorNonZeros);
     } else if (m_innerNonZeros == nullptr) {
-      count(outer, m_outer[0], m_outer[m_outerSize]);
+      count(outer, convert_index<Index>(m_outer[0]), convert_index<Index>(m_outer[m_outerSize]));
     } else {
-      for (Index j = 0; j < m_outerSize; ++j) count(outer, m_outer[j], m_outer[j] + m_innerNonZeros[j]);
+      for (Index j = 0; j < m_outerSize; ++j)
+        count(outer, convert_index<Index>(m_outer[j]), convert_index<Index>(m_outer[j] + m_innerNonZeros[j]));
     }
   }
 
@@ -1399,8 +1481,8 @@ class sparse_transposed_copy_source<Src, true> {
       return;
     }
     for (Index j = 0; j < m_outerSize; ++j) {
-      Index end = m_innerNonZeros == nullptr ? m_outer[j + 1] : m_outer[j] + m_innerNonZeros[j];
-      scatter(j, m_outer[j], end, cursor, indices, values);
+      Index end = convert_index<Index>(m_innerNonZeros == nullptr ? m_outer[j + 1] : m_outer[j] + m_innerNonZeros[j]);
+      scatter(j, convert_index<Index>(m_outer[j]), end, cursor, indices, values);
     }
   }
 
@@ -1627,33 +1709,35 @@ void SparseMatrix<Scalar_, Options_, StorageIndex_>::collapseDuplicates(DenseBas
   eigen_assert(wi.size() == m_innerSize);
   constexpr StorageIndex kEmptyIndexValue(-1);
   wi.setConstant(kEmptyIndexValue);
-  StorageIndex count = 0;
+  Index count = 0;
   const bool is_compressed = isCompressed();
   // for each inner-vector, wi[inner_index] will hold the position of first element into the index/value buffers
   for (Index j = 0; j < m_outerSize; ++j) {
-    const StorageIndex newBegin = count;
-    const StorageIndex end = is_compressed ? m_outerIndex[j + 1] : m_outerIndex[j] + m_innerNonZeros[j];
-    for (StorageIndex k = m_outerIndex[j]; k < end; ++k) {
-      StorageIndex i = m_data.index(k);
-      if (wi(i) >= newBegin) {
+    const Index newBegin = count;
+    const Index end =
+        internal::convert_index<Index>(is_compressed ? m_outerIndex[j + 1] : m_outerIndex[j] + m_innerNonZeros[j]);
+    for (Index k = internal::convert_index<Index>(m_outerIndex[j]); k < end; ++k) {
+      const Index i = internal::convert_index<Index>(m_data.index(k));
+      const Index primary = internal::convert_index<Index>(wi(i));
+      if (primary >= newBegin) {
         // entry at k is a duplicate
         // accumulate it into the primary entry located at wi(i)
-        m_data.value(wi(i)) = dup_func(m_data.value(wi(i)), m_data.value(k));
+        m_data.value(primary) = dup_func(m_data.value(primary), m_data.value(k));
       } else {
         // k is the primary entry in j with inner index i
         // shift it to the left and record its location at wi(i). Until the first duplicate it is already in place,
         // where a self-move would leave it unspecified; a trivially copyable scalar is assigned anyway.
         if (std::is_trivially_copyable<Scalar>::value || count != k) {
-          m_data.index(count) = i;
+          m_data.index(count) = m_data.index(k);
           m_data.value(count) = internal::move_if_assignable(m_data.value(k));
         }
-        wi(i) = count;
+        wi(i) = internal::convert_index<StorageIndex>(count);
         ++count;
       }
     }
-    m_outerIndex[j] = newBegin;
+    m_outerIndex[j] = internal::convert_index<StorageIndex>(newBegin);
   }
-  m_outerIndex[m_outerSize] = count;
+  m_outerIndex[m_outerSize] = internal::convert_index<StorageIndex>(count);
   m_data.resize(count);
 
   // turn the matrix into compressed form (if it is not already)
@@ -1701,7 +1785,7 @@ SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(const SparseMatrixBase<
     // outer[i + 1] = start of vector i; placing the entries of vector i advances it to the start of vector i + 1.
     Index count = 0;
     for (Index i = 0; i < destOuterSize; ++i) {
-      Index size = outer[i + 1];
+      Index size = internal::convert_index<Index>(outer[i + 1]);
       outer[i + 1] = internal::convert_index<StorageIndex>(count);
       count += size;
     }
@@ -1898,12 +1982,17 @@ struct evaluator<SparseMatrix<Scalar_, Options_, StorageIndex_>>
 
 }  // namespace internal
 
-// Specialization for SparseMatrix.
+// Specialization for SparseMatrix with trivially copyable coefficients.
 // Serializes [rows, cols, isCompressed, outerSize, innerBufferSize,
 // innerNonZeros, outerIndices, innerIndices, values].
+// deserialize() returns sorted inner vectors, so an unsorted matrix does not round-trip byte for byte, and rejects a
+// repeated inner index.
 template <typename Scalar, int Options, typename StorageIndex>
 class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
  public:
+  static_assert(std::is_trivially_copyable<Scalar>::value,
+                "Bytewise serialization requires trivially copyable coefficients");
+
   using SparseMat = SparseMatrix<Scalar, Options, StorageIndex>;
 
   struct Header {
@@ -1932,8 +2021,16 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
     if (EIGEN_PREDICT_FALSE(dest + size(value) > end)) return nullptr;
 
     const size_t header_bytes = sizeof(Header);
-    Header header = {value.rows(), value.cols(), value.isCompressed(), value.outerSize(),
-                     value.outerIndexPtr()[value.outerSize()]};
+    // Header has padding after `compressed`, which is serialized with the fields. An initializer list leaves it
+    // holding what the stack held before, so the header is zeroed and then filled in.
+    Header header;
+    EIGEN_USING_STD(memset)
+    memset(&header, 0, header_bytes);
+    header.rows = value.rows();
+    header.cols = value.cols();
+    header.compressed = value.isCompressed();
+    header.outer_size = value.outerSize();
+    header.inner_buffer_size = value.outerIndexPtr()[value.outerSize()];
     EIGEN_USING_STD(memcpy)
     memcpy(dest, &header, header_bytes);
     dest += header_bytes;
@@ -1951,15 +2048,26 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
     memcpy(dest, value.outerIndexPtr(), data_bytes);
     dest += data_bytes;
 
-    // Inner indices.
-    data_bytes = sizeof(StorageIndex) * header.inner_buffer_size;
-    if (data_bytes != 0) memcpy(dest, value.innerIndexPtr(), data_bytes);
-    dest += data_bytes;
-
-    // Values.
-    data_bytes = sizeof(Scalar) * header.inner_buffer_size;
-    if (data_bytes != 0) memcpy(dest, value.valuePtr(), data_bytes);
-    dest += data_bytes;
+    // Inner indices and values. The reserved slots after the live entries of an uncompressed matrix hold whatever the
+    // memory held before, so they are written as zeros rather than copied.
+    const std::size_t index_bytes = sizeof(StorageIndex) * header.inner_buffer_size;
+    const std::size_t value_bytes = sizeof(Scalar) * header.inner_buffer_size;
+    uint8_t* const dest_values = dest + index_bytes;
+    if (header.compressed) {
+      if (index_bytes != 0) memcpy(dest, value.innerIndexPtr(), index_bytes);
+      if (value_bytes != 0) memcpy(dest_values, value.valuePtr(), value_bytes);
+    } else if (index_bytes != 0) {
+      memset(dest, 0, index_bytes + value_bytes);
+      for (Index j = 0; j < header.outer_size; ++j) {
+        const Index start = value.outerIndexPtr()[j];
+        const Index live = value.innerNonZeroPtr()[j];
+        if (live == 0) continue;
+        memcpy(dest + sizeof(StorageIndex) * start, value.innerIndexPtr() + start, sizeof(StorageIndex) * live);
+        memcpy(dest_values + sizeof(Scalar) * start, value.valuePtr() + start, sizeof(Scalar) * live);
+      }
+    }
+    internal::clear_serialized_padding<Scalar>(dest_values, value_bytes);
+    dest += index_bytes + value_bytes;
 
     return dest;
   }
@@ -1982,12 +2090,23 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
     numext::uint64_t remaining = static_cast<numext::uint64_t>(end - src);
     if (EIGEN_PREDICT_FALSE(
             compressed_byte > 1 || header.rows < 0 || header.cols < 0 ||
-            header.outer_size != (SparseMat::IsRowMajor ? header.rows : header.cols) || header.inner_buffer_size < 0 ||
+            header.outer_size != (SparseMat::IsRowMajor ? header.rows : header.cols) ||
+            header.outer_size == NumTraits<Index>::highest() || header.inner_buffer_size < 0 ||
             header.inner_buffer_size > NumTraits<StorageIndex>::highest() ||
             !take(remaining, compressed ? 0 : header.outer_size, sizeof(StorageIndex)) ||
             !take(remaining, static_cast<numext::uint64_t>(header.outer_size) + 1, sizeof(StorageIndex)) ||
             !take(remaining, header.inner_buffer_size, sizeof(StorageIndex)) ||
             !take(remaining, header.inner_buffer_size, sizeof(Scalar))))
+      return nullptr;
+    // No array backs the inner size, so the buffer does not bound it. Reject one that makes rows * cols wrap: size()
+    // would return the wrapped product, and a dense destination would allocate that many coefficients, too few for the
+    // entries assigned to it. The limit is 64 bits rather than Index, since with a 32-bit Index ordinary sparse
+    // matrices have more coefficients than Index can count: resize() accepts them and serialize() writes them, so
+    // they must be read back. Their size() overflows however they were made.
+    using Count = numext::uint64_t;
+    const Count inner_size = static_cast<Count>(SparseMat::IsRowMajor ? header.cols : header.rows);
+    const Count max_coeffs = static_cast<Count>(NumTraits<numext::int64_t>::highest());
+    if (EIGEN_PREDICT_FALSE(header.outer_size != 0 && inner_size > max_coeffs / static_cast<Count>(header.outer_size)))
       return nullptr;
 
     value.setZero();
@@ -2030,7 +2149,15 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
     }
     src += data_bytes;
 
-    if (EIGEN_PREDICT_FALSE(!valid_indices(value))) {
+    Index first_unordered;
+    if (EIGEN_PREDICT_FALSE(!valid_entries(value, first_unordered))) {
+      value.resize(0, 0);
+      return nullptr;
+    }
+    // Blocks, conservativeResize(), the orderings and others rely on inner vectors that are sorted and free of
+    // duplicates. An unsorted matrix can be serialized (SparseQR::matrixR() is one), so sort it; a repeated inner index
+    // is a parsing error.
+    if (EIGEN_PREDICT_FALSE(first_unordered != value.outerSize() && !sort_and_check_unique(value, first_unordered))) {
       value.resize(0, 0);
       return nullptr;
     }
@@ -2046,13 +2173,17 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
   }
 
   // The index arrays are untrusted too. Outer vector j stores its entries in [outer[j], outer[j] + nnz[j]) of the
-  // value buffer, nnz[j] = outer[j + 1] - outer[j] when compressed; each must lie in the buffer and have an inner index
-  // in [0, innerSize()). Unused entries of an uncompressed matrix are not read.
-  EIGEN_DEVICE_FUNC static bool valid_indices(const SparseMat& value) {
+  // value buffer, nnz[j] = outer[j + 1] - outer[j] when compressed; each must lie in the buffer, have an inner index
+  // in [0, innerSize()) and hold a value that can be read. Unused entries of an uncompressed matrix are not read: the
+  // sender never wrote them, so their bytes are arbitrary in a valid buffer too.
+  // Sets first_unordered to the first outer vector whose inner indices do not strictly increase, or outerSize().
+  EIGEN_DEVICE_FUNC static bool valid_entries(const SparseMat& value, Index& first_unordered) {
     const StorageIndex* outer = value.outerIndexPtr();
     const StorageIndex* inner_non_zeros = value.innerNonZeroPtr();
     const StorageIndex* inner = value.innerIndexPtr();
+    const uint8_t* values = reinterpret_cast<const uint8_t*>(value.valuePtr());
     const Index buffer_size = value.data().size();
+    first_unordered = value.outerSize();
     if (outer[0] != 0 || outer[value.outerSize()] != buffer_size) return false;
     for (Index j = 0; j < value.outerSize(); ++j) {
       if (outer[j + 1] < outer[j] || outer[j + 1] > buffer_size) return false;
@@ -2061,8 +2192,28 @@ class Serializer<SparseMatrix<Scalar, Options, StorageIndex>, void> {
         if (inner_non_zeros[j] < 0 || inner_non_zeros[j] > outer[j + 1] - outer[j]) return false;
         stop = outer[j] + inner_non_zeros[j];
       }
+      bool ordered = true;
       for (Index k = outer[j]; k < stop; ++k) {
         if (inner[k] < 0 || inner[k] >= value.innerSize()) return false;
+        if (k > outer[j] && inner[k] <= inner[k - 1]) ordered = false;
+      }
+      if (!ordered && first_unordered == value.outerSize()) first_unordered = j;
+      if (!internal::valid_serialized_values<Scalar>(values + outer[j] * sizeof(Scalar), stop - outer[j])) return false;
+    }
+    return true;
+  }
+
+  // Sorts the outer vectors from `first` on that are not sorted; false if one stores an inner index twice. The indices
+  // must be valid.
+  EIGEN_DEVICE_FUNC static bool sort_and_check_unique(SparseMat& value, Index first) {
+    for (Index j = first; j < value.outerSize(); ++j) {
+      if (value.innerIndicesAreSorted(j, j + 1) != j + 1) value.sortInnerIndices(j, j + 1);
+      const StorageIndex* inner = value.innerIndexPtr();
+      const Index start = value.outerIndexPtr()[j];
+      const Index stop =
+          value.isCompressed() ? Index(value.outerIndexPtr()[j + 1]) : start + value.innerNonZeroPtr()[j];
+      for (Index k = start; k < stop; ++k) {
+        if (k > start && inner[k] == inner[k - 1]) return false;
       }
     }
     return true;

@@ -16,10 +16,7 @@ namespace internal {
 // Stable reductions separately round up to keep scaled magnitudes at most one. At the upper exponent boundary, the
 // scale is clamped to keep its reciprocal normal; for the standard binary formats this leaves magnitudes below four.
 template <typename Scalar>
-struct supports_power_of_two_scaling
-    : bool_constant<(std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) &&
-                    std::numeric_limits<Scalar>::is_iec559 && std::numeric_limits<Scalar>::radix == 2 &&
-                    (sizeof(Scalar) == sizeof(numext::uint32_t) || sizeof(Scalar) == sizeof(numext::uint64_t))> {};
+struct supports_power_of_two_scaling : has_iec559_binary_encoding<Scalar> {};
 
 #if !defined(EIGEN_GPU_COMPILE_PHASE)
 template <>
@@ -360,7 +357,7 @@ template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE int frexp_exponent_preserving_subnormals_impl(const Scalar& value, false_type) {
   int exponent = 0;
   EIGEN_USING_STD(frexp);
-  frexp(value, &exponent);
+  (void)frexp(value, &exponent);
   return exponent;
 }
 template <typename Scalar>
@@ -677,7 +674,7 @@ struct safe_scaling<long double, true> : safe_scaling_operations<long double, tr
   static EIGEN_STRONG_INLINE safe_scaling_factors<long double> compute_floor_factors(const long double& value) {
     EIGEN_USING_STD(frexp);
     int exponent = 0;
-    frexp(value, &exponent);
+    (void)frexp(value, &exponent);
     return compute_factors_from_exponent(exponent - 1);
   }
 
@@ -830,7 +827,9 @@ class scaled_product {
       magnitude *= RealScalar(2);
       --exponent;
     }
-    return numext::log(magnitude) + RealScalar(exponent) * numext::log(RealScalar(2));
+    // The literal, not log(2): Clang folds log(2) of a 128-bit long double with the accuracy of double (seen with
+    // Clang 21 for riscv64). RealScalar is a built-in type here, see has_scaled_product.
+    return numext::log(magnitude) + RealScalar(exponent) * RealScalar(EIGEN_LN2);
   }
 
  private:

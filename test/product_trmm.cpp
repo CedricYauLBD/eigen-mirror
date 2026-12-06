@@ -8,8 +8,20 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+// Part 5 takes dimensions up to the largest Index, which only a 32-bit one lets it reach.
+#ifdef EIGEN_TEST_PART_5
+#undef EIGEN_DEFAULT_DENSE_INDEX_TYPE
+#define EIGEN_DEFAULT_DENSE_INDEX_TYPE int
+#endif
+
 #include "main.h"
 #include "product_test_helpers.h"
+
+#if EIGEN_GNUC_STRICT_AT_LEAST(6, 0, 0)
+#pragma GCC diagnostic ignored "-Wignored-attributes"
+#endif
+
+#include "guard_page_buffer.h"
 
 // Sets the coefficients that the triangular view of the given Mode does not own, including implicit diagonals, to NaN.
 template <int Mode, typename MatrixType>
@@ -294,6 +306,49 @@ void trmm_wide_depth_blocks() {
       }
 }
 
+#if defined(__linux__)
+// Blocking loops over a dimension n that is within one block of the largest Index: the start of the last block plus
+// the block size does not fit Index.
+template <typename Scalar>
+void trmm_blocks_up_to_largest_index() {
+  struct Blocking : internal::level3_blocking<Scalar, Scalar> {
+    Blocking(Index mc, Index kc) {
+      this->m_mc = mc;
+      this->m_nc = 1;
+      this->m_kc = kc;
+    }
+  };
+  using LeftLower = internal::product_triangular_matrix_matrix<Scalar, Index, Lower, true, ColMajor, false, ColMajor,
+                                                               false, ColMajor, 1>;
+  using LeftUpper = internal::product_triangular_matrix_matrix<Scalar, Index, Upper, true, ColMajor, false, ColMajor,
+                                                               false, ColMajor, 1>;
+  using RightLower = internal::product_triangular_matrix_matrix<Scalar, Index, Lower, false, ColMajor, false, ColMajor,
+                                                                false, ColMajor, 1>;
+  // Only a 32-bit Index on a 64-bit target leaves the address space room for n coefficients.
+  if (sizeof(void*) <= sizeof(Index)) return;
+  // n + 1 + 1 fits Index, as the public products require; blocks of 2^20 leave a partial one at the end.
+  const Index n = NumTraits<Index>::highest() - 2, block = Index(1) << 20;
+  const Scalar one(1);
+  Scalar res(0);
+
+  // Row blocks read a column of n coefficients: an n x 1 lower trapezoid times 1 x 0, and n x 1 times a 1 x 0 lower
+  // trapezoid, which have no result to allocate. The column ends at a guard page, where a block that runs past it
+  // faults. Linux backs pages that are only read with its zero page: they take address space, but no memory.
+  const test::GuardPageBuffer buffer(std::size_t(n) * sizeof(Scalar));
+  const Scalar* column = buffer.place_at_end<Scalar>(std::size_t(n));
+  Blocking rowBlocks(block, 1);
+  LeftLower::run(n, 0, 1, column, n, &one, 1, &res, 1, n, one, rowBlocks);
+  RightLower::run(n, 0, 1, column, n, &one, 1, &res, 1, n, one, rowBlocks);
+
+  // Depth blocks of a product without rows or columns access no coefficient: a 0 x n upper trapezoid times n x 0, and
+  // 0 x n times an n x 0 lower trapezoid.
+  Blocking depthBlocks(1, block);
+  LeftUpper::run(0, 0, n, &one, 1, &one, n, &res, 1, 1, one, depthBlocks);
+  RightLower::run(0, 0, n, &one, 1, &one, n, &res, 1, 1, one, depthBlocks);
+  VERIFY_IS_EQUAL(res, Scalar(0));
+}
+#endif
+
 #define CALL_ALL_ORDERS(NB, SCALAR, MODE)                                             \
   EIGEN_CAT(CALL_SUBTEST_, NB)((trmm<SCALAR, MODE, ColMajor, ColMajor, ColMajor>())); \
   EIGEN_CAT(CALL_SUBTEST_, NB)((trmm<SCALAR, MODE, ColMajor, ColMajor, RowMajor>())); \
@@ -314,6 +369,38 @@ void trmm_wide_depth_blocks() {
   CALL_ALL_ORDERS(EIGEN_CAT(1, NB), SCALAR, Lower)         \
   CALL_ALL_ORDERS(EIGEN_CAT(2, NB), SCALAR, UnitLower)     \
   CALL_ALL_ORDERS(EIGEN_CAT(3, NB), SCALAR, StrictlyLower)
+
+template <typename Scalar, int R, int C, int D>
+void trmm_blocking_space_size_check() {
+  constexpr int kExpectedSlack = int(EIGEN_DEFAULT_ALIGN_BYTES / sizeof(Scalar));
+  constexpr int kPanelAlignBytes = internal::plain_enum_min(
+      int(internal::unpacket_traits<typename internal::packet_traits<Scalar>::type>::alignment),
+      int(EIGEN_DEFAULT_ALIGN_BYTES));
+  STATIC_CHECK(kPanelAlignBytes / int(sizeof(Scalar)) <= kExpectedSlack);
+  struct ExpectedGemmBlockingSpace : internal::level3_blocking<Scalar, Scalar> {
+#if EIGEN_MAX_STATIC_ALIGN_BYTES >= EIGEN_DEFAULT_ALIGN_BYTES
+    EIGEN_ALIGN_MAX Scalar a[R * D];
+    EIGEN_ALIGN_MAX Scalar b[C * D + kExpectedSlack];
+#else
+    EIGEN_ALIGN_MAX char a[R * D * sizeof(Scalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
+    EIGEN_ALIGN_MAX char b[(C * D + kExpectedSlack) * sizeof(Scalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
+#endif
+  };
+  STATIC_CHECK(
+      (sizeof(internal::gemm_blocking_space<ColMajor, Scalar, Scalar, R, C, D>) == sizeof(ExpectedGemmBlockingSpace)));
+}
+
+void trmm_blocking_space_checks() {
+  trmm_blocking_space_size_check<float, 8, 9, 7>();
+  trmm_blocking_space_size_check<Eigen::half, 8, 9, 7>();
+  trmm_blocking_space_size_check<Eigen::half, 8, 11, 8>();
+  trmm_blocking_space_size_check<Eigen::half, 8, 16, 7>();
+  internal::gemm_blocking_space<ColMajor, float, float, 0, 0, 0> zero_space(0, 0, 0, 1, false);
+  zero_space.allocateAll();
+  VERIFY_IS_EQUAL(zero_space.mc(), 0);
+  VERIFY_IS_EQUAL(zero_space.nc(), 0);
+  VERIFY_IS_EQUAL(zero_space.kc(), 0);
+}
 
 EIGEN_DECLARE_TEST(product_trmm) {
   for (int i = 0; i < g_repeat; i++) {
@@ -338,6 +425,9 @@ EIGEN_DECLARE_TEST(product_trmm) {
   CALL_SUBTEST_22((trmm_wide_depth_blocks<double, UnitLower, ColMajor>()));
   CALL_SUBTEST_31((trmm_wide_depth_blocks<float, StrictlyLower, ColMajor>()));
   CALL_SUBTEST_32((trmm_wide_depth_blocks<double, StrictlyUpper, RowMajor>()));
+#if defined(__linux__)
+  CALL_SUBTEST_5(trmm_blocks_up_to_largest_index<signed char>());
+#endif
   // 1x1 and blocking-boundary sizes for the view-times-view products.
   CALL_SUBTEST_11((trmm<float, Lower, ColMajor, ColMajor, ColMajor>(1, 1, 1)));
   CALL_SUBTEST_11((trmm<float, Lower, ColMajor, ColMajor, ColMajor>(6, 6, 6)));
@@ -355,6 +445,12 @@ EIGEN_DECLARE_TEST(product_trmm) {
   // boundary, so the general panel after it is moved forward to realign. Large enough (rows + depth + cols >=
   // EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) to be packed rather than computed coefficient-wise.
   CALL_SUBTEST_11((trmm_maps<Upper, Matrix<float, 8, 7>, Matrix<float, 7, 9>, Matrix<float, 8, 9>>(8, 7, 9)));
+  CALL_SUBTEST_11(
+      (trmm_maps<Upper, Matrix<Eigen::half, 8, 7>, Matrix<Eigen::half, 7, 9>, Matrix<Eigen::half, 8, 9>>(8, 7, 9)));
+  CALL_SUBTEST_11((trmm_maps<UnitUpper, Matrix<Eigen::half, 8, 7, RowMajor>, Matrix<Eigen::half, 7, 9>,
+                             Matrix<Eigen::half, 8, 9, RowMajor>>(8, 7, 9)));
+  CALL_SUBTEST_11((trmm_maps<Lower, Matrix<Eigen::half, 8, 7, RowMajor>, Matrix<Eigen::half, 7, 9, RowMajor>,
+                             Matrix<Eigen::half, 8, 9, RowMajor>>(8, 7, 9)));
   CALL_SUBTEST_12((trmm_maps<Upper, Matrix<double, 8, 7>, Matrix<double, 7, 9>, Matrix<double, 8, 9>>(8, 7, 9)));
   CALL_SUBTEST_12(
       (trmm_maps<UnitUpper, Matrix<double, 13, 17, RowMajor>, Matrix<double, 17, 11>, Matrix<double, 13, 11, RowMajor>>(
@@ -365,4 +461,5 @@ EIGEN_DECLARE_TEST(product_trmm) {
       (trmm_maps<StrictlyUpper, Matrix<double, Dynamic, Dynamic, RowMajor, 528, Dynamic>,
                  Matrix<double, Dynamic, Dynamic, RowMajor>, Matrix<double, Dynamic, Dynamic, RowMajor, 528, Dynamic>>(
           521, 513, 517)));
+  CALL_SUBTEST_11(trmm_blocking_space_checks());
 }

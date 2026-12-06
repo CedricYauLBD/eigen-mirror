@@ -59,16 +59,10 @@ void hessenberg_scale_sweep() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
   const Index n = 6;
   const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  int minExp = std::numeric_limits<RealScalar>::min_exponent - 1 + std::numeric_limits<RealScalar>::digits / 2;
   const int maxExp = std::numeric_limits<RealScalar>::max_exponent - 6;
   const int step = std::numeric_limits<RealScalar>::digits / 4;
-  // A packet unit that flushes subnormals (ARMv7 NEON) loses up to min() in every operation whose operand or result is
-  // below it, an error of min() / 2^e relative to A. That is within eps only for 2^e >= min() / eps, so the sweep
-  // starts at the first scale of the grid above that there.
-  const int flushFloor = std::numeric_limits<RealScalar>::min_exponent - 2 + std::numeric_limits<RealScalar>::digits;
-  if (packet_path_flushes_subnormals<RealScalar>()) {
-    while (minExp < flushFloor) minExp += step;
-  }
+  const int minExp = scale_sweep_min_exponent<RealScalar>(
+      std::numeric_limits<RealScalar>::min_exponent - 1 + std::numeric_limits<RealScalar>::digits / 2, step);
   for (int e = minExp; e <= maxExp; e += step) {
     const RealScalar scale = std::ldexp(RealScalar(1), e);
     MatrixType unit = MatrixType::Random(n, n);
@@ -117,6 +111,17 @@ void hessenberg_blockdiagonal() {
   }
 }
 
+// A 1 x 1 matrix has no Householder coefficient: compute() kept those of the size hint or of an earlier matrix.
+void hessenberg_1x1() {
+  const MatrixXd A = MatrixXd::Constant(1, 1, 3.0);
+  HessenbergDecomposition<MatrixXd> hess;
+  VERIFY_IS_EQUAL(hess.compute(A).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(hess.compute(MatrixXd::Identity(4, 4)).householderCoefficients().size(), 3);
+  VERIFY_IS_EQUAL(hess.compute(A).householderCoefficients().size(), 0);
+  VERIFY_IS_EQUAL(MatrixXd(hess.matrixQ()), MatrixXd::Identity(1, 1));
+  VERIFY_IS_EQUAL(MatrixXd(hess.matrixH()), A);
+}
+
 EIGEN_DECLARE_TEST(hessenberg) {
   CALL_SUBTEST_1((hessenberg<std::complex<double>, 1>()));
   CALL_SUBTEST_2((hessenberg<std::complex<double>, 2>()));
@@ -135,4 +140,5 @@ EIGEN_DECLARE_TEST(hessenberg) {
   CALL_SUBTEST_7(hessenberg_blockdiagonal<double>());
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<float>>());
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<double>>());
+  CALL_SUBTEST_6(hessenberg_1x1());
 }

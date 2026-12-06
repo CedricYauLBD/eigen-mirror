@@ -237,7 +237,8 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
     Index rank = this->rank();
 
     // Compute Q^* * b;
-    typename Dest::PlainObject y, b;
+    // Up to max(rows(), cols()) rows, more than a Dest with a compile-time bound for cols() rows can hold.
+    Matrix<typename Dest::Scalar, Dynamic, Dest::ColsAtCompileTime, 0, Dynamic, Dest::MaxColsAtCompileTime> y, b;
     y = this->matrixQ().adjoint() * B;
     b = y;
 
@@ -351,6 +352,7 @@ void SparseQR<MatrixType, OrderingType>::analyzePattern(const MatrixType& mat) {
   eigen_assert(
       mat.isCompressed() &&
       "SparseQR requires a sparse matrix in compressed mode. Call .makeCompressed() before passing it to SparseQR");
+  internal::check_sparse_solver_size_for_overflow<StorageIndex>(mat.rows(), mat.cols());
   // Copy to a column major matrix if the input is rowmajor
   std::conditional_t<MatrixType::IsRowMajor, QRMatrixType, const MatrixType&> matCpy(mat);
   // Compute the column fill reducing ordering
@@ -405,7 +407,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   // m == 0.
   IndexVector Ridx(n), Qidx((std::max)(m, StorageIndex(1)));
   Index nzcolR, nzcolQ;          // Number of nonzero for the current column of R and Q
-  ScalarVector tval(m);          // The dense vector used to compute the current column
+  ScalarVector tval = ScalarVector::Zero(m);  // The dense vector used to compute the current column
   ScalarVector tvalLookAhead(m);
   Matrix<Scalar, Dynamic, Dynamic> replacementBasis;
 
@@ -485,14 +487,12 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
   // Left looking rank-revealing QR factorization: compute a column of R and Q at a time
   for (StorageIndex col = 0; col < n; ++col) {
-    mark.setConstant(-1);
     m_R.startVec(col);
     mark(nonzeroCol) = col;
     Qidx(0) = nonzeroCol;
     nzcolR = 0;
     nzcolQ = 1;
     bool found_diag = nonzeroCol >= m;
-    tval.setZero();
 
     // Symbolic factorization: find the nonzero locations of the column k of the factors R and Q, i.e.,
     // all the nodes (with indexes lower than rank) reachable through the column elimination tree (etree) rooted at node
@@ -542,14 +542,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       Index curIdx = Ridx(i);
 
       // Apply the curIdx-th householder vector to the current column (temporarily stored into tval)
-      Scalar tdot(0);
-
-      // First compute q' * tval
-      tdot = m_Q.col(curIdx).dot(tval);
-
-      tdot *= m_hcoeffs(curIdx);
-
-      // Then update tval = tval - q * tau
+      const Scalar tdot = m_Q.col(curIdx).dot(tval) * m_hcoeffs(curIdx);
       tval -= tdot * m_Q.col(curIdx);
 
       // Detect fill-in for the current column of Q
@@ -681,6 +674,11 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       nonzeroCol++;
       if (nonzeroCol < diagSize) m_Q.startVec(nonzeroCol);
     } else {
+      // A rejected column skips the Q insertion that clears these rows. On wide matrices Qidx(0) can equal m.
+      for (Index itq = 0; itq < nzcolQ; ++itq) {
+        const Index row = Qidx(itq);
+        if (row < m) tval(row) = Scalar(0);
+      }
       // Zero pivot found: move implicitly this column to the end
       for (Index j = nonzeroCol; j < n - 1; j++) std::swap(m_pivotperm.indices()(j), m_pivotperm.indices()[j + 1]);
 

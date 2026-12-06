@@ -167,6 +167,26 @@ void ctms_decompositions() {
   jSVD.compute(A);
 }
 
+// A fixed-size Bunch-Kaufman factorization stays off the heap in either triangle and storage order. The upper
+// triangle and the row-major lower one give the kernel a row-major matrix, whose 2x2 pivots would update by rows from
+// scratch copies; with EIGEN_STACK_ALLOCATION_LIMIT = 0 those copies have no stack to go on. A zero diagonal makes
+// the first pivot 2x2, with 18 rows below it.
+template <typename Scalar, int UpLo, int Options>
+void bunch_kaufman_fixed_no_malloc() {
+  using MatrixType = Eigen::Matrix<Scalar, 20, 20, Options>;
+  for (bool zero_diagonal : {false, true}) {
+    const MatrixType M = MatrixType::Random();
+    MatrixType A = M + M.adjoint();
+    if (zero_diagonal) A.diagonal().setZero();
+    Eigen::BunchKaufman<MatrixType, UpLo> bk;
+    bk.compute(A);
+    VERIFY_IS_EQUAL(bk.info(), Eigen::Success);
+    Eigen::internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(A, bk.reconstructedMatrix());
+    Eigen::internal::set_is_malloc_allowed(false);
+  }
+}
+
 template <typename Scalar>
 void selfadjoint_eigensolver_large_fixed_no_malloc() {
   using Matrix = Eigen::Matrix<Scalar, 96, 96>;
@@ -204,6 +224,28 @@ void selfadjoint_direct_operands_no_malloc() {
   m.template selfadjointView<Upper>().rankUpdate(u, v, Scalar(0.5));
   y.noalias() = a.template selfadjointView<Lower>() * u;
   y.noalias() += a.template selfadjointView<Upper>() * v;
+}
+
+// x = lu.solve(b) permutes b straight into x, with no temporary for P * b.
+template <typename Scalar>
+void partial_piv_lu_solve_no_malloc() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Index n = 9;
+  Eigen::internal::set_is_malloc_allowed(true);
+  // Diagonally dominant with the rows reversed: well conditioned, with a permutation that is not the identity.
+  Mat a = Mat::Random(n, n);
+  a.diagonal().array() += RealScalar(2 * n);
+  a = a.colwise().reverse().eval();
+  const PartialPivLU<Mat> lu(a);
+  const Vec b = Vec::Random(n);
+  Vec x(n);
+  Eigen::internal::set_is_malloc_allowed(false);
+  x = lu.solve(b);
+  Eigen::internal::set_is_malloc_allowed(true);
+  VERIFY_IS_APPROX(a * x, b);
+  Eigen::internal::set_is_malloc_allowed(false);
 }
 
 // isOrthogonal() compares dynamic vectors without a temporary, also where it scales them by powers of two.
@@ -296,6 +338,10 @@ EIGEN_DECLARE_TEST(nomalloc) {
   CALL_SUBTEST_4(ctms_decompositions<float>());
   CALL_SUBTEST_9(selfadjoint_eigensolver_large_fixed_no_malloc<float>());
   CALL_SUBTEST_10(selfadjoint_eigensolver_large_fixed_no_malloc<double>());
+  CALL_SUBTEST_14((bunch_kaufman_fixed_no_malloc<double, Upper, ColMajor>()));
+  CALL_SUBTEST_14((bunch_kaufman_fixed_no_malloc<double, Lower, RowMajor>()));
+  CALL_SUBTEST_14((bunch_kaufman_fixed_no_malloc<std::complex<float>, Upper, ColMajor>()));
+  CALL_SUBTEST_14((bunch_kaufman_fixed_no_malloc<std::complex<float>, Lower, ColMajor>()));
 
   CALL_SUBTEST_5(test_zerosized());
   CALL_SUBTEST_13(gemv_static_buffer());
@@ -309,6 +355,8 @@ EIGEN_DECLARE_TEST(nomalloc) {
   CALL_SUBTEST_11(is_orthogonal_no_malloc<std::complex<double>>());
   CALL_SUBTEST_11(is_orthogonal_no_malloc<half>());
   CALL_SUBTEST_11(is_orthogonal_no_malloc<bfloat16>());
+  CALL_SUBTEST_15(partial_piv_lu_solve_no_malloc<double>());
+  CALL_SUBTEST_15(partial_piv_lu_solve_no_malloc<std::complex<float>>());
 
   CALL_SUBTEST_6(test_reference(Matrix<float, 32, 32>()));
   CALL_SUBTEST_7(test_reference(R1));

@@ -56,14 +56,14 @@ EIGEN_STRONG_INLINE bool inverse_size4_has_unit_inner_stride(const ResultType &r
   return ResultType::InnerStrideAtCompileTime == 1 || result.innerStride() == 1;
 }
 
-template <typename Scalar, typename ResultType>
-using inverse_size4_contiguous_result_t = Matrix<Scalar, 4, 4, (ResultType::Flags & RowMajorBit) ? RowMajor : ColMajor>;
-
 template <typename MatrixType, typename ResultType>
 struct compute_inverse_size4<Architecture::Target, float, MatrixType, ResultType> {
   enum {
     MatrixAlignment = traits<MatrixType>::Alignment,
-    ResultAlignment = traits<ResultType>::Alignment,
+    // The start alignment carries over to every inner vector only if the outer stride is a multiple of the packet size.
+    ResultAlignment = outer_stride_at_compile_time<ResultType>::value % int(unpacket_traits<Packet4f>::size) == 0
+                          ? int(traits<ResultType>::Alignment)
+                          : int(Unaligned),
     StorageOrdersMatch = (MatrixType::Flags & RowMajorBit) == (ResultType::Flags & RowMajorBit)
   };
   using ActualMatrixType =
@@ -78,7 +78,7 @@ struct compute_inverse_size4<Architecture::Target, float, MatrixType, ResultType
   }
 
   static EIGEN_DONT_INLINE void run_strided_result(const MatrixType &mat, ResultType &result) {
-    inverse_size4_contiguous_result_t<float, ResultType> contiguous;
+    Matrix<float, 4, 4, (ResultType::Flags & RowMajorBit) ? RowMajor : ColMajor> contiguous;
     compute_inverse_size4<Architecture::Target, float, MatrixType, decltype(contiguous)>::run(mat, contiguous);
     result = contiguous;
   }
@@ -200,7 +200,10 @@ template <typename MatrixType, typename ResultType>
 struct compute_inverse_size4<Architecture::Target, double, MatrixType, ResultType> {
   enum {
     MatrixAlignment = traits<MatrixType>::Alignment,
-    ResultAlignment = traits<ResultType>::Alignment,
+    // The start alignment carries over to every inner vector only if the outer stride is a multiple of the packet size.
+    ResultAlignment = outer_stride_at_compile_time<ResultType>::value % int(unpacket_traits<Packet2d>::size) == 0
+                          ? int(traits<ResultType>::Alignment)
+                          : int(Unaligned),
     StorageOrdersMatch = (MatrixType::Flags & RowMajorBit) == (ResultType::Flags & RowMajorBit)
   };
   using ActualMatrixType =
@@ -215,7 +218,7 @@ struct compute_inverse_size4<Architecture::Target, double, MatrixType, ResultTyp
   }
 
   static EIGEN_DONT_INLINE void run_strided_result(const MatrixType &mat, ResultType &result) {
-    inverse_size4_contiguous_result_t<double, ResultType> contiguous;
+    Matrix<double, 4, 4, (ResultType::Flags & RowMajorBit) ? RowMajor : ColMajor> contiguous;
     compute_inverse_size4<Architecture::Target, double, MatrixType, decltype(contiguous)>::run(mat, contiguous);
     result = contiguous;
   }

@@ -173,44 +173,27 @@ struct product_promote_storage_type<PermutationStorage, Sparse, ProductTag> {
   using ret = Sparse;
 };
 
-// TODO, the following two overloads are only needed to define the right temporary type through
-// typename traits<permutation_matrix_product<Rhs,Lhs,OnTheRight,false> >::ReturnType
-// whereas it should be correctly handled by traits<Product<> >::PlainObject
+// The default product_evaluator serves these products: it materializes a plain object of the storage order that
+// traits<Product> reports.
 
-template <typename Lhs, typename Rhs, int ProductTag>
-struct product_evaluator<Product<Lhs, Rhs, AliasFreeProduct>, ProductTag, PermutationShape, SparseShape>
-    : public evaluator<typename permutation_matrix_product<Rhs, OnTheLeft, false, SparseShape>::ReturnType> {
-  using XprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  using PlainObject = typename permutation_matrix_product<Rhs, OnTheLeft, false, SparseShape>::ReturnType;
-  using Base = evaluator<PlainObject>;
-
-  enum { Flags = Base::Flags | EvalBeforeNestingBit };
-
-  explicit product_evaluator(const XprType& xpr) : m_result(xpr.rows(), xpr.cols()) {
-    internal::construct_at<Base>(this, m_result);
-    generic_product_impl<Lhs, Rhs, PermutationShape, SparseShape, ProductTag>::evalTo(m_result, xpr.lhs(), xpr.rhs());
-  }
-
- protected:
-  PlainObject m_result;
-};
-
-template <typename Lhs, typename Rhs, int ProductTag>
-struct product_evaluator<Product<Lhs, Rhs, AliasFreeProduct>, ProductTag, SparseShape, PermutationShape>
-    : public evaluator<typename permutation_matrix_product<Lhs, OnTheRight, false, SparseShape>::ReturnType> {
-  using XprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  using PlainObject = typename permutation_matrix_product<Lhs, OnTheRight, false, SparseShape>::ReturnType;
-  using Base = evaluator<PlainObject>;
-
-  enum { Flags = Base::Flags | EvalBeforeNestingBit };
-
-  explicit product_evaluator(const XprType& xpr) : m_result(xpr.rows(), xpr.cols()) {
-    ::new (static_cast<Base*>(this)) Base(m_result);
-    generic_product_impl<Lhs, Rhs, SparseShape, PermutationShape, ProductTag>::evalTo(m_result, xpr.lhs(), xpr.rhs());
-  }
-
- protected:
-  PlainObject m_result;
+/** \internal
+ * Types of the product of a sparse matrix S and a scaled permutation Q = P D, a plain sparse matrix with the
+ * storage order and index type of S. With tau = Q.indices() and v = Q.scales():
+ *   (S Q)(i, k) = S(i, tau(k)) v_k,   (Q S)(tau(k), j) = v_k S(k, j),
+ * that is S Q = (S P) D and Q S = (P D P^T) (P S): a sparse-permutation product followed by a sparse-diagonal one.
+ * The product is evaluated rather than returned as an expression: a scaled permutation has dense storage, so
+ * Product<> of it and a sparse operand is a dense expression.
+ */
+template <typename SparseDerived, typename ScaledDerived, int Side>
+struct sparse_scaled_permutation_product {
+  using SparseScalar = typename SparseDerived::Scalar;
+  using ScaleScalar = typename ScaledDerived::Scalar;
+  using Scalar = typename std::conditional_t<Side == OnTheLeft, ScalarBinaryOpTraits<ScaleScalar, SparseScalar>,
+                                             ScalarBinaryOpTraits<SparseScalar, ScaleScalar>>::ReturnType;
+  // S with its rows or columns permuted, as the sparse permutation kernel returns it.
+  using PermutationProduct = permutation_matrix_product<SparseDerived, Side, false, SparseShape>;
+  using Permuted = typename PermutationProduct::ReturnType;
+  using ReturnType = SparseMatrix<Scalar, Permuted::IsRowMajor ? RowMajor : ColMajor, typename Permuted::StorageIndex>;
 };
 
 }  // end namespace internal
@@ -245,6 +228,42 @@ template <typename SparseDerived, typename PermutationType>
 inline const Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct> operator*(
     const InverseImpl<PermutationType, PermutationStorage>& tperm, const SparseMatrixBase<SparseDerived>& matrix) {
   return Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct>(tperm.derived(), matrix.derived());
+}
+
+/** \returns the product of the sparse matrix \a matrix and the scaled permutation \a scaled \f$ = P D \f$: the
+ * columns of \a matrix are permuted by \f$ P \f$ and then scaled by \f$ D \f$.
+ *
+ * The result is a plain sparse matrix with the storage order of \a matrix, not a lazy expression. It keeps the
+ * entries of \a matrix, explicit zeros included. As for the sparse-diagonal product, the inner indices of
+ * \a matrix must be sorted; those of the result are sorted too.
+ */
+template <typename SparseDerived, typename ScaledDerived>
+typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::ReturnType operator*(
+    const SparseMatrixBase<SparseDerived>& matrix, const ScaledPermutationBase<ScaledDerived>& scaled) {
+  EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, scaled);
+  using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>;
+  typename Types::Permuted permuted;
+  Types::PermutationProduct::run(permuted, scaled.derived().permutation(), matrix.derived());
+  return typename Types::ReturnType(permuted * scaled.derived().scales().asDiagonal());
+}
+
+/** \returns the product of the scaled permutation \a scaled \f$ = P D \f$ and the sparse matrix \a matrix: the
+ * rows of \a matrix are scaled by \f$ D \f$ and then permuted by \f$ P \f$.
+ *
+ * The result is a plain sparse matrix with the storage order of \a matrix, not a lazy expression. It keeps the
+ * entries of \a matrix, explicit zeros included. As for the sparse-diagonal product, the inner indices of
+ * \a matrix must be sorted; those of the result are sorted too.
+ */
+template <typename ScaledDerived, typename SparseDerived>
+typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::ReturnType operator*(
+    const ScaledPermutationBase<ScaledDerived>& scaled, const SparseMatrixBase<SparseDerived>& matrix) {
+  EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(scaled, matrix);
+  using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>;
+  typename Types::Permuted permuted;
+  Types::PermutationProduct::run(permuted, scaled.derived().permutation(), matrix.derived());
+  // Row tau(k) of the permuted matrix is row k of S.
+  const typename ScaledDerived::ScalesType rowScales = scaled.derived().permutation() * scaled.derived().scales();
+  return typename Types::ReturnType(rowScales.asDiagonal() * permuted);
 }
 
 }  // end namespace Eigen

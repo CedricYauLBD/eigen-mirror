@@ -11,12 +11,14 @@
 #include <vector>
 
 #include "main.h"
+#include <Eigen/LU>
 
 using Eigen::placeholders::all;
 using Eigen::placeholders::last;
 using Eigen::placeholders::lastN;
 using Eigen::placeholders::lastp1;
 #include <array>
+#include <climits>
 
 using IndexPair = std::pair<Index, Index>;
 
@@ -896,6 +898,32 @@ void check_expression_indices() {
   }
 }
 
+template <typename SelectXpr>
+struct check_direct_select_evaluator {
+  static constexpr bool value = false;
+};
+
+template <typename Arg1, typename Arg2, typename Scalar, typename CmpLhsType, typename CmpRhsType,
+          internal::ComparisonName cmp>
+struct check_direct_select_evaluator<
+    CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, bool>, Arg1, Arg2,
+                   CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, false>, CmpLhsType, CmpRhsType>>> {
+  using SelectXpr =
+      CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, bool>, Arg1, Arg2,
+                     CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, false>, CmpLhsType, CmpRhsType>>;
+  using PacketXpr =
+      CwiseTernaryOp<internal::scalar_boolean_select_op<Scalar, Scalar, Scalar>, Arg1, Arg2,
+                     CwiseBinaryOp<internal::scalar_cmp_op<Scalar, Scalar, cmp, true>, CmpLhsType, CmpRhsType>>;
+  using Eval = internal::evaluator<SelectXpr>;
+  using PacketEval = internal::ternary_evaluator<PacketXpr>;
+  static constexpr bool value =
+      std::is_same<typename Eval::XprType, SelectXpr>::value &&
+      std::is_base_of<internal::evaluator_base<SelectXpr>, Eval>::value &&
+      !std::is_base_of<internal::ternary_evaluator<SelectXpr>, Eval>::value &&
+      !std::is_base_of<PacketEval, Eval>::value && int(Eval::Flags) == int(PacketEval::Flags) &&
+      int(Eval::Alignment) == int(PacketEval::Alignment) && int(Eval::CoeffReadCost) == int(PacketEval::CoeffReadCost);
+};
+
 // Regression test for bug #3092: IndexedView nested in a comparison-based select expression.
 void check_indexed_view_select() {
   ArrayXXd values(3, 4);
@@ -904,6 +932,36 @@ void check_indexed_view_select() {
   ArrayXi indices(5);
   indices << 0, 1, 2, 1, 0;
   ArrayXd condition = ArrayXd::Zero(5);
+
+  using IndirectSelectXpr = std::decay_t<decltype((condition > 0.0).select(0.0, values(indices, 1)))>;
+  using DenseSelectXpr = std::decay_t<decltype((condition > 0.0).select(condition, condition))>;
+  using ColValues = Array<double, Dynamic, Dynamic, ColMajor>;
+  using RowValues = Array<double, Dynamic, Dynamic, RowMajor>;
+  using MixedOrderSelectXpr =
+      std::decay_t<decltype((std::declval<const ColValues&>() < std::declval<const RowValues&>())
+                                .select(std::declval<const ColValues&>(), std::declval<const ColValues&>()))>;
+  STATIC_CHECK(check_direct_select_evaluator<IndirectSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<DenseSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<MixedOrderSelectXpr>::value);
+  STATIC_CHECK((int(internal::evaluator<IndirectSelectXpr>::Flags) & PacketAccessBit) == 0);
+  STATIC_CHECK((int(internal::evaluator<MixedOrderSelectXpr>::Flags) & (PacketAccessBit | LinearAccessBit)) == 0);
+  constexpr bool expect_dense_packet =
+      ((int(internal::evaluator<ArrayXd>::Flags) & PacketAccessBit) != 0) && internal::packet_traits<double>::HasCmp;
+  STATIC_CHECK(((int(internal::evaluator<DenseSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  using ColBlockSelectXpr = std::decay_t<decltype((std::declval<const ColValues&>().block(1, 1, 1, 1) <
+                                                   std::declval<const ColValues&>().block(2, 0, 1, 1))
+                                                      .select(std::declval<const ColValues&>().block(0, 1, 1, 1),
+                                                              std::declval<const ColValues&>().block(1, 2, 1, 1)))>;
+  using RowBlockSelectXpr = std::decay_t<decltype((std::declval<const RowValues&>().block(1, 1, 1, 1) <
+                                                   std::declval<const RowValues&>().block(2, 0, 1, 1))
+                                                      .select(std::declval<const RowValues&>().block(0, 1, 1, 1),
+                                                              std::declval<const RowValues&>().block(1, 2, 1, 1)))>;
+  STATIC_CHECK(check_direct_select_evaluator<ColBlockSelectXpr>::value);
+  STATIC_CHECK(check_direct_select_evaluator<RowBlockSelectXpr>::value);
+  STATIC_CHECK(((int(internal::evaluator<ColBlockSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  STATIC_CHECK((int(internal::evaluator<ColBlockSelectXpr>::Flags) & LinearAccessBit) == 0);
+  STATIC_CHECK(((int(internal::evaluator<RowBlockSelectXpr>::Flags) & PacketAccessBit) != 0) == expect_dense_packet);
+  STATIC_CHECK((int(internal::evaluator<RowBlockSelectXpr>::Flags) & LinearAccessBit) == 0);
 
   ArrayXd expected(5);
   expected << 3, 4, 5, 4, 3;
@@ -920,6 +978,77 @@ void check_indexed_view_select() {
   expected << 0, 1, 1, 1, 0;
   result = (values(indices, 0) > 0.0).select(1.0, condition);
   VERIFY_IS_APPROX(result, expected);
+
+  for (Index n : {Index(0), Index(1), Index(3), Index(7), Index(9)}) {
+    ArrayXd lhs = ArrayXd::LinSpaced(n, -2.0, 2.0);
+    ArrayXd rhs = ArrayXd::Zero(n);
+    ArrayXd a = ArrayXd::LinSpaced(n, 10.0, 20.0);
+    ArrayXd b = ArrayXd::LinSpaced(n, -10.0, -5.0);
+    ArrayXi idx = ArrayXi::LinSpaced(n, 0, n > 0 ? 2 : 0);
+    ArrayXd dense_res = (lhs < rhs).select(a, b);
+    ArrayXd nbv_res = (lhs < rhs).select(a.nestByValue(), b);
+    ArrayXd ind_res = (lhs < rhs).select(values(idx, 1), values(idx, 2));
+    for (Index i = 0; i < n; ++i) {
+      VERIFY_IS_EQUAL(dense_res(i), lhs(i) < rhs(i) ? a(i) : b(i));
+      VERIFY_IS_EQUAL(nbv_res(i), lhs(i) < rhs(i) ? a(i) : b(i));
+      VERIFY_IS_EQUAL(ind_res(i), lhs(i) < rhs(i) ? values(idx(i), 1) : values(idx(i), 2));
+    }
+  }
+
+  for (Index rows : {Index(0), Index(1), Index(3), Index(5), Index(7), Index(9)}) {
+    for (Index cols : {Index(0), Index(1), Index(3), Index(5), Index(7), Index(9)}) {
+      ColValues col_l = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_r = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_a = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_b = ColValues::Random(rows + 3, cols + 3);
+      ColValues col_res = (col_l.block(1, 1, rows, cols) < col_r.block(2, 0, rows, cols))
+                              .select(col_a.block(0, 1, rows, cols), col_b.block(1, 2, rows, cols));
+      VERIFY_IS_EQUAL(col_res.rows(), rows);
+      VERIFY_IS_EQUAL(col_res.cols(), cols);
+      RowValues row_l = col_l;
+      RowValues row_r = col_r;
+      RowValues row_a = col_a;
+      RowValues row_b = col_b;
+      RowValues row_res = (row_l.block(1, 1, rows, cols) < row_r.block(2, 0, rows, cols))
+                              .select(row_a.block(0, 1, rows, cols), row_b.block(1, 2, rows, cols));
+      VERIFY_IS_EQUAL(row_res.rows(), rows);
+      VERIFY_IS_EQUAL(row_res.cols(), cols);
+      for (Index r = 0; r < rows; ++r) {
+        for (Index c = 0; c < cols; ++c) {
+          VERIFY_IS_EQUAL(col_res(r, c), col_l(r + 1, c + 1) < col_r(r + 2, c) ? col_a(r, c + 1) : col_b(r + 1, c + 2));
+          VERIFY_IS_EQUAL(row_res(r, c), row_l(r + 1, c + 1) < row_r(r + 2, c) ? row_a(r, c + 1) : row_b(r + 1, c + 2));
+        }
+      }
+    }
+  }
+
+  for (std::pair<Index, Index> shape :
+       {std::make_pair(Index(0), Index(3)), std::make_pair(Index(3), Index(0)), std::make_pair(Index(1), Index(1)),
+        std::make_pair(Index(3), Index(5)), std::make_pair(Index(7), Index(9))}) {
+    const Index rows = shape.first;
+    const Index cols = shape.second;
+    ColValues lhs = ColValues::Random(rows, cols);
+    RowValues row_rhs = RowValues::Random(rows, cols);
+    ColValues col_rhs = row_rhs;
+    ColValues a = ColValues::Random(rows, cols);
+    ColValues b = ColValues::Random(rows, cols);
+    ColValues mixed_res = (lhs < row_rhs).select(a, b);
+    RowValues mixed_row_res = (lhs < row_rhs).select(a, b);
+    ArrayXi rowIdx = ArrayXi::LinSpaced(rows, 0, rows > 0 ? 2 : 0);
+    ArrayXi colIdx = ArrayXi::LinSpaced(cols, 0, cols > 0 ? 3 : 0);
+    ColValues ind_branch_res = (lhs < col_rhs).select(values(rowIdx, colIdx), b);
+    ColValues ind_cmp_res = (values(rowIdx, colIdx) < col_rhs).select(a, b);
+    for (Index r = 0; r < rows; ++r) {
+      for (Index c = 0; c < cols; ++c) {
+        const double mixed_expected = lhs(r, c) < row_rhs(r, c) ? a(r, c) : b(r, c);
+        VERIFY_IS_EQUAL(mixed_res(r, c), mixed_expected);
+        VERIFY_IS_EQUAL(mixed_row_res(r, c), mixed_expected);
+        const double v = values(rowIdx(r), colIdx(c));
+        VERIFY_IS_EQUAL(ind_branch_res(r, c), lhs(r, c) < col_rhs(r, c) ? v : b(r, c));
+        VERIFY_IS_EQUAL(ind_cmp_res(r, c), v < col_rhs(r, c) ? a(r, c) : b(r, c));
+      }
+    }
+  }
 }
 
 // A single-column IndexedView is column major and a single-row one is row major
@@ -1022,6 +1151,120 @@ void check_vector_coeffRef() {
   VERIFY_IS_EQUAL(VectorXd(essential(slots)), expected);
 }
 
+// The size of seq(first, last, incr) must not be computed through last - first + incr, which can overflow.
+void check_seq_size_overflow() {
+  const Index highest = NumTraits<Index>::highest();
+  const Index lowest = NumTraits<Index>::lowest();
+  VectorXd v = VectorXd::LinSpaced(4, 1, 4);
+  Vector4d v4 = v;
+
+  VERIFY_IS_EQUAL(seq(0, 3, highest - 1).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(0, 3, highest).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(3, 0, lowest + 1).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(3, 0, lowest).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(fix<0>, fix<3>, highest - 1).size(), Index(1));
+  // Fixed operands whose Diff + Incr does not fit in int.
+  VERIFY_IS_EQUAL(seq(fix<0>, fix<3>, fix<INT_MAX>).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(fix<3>, fix<0>, fix<INT_MIN + 1>).size(), Index(1));
+  VERIFY_IS_EQUAL(seq(fix<0>, fix<INT_MAX>, fix<INT_MAX>).size(), Index(2));
+  VERIFY(is_same_seq_type(seq(fix<0>, fix<3>, fix<INT_MAX>), seqN(fix<0>, fix<1>, fix<INT_MAX>)));
+
+  VERIFY_IS_EQUAL(v(seq(0, 3, highest - 1)).size(), Index(1));
+  VERIFY_IS_EQUAL(v(seq(0, last, highest - 1)).size(), Index(1));
+  VERIFY_IS_EQUAL(v(seq(3, 0, lowest + 1)).size(), Index(1));
+  VERIFY_IS_EQUAL(v(seq(last, 0, lowest + 1)).size(), Index(1));
+  VERIFY_IS_EQUAL(v(seq(last, fix<0>, lowest + 1)).size(), Index(1));
+  VERIFY_IS_EQUAL(v4(seq(0, last, highest - 1)).size(), Index(1));
+  Index count = 0;
+  for (double& x : v(seq(0, last, highest - 1))) {
+    x = 0;
+    ++count;
+  }
+  VERIFY_IS_EQUAL(count, Index(1));
+  VERIFY_IS_EQUAL(v, Vector4d(0, 2, 3, 4));
+
+  // The sizes are otherwise those of (last - first + incr) / incr, empty sequences included.
+  for (Index f = -1; f <= 5; ++f)
+    for (Index l = -1; l <= 5; ++l)
+      for (Index incr = -4; incr <= 4; ++incr) {
+        if (incr == 0) continue;
+        VERIFY_IS_EQUAL(seq(f, l, incr).size(), (l - f + incr) / incr);
+      }
+  VERIFY_IS_EQUAL(v(seq(0, last, 2)).size(), Index(2));
+  VERIFY_IS_EQUAL(v(seq(0, last, 3)).size(), Index(2));
+  VERIFY_IS_EQUAL(v(seq(1, last, 3)).size(), Index(1));
+  VERIFY_IS_EQUAL(v(seq(last + 1, last, 2)).size(), Index(0));
+  VERIFY_IS_EQUAL(v(seq(last, 0, -2)).size(), Index(2));
+  VERIFY_IS_EQUAL(v(seq(last, 0, fix<-3>)).size(), Index(2));
+
+  // Compile-time sizes are preserved.
+  VERIFY(is_same_seq_type(seq(fix<1>, fix<6>, fix<2>), seqN(fix<1>, fix<3>, fix<2>)));
+  VERIFY_IS_EQUAL(int(v4(seq(fix<0>, last, fix<2>)).SizeAtCompileTime), 2);
+  VERIFY_IS_EQUAL(int(v4(seq(last, fix<0>, fix<-3>)).SizeAtCompileTime), 2);
+  VERIFY_IS_EQUAL(int(v4(seq(0, last, 2)).SizeAtCompileTime), int(Dynamic));
+}
+
+// lastN(size, incr) computes its first index, last - (size - 1) * incr, in Index whatever the types of its arguments.
+void check_lastN_index_arithmetic() {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Index>::digits > std::numeric_limits<int>::digits) {
+    // (count - 1) * step == 2^31 does not fit in an int.
+    int count = 3, step = 1 << 30;
+    Index back = 2 * Index(step) + 5;
+    VERIFY_IS_EQUAL(lastN(count, step).firstObject().eval(last = back), Index(5));
+    VERIFY_IS_EQUAL(lastN(count, fix<1 << 30>).firstObject().eval(last = back), Index(5));
+    VERIFY_IS_EQUAL(lastN(fix<3>, step).firstObject().eval(last = back), Index(5));
+    VERIFY_IS_EQUAL(lastN(3u, step).firstObject().eval(last = back), Index(5));
+    VERIFY_IS_EQUAL(lastN(fix<Dynamic>(count), fix<DynamicIndex>(step)).firstObject().eval(last = back), Index(5));
+  }
+
+  const VectorXd v = VectorXd::LinSpaced(6, 0, 5);
+  // An unsigned size of 0 must not wrap around in size - 1.
+  VERIFY_IS_EQUAL(v(lastN(0u, fix<1>)).size(), Index(0));
+  VERIFY_IS_EQUAL(v(lastN(0u, 2)).size(), Index(0));
+  VERIFY(MATCH(v(lastN(3u, 2)), "1\n3\n5"));
+  VERIFY(MATCH(v(lastN(std::size_t(3), short(2))), "1\n3\n5"));
+  VERIFY(MATCH(v(lastN(fix<3>, fix<2>)), "1\n3\n5"));
+  VERIFY(MATCH(v(lastN(fix<3>(3), fix<2>(2))), "1\n3\n5"));
+  VERIFY(MATCH(v(lastN(fix<Dynamic>(3), fix<DynamicIndex>(2))), "1\n3\n5"));
+  VERIFY(MATCH(v(lastN(lastp1 / 2, 2)), "1\n3\n5"));
+  VERIFY(v(lastN(fix<3>(3), fix<2>(2))).SizeAtCompileTime == 3);
+}
+
+// traits<>::Alignment promises an alignment of data(). MapBase asserts it (reached through reshaped()) and the
+// vectorized 4x4 inverse stores with it. A view can start at any coefficient, so it must not inherit the promise.
+template <typename Scalar>
+void check_indexed_view_alignment() {
+  using ColMat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RowMat = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  using Mat4 = Matrix<Scalar, 4, 4>;
+  STATIC_CHECK(int(internal::traits<decltype(std::declval<ColMat&>()(seqN(1, 4), seqN(1, 4, 2)))>::Alignment) == 0);
+  STATIC_CHECK(int(internal::traits<decltype(std::declval<Vec&>()(seqN(1, 4, 2)))>::Alignment) == 0);
+
+  const Vec v = Vec::Random(32);
+  const Mat4 m = Mat4::Random() + Scalar(8) * Mat4::Identity();
+  const Mat4 inv = m.inverse();
+  // start moves the first coefficient of each view across the scalar offsets inside a packet.
+  for (Index start = 0; start < 4; ++start) {
+    const Vec strided = v(seqN(start, 12, 2));
+    VERIFY_IS_EQUAL(ColMat(v(seqN(start, 12, 2)).reshaped(3, 4)), ColMat(strided.reshaped(3, 4)));
+
+    // Both views have a unit inner increment, so the kernel's packet stores are contiguous coefficients.
+    ColMat colGrid = ColMat::Zero(9, 9), colExpected = ColMat::Zero(9, 9);
+    RowMat rowGrid = RowMat::Zero(9, 9), rowExpected = RowMat::Zero(9, 9);
+    for (Index j = 0; j < 4; ++j) {
+      for (Index i = 0; i < 4; ++i) {
+        colExpected(start + i, 1 + 2 * j) = inv(i, j);
+        rowExpected(1 + 2 * i, start + j) = inv(i, j);
+      }
+    }
+    colGrid(seqN(start, 4), seqN(1, 4, 2)) = m.inverse();
+    VERIFY_IS_APPROX(colGrid, colExpected);
+    rowGrid(seqN(1, 4, 2), seqN(start, 4)) = m.inverse();
+    VERIFY_IS_APPROX(rowGrid, rowExpected);
+  }
+}
+
 EIGEN_DECLARE_TEST(indexed_view) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_indexed_view());
@@ -1036,6 +1279,10 @@ EIGEN_DECLARE_TEST(indexed_view) {
   CALL_SUBTEST_1((check_indexed_view_strides<Matrix<double, 6, 8, RowMajor>>()));
   CALL_SUBTEST_1(check_aliasing());
   CALL_SUBTEST_1(check_vector_coeffRef());
+  CALL_SUBTEST_1(check_seq_size_overflow());
+  CALL_SUBTEST_1(check_lastN_index_arithmetic());
+  CALL_SUBTEST_1(check_indexed_view_alignment<float>());
+  CALL_SUBTEST_1(check_indexed_view_alignment<double>());
 
   // static checks of some internals:
   STATIC_CHECK((internal::is_valid_index_type<int>::value));

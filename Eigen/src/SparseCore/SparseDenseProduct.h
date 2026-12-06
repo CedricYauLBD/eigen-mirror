@@ -18,6 +18,31 @@ namespace Eigen {
 
 namespace internal {
 
+// Allocator for the per-thread scratch of the OpenMP sparse * dense product: scratch_malloc<T> aligns to Eigen's
+// scratch alignment and to alignof(T), which can exceed it (an alignas() scalar). std::allocator provides that only
+// where C++17 aligned allocation is available, and aligned_allocator only provides Eigen's configured alignment.
+template <typename T>
+struct sparse_scratch_allocator {
+  using value_type = T;
+  sparse_scratch_allocator() = default;
+  template <typename U>
+  sparse_scratch_allocator(const sparse_scratch_allocator<U>&) {}
+  T* allocate(std::size_t n) {
+    if (n == 0) return nullptr;
+    check_size_for_overflow<T>(n);
+    return scratch_malloc<T>(n * sizeof(T));
+  }
+  void deallocate(T* p, std::size_t) { scratch_free<T>(p); }
+  template <typename U>
+  bool operator==(const sparse_scratch_allocator<U>&) const {
+    return true;
+  }
+  template <typename U>
+  bool operator!=(const sparse_scratch_allocator<U>&) const {
+    return false;
+  }
+};
+
 template <typename Lhs, typename Rhs, typename Dest, typename Alpha>
 void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, true_type) {
   if (numext::is_exactly_zero(alpha)) return;
@@ -244,7 +269,10 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
         // require avg nnz per row >= threads so the reduction can't dominate.
         // `outer` is null for SparseVector lhs; the nnz-balanced partition needs
         // the outer-index array, so fall back to the serial scatter below.
-        if (outer && threads > 1 && mat.nonZeros() > 20000 && mat.nonZeros() >= Index(threads) * m) {
+        // The gate divides rather than forming `threads * m`, which can overflow
+        // Index. Where it holds, `threads * m <= nonZeros()`, so the `t * m`
+        // scratch offsets below fit in Index as well.
+        if (outer && threads > 1 && mat.nonZeros() > 20000 && mat.nonZeros() / threads >= m) {
           // Per-calling-thread persistent scratch (per template instantiation).
           // Grows monotonically; reused across calls. The buffer is left at
           // all-zeros after each call by folding the zero-out into the reduction
@@ -252,7 +280,9 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
           // is required: two unrelated host threads concurrently calling
           // y = A*x would otherwise race on this static buffer (and a reallocating
           // grow on one would dangle the other's scratch_ptr).
-          thread_local static std::vector<ResScalar> scratch_buf;
+          // sparse_scratch_allocator: aligned to alignof(ResScalar) in every language mode (e.g.
+          // AutoDiffScalar<Vector4d> with AVX is over-aligned).
+          thread_local static std::vector<ResScalar, sparse_scratch_allocator<ResScalar>> scratch_buf;
           const std::size_t need = static_cast<std::size_t>(threads) * static_cast<std::size_t>(m);
           if (scratch_buf.size() < need) scratch_buf.assign(need, ResScalar(0));
           ResScalar* scratch_ptr = scratch_buf.data();
@@ -270,11 +300,24 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
           // T * log n.
           const StorageIndex* const part_last = outer + n + 1;
           const StorageIndex* part_lo = outer;
+          // target = (t * nnz) / threads, stepped incrementally so that neither `t * nnz` nor
+          // `t * nnz_rem` is formed: rem = (t * nnz_rem) mod threads.
+          const Index nnz_quot = mat.nonZeros() / threads, nnz_rem = mat.nonZeros() % threads;
+          Index target = 0, rem = 0;
           for (Index t = 1; t < threads; ++t) {
-            const Index target = (t * mat.nonZeros()) / threads;
+            target += nnz_quot;
+            if (rem >= threads - nnz_rem) {
+              rem -= threads - nnz_rem;
+              ++target;
+            } else {
+              rem += nnz_rem;
+            }
             part_lo = std::lower_bound(part_lo, part_last, StorageIndex(target));
             part[t] = part_lo - outer;
           }
+          // rhs can be a lazy expression whose functors must not run concurrently: evaluate it here, on the
+          // calling thread. The Ref binds existing storage in place, whatever its strides.
+          const Ref<const typename Rhs::PlainObject, 0, Stride<Dynamic, Dynamic>> rhs_ref(rhs);
           for (Index c = 0; c < rhs.cols(); ++c) {
             typename Res::Scalar* y = res.data() + c * res.outerStride();
 #pragma omp parallel for schedule(static, 1) num_threads(threads)
@@ -283,7 +326,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
               const Index j_lo = part[t], j_hi = part[t + 1];
               for (Index j = j_lo; j < j_hi; ++j) {
                 typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha *
-                                                                                                 rhs.coeff(j, c));
+                                                                                                 rhs_ref.coeff(j, c));
                 const Index start = outer ? outer[j] : 0;
                 const Index end = innerNnz ? start + innerNnz[j] : (outer ? outer[j + 1] : mat.nonZeros());
                 Index k = start;
@@ -305,13 +348,23 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
             // accumulator. Each thread owns a contiguous range of row blocks
             // (static schedule) so the zero stores stay independent, and the
             // accumulator is summed in the exact t = 0..threads-1 order, keeping
-            // the result bit-identical to the scalar reduction it replaces.
-            constexpr Index kReduceBlock = 512;
+            // the result bit-identical to the scalar reduction it replaces. The
+            // accumulator is on the stack of every thread of the team, so its length
+            // is capped by EIGEN_STACK_ALLOCATION_LIMIT (and is at least 1); the
+            // length does not change the result. A limit of 0 means no limit, but
+            // the stacks of the team are not the caller's to size: cap at 128 KB.
+            constexpr std::size_t kStackReduceBytes =
+                EIGEN_STACK_ALLOCATION_LIMIT == 0 ? std::size_t(131072) : std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+            constexpr Index kReduceBlock =
+                numext::maxi(Index(1), Index(numext::mini(std::size_t(512), kStackReduceBytes / sizeof(ResScalar))));
 #pragma omp parallel for schedule(static) num_threads(threads)
             for (Index i0 = 0; i0 < m; i0 += kReduceBlock) {
               const Index i1 = numext::mini(i0 + kReduceBlock, m);
               const Index len = i1 - i0;
-              EIGEN_ALIGN_MAX ResScalar acc[kReduceBlock];
+              // alignas may not weaken the alignment of an over-aligned scalar.
+              alignas(alignof(ResScalar) > EIGEN_MAX_STATIC_ALIGN_BYTES ? alignof(ResScalar)
+                                                                        : EIGEN_MAX_STATIC_ALIGN_BYTES)
+                  ResScalar acc[kReduceBlock];
               for (Index ii = 0; ii < len; ++ii) acc[ii] = ResScalar(0);
               for (Index t = 0; t < threads; ++t) {
                 ResScalar* row = scratch_ptr + t * m + i0;
@@ -544,6 +597,24 @@ template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, DenseShape, SparseTriangularShape, ProductType>
     : generic_product_impl<Lhs, Rhs, DenseShape, SparseShape, ProductType> {};
 
+// Products of a sparse operand with a dense triangular or self-adjoint view: the view is evaluated into a plain
+// dense matrix, its scalar factor extracted, and the product forwarded to the sparse operand's dense kernel.
+#define EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SPARSE_SHAPE, VIEW_SHAPE)                         \
+  template <typename Lhs, typename Rhs, int ProductTag>                                        \
+  struct generic_product_impl<Lhs, Rhs, SPARSE_SHAPE, VIEW_SHAPE, ProductTag>                  \
+      : structured_view_product_impl<Lhs, Rhs, SPARSE_SHAPE, VIEW_SHAPE, ProductTag, true> {}; \
+  template <typename Lhs, typename Rhs, int ProductTag>                                        \
+  struct generic_product_impl<Lhs, Rhs, VIEW_SHAPE, SPARSE_SHAPE, ProductTag>                  \
+      : structured_view_product_impl<Lhs, Rhs, VIEW_SHAPE, SPARSE_SHAPE, ProductTag, false> {};
+
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseShape, SelfAdjointShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseTriangularShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseTriangularShape, SelfAdjointShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, SelfAdjointShape)
+#undef EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL
+
 template <typename LhsT, typename RhsT, bool NeedToTranspose>
 struct sparse_dense_outer_product_evaluator {
  protected:
@@ -637,6 +708,53 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, DenseS
 
   explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
 };
+
+// A sparse vector times a dense triangular or self-adjoint view of compile-time depth 1 (a single-row view of dynamic
+// width, or its transpose) is an outer product, whose result is sparse. The view is evaluated into a dense matrix
+// first: its own evaluator reads the stored coefficients, outside the view too.
+template <typename Lhs, typename Rhs>
+struct sparse_dense_view_outer_product_evaluator : evaluator<typename Product<Lhs, Rhs>::PlainObject> {
+  using XprType = Product<Lhs, Rhs>;
+  using PlainObject = typename XprType::PlainObject;
+  using Base = evaluator<PlainObject>;
+
+  static constexpr unsigned int Flags = Base::Flags | EvalBeforeNestingBit;
+
+  explicit sparse_dense_view_outer_product_evaluator(const XprType& xpr)
+      : m_result(dense_operand(xpr.lhs()) * dense_operand(xpr.rhs())) {
+    internal::construct_at<Base>(this, m_result);
+  }
+
+ protected:
+  template <typename Derived>
+  static typename Derived::DenseMatrixType dense_operand(const TriangularBase<Derived>& view) {
+    return typename Derived::DenseMatrixType(view.derived());
+  }
+  template <typename Derived>
+  static const Derived& dense_operand(const SparseMatrixBase<Derived>& sparse) {
+    return sparse.derived();
+  }
+
+  PlainObject m_result;
+};
+
+#define EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(VIEW_SHAPE)                                  \
+  template <typename Lhs, typename Rhs>                                                              \
+  struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, SparseShape, VIEW_SHAPE> \
+      : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
+    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+        : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
+  };                                                                                                 \
+  template <typename Lhs, typename Rhs>                                                              \
+  struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, VIEW_SHAPE, SparseShape> \
+      : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
+    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+        : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
+  };
+
+EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(SelfAdjointShape)
+#undef EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR
 
 }  // end namespace internal
 
