@@ -210,28 +210,60 @@ class Ref<const SparseMatrix<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     }
   }
 
-  // A source that owns a copy is usually the temporary that `r = expr` converts expr to, so this takes its own copy
-  // rather than share it as the copy constructor does.
+  // Moving a SparseMatrix hands over its buffers, so the view taken from other stays valid.
+  inline Ref(Ref&& other) : Base(other), m_hasCopy(false) {
+    if (other.m_hasCopy) take_copy(other);
+  }
+
+  // Unlike the copy constructor, this does not share a copy that other owns, so this Ref does not depend on other. It
+  // copies what other views, which is not other's copy once other has been rebound.
   Ref& operator=(const Ref& other) {
     if (other.m_hasCopy) {
-      const TPlainObjectType& source = *reinterpret_cast<const TPlainObjectType*>(&other.m_storage);
-      TPlainObjectType* obj = reinterpret_cast<TPlainObjectType*>(&m_storage);
+      TPlainObjectType* obj = owned_copy();
       if (m_hasCopy) {
-        TPlainObjectType copy(source);
+        // other can view this Ref's copy, so the copy is replaced only after the new one exists.
+        TPlainObjectType copy(other);
         obj->swap(copy);
       } else {
-        internal::construct_at(obj, source);
+        internal::construct_at(obj, other);
         m_hasCopy = true;
       }
       Base::construct(*obj);
     } else {
-      // `other` can view this Ref's own copy, as in `r = r.middleCols(1, 2)`, so the copy stays until it is replaced.
+      // other can view this Ref's copy, as in `r = r.middleCols(1, 2)`, so the copy stays until it is replaced.
       Base::operator=(other);
     }
     return *this;
   }
 
+  // Taking other's copy frees this Ref's copy, which other can view unless it views its own copy.
+  Ref& operator=(Ref&& other) {
+    if (other.m_hasCopy && (!m_hasCopy || other.views_own_copy())) {
+      take_copy(other);
+      Base::operator=(other);
+    } else {
+      *this = static_cast<const Ref&>(other);
+    }
+    return *this;
+  }
+
  protected:
+  TPlainObjectType* owned_copy() { return reinterpret_cast<TPlainObjectType*>(&m_storage); }
+  const TPlainObjectType* owned_copy() const { return reinterpret_cast<const TPlainObjectType*>(&m_storage); }
+
+  void take_copy(Ref& other) {
+    if (m_hasCopy) {
+      owned_copy()->swap(*other.owned_copy());
+    } else {
+      internal::construct_at(owned_copy(), std::move(*other.owned_copy()));
+      m_hasCopy = true;
+    }
+  }
+
+  // True if this Ref views its copy or a block of it that starts at the first outer vector. The copy's outer index is
+  // never null, so no other view starts at it. A false result only costs a copy.
+  bool views_own_copy() const { return m_hasCopy && Base::outerIndexPtr() == owned_copy()->outerIndexPtr(); }
+
   template <typename Expression>
   void construct(const Expression& expr, std::true_type) {
     EIGEN_IF_CONSTEXPR (Options & int(StandardCompressedFormat)) {
@@ -345,16 +377,19 @@ class Ref<const SparseVector<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     }
   }
 
-  // See the copy assignment of Ref<const SparseMatrix>.
+  // The move and assignment operators follow those of Ref<const SparseMatrix>.
+  inline Ref(Ref&& other) : Base(other), m_hasCopy(false) {
+    if (other.m_hasCopy) take_copy(other);
+  }
+
   Ref& operator=(const Ref& other) {
     if (other.m_hasCopy) {
-      const TPlainObjectType& source = *reinterpret_cast<const TPlainObjectType*>(&other.m_storage);
-      TPlainObjectType* obj = reinterpret_cast<TPlainObjectType*>(&m_storage);
+      TPlainObjectType* obj = owned_copy();
       if (m_hasCopy) {
-        TPlainObjectType copy(source);
+        TPlainObjectType copy(other);
         obj->swap(copy);
       } else {
-        internal::construct_at(obj, source);
+        internal::construct_at(obj, other);
         m_hasCopy = true;
       }
       Base::construct(*obj);
@@ -364,7 +399,36 @@ class Ref<const SparseVector<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     return *this;
   }
 
+  Ref& operator=(Ref&& other) {
+    if (other.m_hasCopy && (!m_hasCopy || other.views_own_copy())) {
+      take_copy(other);
+      Base::operator=(other);
+    } else {
+      *this = static_cast<const Ref&>(other);
+    }
+    return *this;
+  }
+
  protected:
+  TPlainObjectType* owned_copy() { return reinterpret_cast<TPlainObjectType*>(&m_storage); }
+  const TPlainObjectType* owned_copy() const { return reinterpret_cast<const TPlainObjectType*>(&m_storage); }
+
+  void take_copy(Ref& other) {
+    if (m_hasCopy) {
+      owned_copy()->swap(*other.owned_copy());
+    } else {
+      internal::construct_at(owned_copy(), std::move(*other.owned_copy()));
+      m_hasCopy = true;
+    }
+  }
+
+  // Null arrays also compare equal for a copy without entries and an unrelated empty view, but a view with null arrays
+  // reads nothing, so taking the copy over is still safe.
+  bool views_own_copy() const {
+    return m_hasCopy && Base::valuePtr() == owned_copy()->valuePtr() &&
+           Base::innerIndexPtr() == owned_copy()->innerIndexPtr();
+  }
+
   template <typename Expression>
   void construct(const Expression& expr, std::true_type) {
     Base::construct(expr);

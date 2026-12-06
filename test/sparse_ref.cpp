@@ -258,25 +258,57 @@ void check_vector_ref_copy() {
   VERIFY_IS_EQUAL(target.sum(), 3.0);
 }
 
-// A const Ref that is assigned a source owning a copy must take its own copy, and must keep a copy it still views.
+// A const Ref that is assigned a source owning a copy must not share that copy, and must keep a copy it still views.
+// A Ref that is rebound keeps its copy, which a later assignment from it must not copy instead of the view.
 void check_const_ref_assignment() {
   SparseMatrix<double> A = MatrixXd::Random(6, 6).sparseView(0.5, 1);
   SparseMatrix<double, RowMajor> B = MatrixXd::Random(6, 6).sparseView(0.5, 1);
   using RefType = Ref<const SparseMatrix<double>>;
   RefType r(A);
-  r = B;
+  // The temporary that B converts to owns the only copy, and r takes it over.
+  VERIFY_EVALUATION_COUNT(r = B, 1);
   VERIFY_IS_EQUAL(r.toDense(), B.toDense());
+  VERIFY_EVALUATION_COUNT(r = 2 * B, 1);
+  VERIFY_IS_EQUAL(r.toDense(), (2 * B).toDense());
   {
     RefType owner(A + A);
     r = owner;
   }
   VERIFY_IS_EQUAL(r.toDense(), (A + A).toDense());
+  const RefType &self = r;
+  RefType s(B);
   r = r.middleCols(1, 3);
+  VERIFY_IS_EQUAL(r.toDense(), (A + A).toDense().middleCols(1, 3));
+  s = r;
+  VERIFY_IS_EQUAL(s.toDense(), (A + A).toDense().middleCols(1, 3));
+  r = self;
   VERIFY_IS_EQUAL(r.toDense(), (A + A).toDense().middleCols(1, 3));
   r = A;
   VERIFY_IS_EQUAL(r.valuePtr(), A.valuePtr());
+  s = r;
+  VERIFY_IS_EQUAL(s.toDense(), A.toDense());
+  r = self;
+  VERIFY_IS_EQUAL(r.toDense(), A.toDense());
+
+  // owner views s's copy, so s cannot take owner's copy in exchange for its own.
+  s = B;
+  {
+    RefType owner(A + A);
+    owner = RefType(s);
+    s = std::move(owner);
+  }
+  VERIFY_IS_EQUAL(s.toDense(), B.toDense());
+
+  RefType r1(B), r2(2 * B), r3(A);
+  VERIFY_EVALUATION_COUNT(std::swap(r1, r2), 0);
+  VERIFY_IS_EQUAL(r1.toDense(), (2 * B).toDense());
+  VERIFY_IS_EQUAL(r2.toDense(), B.toDense());
+  std::swap(r1, r3);
+  VERIFY_IS_EQUAL(r1.valuePtr(), A.valuePtr());
+  VERIFY_IS_EQUAL(r3.toDense(), (2 * B).toDense());
 
   SparseVector<double> v = VectorXd::Random(6).sparseView(0.5, 1);
+  SparseVector<double> w = VectorXd::Random(6).sparseView(0.5, 1);
   using VectorRefType = Ref<const SparseVector<double>>;
   VectorRefType rv(v);
   rv = 2 * v;
@@ -286,6 +318,14 @@ void check_const_ref_assignment() {
     rv = owner;
   }
   VERIFY_IS_EQUAL(rv.toDense(), (v + v).toDense());
+  rv = w;
+  VectorRefType rv2(3 * v);
+  rv2 = rv;
+  VERIFY_IS_EQUAL(rv2.toDense(), w.toDense());
+  VectorRefType rv3(4 * v);
+  VERIFY_EVALUATION_COUNT(std::swap(rv2, rv3), 0);
+  VERIFY_IS_EQUAL(rv2.toDense(), (4 * v).toDense());
+  VERIFY_IS_EQUAL(rv3.toDense(), w.toDense());
 }
 
 void call_ref() {
