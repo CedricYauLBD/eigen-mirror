@@ -457,15 +457,15 @@ void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<Ids, Dims>
  */
 template <int N, typename Allowed, typename Volume>
 std::array<std::array<int, N + 1>, N + 1> indexed_bracketing(const Allowed& allowed, const Volume& volume) {
-  std::array<std::array<Index, N + 1>, N + 1> cost{};
+  std::array<std::array<double, N + 1>, N + 1> cost{};
   std::array<std::array<int, N + 1>, N + 1> split{};
-  const auto none = [](Index c) { return c < 0; };
+  const auto none = [](double c) { return c < 0; };
   for (int length = 2; length <= N; ++length) {
     for (int l = 0, r = length; r <= N; ++l, ++r) {
       cost[l][r] = -1;
       for (int s = r - 1; s > l; --s) {
         if (!allowed(l, s, r) || none(cost[l][s]) || none(cost[s][r])) continue;
-        const Index c = cost[l][s] + cost[s][r] + volume(l, s, r);
+        const double c = cost[l][s] + cost[s][r] + volume(l, s, r);
         if (none(cost[l][r]) || c < cost[l][r]) {
           cost[l][r] = c;
           split[l][r] = s;
@@ -527,10 +527,10 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
     indexed_for_each(std::index_sequence_for<Factors...>{}, add_factor);
 
     const auto volume = [&extents](int l, int s, int r) {
-      const auto times_extent = [&](Index v, const std::pair<int, Index>& e) {
-        return factors_with(e.first, l, s) == 1 || factors_with(e.first, s, r) == 1 ? v * e.second : v;
+      const auto times_extent = [&](double v, const std::pair<int, Index>& e) {
+        return factors_with(e.first, l, s) == 1 || factors_with(e.first, s, r) == 1 ? v * double(e.second) : v;
       };
-      return std::accumulate(extents.begin(), extents.end(), Index{1}, times_extent);
+      return std::accumulate(extents.begin(), extents.end(), 1.0, times_extent);
     };
     return indexed_bracketing<n>(&allowed, volume);
   }
