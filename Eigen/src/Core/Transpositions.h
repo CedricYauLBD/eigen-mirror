@@ -321,7 +321,7 @@ namespace internal {
 
 // transpose() returns this proxy by value, so expressions must nest it by value, as they do an inverse permutation.
 template <typename Derived>
-struct traits<Transpose<TranspositionsBase<Derived> > > : traits<Derived> {
+struct traits<Transpose<TranspositionsBase<Derived>>> : traits<Derived> {
   static constexpr unsigned int Flags = traits<Derived>::Flags & ~NestByRefBit;
 };
 
@@ -369,7 +369,6 @@ struct transpositions_factor_traits : std::false_type {};
 // ProductFactor is the type that a Product nests for the factor: the derived sequence or the transpose of the base.
 template <typename Sequence, bool IsTransposed>
 struct transpositions_factor_traits_base : std::true_type {
-  using SequenceType = Sequence;
   using IndicesType = typename traits<Sequence>::IndicesType;
   using SequenceIndex = typename IndicesType::Scalar;
   // A sequence over narrow indices can be longer than its swap partners can address, so a PermutationMatrix of
@@ -386,7 +385,7 @@ struct transpositions_factor_traits_base : std::true_type {
                              std::size_t(MaxSize) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(PermutationIndex));
   using PermutationType = PermutationMatrix<FitsStack ? IndicesType::SizeAtCompileTime : Dynamic,
                                             FitsStack ? MaxSize : Dynamic, PermutationIndex>;
-  using ProductFactor = std::conditional_t<IsTransposed, Transpose<TranspositionsBase<Sequence> >, Sequence>;
+  using ProductFactor = std::conditional_t<IsTransposed, Transpose<TranspositionsBase<Sequence>>, Sequence>;
   static constexpr bool Transposed = IsTransposed;
 };
 
@@ -404,9 +403,9 @@ struct transpositions_factor_traits<TranspositionsBase<Sequence>, false>
 };
 
 template <typename Sequence>
-struct transpositions_factor_traits<Transpose<TranspositionsBase<Sequence> >, false>
+struct transpositions_factor_traits<Transpose<TranspositionsBase<Sequence>>, false>
     : transpositions_factor_traits_base<Sequence, true> {
-  static EIGEN_DEVICE_FUNC const Sequence& sequence(const Transpose<TranspositionsBase<Sequence> >& factor) {
+  static EIGEN_DEVICE_FUNC const Sequence& sequence(const Transpose<TranspositionsBase<Sequence>>& factor) {
     return factor.nestedExpression();
   }
 };
