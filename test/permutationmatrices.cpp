@@ -818,6 +818,26 @@ void transposition_products_over_large_fixed_bound() {
 #endif
 }
 
+// A fixed bound whose int indices fit the stack allocation limit can put the double scales of a product with a
+// diagonal matrix over it, and the scaled permutation is then dynamic.
+void transposition_scaled_products_over_large_fixed_bound() {
+#if EIGEN_STACK_ALLOCATION_LIMIT > 0 && EIGEN_STACK_ALLOCATION_LIMIT < 8 * 46340
+  constexpr int kMaxSize = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(double)) + 1;
+  using Dense = MatrixXd;
+  const Index n = 3;
+  const int partners[3] = {2, 1, 2};
+  const Map<Transpositions<Dynamic, kMaxSize, int>> tr(partners, n);
+  const Dense identity = Dense::Identity(n, n);
+  const Dense left = tr * identity, right = identity * tr;
+  const VectorXd d = VectorXd::Random(n);
+  const Dense D = d.asDiagonal();
+  VERIFY((std::is_same<decltype(tr * d.asDiagonal()), ScaledPermutationMatrix<double, Dynamic, Dynamic, int>>::value));
+  VERIFY_IS_APPROX(Dense(tr * d.asDiagonal()), left * D);
+  VERIFY_IS_APPROX(Dense(d.asDiagonal() * tr), D * right);
+  VERIFY_IS_APPROX(Dense(tr.transpose() * d.asDiagonal()), right * D);
+#endif
+}
+
 EIGEN_DECLARE_TEST(permutationmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(permutationmatrices(Matrix<float, 1, 1>()));
@@ -879,6 +899,7 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
   CALL_SUBTEST_12(transposition_side_asymmetry());
   CALL_SUBTEST_12(transposed_sequence_nested_by_value());
   CALL_SUBTEST_12(mapped_sequence_nested_by_value());
+  CALL_SUBTEST_12(transposition_scaled_products_over_large_fixed_bound());
   CALL_SUBTEST_12(transposition_products_over_narrow_indices());
   CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<short>());
   CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<int>());
