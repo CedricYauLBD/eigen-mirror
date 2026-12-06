@@ -161,6 +161,20 @@ struct sparse_diagonal_owns_storage : std::false_type {};
 template <typename Scalar, int Rows, int Cols, int Options, int MaxRows, int MaxCols>
 struct sparse_diagonal_owns_storage<Matrix<Scalar, Rows, Cols, Options, MaxRows, MaxCols>> : std::true_type {};
 
+// What a diagonal assigned to a sparse matrix can read, and so how SparseMatrix::assignDiagonal reads it:
+// - an owning Matrix reads only its own coefficients: in place;
+// - a blas_traits operand, such as 2 * v or M.col(j), reads one strided range of dense storage: in place when that
+//   range is disjoint from the destination's arrays;
+// - any other expression can read anything: copied first.
+struct sparse_diagonal_in_place {};
+struct sparse_diagonal_check_range {};
+struct sparse_diagonal_copy {};
+template <typename DiagXpr>
+using sparse_diagonal_read_t =
+    std::conditional_t<sparse_diagonal_owns_storage<DiagXpr>::value, sparse_diagonal_in_place,
+                       std::conditional_t<bool(blas_traits<DiagXpr>::HasUsableDirectAccess),
+                                          sparse_diagonal_check_range, sparse_diagonal_copy>>;
+
 }  // end namespace internal
 
 template <typename Scalar_, int Options_, typename StorageIndex_>
@@ -1106,6 +1120,66 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   };
 
   /** \internal assign \a diagXpr to the diagonal of \c *this
+   * The diagonal may read *this, as in A = A.diagonal().asDiagonal() or A += A.diagonal().reverse().asDiagonal(),
+   * while assignDiagonalNoAlias resets *this or moves its entries before it has read every coefficient. So the
+   * diagonal is read in place only when it cannot see the arrays of *this (internal::sparse_diagonal_read_t), and is
+   * copied first otherwise.
+   */
+  template <typename DiagXpr, typename Func>
+  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc) {
+    assignDiagonal(diagXpr, assignFunc, internal::sparse_diagonal_read_t<DiagXpr>());
+  }
+
+  template <typename DiagXpr, typename Func>
+  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc, internal::sparse_diagonal_in_place) {
+    assignDiagonalNoAlias(diagXpr, assignFunc);
+  }
+
+  template <typename DiagXpr, typename Func>
+  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc, internal::sparse_diagonal_check_range) {
+    if (overlapsStorage(internal::blas_traits<DiagXpr>::extract(diagXpr)))
+      assignDiagonal(diagXpr, assignFunc, internal::sparse_diagonal_copy());
+    else
+      assignDiagonalNoAlias(diagXpr, assignFunc);
+  }
+
+  // The copy is on the stack up to EIGEN_STACK_ALLOCATION_LIMIT, as is the workspace of assignDiagonalNoAlias.
+  template <typename DiagXpr, typename Func>
+  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc, internal::sparse_diagonal_copy) {
+    using DiagScalar = typename DiagXpr::Scalar;
+    const Index n = diagXpr.size();
+    ei_declare_aligned_stack_constructed_variable(DiagScalar, buffer, n, nullptr);
+    Eigen::Map<Matrix<DiagScalar, Dynamic, 1>> copy(buffer, n);
+    copy.noalias() = diagXpr;
+    assignDiagonalNoAlias(copy, assignFunc);
+  }
+
+  // Whether the coefficients of the direct-access expression `dense` may lie in an array of *this; a diagonal can be a
+  // Map over any of them. Coefficient (i, j) of `dense` is at data() + i * rowStride() + j * colStride(). Addresses are
+  // compared as integers, since `dense` and *this may be unrelated objects.
+  template <typename Dense>
+  bool overlapsStorage(const Dense& dense) const {
+    if (dense.size() == 0) return false;
+    const std::intptr_t elementBytes = sizeof(typename Dense::Scalar);
+    const std::intptr_t rowSpan = std::intptr_t(dense.rows() - 1) * std::intptr_t(dense.rowStride()) * elementBytes;
+    const std::intptr_t colSpan = std::intptr_t(dense.cols() - 1) * std::intptr_t(dense.colStride()) * elementBytes;
+    const std::uintptr_t first = reinterpret_cast<std::uintptr_t>(dense.data());
+    const std::uintptr_t lo =
+        first + std::uintptr_t(numext::mini<std::intptr_t>(rowSpan, 0) + numext::mini<std::intptr_t>(colSpan, 0));
+    const std::uintptr_t hi = first + std::uintptr_t(numext::maxi<std::intptr_t>(rowSpan, 0) +
+                                                     numext::maxi<std::intptr_t>(colSpan, 0) + elementBytes);
+    const auto meets = [lo, hi](const void* array, std::size_t bytes) {
+      const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(array);
+      return array != nullptr && bytes > 0 && begin < hi && lo < begin + bytes;
+    };
+    const std::size_t entries = std::size_t(m_data.allocatedSize());
+    const std::size_t outer = std::size_t(m_outerSize);
+    return meets(valuePtr(), entries * sizeof(Scalar)) || meets(innerIndexPtr(), entries * sizeof(StorageIndex)) ||
+           meets(m_outerIndex, (outer + 1) * sizeof(StorageIndex)) ||
+           meets(m_innerNonZeros, outer * sizeof(StorageIndex));
+  }
+
+  /** \internal assign \a diag, which does not read \c *this, to the diagonal of \c *this
    * There are different strategies:
    *   1 - if *this is overwritten (Func==assign_op) or *this is empty, then we can treat *this as a dense vector
    * expression. 2 - otherwise, for each diagonal coeff, 2.a - if it already exists, then we update it, 2.b - if the
@@ -1115,17 +1189,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    * elements.
    */
   template <typename DiagXpr, typename Func>
-  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc) {
+  void assignDiagonalNoAlias(const DiagXpr& diag, const Func& assignFunc) {
     constexpr StorageIndex kEmptyIndexVal(-1);
     using ValueMap = typename ScalarVector::AlignedMapType;
-
-    // diagXpr may read *this, as in A = A.diagonal().asDiagonal() or A += A.diagonal().asDiagonal(), and *this is
-    // reset or has its entries moved below: read it into a vector first, unless it owns its coefficients.
-    constexpr bool kOwnsStorage = internal::sparse_diagonal_owns_storage<DiagXpr>::value;
-    using DiagVector = std::conditional_t<
-        kOwnsStorage, DiagXpr,
-        Matrix<typename DiagXpr::Scalar, DiagXpr::SizeAtCompileTime, 1, ColMajor, DiagXpr::MaxSizeAtCompileTime, 1>>;
-    std::conditional_t<kOwnsStorage, const DiagXpr&, const DiagVector> diag(diagXpr);
 
     Index n = diag.size();
 
@@ -1147,7 +1213,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       valueMap.setZero();
       internal::call_assignment_no_alias(valueMap, diag, assignFunc);
     } else {
-      internal::evaluator<DiagVector> diaEval(diag);
+      internal::evaluator<DiagXpr> diaEval(diag);
 
       ei_declare_aligned_stack_constructed_variable(StorageIndex, tmp, n, 0);
       typename IndexVector::AlignedMapType insertionLocations(tmp, n);

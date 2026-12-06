@@ -1365,6 +1365,84 @@ void sparse_assign_diagonal_no_malloc() {
   A -= DiagonalMatrix<double, 4>(fixed);
   internal::set_is_malloc_allowed(true);
   VERIFY_IS_EQUAL(MatrixXd(A), MatrixXd(fixed.asDiagonal()));
+
+  // A scaled or strided view of dense storage disjoint from A is read in place, at any size.
+  const MatrixXd dense = MatrixXd::Random(4, 6);
+  internal::set_is_malloc_allowed(false);
+  A = (2.0 * dynamic).asDiagonal();
+  A += dense.col(1).asDiagonal();
+  A -= (dense.row(2).head(4) * 3.0).asDiagonal();
+  A += dense.leftCols(4).diagonal().asDiagonal();
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_APPROX(MatrixXd(A), MatrixXd((2.0 * dynamic + dense.col(1) - 3.0 * dense.row(2).head(4).transpose() +
+                                          dense.leftCols(4).diagonal())
+                                             .asDiagonal()));
+  const Index large = 20000;
+  const VectorXd x = VectorXd::Random(large);
+  SparseType B(large, large);
+  B.setIdentity();
+  internal::set_is_malloc_allowed(false);
+  B += (2.0 * x).asDiagonal();
+  B -= x.asDiagonal();
+  B = (-x).asDiagonal();
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL(B.nonZeros(), large);
+  VERIFY_IS_EQUAL(VectorXd(B.diagonal()), VectorXd(-x));
+
+  // Any other expression, A's own diagonal included, is copied to the stack below EIGEN_STACK_ALLOCATION_LIMIT.
+  internal::set_is_malloc_allowed(false);
+  A = (dynamic + dynamic).asDiagonal();
+  A += A.diagonal().reverse().asDiagonal();
+  A -= dynamic.cwiseAbs().asDiagonal();
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_APPROX(MatrixXd(A), MatrixXd((2.0 * dynamic + 2.0 * dynamic.reverse() - dynamic.cwiseAbs()).asDiagonal()));
+}
+
+// Regression test: a direct-access view of the destination's own arrays is copied before the destination changes.
+template <int Options>
+void sparse_assign_diagonal_aliased_map() {
+  using SparseType = SparseMatrix<double, Options>;
+  for (int repeat = 0; repeat < 20; ++repeat) {
+    const Index n = internal::random<Index>(2, 12);
+    MatrixXd dense = MatrixXd::Random(n, n);
+    dense = (dense.array().abs() < 0.3).select(MatrixXd::Zero(n, n), dense);
+    for (Index i = 0; i < n; i += 2) dense(i, i) = 0;
+    dense.col(n - 1).setOnes();
+    dense.row(n - 1).setOnes();
+    for (int compressed = 0; compressed < 2; ++compressed) {
+      for (int op = 0; op < 3; ++op) {
+        SparseType A = dense.sparseView();
+        if (!compressed) A.uncompress();
+        VERIFY(A.nonZeros() >= 2 * n - 1);
+        const Map<const VectorXd> values(A.valuePtr(), n);
+        const Map<const VectorXd, 0, InnerStride<2>> strided(A.valuePtr(), n);
+        const VectorXd v = values, s = strided;
+        MatrixXd ref = dense;
+        if (op == 0) {
+          A = values.asDiagonal();
+          ref = v.asDiagonal();
+        } else if (op == 1) {
+          A += (2.0 * strided).asDiagonal();
+          ref.diagonal() += 2.0 * s;
+        } else {
+          A -= values.asDiagonal();
+          ref.diagonal() -= v;
+        }
+        VERIFY_IS_EQUAL(MatrixXd(A), ref);
+      }
+    }
+  }
+
+  // The index arrays are checked too.
+  using IntSparse = SparseMatrix<int, Options>;
+  const Index n = 5;
+  MatrixXi dense = MatrixXi::Zero(n, n);
+  dense.col(0).setOnes();
+  dense.row(0).setOnes();
+  IntSparse B = dense.sparseView();
+  const VectorXi outer = Map<const VectorXi>(B.outerIndexPtr(), n);
+  B = Map<const VectorXi>(B.outerIndexPtr(), n).asDiagonal();
+  VERIFY_IS_EQUAL(MatrixXi(B), MatrixXi(outer.asDiagonal()));
 }
 
 // Regression test: the source of a selfadjoint view assignment may refer to the destination or to a block of it, so
@@ -2247,6 +2325,8 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_1(sparse_assign_diagonal_aliased_missing<RowMajor>());
   CALL_SUBTEST_1(sparse_assign_diagonal_no_malloc<ColMajor>());
   CALL_SUBTEST_1(sparse_assign_diagonal_no_malloc<RowMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased_map<ColMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased_map<RowMajor>());
   for (int i = 0; i < g_repeat; ++i) {
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<double, ColMajor>()));
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<std::complex<double>, RowMajor>()));
