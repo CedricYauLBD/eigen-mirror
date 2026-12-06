@@ -773,7 +773,6 @@ class sparse_accumulator {
     auto take = [&]() {
       indices[w] = indices[r];
       if (w != r) values[w] = move_if_assignable(values[r]);
-      ++r;
     };
     EIGEN_STATIC_ASSERT(NumTraits<StorageIndex>::IsSigned, THE_INDEX_TYPE_MUST_BE_A_SIGNED_TYPE)
     StorageIndex last = -1;  // Below every index, which is nonnegative.
@@ -781,16 +780,17 @@ class sparse_accumulator {
       StorageIndex i = c.index();
       eigen_assert(last < i && "the inner indices of the addend must increase");
       last = i;
-      for (; r < end && indices[r] < i; ++w) take();
+      for (; r < end && indices[r] < i; ++r, ++w) take();
       if (r < end && indices[r] == i) {
         take();
+        ++r;
         c.addTo(values[w]);
       } else {
         indices[w] = i;
         c.assignTo(values[w]);
       }
     }
-    for (; r < end; ++w) take();
+    for (; r < end; ++r, ++w) take();
     m_size = start + w;
     if (m_size > NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();
   }
