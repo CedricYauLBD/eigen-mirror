@@ -80,8 +80,13 @@ class CompressedStorage {
     // Checked on every call, not only when growing: reserve() bounds the capacity by Index alone.
     if (EIGEN_PREDICT_FALSE(size > maxSize())) internal::throw_std_bad_alloc();
     if (m_allocatedSize < size) {
-      const Index spare = Index(reserveSizeFactor * double(size));
-      reallocate(spare > maxSize() - size ? maxSize() : size + spare);
+      Index realloc_size = size;
+      if (reserveSizeFactor > 0) {
+        // Compared in double: the spare count can exceed the range of Index.
+        const double spare = reserveSizeFactor * double(size);
+        realloc_size = spare < double(maxSize() - size) ? size + Index(spare) : maxSize();
+      }
+      reallocate(realloc_size);
     }
     m_size = size;
   }

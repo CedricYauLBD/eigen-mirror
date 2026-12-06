@@ -1254,6 +1254,28 @@ void compressed_storage_iterator_assignment() {
   VERIFY_IS_EQUAL((*it).value(), 50.0);
 }
 
+// resize(size, factor) reserves size + factor * size, capped at maxSize(). A factor <= 0 or NaN reserves no spare, and
+// a spare beyond the range of Index is capped instead of converted.
+template <int>
+void compressed_storage_resize_factor() {
+  using Storage = internal::CompressedStorage<double, signed char>;
+  const Index highest = NumTraits<signed char>::highest();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const struct {
+    Index size;
+    double factor;
+    Index allocated;
+  } cases[] = {{10, -0.5, 10},      {10, 0.0, 10},       {10, nan, 10},      {10, 1.0, 20},
+               {100, 1.0, highest}, {10, 1e30, highest}, {10, inf, highest}, {highest, 1.0, highest}};
+  for (const auto& c : cases) {
+    Storage storage;
+    storage.resize(c.size, c.factor);
+    VERIFY_IS_EQUAL(storage.size(), c.size);
+    VERIFY_IS_EQUAL(storage.allocatedSize(), c.allocated);
+  }
+}
+
 template <typename Pattern, typename SparseMatrixType>
 void verify_sparsity_pattern_ref_matches(const Pattern& pattern, const SparseMatrixType& expected) {
   VERIFY_IS_EQUAL(pattern.outerSize, expected.cols());
@@ -2107,6 +2129,7 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_2((sparse_insert_full_index_range<RowMajor>()));
   CALL_SUBTEST_2((sparse_append_full_index_range<ColMajor>()));
   CALL_SUBTEST_2((sparse_append_full_index_range<RowMajor>()));
+  CALL_SUBTEST_2(compressed_storage_resize_factor<0>());
   CALL_SUBTEST_1((sparse_shift_moves<ColMajor>()));
   CALL_SUBTEST_1((sparse_shift_moves<RowMajor>()));
   CALL_SUBTEST_1((sparse_shift_copy_only<false, 1, ColMajor>()));
