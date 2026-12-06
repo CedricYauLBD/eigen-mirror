@@ -142,7 +142,9 @@ build:linux:cross:x86-64:gcc-10:novec:
 # GeneralMatrixMatrix.h, SparseDenseProduct.h, ThreadedSparseProduct.h and the tridiagonal eigensolver, which no other
 # job compiles. The targets are the tests that run those branches. A full-suite OpenMP run that counted the parallel
 # regions each test entered (320 of 1616 parts entered one) chose them:
-#   parallel GEMM:            the product_* tests and mixingtypes; nomalloc, whose fixed-size products qualify
+#   parallel GEMM:            the product_* tests and mixingtypes
+#   no-malloc under OpenMP:   nomalloc, which failed here before it pinned itself to one thread; it now runs the
+#                             serial path of the OpenMP GEMM dispatch and checks that it does not allocate
 #   GEMM in blocked updates:  lu through lapack_wrappers, the factorizations that entered the most regions
 #   sparse * dense product:   sparse_product, sparse_int_index, conjugate_gradient, incomplete_cholesky
 #   threaded sparse product:  sparse_threaded_product
