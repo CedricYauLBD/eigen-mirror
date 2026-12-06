@@ -466,6 +466,15 @@ void triangular_dense_sum_mixed() {
   VERIFY_IS_EQUAL(MatrixXcd(hermitian.triangularView<StrictlyUpper>()),
                   MatrixXcd(hermitian.adjoint().triangularView<StrictlyUpper>()));
 
+  // A triangular view of the transposed destination aliases it as a.transpose() does, and debug builds report it.
+  const MatrixXd b = MatrixXd::Random(5, 5);
+  MatrixXd r = b;
+  VERIFY_RAISES_ASSERT(r = r.triangularView<Lower>().transpose() + a);
+  VERIFY_RAISES_ASSERT(r = a - r.transpose().triangularView<StrictlyUpper>());
+  VERIFY_IS_EQUAL(r, b);
+  r = b.triangularView<Lower>().transpose() + a;
+  VERIFY_IS_EQUAL(r, MatrixXd(b.triangularView<Lower>().toDenseMatrix().transpose() + a));
+
   // A vector-shaped view has no linear access; its coefficients are read by (row, column).
   using Vector4 = Matrix<double, 4, 1>;
   using RowVector4 = Matrix<double, 1, 4>;

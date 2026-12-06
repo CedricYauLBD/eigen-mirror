@@ -317,7 +317,9 @@ class TriangularBase : public EigenBase<Derived> {
   /** \returns the lazy dense sum of \c *this and the dense matrix \a other. Outside the stored triangle the view is
    * zero, or the conjugate transpose of the stored one for a self-adjoint view. Assigning a sum with a self-adjoint
    * view evaluates it into a temporary, because the view reads both \c (i,j) and \c (j,i) of its nested matrix and the
-   * destination may be that matrix. Use \c noalias() when it is not. */
+   * destination may be that matrix. Use \c noalias() when it is not. A view of the transposed destination, as in
+   * <tt>a = a.triangularView&lt;Lower&gt;().transpose() + b</tt>, aliases it as <tt>a = a.transpose() + b</tt> does;
+   * debug builds report it. */
   template <typename OtherDerived>
   EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& other) const {
     return internal::TriangularDenseView<Derived>(derived()) + other.derived();
@@ -994,6 +996,20 @@ struct assignment_assume_aliasing<ArrayWrapper<ExpressionType>, Func>
 template <typename ExpressionType, typename Func>
 struct assignment_assume_aliasing<MatrixWrapper<ExpressionType>, Func>
     : assume_aliasing_or_reads_mirrored<MatrixWrapper<ExpressionType>> {};
+
+#ifndef EIGEN_NO_DEBUG
+// The dense form of a view reads the view's nested expression, which may be transposed, as in
+// `a = a.triangularView<Lower>().transpose() + b`. The debug check for transpose aliasing looks through it, as it
+// does for `a = a.transpose() + b`.
+template <typename ViewType>
+struct transpose_aliasing_operand<TriangularDenseView<ViewType>> {
+  using NestedExpression = typename ViewType::NestedExpression;
+  static constexpr bool IsTransposed = transpose_aliasing_operand<NestedExpression>::IsTransposed;
+  EIGEN_DEVICE_FUNC static const typename NestedExpression::Scalar* data(const TriangularDenseView<ViewType>& operand) {
+    return transpose_aliasing_operand<NestedExpression>::data(operand.nestedView().nestedExpression());
+  }
+};
+#endif
 
 // Additional assignment kinds:
 struct Triangular2Triangular {};
