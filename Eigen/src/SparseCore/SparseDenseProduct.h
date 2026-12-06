@@ -444,7 +444,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     Index threads = Eigen::nbThreads();
     // This 20000 threshold has been found experimentally on 2D and 3D Poisson problems.
     // It basically represents the minimal amount of work to be done to be worth it.
-    if (threads > 1 && lhsEval.nonZerosEstimate() * rhs.cols() > 20000) {
+    // The estimate can be as large as the largest Index, so the test divides rather than multiplies.
+    if (threads > 1 && rhs.cols() > 0 && lhsEval.nonZerosEstimate() > 20000 / rhs.cols()) {
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
       for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
     } else
@@ -615,6 +616,14 @@ EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, TriangularShape)
 EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, SelfAdjointShape)
 #undef EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL
 
+// Whether a sparse evaluator reports nonZerosEstimate(); the evaluator of a sparse view of a dense expression need not.
+template <typename Eval, typename = void>
+struct has_nonzeros_estimate : std::false_type {};
+
+template <typename Eval>
+struct has_nonzeros_estimate<Eval, void_t<decltype(std::declval<const Eval&>().nonZerosEstimate())>> : std::true_type {
+};
+
 template <typename LhsT, typename RhsT, bool NeedToTranspose>
 struct sparse_dense_outer_product_evaluator {
  protected:
@@ -682,18 +691,25 @@ struct sparse_dense_outer_product_evaluator {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
-  // One entry per pair of entries of the two vectors.
+  // One entry per pair of entries of the two vectors, saturated at the largest Index: the product is not materialized,
+  // so it can have more entries than an Index counts.
   Index nonZerosEstimate() const {
-    return lhsNonZerosEstimate(typename internal::traits<Lhs1>::StorageKind()) *
-           rhsNonZerosEstimate(typename internal::traits<ActualRhs>::StorageKind());
+    const Index lhsEntries = entriesEstimate(m_lhsXprImpl, m_lhs, has_nonzeros_estimate<LhsEval>());
+    const Index rhsEntries = entriesEstimate(m_rhsXprImpl, m_rhs, has_nonzeros_estimate<RhsEval>());
+    return lhsEntries != 0 && rhsEntries > NumTraits<Index>::highest() / lhsEntries ? NumTraits<Index>::highest()
+                                                                                    : lhsEntries * rhsEntries;
   }
 
  protected:
-  // A SparseView of a dense vector has no estimate: every coefficient is an entry.
-  Index lhsNonZerosEstimate(Sparse) const { return m_lhsXprImpl.nonZerosEstimate(); }
-  Index lhsNonZerosEstimate(Dense) const { return m_lhs.rows() * m_lhs.cols(); }
-  Index rhsNonZerosEstimate(Sparse) const { return m_rhsXprImpl.nonZerosEstimate(); }
-  Index rhsNonZerosEstimate(Dense) const { return m_rhs.size(); }
+  template <typename Eval, typename Xpr>
+  static Index entriesEstimate(const Eval& eval, const Xpr&, std::true_type) {
+    return eval.nonZerosEstimate();
+  }
+  // A dense vector, or a sparse view of one, has no estimate: every coefficient counts as an entry.
+  template <typename Eval, typename Xpr>
+  static Index entriesEstimate(const Eval&, const Xpr& xpr, std::false_type) {
+    return xpr.size();
+  }
 
   // The evaluators refer to their expressions, and "scalar * (a * b)" is evaluated from the temporary product
   // "(scalar * a) * b": hold the operands here, as the product does.

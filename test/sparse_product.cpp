@@ -1907,6 +1907,35 @@ void test_sparse_dense_outer_product_estimate() {
   VERIFY_IS_APPROX(res = (s.col(3) * w) * x.col(0), refCol * x.col(0));
   const SparseMatrix<Scalar, RowMajor> rowS = s;
   VERIFY_IS_APPROX(res = (v * s.row(3) + rowS) * x, (refRow + refS) * x);
+
+  // The evaluator of a sparse view of a dense vector need not have an estimate: every coefficient counts as an entry.
+  const auto viewRow = v * w.sparseView();
+  const auto viewCol = v.sparseView() * w;
+  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(viewRow)>>(viewRow).nonZerosEstimate(), n * n);
+  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(viewCol)>>(viewCol).nonZerosEstimate(), n * n);
+  const DenseMat refOuter = v * w;
+  VERIFY_IS_APPROX(res = viewRow * x, refOuter * x);
+  VERIFY_IS_APPROX(res = viewRow * x.col(0), refOuter * x.col(0));
+  VERIFY_IS_APPROX(res = viewCol * x, refOuter * x);
+  VERIFY_IS_APPROX(res = viewCol * x.col(0), refOuter * x.col(0));
+}
+
+// The estimate of an outer product is the product of the entry counts of its factors, which need not fit Index. It
+// saturates at the largest Index. The dense factor is a constant expression, which allocates nothing.
+template <typename = void>
+void test_sparse_dense_outer_product_estimate_saturates() {
+  const Index huge = NumTraits<Index>::highest() / 2 + 1;
+  SparseVector<double> sparseCol(3);
+  SparseVector<double, RowMajor> sparseRow(3);
+  for (Index i = 0; i < 3; ++i) sparseCol.insert(i) = sparseRow.insert(i) = 1.0;
+  const auto rowOuter = VectorXd::Ones(huge) * sparseRow;
+  const auto colOuter = sparseCol * RowVectorXd::Ones(huge);
+  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(rowOuter)>>(rowOuter).nonZerosEstimate(),
+                  NumTraits<Index>::highest());
+  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(colOuter)>>(colOuter).nonZerosEstimate(),
+                  NumTraits<Index>::highest());
+  const auto small = VectorXd::Ones(4) * sparseRow;
+  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(small)>>(small).nonZerosEstimate(), 12);
 }
 
 template <typename = void>
@@ -2566,6 +2595,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, ColMajor>()));
     CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, RowMajor>()));
     CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate_saturates<>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<ColMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<RowMajor>()));
     CALL_SUBTEST_12((test_sparse_outer_quaternion_order<>()));
