@@ -21,6 +21,28 @@ namespace internal {
 // Compile-time bandwidth of a product of two band matrices; that of a sum is max_size_prefer_dynamic.
 constexpr int band_size_sum(int a, int b) { return (a == Dynamic || b == Dynamic) ? Dynamic : a + b; }
 
+// dst = d * scales on the right, scales * d on the left. One specialization per side, so that C++14, where
+// EIGEN_IF_CONSTEXPR is a plain if, instantiates only the product of the side taken: with mixed scalar types the
+// other order may not be defined.
+template <int Side>
+struct band_diagonal_scale;
+
+template <>
+struct band_diagonal_scale<OnTheRight> {
+  template <typename Dst, typename Diagonal, typename Scales>
+  static void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
+    dst = d.cwiseProduct(scales);
+  }
+};
+
+template <>
+struct band_diagonal_scale<OnTheLeft> {
+  template <typename Dst, typename Diagonal, typename Scales>
+  static void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
+    dst = scales.cwiseProduct(d);
+  }
+};
+
 template <typename Derived>
 class BandMatrixBase : public EigenBase<Derived> {
  public:
@@ -369,11 +391,10 @@ class BandMatrixBase : public EigenBase<Derived> {
     typename nested_eval<typename DiagonalDerived::DiagonalVectorType, Dynamic>::type diagVector(diag.diagonal());
     ResultType res(rows(), cols(), fullSupers(), fullSubs());
     forEachDiagonal([&res, &diagVector](Index k, const auto& d) {
-      const auto scales = diagVector.segment(numext::maxi<Index>(0, Side == OnTheRight ? k : -k), d.size()).transpose();
-      EIGEN_IF_CONSTEXPR (Side == OnTheRight)
-        res.diagonal(k) = d.cwiseProduct(scales);
-      else
-        res.diagonal(k) = scales.cwiseProduct(d);
+      // d is a row; reshaped() reads the diagonal vector as a column whether it is stored as a row or a column.
+      const auto scales =
+          diagVector.reshaped().segment(numext::maxi<Index>(0, Side == OnTheRight ? k : -k), d.size()).transpose();
+      band_diagonal_scale<Side>::run(res.diagonal(k), d, scales);
     });
     return res;
   }
@@ -669,13 +690,14 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
     typename nested_eval<Lhs, Dynamic>::type actualLhs(lhs);
     rhs.forEachDiagonal([&dst, &actualLhs, &alpha](Index k, const auto& d) {
       dst.middleCols(numext::maxi<Index>(0, k), d.size()) +=
-          actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size()) * (alpha * d).asDiagonal();
+          (alpha * actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size())) * d.asDiagonal();
     });
   }
 };
 
-// Permutation * band and band * permutation: the result is dense. Row or column i of the band goes to row or
-// column indices(i) of dst, or comes from there for an inverse permutation, as in indexed_matrix_update.
+// Permutation * band and band * permutation: the result is dense. Row i of the band goes to row indices(i) of dst,
+// and column i of dst comes from column indices(i) of the band; an inverse permutation swaps the two directions, as
+// in indexed_matrix_update.
 template <typename ExpressionType, int Side, bool Transposed>
 struct permutation_matrix_product<ExpressionType, Side, Transposed, BandShape> {
   template <typename Dest, typename Indices, typename Func>

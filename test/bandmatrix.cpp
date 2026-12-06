@@ -251,6 +251,10 @@ void bandmatrix_composition(const BandType& band) {
     VERIFY_IS_EQUAL(referenceDense(scaledRows), DenseType(left.asDiagonal() * ref));
     VERIFY_IS_EQUAL(scaledCols.toDenseMatrix(), DenseType(ref * right.asDiagonal()));
     VERIFY_IS_EQUAL((band * (s * right).asDiagonal()).toDenseMatrix(), DenseType(ref * (s * right).asDiagonal()));
+    // A diagonal stored as a row vector.
+    const RowVectorType leftRow = left.transpose(), rightRow = right.transpose();
+    VERIFY_IS_EQUAL((leftRow.asDiagonal() * band).toDenseMatrix(), DenseType(left.asDiagonal() * ref));
+    VERIFY_IS_EQUAL((band * rightRow.asDiagonal()).toDenseMatrix(), DenseType(ref * right.asDiagonal()));
     // The band result composes further.
     const DenseType x = randomIntegers<Scalar>(cols, 2);
     VERIFY_IS_EQUAL(DenseType((leftDiag * band) * x), left.asDiagonal() * (ref * x));
@@ -300,6 +304,17 @@ void bandmatrix_composition(const BandType& band) {
     VERIFY_IS_EQUAL(v, v0 - u * ref);
     VERIFY_IS_EQUAL(res, a + ref + rowPerm.toDenseMatrix().template cast<Scalar>() * ref);
   }
+}
+
+// A square band matrix times a diagonal matrix made of its own main diagonal, a row vector expression.
+template <typename BandType>
+void bandmatrix_own_diagonal(const BandType& band) {
+  using DenseType = Matrix<typename BandType::Scalar, Dynamic, Dynamic>;
+  using RowVectorType = Matrix<typename BandType::Scalar, 1, Dynamic>;
+  const DenseType ref = referenceDense(band);
+  const RowVectorType mainDiagonal = band.diagonal();
+  VERIFY_IS_EQUAL((band * band.diagonal().asDiagonal()).toDenseMatrix(), DenseType(ref * mainDiagonal.asDiagonal()));
+  VERIFY_IS_EQUAL((band.diagonal().asDiagonal() * band).toDenseMatrix(), DenseType(mainDiagonal.asDiagonal() * ref));
 }
 
 // Sums and products of two band matrices are band matrices.
@@ -377,6 +392,10 @@ void bandmatrix_composition_types() {
     BandMatrix<Scalar, Dynamic, Dynamic, Dynamic, 0, int(SelfAdjoint) | int(RowMajor)> upper(size, size, 2, 0);
     setRandomIntegers(upper.coeffs());
     CALL_SUBTEST(bandmatrix_composition(upper));
+    CALL_SUBTEST(bandmatrix_own_diagonal(tri));
+    CALL_SUBTEST(bandmatrix_own_diagonal(selfAdjointTri));
+    CALL_SUBTEST(bandmatrix_own_diagonal(lower));
+    CALL_SUBTEST(bandmatrix_own_diagonal(upper));
 
     CALL_SUBTEST(bandmatrix_band_sum(tri, selfAdjointTri));
     CALL_SUBTEST(bandmatrix_band_sum(lower, upper));
@@ -420,6 +439,30 @@ void bandmatrix_shared_storage() {
   big = big0;
   big = view;
   VERIFY_IS_EQUAL(big, viewRef);
+}
+
+// Diagonal products with scalar types whose product type depends on the operand order: C++14 instantiates only the
+// order of the side taken.
+template <int>
+void bandmatrix_mixed_scalar_diagonal() {
+  using Tag0 = noncommutative_scalar::TaggedScalar<0>;
+  using Tag1 = noncommutative_scalar::TaggedScalar<1>;
+  using Tag2 = noncommutative_scalar::TaggedScalar<2>;
+  using Tag3 = noncommutative_scalar::TaggedScalar<3>;
+  BandMatrix<Tag0, 4, 4, 1, 2> band;
+  for (Index j = 0; j < 4; ++j)
+    for (Index i = 0; i < 4; ++i) band.coeffs()(i, j) = Tag0(int(1 + i + 4 * j));
+  Matrix<Tag1, 4, 1> d;
+  for (Index i = 0; i < 4; ++i) d(i) = Tag1(int(2 + 3 * i));
+  const auto right = band * d.asDiagonal();
+  const auto left = d.asDiagonal() * band;
+  VERIFY((std::is_same<std::remove_const_t<decltype(right)>, BandMatrix<Tag2, 4, 4, 1, 2>>::value));
+  VERIFY((std::is_same<std::remove_const_t<decltype(left)>, BandMatrix<Tag3, 4, 4, 1, 2>>::value));
+  for (Index j = 0; j < 4; ++j)
+    for (Index i = 0; i < 4; ++i) {
+      VERIFY_IS_EQUAL(right.coeff(i, j).value, band.coeff(i, j).value * d(j).value);
+      VERIFY_IS_EQUAL(left.coeff(i, j).value, d(i).value * band.coeff(i, j).value);
+    }
 }
 
 // A self-adjoint band matrix converts to the whole matrix, not only to its stored side.
@@ -508,6 +551,15 @@ void bandmatrix_noncommutative() {
     res = DenseType::Zero(rows, 3);
     res.noalias() += alpha * (band * x);
     VERIFY(equal(res, scaled(alpha, multiply(ref, x))));
+    // The kernels apply a scale passed to them from the left: dst += alpha * lhs * rhs.
+    res = DenseType::Zero(rows, 3);
+    internal::generic_product_impl<BandMatrix<Q>, DenseType, BandShape, DenseShape, GemmProduct>::scaleAndAddTo(
+        res, band, x, alpha);
+    VERIFY(equal(res, scaled(alpha, multiply(ref, x))));
+    res = DenseType::Zero(2, cols);
+    internal::generic_product_impl<DenseType, BandMatrix<Q>, DenseShape, BandShape, GemmProduct>::scaleAndAddTo(
+        res, u, band, alpha);
+    VERIFY(equal(res, scaled(alpha, multiply(u, ref))));
     res = DenseType::Zero(2, cols);
     res.noalias() += alpha * (u * band);
     VERIFY(equal(res, scaled(alpha, multiply(u, ref))));
@@ -540,6 +592,7 @@ void bandmatrix_composition_fixed() {
   Eigen::internal::TridiagonalMatrix<double, 5, 0> tri;
   setRandomIntegers(tri.coeffs());
   CALL_SUBTEST(bandmatrix_composition(tri));
+  CALL_SUBTEST(bandmatrix_own_diagonal(tri));
   Eigen::internal::TridiagonalMatrix<std::complex<double>, 5, SelfAdjoint> selfAdjointTri;
   setRandomIntegers(selfAdjointTri.coeffs());
   CALL_SUBTEST(bandmatrix_composition(selfAdjointTri));
@@ -569,6 +622,7 @@ EIGEN_DECLARE_TEST(bandmatrix) {
   for (int i = 0; i < 10 * g_repeat; i++) CALL_SUBTEST_1(bandmatrix_random_shape<0>());
   CALL_SUBTEST_2(bandmatrix_composition_fixed<0>());
   CALL_SUBTEST_5(bandmatrix_noncommutative<0>());
+  CALL_SUBTEST_5(bandmatrix_mixed_scalar_diagonal<0>());
   CALL_SUBTEST_6(bandmatrix_shared_storage<double>());
   CALL_SUBTEST_6(bandmatrix_shared_storage<std::complex<double>>());
   for (int i = 0; i < g_repeat; i++) {
