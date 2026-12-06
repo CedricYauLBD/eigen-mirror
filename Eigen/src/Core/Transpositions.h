@@ -373,14 +373,19 @@ struct transpositions_factor_traits_base : std::true_type {
   using IndicesType = typename traits<Sequence>::IndicesType;
   using SequenceIndex = typename IndicesType::Scalar;
   // A sequence over narrow indices can be longer than its swap partners can address, so a PermutationMatrix of
-  // the same index type is used only where the compile-time bound on the size fits, and int otherwise.
+  // the same index type is used only where the compile-time bound on the size fits, and int otherwise. A fixed
+  // bound whose indices exceed the stack allocation limit becomes dynamic, as in transposition_permutation_indices.
   static constexpr int MaxSize = IndicesType::MaxSizeAtCompileTime;
   static constexpr bool FitsSequenceIndex =
       sizeof(SequenceIndex) >= sizeof(int) ||
       (MaxSize != Dynamic &&
        (MaxSize <= 1 || std::size_t(MaxSize - 1) <= std::size_t(NumTraits<SequenceIndex>::highest())));
-  using PermutationType = PermutationMatrix<IndicesType::SizeAtCompileTime, MaxSize,
-                                            std::conditional_t<FitsSequenceIndex, SequenceIndex, int>>;
+  using PermutationIndex = std::conditional_t<FitsSequenceIndex, SequenceIndex, int>;
+  static constexpr bool FitsStack =
+      MaxSize != Dynamic && (EIGEN_STACK_ALLOCATION_LIMIT == 0 ||
+                             std::size_t(MaxSize) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(PermutationIndex));
+  using PermutationType = PermutationMatrix<FitsStack ? IndicesType::SizeAtCompileTime : Dynamic,
+                                            FitsStack ? MaxSize : Dynamic, PermutationIndex>;
   using ProductFactor = std::conditional_t<IsTransposed, Transpose<TranspositionsBase<Sequence> >, Sequence>;
   static constexpr bool Transposed = IsTransposed;
 };

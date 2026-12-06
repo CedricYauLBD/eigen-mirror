@@ -768,6 +768,32 @@ void transposition_products_over_narrow_indices() {
   VERIFY(sizeof(decltype(tr * q)::StorageIndex) >= sizeof(int));
 }
 
+// A fixed bound whose permutation indices would exceed the stack allocation limit gives a dynamic permutation, as
+// the dense products use. The bound squared must fit int for the permutation traits.
+template <typename StorageIndex>
+void transposition_products_over_large_fixed_bound() {
+#if EIGEN_STACK_ALLOCATION_LIMIT > 0 && EIGEN_STACK_ALLOCATION_LIMIT < 4 * 46340
+  constexpr int kMaxSize = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(int)) + 1;
+  using Dense = MatrixXd;
+  const Index n = 10;
+  Matrix<StorageIndex, Dynamic, 1> partners(n);
+  for (Index i = 0; i < n; ++i) partners(i) = internal::random<StorageIndex>(StorageIndex(i), StorageIndex(n - 1));
+  const Map<Transpositions<Dynamic, kMaxSize, StorageIndex>> tr(partners.data(), n);
+  const Dense identity = Dense::Identity(n, n);
+  const Dense left = tr * identity, right = identity * tr;
+  PermutationMatrix<Dynamic> q(n);
+  randomPermutationVector(q.indices(), n);
+  const Dense Q(q);
+  const VectorXd d = VectorXd::Random(n);
+  VERIFY((std::is_same<decltype(tr * q), PermutationMatrix<Dynamic, Dynamic, int>>::value));
+  VERIFY_IS_EQUAL(Dense(tr * q), left * Q);
+  VERIFY_IS_EQUAL(Dense(q * tr), Q * right);
+  VERIFY_IS_EQUAL(Dense(tr.transpose() * q.inverse()), right * Q.transpose());
+  VERIFY_IS_APPROX(Dense(tr * d.asDiagonal()), left * Dense(d.asDiagonal()));
+  VERIFY_IS_APPROX(Dense(d.asDiagonal() * tr.transpose()), Dense(d.asDiagonal()) * left);
+#endif
+}
+
 EIGEN_DECLARE_TEST(permutationmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(permutationmatrices(Matrix<float, 1, 1>()));
@@ -829,6 +855,8 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
   CALL_SUBTEST_12(transposition_side_asymmetry());
   CALL_SUBTEST_12(transposed_sequence_nested_by_value());
   CALL_SUBTEST_12(transposition_products_over_narrow_indices());
+  CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<short>());
+  CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<int>());
   {
     const int n = internal::random<int>(1, 12);
     Transpositions<Dynamic> dynamic(n);
