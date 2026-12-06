@@ -221,6 +221,9 @@ struct traits<Map<Transpositions<SizeAtCompileTime, MaxSizeAtCompileTime, Storag
   using IndicesType = Map<const Matrix<StorageIndex_, SizeAtCompileTime, 1, 0, MaxSizeAtCompileTime, 1>, PacketAccess_>;
   using StorageIndex = StorageIndex_;
   using StorageKind = TranspositionsStorage;
+  // A map is a pointer and a size that is often a temporary, so expressions nest it by value, as they do a dense Map.
+  static constexpr unsigned int Flags =
+      traits<PermutationMatrix<SizeAtCompileTime, MaxSizeAtCompileTime, StorageIndex_>>::Flags & ~NestByRefBit;
 };
 }  // namespace internal
 
@@ -238,6 +241,9 @@ class Map<Transpositions<SizeAtCompileTime, MaxSizeAtCompileTime, StorageIndex_>
   explicit inline Map(const StorageIndex* indicesPtr) : m_indices(indicesPtr) {}
 
   inline Map(const StorageIndex* indicesPtr, Index size) : m_indices(indicesPtr, size) {}
+
+  /** Refers to the indices that \a other refers to. */
+  Map(const Map& other) = default;
 
   /** Copies the \a other transpositions into \c *this */
   template <typename OtherDerived>
@@ -357,7 +363,7 @@ class Transpose<TranspositionsBase<TranspositionsDerived> > {
   EIGEN_DEVICE_FUNC const TranspositionType& nestedExpression() const { return m_transpositions; }
 
  protected:
-  const TranspositionType& m_transpositions;
+  typename internal::ref_selector<TranspositionType>::type m_transpositions;
 };
 
 namespace internal {

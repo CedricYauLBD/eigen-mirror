@@ -709,6 +709,30 @@ void transposed_sequence_nested_by_value() {
   VERIFY_IS_EQUAL(MatrixXd(right), MatrixXd(lower * p));
 }
 
+// A Map over the indices of a sequence is often a temporary. Products nest it by value, as does the transpose
+// proxy, so an expression stays valid after the statement that built it.
+void mapped_sequence_nested_by_value() {
+  using Mapped = Map<Transpositions<4>>;
+  using Proxy = Transpose<TranspositionsBase<Mapped>>;
+  VERIFY((std::is_same<Product<Mapped, Matrix4d, AliasFreeProduct>::LhsNested, const Mapped>::value));
+  VERIFY((std::is_same<Product<Proxy, Matrix4d, AliasFreeProduct>::LhsNested, const Proxy>::value));
+  const int indices[4] = {1, 2, 3, 3};
+  Transpositions<4> tr;
+  tr.indices() = Map<const Vector4i>(indices);
+  const Matrix4d a = Matrix4d::Random();
+  const Matrix4d lower = a.triangularView<Lower>();
+  const auto dense = Mapped(indices) * a;
+  const auto left = Mapped(indices) * a.triangularView<Lower>();
+  const auto right = a.triangularView<Lower>() * Mapped(indices);
+  const auto transposedLeft = Mapped(indices).transpose() * a.triangularView<Lower>();
+  const auto transposedRight = a.triangularView<Lower>() * Mapped(indices).transpose();
+  VERIFY_IS_EQUAL(Matrix4d(dense), Matrix4d(tr * a));
+  VERIFY_IS_EQUAL(Matrix4d(left), Matrix4d(tr * lower));
+  VERIFY_IS_EQUAL(Matrix4d(right), Matrix4d(lower * tr));
+  VERIFY_IS_EQUAL(Matrix4d(transposedLeft), Matrix4d(tr.transpose() * lower));
+  VERIFY_IS_EQUAL(Matrix4d(transposedRight), Matrix4d(lower * tr.transpose()));
+}
+
 // Generic code that holds the base class of a sequence gets the same products as code that holds the derived type.
 template <typename Derived>
 void transposition_base_operand(const TranspositionsBase<Derived>& base) {
@@ -854,6 +878,7 @@ EIGEN_DECLARE_TEST(permutationmatrices) {
   }
   CALL_SUBTEST_12(transposition_side_asymmetry());
   CALL_SUBTEST_12(transposed_sequence_nested_by_value());
+  CALL_SUBTEST_12(mapped_sequence_nested_by_value());
   CALL_SUBTEST_12(transposition_products_over_narrow_indices());
   CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<short>());
   CALL_SUBTEST_12(transposition_products_over_large_fixed_bound<int>());
