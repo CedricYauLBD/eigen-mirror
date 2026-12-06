@@ -429,7 +429,6 @@ void permutation_dense_sums(Index size) {
   VERIFY_IS_EQUAL(rowResult, RowMajorMatrixType(a + permDense));
 }
 
-// Operands for which a two-pass assignment (other operand, then the ones) differs from the coefficient-wise sum.
 // m += P and m -= P update the n coefficients where the permutation has its ones, for any destination scalar.
 // The dense reference adds the same 0/1 values, so the results are bit-exact.
 template <typename Scalar, int Size, int Options>
@@ -489,6 +488,7 @@ void permutation_dense_compound_assignment(Index size) {
   VERIFY_IS_EQUAL(larger, DynamicMatrixType(permDense.transpose()));
 }
 
+// Operands for which a two-pass assignment (other operand, then the ones) differs from the coefficient-wise sum.
 void permutation_dense_sum_assignment_regressions() {
   // dst + (a + 1) = 0 for dst = -2^53 and a = 2^53, (dst + a) + 1 = 1.
   Matrix<double, 1, 1> dst, a;
@@ -528,6 +528,15 @@ void permutation_inverse_product_temporaries() {
   VERIFY_RAISES_ASSERT(lhs * mismatched.inverse());
   PermutationMatrix<Dynamic> empty(0);
   VERIFY_EVALUATION_COUNT(result = empty * empty.inverse(), 0);
+  VERIFY_IS_EQUAL(result.size(), 0);
+
+  // P^-1 * Q^-1 allocates only its result and checks the sizes, as the other products do.
+  result.resize(17);
+  VERIFY_EVALUATION_COUNT(result = lhs.inverse() * rhs.inverse(), 1);
+  VERIFY(result.toDenseMatrix() == MatrixXi(lhs.toDenseMatrix().transpose() * rhs.toDenseMatrix().transpose()));
+  VERIFY_RAISES_ASSERT(lhs.inverse() * mismatched.inverse());
+  VERIFY_RAISES_ASSERT(mismatched.inverse() * lhs.inverse());
+  VERIFY_EVALUATION_COUNT(result = empty.inverse() * empty.inverse(), 0);
   VERIFY_IS_EQUAL(result.size(), 0);
 }
 

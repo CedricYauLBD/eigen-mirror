@@ -327,11 +327,11 @@ void triangular_dense_sum(const MatrixType& m) {
   VERIFY_IS_APPROX((view - a).transpose().eval(), (viewDense - a).transpose());
 
   // Operands of the other storage order, and a view of an expression.
-  const OtherOrderMatrixType aOther = a;
-  const OtherOrderMatrixType tOther = t;
-  result = a + internal::make_triangular_base_cwise_view<Mode>(tOther);
+  const OtherOrderMatrixType otherA = a;
+  const OtherOrderMatrixType otherT = t;
+  result = a + internal::make_triangular_base_cwise_view<Mode>(otherT);
   VERIFY_IS_EQUAL(result, MatrixType(a + viewDense));
-  result = view - aOther;
+  result = view - otherA;
   VERIFY_IS_EQUAL(result, MatrixType(viewDense - a));
   result = a + internal::make_triangular_base_cwise_view<Mode>(t + t);
   VERIFY_IS_EQUAL(result, MatrixType(a + internal::make_triangular_base_cwise_view<Mode>(t + t).toDenseMatrix()));
