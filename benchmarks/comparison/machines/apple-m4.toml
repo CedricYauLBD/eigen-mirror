@@ -25,7 +25,7 @@ flags = []
 [isa."aarch64-sme"]
 flags = ["-mcpu=apple-m4", "-DEIGEN_ARM64_USE_SME"]
 
-# Accelerate exposes no version query; the macOS build is the identifier.
+# Accelerate exposes no version query; the binary records the macOS release and build it runs on.
 [arms.accelerate]
-cmake_options = ["-DEIGEN_BENCH_REFERENCE=accelerate", "-DEIGEN_BENCH_REFERENCE_VERSION=Apple Accelerate, macOS 26.6.2 (build 25G83)"]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=accelerate"]
 thread_env = { VECLIB_MAXIMUM_THREADS = "{threads}" }

@@ -46,8 +46,9 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
    `blis`, `armpl`, `nvpl`, `accelerate`, `netlib`). Where CMake's FindBLAS cannot find
    the library, name it: `-DBLAS_LIBRARIES=<path>`, `-DLAPACK_LIBRARIES=<path>[;<path>...]`, and
    `-DCMAKE_LIBRARY_PATH=<dir>` for an install layout no default prefix covers. A library with no
-   version query (Accelerate, netlib) gets `-DEIGEN_BENCH_REFERENCE_VERSION="..."`. The existing
-   profiles carry the exact lines each library needed on its host. The `accelerate` arm binds to Apple's
+   version query (netlib) gets `-DEIGEN_BENCH_REFERENCE_VERSION="..."`; Accelerate, which has none
+   either, is recorded by the macOS release and build the binary runs on. The existing profiles carry
+   the exact lines each library needed on its host. The `accelerate` arm binds to Apple's
    current interface, the `$NEWLAPACK` symbols, rather than the deprecated unsuffixed one, whose `sdot_`
    returns `double`.
 

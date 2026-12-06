@@ -25,6 +25,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
 // EIGEN_BENCH_REFERENCE_ARM is the only macro that changes what is registered,
 // and CMake passes it as a BARE TOKEN (-DEIGEN_BENCH_REFERENCE_ARM=openblas) so
 // that no quoting has to survive the CMake command line. Every other macro here
@@ -295,6 +299,20 @@ inline std::string referenceLibraryVersion() {
     if (packed > 0) {
       return std::to_string(packed / 10000) + "." + std::to_string((packed / 100) % 100) + "." +
              std::to_string(packed % 100);
+    }
+  }
+#elif defined(EIGEN_BENCH_ACCELERATE_NEW_LAPACK) && defined(__APPLE__)
+  // Accelerate ships with macOS and reports no version of its own, so the macOS
+  // release and build name it. They are read when the binary runs, not when it is
+  // configured: an OS update replaces the library under an existing build.
+  {
+    char release[64] = {0};
+    char build[64] = {0};
+    std::size_t release_size = sizeof(release) - 1;
+    std::size_t build_size = sizeof(build) - 1;
+    if (sysctlbyname("kern.osproductversion", release, &release_size, nullptr, 0) == 0 &&
+        sysctlbyname("kern.osversion", build, &build_size, nullptr, 0) == 0) {
+      return std::string("Apple Accelerate, macOS ") + release + " (build " + build + ")";
     }
   }
 #endif
