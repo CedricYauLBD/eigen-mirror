@@ -589,6 +589,18 @@ void bandmatrix_composition_fixed() {
   VERIFY_IS_EQUAL(a - band, a - ref);
   VERIFY((std::is_same<decltype(band * x.asDiagonal()), BandMatrix<double, 4, 6, 2, 1>>::value));
 
+  // Coefficient matrices of one column or one row, whatever the storage order of the band.
+  BandMatrix<double, 3, 3, 1, 1, RowMajor> rowMajor;
+  setRandomIntegers(rowMajor.coeffs());
+  BandMatrix<double, 3, 1, 0, 1> column;
+  setRandomIntegers(column.coeffs());
+  CALL_SUBTEST(bandmatrix_band_product(rowMajor, column));
+  VERIFY((std::is_same<decltype(rowMajor * column), BandMatrix<double, 3, 1, 1, 2, RowMajor>>::value));
+  BandMatrix<double, 4, 4, 0, 0> diagonalOnly;
+  setRandomIntegers(diagonalOnly.coeffs());
+  CALL_SUBTEST(bandmatrix_composition(diagonalOnly));
+  CALL_SUBTEST(bandmatrix_own_diagonal(diagonalOnly));
+
   Eigen::internal::TridiagonalMatrix<double, 5, 0> tri;
   setRandomIntegers(tri.coeffs());
   CALL_SUBTEST(bandmatrix_composition(tri));

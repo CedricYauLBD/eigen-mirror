@@ -457,8 +457,10 @@ struct traits<BandMatrix<Scalar_, Rows_, Cols_, Supers_, Subs_, Options_> > {
     Options = Options_,
     DataRowsAtCompileTime = ((Supers != Dynamic) && (Subs != Dynamic)) ? 1 + Supers + Subs : Dynamic
   };
-  using CoefficientsType =
-      Matrix<Scalar, DataRowsAtCompileTime, ColsAtCompileTime, int(Options) & int(RowMajor) ? RowMajor : ColMajor>;
+  // A coefficient matrix of one row or one column takes the storage order that Matrix requires for its shape.
+  using CoefficientsType = typename make_proper_matrix_type<Scalar, DataRowsAtCompileTime, ColsAtCompileTime,
+                                                            int(Options) & int(RowMajor) ? RowMajor : ColMajor,
+                                                            DataRowsAtCompileTime, ColsAtCompileTime>::type;
 };
 
 template <typename Scalar_, int Rows, int Cols, int Supers, int Subs, int Options>
