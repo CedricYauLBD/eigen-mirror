@@ -991,6 +991,20 @@ static void test_bracketing() {
   VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
   // j in three factors: contracted left to right, as written.
   VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::plannable());
+
+  // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
+  constexpr Index top = NumTraits<Index>::highest();
+  const auto huge = internal::indexed_bracketing<3>(
+      all, [](int l, int s, int r) { return (l == 0 && s == 1 && r == 3) || (l == 1 && s == 2) ? top : Index(1); });
+  VERIFY_IS_EQUAL(huge[0][3], 2);
+  using Map1 = TensorMap<Tensor<float, 1, DataLayout>>;
+  using Map2 = TensorMap<Tensor<float, 2, DataLayout>>;
+  const Index e = 10000;
+  const Map1 v0(nullptr, e), v1(nullptr, e), v2(nullptr, e), v3(nullptr, e), v4(nullptr, e), v5(nullptr, e);
+  const Map2 m0(nullptr, e, e), m1(nullptr, e, e), m2(nullptr, e, e);
+  const auto outer = v0(i) * v1(j) * v2(k) * v3(l) * v4(m) * v5(n) * m0(i, j) * m1(k, l) * m2(m, n);
+  const auto outer_split = internal::indexed_chain<std::decay_t<decltype(outer.factors())>>::plan(outer.factors());
+  VERIFY(outer_split[0][9] > 0 && outer_split[0][9] < 9);
 }
 
 EIGEN_DECLARE_TEST(tensor_indexed) {
