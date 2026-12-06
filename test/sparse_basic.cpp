@@ -1638,8 +1638,9 @@ void sparse_insert_full_index_range() {
   }
 }
 
-// Appending fills storage that reserve() sized without growing it. Assignment from a matrix of the same storage order
-// and the low-level fill API both append, and must still refuse more than highest() entries.
+// Appending fills storage that reserve() sized without growing it. Assignment from a matrix of the same storage order,
+// assignment of a selfadjointView * diagonal product, and the low-level fill API all append, and must still refuse more
+// than highest() entries.
 template <int Options>
 void sparse_append_full_index_range() {
 #ifdef EIGEN_EXCEPTIONS
@@ -1667,6 +1668,35 @@ void sparse_append_full_index_range() {
     } else {
       VERIFY_IS_EQUAL(narrow.nonZeros(), highest);
       VERIFY_IS_EQUAL(MatrixXd(narrow), MatrixXd(wide));
+    }
+  }
+
+  // The expanded view of a lower triangle with d diagonal and o strictly lower entries holds d + 2 o entries.
+  const Index lowerEntries = (highest - 1) / 2;
+  for (Index extra = 0; extra < 2; ++extra) {
+    Wide lower(n, n);
+    Index k = 0;
+    for (Index j = 0; j < n && k < lowerEntries; ++j)
+      for (Index i = j + 1; i < n && k < lowerEntries; ++i, ++k) lower.insert(i, j) = double(k + 1);
+    for (Index j = 0; j < 1 + extra; ++j) lower.insert(j, j) = -double(j + 1);
+    lower.makeCompressed();
+    const VectorXd d = VectorXd::LinSpaced(n, 1.0, double(n));
+    const MatrixXd expected = MatrixXd(Wide(lower.template selfadjointView<Lower>())) * d.asDiagonal();
+    Narrow narrow(n, n);
+    insert_by_outer(narrow, 1, 2) = -1.0;
+    bool threw = false;
+    try {
+      narrow = lower.template selfadjointView<Lower>() * d.asDiagonal();
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    VERIFY_IS_EQUAL(threw, extra == 1);
+    if (threw) {
+      VERIFY_IS_EQUAL(narrow.nonZeros(), 1);
+      VERIFY_IS_EQUAL(coeff_by_outer(narrow, 1, 2), -1.0);
+    } else {
+      VERIFY_IS_EQUAL(narrow.nonZeros(), highest);
+      VERIFY_IS_EQUAL(MatrixXd(narrow), expected);
     }
   }
 
