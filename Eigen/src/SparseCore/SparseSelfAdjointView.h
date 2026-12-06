@@ -520,7 +520,7 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
       Index r = it.row();
       Index c = it.col();
 
-      // Outer indices can exceed the range of StorageIndex; only the stored inner indices are narrowed.
+      // Outer indices can exceed the range of DestIndex; only the stored inner indices are narrowed.
       Index jp = perm ? internal::convert_index<Index>(perm[j]) : j;
       Index ip = perm ? internal::convert_index<Index>(perm[i]) : i;
 
