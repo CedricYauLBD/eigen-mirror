@@ -175,7 +175,13 @@ struct unary_evaluator<SparseView<ArgType>, IndexBased> : public evaluator_base<
     }
   };
 
-  enum { CoeffReadCost = evaluator<ArgType>::CoeffReadCost, Flags = XprType::Flags };
+  // A coefficient read includes the test isMuchSmallerThan(x, reference, epsilon). Counting it makes
+  // nested_eval<XprType, Dynamic> evaluate the view: the sparse-sparse product traverses its operands repeatedly and
+  // reserves nonZerosEstimate() entries, which is size() here.
+  static constexpr int CoeffReadCost = int(evaluator<ArgType>::CoeffReadCost) +
+                                       int(NumTraits<typename NumTraits<Scalar>::Real>::AddCost) +
+                                       int(NumTraits<typename NumTraits<Scalar>::Real>::MulCost);
+  static constexpr unsigned int Flags = XprType::Flags;
 
   explicit unary_evaluator(const XprType& xpr) : m_argImpl(xpr.nestedExpression()), m_view(xpr) {}
 
