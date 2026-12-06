@@ -10,6 +10,9 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+// heap allocation will raise an assert if enabled at runtime
+#define EIGEN_RUNTIME_NO_MALLOC
+
 #ifndef EIGEN_SPARSE_TEST_INCLUDED_FROM_SPARSE_EXTRA
 static long g_realloc_count = 0;
 #define EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN g_realloc_count++;
@@ -1276,6 +1279,94 @@ void sparse_assign_diagonal_aliased() {
   }
 }
 
+// Regression test: a diagonal read from the destination is read in full before any entry of the destination changes,
+// also when the destination stores no coefficients and when diagonal entries must be inserted.
+template <int Options>
+void sparse_assign_diagonal_aliased_missing() {
+  using SparseType = SparseMatrix<double, Options>;
+
+  // An empty destination: the reversed diagonal must not see the entries written first.
+  SparseType empty(4, 4);
+  empty = (empty.diagonal().reverse().array() + 1.0).matrix().asDiagonal();
+  VERIFY_IS_EQUAL(MatrixXd(empty), MatrixXd(MatrixXd::Identity(4, 4)));
+  empty = SparseType(4, 4);
+  empty += (empty.diagonal().reverse().array() + 1.0).matrix().asDiagonal();
+  VERIFY_IS_EQUAL(MatrixXd(empty), MatrixXd(MatrixXd::Identity(4, 4)));
+
+  // Inserting a missing diagonal entry moves the entries after it; the diagonal must not be read from the old slots.
+  MatrixXd single = MatrixXd::Zero(3, 3);
+  single(2, 0) = 3;
+  SparseType A = single.sparseView();
+  A += A.diagonal().asDiagonal();
+  VERIFY_IS_EQUAL(MatrixXd(A), single);
+  A = single.sparseView();
+  A -= A.diagonal().asDiagonal();
+  VERIFY_IS_EQUAL(MatrixXd(A), single);
+
+  for (int repeat = 0; repeat < 20; ++repeat) {
+    const Index n = internal::random<Index>(2, 12);
+    MatrixXd dense = MatrixXd::Random(n, n);
+    dense = (dense.array().abs() < 0.5).select(MatrixXd::Zero(n, n), dense);
+    for (Index i = 0; i < n; i += 2) dense(i, i) = 0;
+    for (int compressed = 0; compressed < 2; ++compressed) {
+      for (int reverse = 0; reverse < 2; ++reverse) {
+        const VectorXd diag = reverse ? VectorXd(dense.diagonal().reverse()) : VectorXd(dense.diagonal());
+        for (int op = 0; op < 3; ++op) {
+          A = dense.sparseView();
+          if (!compressed) {
+            A.uncompress();
+            // Spare room in some inner vectors only, so that some insertions move entries and some do not.
+            VectorXi room(n);
+            for (Index k = 0; k < n; ++k) room(k) = internal::random<int>(0, 1);
+            A.reserve(room);
+          }
+          MatrixXd ref = dense;
+          if (op == 0) {
+            ref = diag.asDiagonal();
+            if (reverse)
+              A = A.diagonal().reverse().asDiagonal();
+            else
+              A = A.diagonal().asDiagonal();
+          } else if (op == 1) {
+            ref.diagonal() += diag;
+            if (reverse)
+              A += A.diagonal().reverse().asDiagonal();
+            else
+              A += A.diagonal().asDiagonal();
+          } else {
+            ref.diagonal() -= diag;
+            if (reverse)
+              A -= A.diagonal().reverse().asDiagonal();
+            else
+              A -= A.diagonal().asDiagonal();
+          }
+          VERIFY_IS_EQUAL(MatrixXd(A), ref);
+        }
+      }
+    }
+  }
+}
+
+// Assigning the diagonal of an owning vector, or of a fixed-size expression, to a sparse matrix that already has room
+// for it does not allocate.
+template <int Options>
+void sparse_assign_diagonal_no_malloc() {
+  using SparseType = SparseMatrix<double, Options>;
+  const Vector4d fixed(1, 2, 3, 4);
+  const VectorXd dynamic = fixed;
+  SparseType A(4, 4);
+  A.setIdentity();
+  internal::set_is_malloc_allowed(false);
+  A = fixed.asDiagonal();
+  A += fixed.asDiagonal();
+  A -= (0.5 * fixed).asDiagonal();
+  A = dynamic.asDiagonal();
+  A += dynamic.asDiagonal();
+  A -= DiagonalMatrix<double, 4>(fixed);
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL(MatrixXd(A), MatrixXd(fixed.asDiagonal()));
+}
+
 // Regression test: the source of a selfadjoint view assignment may refer to the destination or to a block of it, so
 // the destination must not be cleared and refilled while the source is read.
 template <typename Scalar, int Options>
@@ -2152,6 +2243,10 @@ EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_1(sparse_assign_diagonal_other_scalar<RowMajor>());
   CALL_SUBTEST_1(sparse_assign_diagonal_aliased<ColMajor>());
   CALL_SUBTEST_1(sparse_assign_diagonal_aliased<RowMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased_missing<ColMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_aliased_missing<RowMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_no_malloc<ColMajor>());
+  CALL_SUBTEST_1(sparse_assign_diagonal_no_malloc<RowMajor>());
   for (int i = 0; i < g_repeat; ++i) {
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<double, ColMajor>()));
     CALL_SUBTEST_1((sparse_assign_aliased_selfadjoint_view<std::complex<double>, RowMajor>()));

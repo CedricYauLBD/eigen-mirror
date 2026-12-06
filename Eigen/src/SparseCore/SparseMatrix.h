@@ -155,6 +155,12 @@ inline Index sparse_reserve_size(const Size& size) {
                              bool_constant<NumTraits<Size>::IsSigned>());
 }
 
+// Whether T owns its coefficients, so that it cannot refer to the storage of a sparse matrix.
+template <typename T>
+struct sparse_diagonal_owns_storage : std::false_type {};
+template <typename Scalar, int Rows, int Cols, int Options, int MaxRows, int MaxCols>
+struct sparse_diagonal_owns_storage<Matrix<Scalar, Rows, Cols, Options, MaxRows, MaxCols>> : std::true_type {};
+
 }  // end namespace internal
 
 template <typename Scalar_, int Options_, typename StorageIndex_>
@@ -1109,21 +1115,22 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    * elements.
    */
   template <typename DiagXpr, typename Func>
-  void assignDiagonal(const DiagXpr diagXpr, const Func& assignFunc) {
+  void assignDiagonal(const DiagXpr& diagXpr, const Func& assignFunc) {
     constexpr StorageIndex kEmptyIndexVal(-1);
     using ValueMap = typename ScalarVector::AlignedMapType;
 
-    Index n = diagXpr.size();
+    // diagXpr may read *this, as in A = A.diagonal().asDiagonal() or A += A.diagonal().asDiagonal(), and *this is
+    // reset or has its entries moved below: read it into a vector first, unless it owns its coefficients.
+    constexpr bool kOwnsStorage = internal::sparse_diagonal_owns_storage<DiagXpr>::value;
+    using DiagVector = std::conditional_t<
+        kOwnsStorage, DiagXpr,
+        Matrix<typename DiagXpr::Scalar, DiagXpr::SizeAtCompileTime, 1, ColMajor, DiagXpr::MaxSizeAtCompileTime, 1>>;
+    std::conditional_t<kOwnsStorage, const DiagXpr&, const DiagVector> diag(diagXpr);
+
+    Index n = diag.size();
 
     // Any source scalar type: a real diagonal assigned to a complex matrix overwrites it too.
     const bool overwrite = internal::is_plain_assign<Func>::value;
-
-    // diagXpr may read *this, as in A = A.diagonal().asDiagonal(), and is read after the storage is reset: evaluate it
-    // first, unless *this holds no coefficients or diagXpr is already a plain vector.
-    using DiagVector = Matrix<typename DiagXpr::Scalar, Dynamic, 1>;
-    const bool evalFirst = overwrite && m_data.size() != 0 && !std::is_same<DiagXpr, DiagVector>::value;
-    DiagVector diagVector;
-    if (evalFirst) diagVector = diagXpr;
 
     if (overwrite) {
       if ((m_outerSize != n) || (m_innerSize != n) || (n == 0)) resize(n, n);
@@ -1138,12 +1145,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       std::iota(m_outerIndex, m_outerIndex + n + 1, StorageIndex(0));
       std::iota(innerIndexPtr(), innerIndexPtr() + n, StorageIndex(0));
       valueMap.setZero();
-      if (evalFirst)
-        internal::call_assignment_no_alias(valueMap, diagVector, assignFunc);
-      else
-        internal::call_assignment_no_alias(valueMap, diagXpr, assignFunc);
+      internal::call_assignment_no_alias(valueMap, diag, assignFunc);
     } else {
-      internal::evaluator<DiagXpr> diaEval(diagXpr);
+      internal::evaluator<DiagVector> diaEval(diag);
 
       ei_declare_aligned_stack_constructed_variable(StorageIndex, tmp, n, 0);
       typename IndexVector::AlignedMapType insertionLocations(tmp, n);
