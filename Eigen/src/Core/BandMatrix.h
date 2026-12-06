@@ -573,9 +573,72 @@ struct evaluator_traits<BandMatrixWrapper<CoefficientsType_, Rows_, Cols_, Super
   using Shape = BandShape;
 };
 
+// Whether two expressions may occupy common memory: false only when both have direct access and their address
+// ranges are disjoint.
+template <typename A, typename B,
+          bool DirectAccess = (int(traits<A>::Flags) & DirectAccessBit) && (int(traits<B>::Flags) & DirectAccessBit)>
+struct band_storage_may_overlap {
+  static bool run(const A&, const B&) { return true; }
+};
+
+template <typename A, typename B>
+struct band_storage_may_overlap<A, B, true> {
+  template <typename Xpr>
+  static void range(const Xpr& xpr, std::uintptr_t& begin, std::uintptr_t& end) {
+    const Index last = (xpr.innerSize() - 1) * xpr.innerStride() + (xpr.outerSize() - 1) * xpr.outerStride();
+    begin = reinterpret_cast<std::uintptr_t>(xpr.data());
+    end = reinterpret_cast<std::uintptr_t>(xpr.data() + last + 1);
+  }
+
+  static bool run(const A& a, const B& b) {
+    if (a.size() == 0 || b.size() == 0) return false;
+    std::uintptr_t aBegin, aEnd, bBegin, bEnd;
+    range(a, aBegin, aEnd);
+    range(b, bBegin, bEnd);
+    return aBegin < bEnd && bBegin < aEnd;
+  }
+};
+
+struct Band2Dense {};
+
 template <>
 struct AssignmentKind<DenseShape, BandShape> {
-  using Kind = EigenBase2EigenBase;
+  using Kind = Band2Dense;
+};
+
+// Dense ?= band. Assignment resizes the destination; += and -= require matching sizes and update its diagonals in
+// place. A destination that may share the band's storage, such as band.coeffs() itself, gets a dense copy of the band
+// instead, since each diagonal update would overwrite coefficients that later ones read.
+template <typename DstXprType, typename SrcXprType, typename Functor>
+struct Assignment<DstXprType, SrcXprType, Functor, Band2Dense> {
+  using DstScalar = typename DstXprType::Scalar;
+
+  static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
+    if (band_storage_may_overlap<DstXprType, typename SrcXprType::CoefficientsType>::run(dst, src.coeffs())) {
+      const typename SrcXprType::DenseMatrixType copy = src.toDenseMatrix();
+      call_assignment_no_alias(dst, copy, func);
+    } else {
+      update(dst, src, func);
+    }
+  }
+
+  template <typename SrcScalar>
+  static void update(DstXprType& dst, const SrcXprType& src, const assign_op<DstScalar, SrcScalar>&) {
+    if (dst.rows() != src.rows() || dst.cols() != src.cols()) dst.resize(src.rows(), src.cols());
+    src.evalTo(dst);
+  }
+
+  template <typename SrcScalar>
+  static void update(DstXprType& dst, const SrcXprType& src, const add_assign_op<DstScalar, SrcScalar>&) {
+    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
+    src.addTo(dst);
+  }
+
+  template <typename SrcScalar>
+  static void update(DstXprType& dst, const SrcXprType& src, const sub_assign_op<DstScalar, SrcScalar>&) {
+    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
+    src.subTo(dst);
+  }
 };
 
 // Band * dense: dst += alpha * lhs * rhs, one scaled block of rhs rows per diagonal of lhs.

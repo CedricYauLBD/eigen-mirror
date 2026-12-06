@@ -147,6 +147,12 @@ void bandmatrix_composition(const BandType& band) {
   VERIFY_IS_EQUAL(res, a + ref);
   res -= band;
   VERIFY_IS_EQUAL(res, a);
+  // Assignment resizes the destination; += and -= require its size to match.
+  DenseType larger = DenseType::Zero(rows + 1, cols + 2);
+  VERIFY_RAISES_ASSERT(larger += band);
+  VERIFY_RAISES_ASSERT(larger -= band);
+  larger = band;
+  VERIFY_IS_EQUAL(larger, ref);
 
   // Sums with a dense matrix are plain dense matrices.
   VERIFY((std::is_same<decltype(a + band), DenseType>::value));
@@ -381,6 +387,41 @@ void bandmatrix_composition_types() {
   }
 }
 
+// A destination that shares storage with the band: the band is read in full before the destination is written.
+template <typename Scalar>
+void bandmatrix_shared_storage() {
+  using internal::BandMatrixWrapper;
+  using DenseType = Matrix<Scalar, Dynamic, Dynamic>;
+  // The coefficients of a 3 x 3 tridiagonal matrix form a 3 x 3 matrix.
+  BandMatrix<Scalar> band(3, 3, 1, 1);
+  setRandomIntegers(band.coeffs());
+  const DenseType coeffs = band.coeffs(), ref = referenceDense(band);
+  band.coeffs() += band;
+  VERIFY_IS_EQUAL(band.coeffs(), coeffs + ref);
+  band.coeffs() = coeffs;
+  band.coeffs() -= band;
+  VERIFY_IS_EQUAL(band.coeffs(), coeffs - ref);
+  band.coeffs() = coeffs;
+  band.coeffs() = band;
+  VERIFY_IS_EQUAL(band.coeffs(), ref);
+
+  // A view of the leading rows of the destination, which overlaps it in part.
+  DenseType big = randomIntegers<Scalar>(6, 6);
+  const DenseType big0 = big;
+  using TopRows = decltype(big.topRows(3));
+  const TopRows top = big.topRows(3);
+  const BandMatrixWrapper<TopRows, Dynamic, Dynamic, Dynamic, Dynamic, 0> view(top, 6, 6, 1, 1);
+  const DenseType viewRef = referenceDense(view);
+  big += view;
+  VERIFY_IS_EQUAL(big, big0 + viewRef);
+  big = big0;
+  big -= view;
+  VERIFY_IS_EQUAL(big, big0 - viewRef);
+  big = big0;
+  big = view;
+  VERIFY_IS_EQUAL(big, viewRef);
+}
+
 // A self-adjoint band matrix converts to the whole matrix, not only to its stored side.
 template <typename Scalar>
 void bandmatrix_selfadjoint_dense() {
@@ -528,6 +569,8 @@ EIGEN_DECLARE_TEST(bandmatrix) {
   for (int i = 0; i < 10 * g_repeat; i++) CALL_SUBTEST_1(bandmatrix_random_shape<0>());
   CALL_SUBTEST_2(bandmatrix_composition_fixed<0>());
   CALL_SUBTEST_5(bandmatrix_noncommutative<0>());
+  CALL_SUBTEST_6(bandmatrix_shared_storage<double>());
+  CALL_SUBTEST_6(bandmatrix_shared_storage<std::complex<double>>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_3(bandmatrix_composition_types<float>());
     CALL_SUBTEST_4(bandmatrix_composition_types<std::complex<double>>());
