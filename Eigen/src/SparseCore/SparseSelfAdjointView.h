@@ -453,11 +453,11 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
  ***************************************************************************/
 namespace internal {
 
-// Whether symm_to_fullsymm_unpermuted reads the triangle Mode of a MatrixType from its arrays.
+// Whether symm_to_fullsymm_unpermuted reads the triangle Mode of a MatrixType from its arrays. Deriving from
+// SparseCompressedBase is not enough: an inner panel of an expression, such as (A + B).leftCols(k), does and has none.
 template <int Mode, typename MatrixType>
 struct symm_to_fullsymm_reads_arrays
-    : bool_constant<(Mode == Lower || Mode == Upper) &&
-                    std::is_base_of<SparseCompressedBase<MatrixType>, MatrixType>::value> {};
+    : bool_constant<(Mode == Lower || Mode == Upper) && has_compressed_access<MatrixType>::value> {};
 
 // The full matrix of the triangle Mode of mat, without a permutation, read from mat's arrays. In mat's orientation,
 // an entry with inner index i of vector j is in the triangle iff i >= j (InnerGE) or i <= j, and vector v of dest is

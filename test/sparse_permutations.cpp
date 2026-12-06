@@ -350,6 +350,12 @@ void sparse_selfadjoint_to_full() {
   check(Dst(make_map(both).template selfadjointView<Mode>()), true);
   // An expression, read through its evaluator.
   check(Dst((tri + Src(n, n)).template selfadjointView<Mode>()), true);
+  // An inner panel of an expression derives from SparseCompressedBase but has no arrays: read through its evaluator.
+  const Index offset = 5;
+  DenseMatrix padded = DenseMatrix::Zero(SrcOrder == RowMajor ? n + offset : n, SrcOrder == ColMajor ? n + offset : n);
+  padded.block(SrcOrder == RowMajor ? offset : 0, SrcOrder == ColMajor ? offset : 0, n, n) = triangle + other;
+  const Src wide = padded.sparseView();
+  check(Dst((wide + Src(wide.rows(), wide.cols())).innerVectors(offset, n).template selfadjointView<Mode>()), true);
 
   // Uncompressed, with spare room after each vector.
   Src gaps = both;
@@ -376,6 +382,9 @@ void sparse_selfadjoint_to_full_all() {
   STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<Upper | Lower, Sp>::value));
   STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<
                 Lower, CwiseBinaryOp<internal::scalar_sum_op<Scalar>, const Sp, const Sp>>::value));
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, Block<Sp, Dynamic, Dynamic, true>>::value));
+  using Sum = CwiseBinaryOp<internal::scalar_sum_op<Scalar>, const Sp, const Sp>;
+  STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<Lower, Block<Sum, Dynamic, Dynamic, true>>::value));
   CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, int, Lower>()));
   CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, int, Upper>()));
   CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, RowMajor, int, Lower>()));
