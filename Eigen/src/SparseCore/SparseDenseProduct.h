@@ -709,6 +709,53 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, DenseS
   explicit product_evaluator(const XprType& xpr) : Base(xpr.lhs(), xpr.rhs()) {}
 };
 
+// A sparse vector times a dense triangular or self-adjoint view of compile-time depth 1 (a single-row view of dynamic
+// width, or its transpose) is an outer product, whose result is sparse. The view is evaluated into a dense matrix
+// first: its own evaluator reads the stored coefficients, outside the view too.
+template <typename Lhs, typename Rhs>
+struct sparse_dense_view_outer_product_evaluator : evaluator<typename Product<Lhs, Rhs>::PlainObject> {
+  using XprType = Product<Lhs, Rhs>;
+  using PlainObject = typename XprType::PlainObject;
+  using Base = evaluator<PlainObject>;
+
+  static constexpr unsigned int Flags = Base::Flags | EvalBeforeNestingBit;
+
+  explicit sparse_dense_view_outer_product_evaluator(const XprType& xpr)
+      : m_result(dense_operand(xpr.lhs()) * dense_operand(xpr.rhs())) {
+    internal::construct_at<Base>(this, m_result);
+  }
+
+ protected:
+  template <typename Derived>
+  static typename Derived::DenseMatrixType dense_operand(const TriangularBase<Derived>& view) {
+    return typename Derived::DenseMatrixType(view.derived());
+  }
+  template <typename Derived>
+  static const Derived& dense_operand(const SparseMatrixBase<Derived>& sparse) {
+    return sparse.derived();
+  }
+
+  PlainObject m_result;
+};
+
+#define EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(VIEW_SHAPE)                                  \
+  template <typename Lhs, typename Rhs>                                                              \
+  struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, SparseShape, VIEW_SHAPE> \
+      : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
+    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+        : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
+  };                                                                                                 \
+  template <typename Lhs, typename Rhs>                                                              \
+  struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, OuterProduct, VIEW_SHAPE, SparseShape> \
+      : sparse_dense_view_outer_product_evaluator<Lhs, Rhs> {                                        \
+    explicit product_evaluator(const Product<Lhs, Rhs>& xpr)                                         \
+        : sparse_dense_view_outer_product_evaluator<Lhs, Rhs>(xpr) {}                                \
+  };
+
+EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(TriangularShape)
+EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR(SelfAdjointShape)
+#undef EIGEN_SPARSE_DENSE_VIEW_OUTER_PRODUCT_EVALUATOR
+
 }  // end namespace internal
 
 }  // end namespace Eigen

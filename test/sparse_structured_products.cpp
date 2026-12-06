@@ -284,6 +284,28 @@ void sparse_dense_view_products(Index rows, Index size, bool compressed) {
   VERIFY_IS_APPROX((Matrix<Scalar, 1, Dynamic>(vector.transpose() * A.template selfadjointView<Lower>())),
                    (Matrix<Scalar, 1, Dynamic>(referenceVector.transpose() * selfadjoint)));
 
+  // A single-row view of dynamic width has compile-time depth 1 with a sparse vector: an outer product, whose
+  // result is sparse.
+  using RowVector = Matrix<Scalar, 1, Dynamic>;
+  const RowVector row = RowVector::Random(size);
+  const RowVector rowUnitUpper = dense_view(row.template triangularView<UnitUpper>());
+  const Matrix<Scalar, Dynamic, 1> columnStrictlyLower =
+      dense_view(row.transpose().template triangularView<StrictlyLower>());
+  STATIC_CHECK(
+      (std::is_same<typename internal::traits<decltype(vector * row.template triangularView<UnitUpper>())>::StorageKind,
+                    Sparse>::value));
+  VERIFY_IS_APPROX(DenseMatrix(vector * row.template triangularView<UnitUpper>()),
+                   DenseMatrix(referenceVector * rowUnitUpper));
+  VERIFY_IS_APPROX(SparseType(vector * row.template triangularView<UnitUpper>()).toDense(),
+                   DenseMatrix(referenceVector * rowUnitUpper));
+  VERIFY_IS_APPROX(DenseMatrix(row.transpose().template triangularView<StrictlyLower>() * vector.transpose()),
+                   DenseMatrix(columnStrictlyLower * referenceVector.transpose()));
+  // A 1 x 1 self-adjoint view, of compile-time shape 1 x Dynamic or Dynamic x 1.
+  const RowVector one = RowVector::Constant(1, Scalar(internal::random<RealScalar>()));
+  VERIFY_IS_APPROX(DenseMatrix(vector * one.template selfadjointView<Upper>()), DenseMatrix(referenceVector * one));
+  VERIFY_IS_APPROX(DenseMatrix(one.transpose().template selfadjointView<Lower>() * vector.transpose()),
+                   DenseMatrix(one.transpose() * referenceVector.transpose()));
+
   // A real sparse operand with a complex view, and the reverse.
   const SparseMatrix<RealScalar, Order, StorageIndex> realS = referenceS.real().sparseView();
   ComplexMatrix complexA = ComplexMatrix::Random(size, size);
