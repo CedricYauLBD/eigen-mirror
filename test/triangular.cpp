@@ -372,10 +372,39 @@ void triangular_dense_sum(const MatrixType& m) {
   result = a;
   result = -((t + internal::make_triangular_base_cwise_view<Mode>(result)) + t);
   VERIFY_IS_EQUAL(result, MatrixType(-((t + viewOfA) + t)));
+
+  // The same holds through select(), the array wrappers and a triangular view of the sum. A triangular view of such
+  // a sum, assigned alone, zeroes the opposite triangle while the self-adjoint view still reads it.
+  using MaskType = Array<bool, MatrixType::RowsAtCompileTime, MatrixType::ColsAtCompileTime>;
+  const MatrixType sumOfA = viewOfA + t;
+  const MatrixType upperOfSum = sumOfA.template triangularView<Upper>();
+  const MaskType mask = MatrixType::Random(rows, cols).real().array() > typename NumTraits<Scalar>::Real(0);
+  result = a;
+  result =
+      t - internal::make_triangular_base_cwise_view<Upper>(internal::make_triangular_base_cwise_view<Mode>(result) + t);
+  VERIFY_IS_EQUAL(result, MatrixType(t - upperOfSum));
+  result = a;
+  result = mask.select(internal::make_triangular_base_cwise_view<Mode>(result) + t, t);
+  VERIFY_IS_EQUAL(result, MatrixType(mask.select(sumOfA, t)));
+  result = a;
+  result.array() = (internal::make_triangular_base_cwise_view<Mode>(result) + t).array() * Scalar(2);
+  VERIFY_IS_EQUAL(result, MatrixType(sumOfA * Scalar(2)));
+  result = a;
+  result = ((internal::make_triangular_base_cwise_view<Mode>(result) + t).array() * t.array()).matrix();
+  VERIFY_IS_APPROX(result, MatrixType(sumOfA.cwiseProduct(t)));
+  result = a;
+  result = (internal::make_triangular_base_cwise_view<Mode>(result) + t).template triangularView<Upper>();
+  VERIFY_IS_EQUAL(result, upperOfSum);
+  result = a;
+  result = (t - internal::make_triangular_base_cwise_view<Mode>(result)).template triangularView<StrictlyLower>();
+  VERIFY_IS_EQUAL(result, MatrixType(MatrixType(t - viewOfA).template triangularView<StrictlyLower>()));
+
   EIGEN_IF_CONSTEXPR (MatrixType::SizeAtCompileTime == Dynamic) {
     const int temporaries = (Mode & SelfAdjoint) != 0 ? 1 : 0;
     VERIFY_EVALUATION_COUNT(result = a + view, temporaries);
     VERIFY_EVALUATION_COUNT(result = Scalar(2) * (a - view), temporaries);
+    VERIFY_EVALUATION_COUNT(result = mask.select(a + view, t), temporaries);
+    VERIFY_EVALUATION_COUNT(result = (a + view).template triangularView<Upper>(), temporaries);
   }
 }
 

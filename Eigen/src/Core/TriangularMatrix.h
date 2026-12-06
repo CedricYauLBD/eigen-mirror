@@ -948,28 +948,52 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
 // Coefficient (i, j) of a self-adjoint view reads coefficient (j, i) of its nested expression, so an assignment
 // that writes the nested expression column by column changes values still to be read. Like a transpose, that
 // expression is assumed to alias its destination, which makes `A = A.selfadjointView<Lower>() - B` evaluate the
-// right-hand side into a temporary first. A triangular view reads only coefficient (i, j), so it needs none.
+// right-hand side into a temporary first. A triangular view reads only coefficient (i, j), so it needs none, unless
+// its nested expression contains a self-adjoint view. The rule sees through the coefficient-wise expressions, which
+// keep coefficient (i, j) at (i, j); a Block, Transpose or Reverse of such an expression is not detected.
 template <typename T>
 struct reads_mirrored_coefficients : std::false_type {};
 template <typename ViewType>
 struct reads_mirrored_coefficients<TriangularDenseView<ViewType>>
-    : bool_constant<(int(ViewType::Mode) & int(SelfAdjoint)) != 0> {};
+    : bool_constant<(int(ViewType::Mode) & int(SelfAdjoint)) != 0 ||
+                    reads_mirrored_coefficients<remove_all_t<typename ViewType::NestedExpression>>::value> {};
 template <typename BinaryOp, typename Lhs, typename Rhs>
 struct reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>
     : bool_constant<reads_mirrored_coefficients<remove_all_t<Lhs>>::value ||
                     reads_mirrored_coefficients<remove_all_t<Rhs>>::value> {};
 template <typename UnaryOp, typename Arg>
 struct reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>> : reads_mirrored_coefficients<remove_all_t<Arg>> {};
+template <typename TernaryOp, typename Arg1, typename Arg2, typename Arg3>
+struct reads_mirrored_coefficients<CwiseTernaryOp<TernaryOp, Arg1, Arg2, Arg3>>
+    : bool_constant<reads_mirrored_coefficients<remove_all_t<Arg1>>::value ||
+                    reads_mirrored_coefficients<remove_all_t<Arg2>>::value ||
+                    reads_mirrored_coefficients<remove_all_t<Arg3>>::value> {};
+template <typename ExpressionType>
+struct reads_mirrored_coefficients<ArrayWrapper<ExpressionType>>
+    : reads_mirrored_coefficients<remove_all_t<ExpressionType>> {};
+template <typename ExpressionType>
+struct reads_mirrored_coefficients<MatrixWrapper<ExpressionType>>
+    : reads_mirrored_coefficients<remove_all_t<ExpressionType>> {};
 
 // Added to the aliasing the evaluator of the whole expression already assumes (a product, say).
+template <typename Src>
+struct assume_aliasing_or_reads_mirrored
+    : bool_constant<evaluator_assume_aliasing<Src>::value || reads_mirrored_coefficients<Src>::value> {};
 template <typename BinaryOp, typename Lhs, typename Rhs, typename Func>
 struct assignment_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>, Func>
-    : bool_constant<evaluator_assume_aliasing<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>::value ||
-                    reads_mirrored_coefficients<CwiseBinaryOp<BinaryOp, Lhs, Rhs>>::value> {};
+    : assume_aliasing_or_reads_mirrored<CwiseBinaryOp<BinaryOp, Lhs, Rhs>> {};
 template <typename UnaryOp, typename Arg, typename Func>
 struct assignment_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>, Func>
-    : bool_constant<evaluator_assume_aliasing<CwiseUnaryOp<UnaryOp, Arg>>::value ||
-                    reads_mirrored_coefficients<CwiseUnaryOp<UnaryOp, Arg>>::value> {};
+    : assume_aliasing_or_reads_mirrored<CwiseUnaryOp<UnaryOp, Arg>> {};
+template <typename TernaryOp, typename Arg1, typename Arg2, typename Arg3, typename Func>
+struct assignment_assume_aliasing<CwiseTernaryOp<TernaryOp, Arg1, Arg2, Arg3>, Func>
+    : assume_aliasing_or_reads_mirrored<CwiseTernaryOp<TernaryOp, Arg1, Arg2, Arg3>> {};
+template <typename ExpressionType, typename Func>
+struct assignment_assume_aliasing<ArrayWrapper<ExpressionType>, Func>
+    : assume_aliasing_or_reads_mirrored<ArrayWrapper<ExpressionType>> {};
+template <typename ExpressionType, typename Func>
+struct assignment_assume_aliasing<MatrixWrapper<ExpressionType>, Func>
+    : assume_aliasing_or_reads_mirrored<MatrixWrapper<ExpressionType>> {};
 
 // Additional assignment kinds:
 struct Triangular2Triangular {};
@@ -1105,8 +1129,25 @@ struct Assignment<DstXprType, SrcXprType, Functor, Triangular2Triangular> {
 
 template <typename DstXprType, typename SrcXprType, typename Functor>
 struct Assignment<DstXprType, SrcXprType, Functor, Triangular2Dense> {
+  static constexpr unsigned int Mode = SrcXprType::Mode;
+  static constexpr bool SetOpposite = (Mode & SelfAdjoint) == 0;
+  using NestedExpression = remove_all_t<typename SrcXprType::NestedExpression>;
+
   EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
-    call_triangular_assignment_loop<SrcXprType::Mode, (int(SrcXprType::Mode) & int(SelfAdjoint)) == 0>(dst, src, func);
+    run(dst, src, func, reads_mirrored_coefficients<NestedExpression>());
+  }
+
+ private:
+  EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func, std::false_type) {
+    call_triangular_assignment_loop<Mode, SetOpposite>(dst, src, func);
+  }
+
+  // The nested expression contains a self-adjoint view, which reads (j, i) for (i, j), and the loop zeroes the
+  // opposite triangle of a destination that may be the view's matrix. Evaluate the nested expression first. The loop
+  // reads only the nested expression's coefficients, so it takes the plain matrix in place of the view.
+  EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func, std::true_type) {
+    const typename plain_matrix_type<NestedExpression>::type nested(src.nestedExpression());
+    call_triangular_assignment_loop<Mode, SetOpposite>(dst, nested, func);
   }
 };
 
