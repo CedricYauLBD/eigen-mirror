@@ -490,8 +490,9 @@ void sparse_permutation_nesting() {
   check_nested_permutation_product(A * up, DenseMat(D * P));
 }
 
-template <typename SparseType>
-bool same_storage(const SparseType& a, const SparseType& b) {
+// Whether a and b store the same entries in the same order, whatever their index types.
+template <typename SparseA, typename SparseB>
+bool same_storage(const SparseA& a, const SparseB& b) {
   if (a.rows() != b.rows() || a.cols() != b.cols() || a.nonZeros() != b.nonZeros()) return false;
   for (Index j = 0; j <= a.outerSize(); ++j)
     if (a.outerIndexPtr()[j] != b.outerIndexPtr()[j]) return false;
@@ -501,8 +502,9 @@ bool same_storage(const SparseType& a, const SparseType& b) {
 }
 
 // A sparse matrix constructed from a permutation product, or from its eval(), holds the kernel's result, as one
-// assigned from the product does. A permutation of the outer index moves whole inner vectors and keeps their stored
-// order, sorted or not; a permutation of the inner index sorts them.
+// assigned from the product does, also when its index type differs from the operand's. A permutation of the outer
+// index moves whole inner vectors and keeps their stored order, sorted or not; a permutation of the inner index sorts
+// them.
 template <int Order>
 void sparse_permutation_construction_unsorted() {
   using SparseType = SparseMatrix<double, Order>;
@@ -534,6 +536,16 @@ void sparse_permutation_construction_unsorted() {
   VERIFY_IS_APPROX(DenseMat(rightInverse), DenseMat(D * P.transpose()));
   // The inner index is permuted by p on the left of a column-major matrix and on the right of a row-major one.
   VERIFY(is_sorted(Order == ColMajor ? left : right));
+
+  using WideSparse = SparseMatrix<double, Order, long long>;
+  const WideSparse wideRight = A * p, wideLeft(p * A);
+  VERIFY(same_storage(wideRight, right));
+  VERIFY(same_storage(wideLeft, left));
+  WideSparse wideAssigned;
+  wideAssigned = A * p;
+  VERIFY(same_storage(wideAssigned, right));
+  wideAssigned = p * A;
+  VERIFY(same_storage(wideAssigned, left));
 
   const OtherOrderSparse rightOther(A * p);
   VERIFY(is_sorted(rightOther));
