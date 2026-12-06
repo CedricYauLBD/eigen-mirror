@@ -165,8 +165,10 @@ class IndexedTensor {
 
   IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::move(t)) {}
   IndexedTensor(TensorExpr& t) : m_tensor_expr(t) {}
+  IndexedTensor(const IndexedTensor&) = default;
 
   void operator=(const typename TensorExpr::Scalar& other) { this->expression().setConstant(other); }
+  void operator=(const IndexedTensor& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
   void operator=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
@@ -291,6 +293,10 @@ void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDi
 
 }  // namespace internal
 
+template <typename TensorExpr, typename... BoundIndices>
+void IndexedTensor<TensorExpr, BoundIndices...>::operator=(const IndexedTensor& other) {
+  internal::indexed_assign(this, other);
+}
 template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
