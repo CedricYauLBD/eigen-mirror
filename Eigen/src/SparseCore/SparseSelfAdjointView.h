@@ -453,6 +453,109 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
  ***************************************************************************/
 namespace internal {
 
+// Whether symm_to_fullsymm_unpermuted reads the triangle Mode of a MatrixType from its arrays.
+template <int Mode, typename MatrixType>
+struct symm_to_fullsymm_reads_arrays
+    : bool_constant<(Mode == Lower || Mode == Upper) &&
+                    std::is_base_of<SparseCompressedBase<MatrixType>, MatrixType>::value> {};
+
+// The full matrix of the triangle Mode of mat, without a permutation, read from mat's arrays. In mat's orientation,
+// an entry with inner index i of vector j is in the triangle iff i >= j (InnerGE) or i <= j, and vector v of dest is
+//   InnerGE: [ entries (v, k) of the vectors k < v, as k ] [ the entries of vector v in the triangle ]
+//   else:    [ the entries of vector v in the triangle ] [ entries (v, k) of the vectors k > v, as k ]
+// Both parts are increasing when mat is sorted. Off the diagonal, the Hermitian copy conjugates the mirrored entries,
+// or, when dest has the other storage order, the entries kept in place. Returns false, writing nothing, if mat has no
+// outer index array.
+template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder,
+          std::enable_if_t<symm_to_fullsymm_reads_arrays<Mode, MatrixType>::value, int> = 0>
+bool symm_to_fullsymm_unpermuted(
+    const MatrixType& mat,
+    SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& dest) {
+  using StorageIndex = typename MatrixType::StorageIndex;
+  using Scalar = typename MatrixType::Scalar;
+  using VectorI = Matrix<StorageIndex, Dynamic, 1>;
+  constexpr bool InnerGE = (Mode == Lower) != bool(MatrixType::IsRowMajor);
+  constexpr bool SameOrder = bool(MatrixType::IsRowMajor) == (DestOrder == RowMajor);
+  constexpr bool Conjugate = !NonHermitian && NumTraits<Scalar>::IsComplex;
+  constexpr bool ConjugateInPlace = Conjugate && !SameOrder;
+  constexpr bool ConjugateMirrored = Conjugate && SameOrder;
+  // Below this many entries, copying a vector in place as a block costs more than it saves.
+  constexpr Index kMinBlockCopy = 8;
+
+  const StorageIndex* outer = mat.outerIndexPtr();
+  if (outer == nullptr) return false;
+  const StorageIndex* innerNonZeros = mat.innerNonZeroPtr();
+  const StorageIndex* indices = mat.innerIndexPtr();
+  const Scalar* values = mat.valuePtr();
+  Index size = mat.outerSize();
+
+  // count[v] = entries mirrored into vector v; dest's outer index holds the entries kept in place until the sum.
+  VectorI count = VectorI::Zero(size);
+  dest.resize(size, size);
+  StorageIndex* destOuter = dest.outerIndexPtr();
+  for (Index j = 0; j < size; ++j) {
+    Index begin = outer[j], end = innerNonZeros ? begin + innerNonZeros[j] : outer[j + 1];
+    Index inPlace = 0;
+    for (Index p = begin; p < end; ++p) {
+      Index i = indices[p];
+      if (!(InnerGE ? i >= j : i <= j)) continue;
+      ++inPlace;
+      if (i != j) ++count[i];
+    }
+    destOuter[j + 1] = convert_index<StorageIndex>(inPlace);
+  }
+  destOuter[0] = 0;
+  for (Index v = 0; v < size; ++v) destOuter[v + 1] += destOuter[v] + count[v];
+  dest.resizeNonZeros(destOuter[size]);
+  StorageIndex* destIndices = dest.innerIndexPtr();
+  Scalar* destValues = dest.valuePtr();
+  // count[v] becomes the next position of a mirrored entry of vector v. When vector j is reached, every vector that
+  // mirrors into it precedes it (InnerGE) or none does yet, so the part in place starts at count[j] or ends there.
+  for (Index v = 0; v < size; ++v) count[v] = InnerGE ? destOuter[v] : destOuter[v + 1] - count[v];
+
+  for (Index j = 0; j < size; ++j) {
+    Index begin = outer[j], end = innerNonZeros ? begin + innerNonZeros[j] : outer[j + 1];
+    Index dst = InnerGE ? Index(count[j]) : Index(destOuter[j]);
+    Index inPlace = InnerGE ? destOuter[j + 1] - dst : count[j] - dst;
+    if (inPlace == end - begin && inPlace >= kMinBlockCopy) {
+      smart_copy(indices + begin, indices + end, destIndices + dst);
+      EIGEN_IF_CONSTEXPR (ConjugateInPlace) {
+        for (Index p = begin; p < end; ++p)
+          destValues[dst + p - begin] = Index(indices[p]) == j ? values[p] : numext::conj(values[p]);
+      } else {
+        smart_copy(values + begin, values + end, destValues + dst);
+      }
+      for (Index p = begin; p < end; ++p) {
+        Index i = indices[p];
+        if (i == j) continue;
+        StorageIndex k = count[i]++;
+        destIndices[k] = convert_index<StorageIndex>(j);
+        destValues[k] = ConjugateMirrored ? numext::conj(values[p]) : values[p];
+      }
+    } else {
+      for (Index p = begin; p < end; ++p) {
+        Index i = indices[p];
+        if (!(InnerGE ? i >= j : i <= j)) continue;
+        destIndices[dst] = indices[p];
+        destValues[dst++] = ConjugateInPlace && i != j ? numext::conj(values[p]) : values[p];
+        if (i == j) continue;
+        StorageIndex k = count[i]++;
+        destIndices[k] = convert_index<StorageIndex>(j);
+        destValues[k] = ConjugateMirrored ? numext::conj(values[p]) : values[p];
+      }
+    }
+  }
+  return true;
+}
+
+template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex,
+          std::enable_if_t<!symm_to_fullsymm_reads_arrays<Mode, MatrixType>::value ||
+                               !std::is_same<DestIndex, typename MatrixType::StorageIndex>::value,
+                           int> = 0>
+bool symm_to_fullsymm_unpermuted(const MatrixType&, SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>&) {
+  return false;
+}
+
 // The destination has an index type of its own: the full matrix has up to twice the entries of the stored triangle,
 // so they are counted in Index. The entry count and every stored inner index must fit DestIndex, or std::bad_alloc is
 // thrown as by the other insertion paths, before the destination is modified. The dimension itself may exceed the
@@ -466,6 +569,8 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
   using VectorI = Matrix<Index, Dynamic, 1>;
   using MatEval = evaluator<MatrixType>;
   using MatIterator = typename evaluator<MatrixType>::InnerIterator;
+
+  if (perm == nullptr && symm_to_fullsymm_unpermuted<Mode, NonHermitian>(mat, _dest)) return;
 
   MatEval matEval(mat);
   Dest& dest(_dest.derived());

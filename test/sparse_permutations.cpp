@@ -33,6 +33,7 @@ static long int nb_temporaries;
 #include <cstdint>
 #include "sparse.h"
 #include "sparse_test_helpers.h"
+#include "MovableScalar.h"
 
 template <typename T>
 bool is_sorted(const T& mat) {
@@ -310,6 +311,97 @@ void sparse_permutations_all(int size) {
   CALL_SUBTEST((sparse_permutations<ColMajor>(SparseMatrix<Scalar, RowMajor>(size, size))));
   CALL_SUBTEST((sparse_permutations<RowMajor>(SparseMatrix<Scalar, ColMajor>(size, size))));
   CALL_SUBTEST((sparse_permutations<RowMajor>(SparseMatrix<Scalar, RowMajor>(size, size))));
+}
+
+// Copies of a self-adjoint view into a full matrix, for a source read through its arrays (a SparseMatrix, compressed or
+// not, or a Map) or through its evaluator, against a dense reference. Vectors hold 0 to 40 entries, around the length
+// from which the vectors in the triangle are copied as blocks, and some have no diagonal entry. The other triangle of
+// the source holds unrelated values, which the copy must ignore.
+template <typename Scalar, int SrcOrder, int DstOrder, typename StorageIndex, int Mode>
+void sparse_selfadjoint_to_full() {
+  using Src = SparseMatrix<Scalar, SrcOrder, StorageIndex>;
+  using Dst = SparseMatrix<Scalar, DstOrder, StorageIndex>;
+  using DenseMatrix = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  const Index n = 90;
+  const Index lengths[] = {0, 1, 3, 7, 8, 9, 20, 40};
+  DenseMatrix triangle = DenseMatrix::Zero(n, n), other = DenseMatrix::Zero(n, n);
+  for (Index j = 0; j < n; ++j) {
+    Index length = lengths[j % 8];
+    for (Index k = 0; k < length; ++k) {
+      Index i = Mode == Lower ? j + k : j - k;
+      if (i < 0 || i >= n || (i == j && j % 3 == 1)) continue;
+      triangle(i, j) = i == j ? Scalar(internal::random<RealScalar>(1, 2)) : internal::random<Scalar>();
+      if (i != j && k % 2 == 0) other(j, i) = internal::random<Scalar>();
+    }
+  }
+  DenseMatrix full = triangle.template selfadjointView<Mode>();
+  Index triangleNonZeros = (triangle.array() != Scalar(0)).count();
+  Index diagonalNonZeros = (triangle.diagonal().array() != Scalar(0)).count();
+  Src tri = triangle.sparseView(), both = DenseMatrix(triangle + other).sparseView();
+
+  auto check = [&](const Dst& res, bool sorted) {
+    VERIFY_IS_EQUAL(res.nonZeros(), 2 * triangleNonZeros - diagonalNonZeros);
+    VERIFY_IS_CWISE_EQUAL(res.toDense(), full);
+    if (sorted) VERIFY(is_sorted(res));
+  };
+  check(Dst(tri.template selfadjointView<Mode>()), true);
+  check(Dst(both.template selfadjointView<Mode>()), true);
+  check(Dst(make_map(both).template selfadjointView<Mode>()), true);
+  // An expression, read through its evaluator.
+  check(Dst((tri + Src(n, n)).template selfadjointView<Mode>()), true);
+
+  // Uncompressed, with spare room after each vector.
+  Src gaps = both;
+  gaps.reserve(Matrix<StorageIndex, Dynamic, 1>::Constant(n, 3));
+  VERIFY(!gaps.isCompressed());
+  check(Dst(gaps.template selfadjointView<Mode>()), true);
+
+  // Unsorted: the entries of each vector reversed.
+  Src reversed = both;
+  for (Index j = 0; j < n; ++j) {
+    Index begin = reversed.outerIndexPtr()[j], end = reversed.outerIndexPtr()[j + 1];
+    std::reverse(reversed.innerIndexPtr() + begin, reversed.innerIndexPtr() + end);
+    std::reverse(reversed.valuePtr() + begin, reversed.valuePtr() + end);
+  }
+  check(Dst(reversed.template selfadjointView<Mode>()), false);
+}
+
+template <typename Scalar>
+void sparse_selfadjoint_to_full_all() {
+  using Sp = SparseMatrix<Scalar>;
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, Sp>::value));
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Upper, Map<const Sp>>::value));
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, Ref<const Sp>>::value));
+  STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<Upper | Lower, Sp>::value));
+  STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<
+                Lower, CwiseBinaryOp<internal::scalar_sum_op<Scalar>, const Sp, const Sp>>::value));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, int, Lower>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, int, Upper>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, RowMajor, int, Lower>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, RowMajor, int, Upper>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, RowMajor, ColMajor, int, Lower>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, RowMajor, ColMajor, int, Upper>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, RowMajor, RowMajor, int, Lower>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, RowMajor, RowMajor, int, Upper>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, short, Lower>()));
+  CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, RowMajor, ColMajor, long long, Upper>()));
+}
+
+// A scalar that is not trivially copyable: the vectors copied as blocks go through std::copy, not memcpy.
+template <int SrcOrder, int DstOrder>
+void sparse_selfadjoint_to_full_movable() {
+  using Scalar = MovableScalar<double>;
+  const Index n = 40;
+  MatrixXd triangle = MatrixXd::Zero(n, n);
+  for (Index j = 0; j < n; ++j)
+    for (Index i = j; i < numext::mini(n, j + 12); ++i) triangle(i, j) = double(i * n + j + 1);
+  SparseMatrix<double, SrcOrder> tri = triangle.sparseView();
+  SparseMatrix<Scalar, SrcOrder> movable = tri.template cast<Scalar>();
+  SparseMatrix<Scalar, DstOrder> res = movable.template selfadjointView<Lower>();
+  SparseMatrix<double, DstOrder> back = res.template cast<double>();
+  VERIFY_IS_CWISE_EQUAL(back.toDense(), MatrixXd(triangle.selfadjointView<Lower>()));
+  VERIFY(is_sorted(back));
 }
 
 // Products of permutations with a sparse matrix and with products of one, for both storage orders of the matrix and of
@@ -663,6 +755,14 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
   CALL_SUBTEST_1((sparse_permutations_narrow_index<ColMajor, RowMajor>()));
   CALL_SUBTEST_1((sparse_permutations_narrow_index<RowMajor, ColMajor>()));
   CALL_SUBTEST_1((sparse_permutations_narrow_index<RowMajor, RowMajor>()));
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_1((sparse_selfadjoint_to_full_all<double>()));
+    CALL_SUBTEST_2((sparse_selfadjoint_to_full_all<std::complex<double>>()));
+  }
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<ColMajor, ColMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<ColMajor, RowMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<RowMajor, ColMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<RowMajor, RowMajor>()));
 
   VERIFY((std::is_same<
           internal::permutation_matrix_product<SparseMatrix<double>, OnTheRight, false, SparseShape>::ReturnType,
