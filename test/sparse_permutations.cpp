@@ -337,6 +337,8 @@ void sparse_selfadjoint_mixed_index() {
   check(full);
   R = A.template selfadjointView<Lower>().twistedBy(p);
   check(twisted);
+  R = A.twistedBy(p);
+  check(P * D * P.transpose());
 
   // A triangle-to-triangle copy does not sort the inner indices.
   R.resize(n, n);
@@ -409,6 +411,21 @@ void sparse_selfadjoint_narrow_destination() {
     verify_bad_alloc_keeps(dst, [&] { dst = m.template selfadjointView<Lower>().twistedBy(p); });
     verify_bad_alloc_keeps(
         dst, [&] { dst.template selfadjointView<Upper>() = m.template selfadjointView<Lower>().twistedBy(p); });
+  }
+  // A.twistedBy(p) copies all of A: only the coordinate that the destination stores as an inner index must fit.
+  {
+    PermutationMatrix<Dynamic, Dynamic, int> p(n);
+    p.setIdentity();
+    const int narrow = 5, wide = 200;  // wide exceeds highest() = 127
+    const bool colMajor = DstOrder == ColMajor;
+    const SrcMatrix fits = lowerFrom(n, {{colMajor ? narrow : wide, colMajor ? wide : narrow, 1.0}});
+    DstMatrix twisted;
+    twisted = fits.twistedBy(p);
+    VERIFY_IS_EQUAL(MatrixXd(twisted), MatrixXd(fits));
+    const SrcMatrix m = lowerFrom(n, {{colMajor ? wide : narrow, colMajor ? narrow : wide, 1.0}});
+    DstMatrix dst(n, n);
+    dst.insert(1, 1) = 7.0;
+    verify_bad_alloc_keeps(dst, [&] { dst = m.twistedBy(p); });
   }
 
   // Entry counts: the full copy of 63 strictly lower and k diagonal entries holds 126 + k; the triangle copy of a lower

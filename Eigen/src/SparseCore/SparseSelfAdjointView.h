@@ -668,12 +668,23 @@ struct Assignment<DstXprType, SparseSymmetricPermutationProduct<MatrixType, Mode
                   internal::assign_op<Scalar, typename MatrixType::Scalar>, Sparse2Sparse> {
   using SrcXprType = SparseSymmetricPermutationProduct<MatrixType, Mode>;
   using DstIndex = typename DstXprType::StorageIndex;
+  // The permutation leaves the inner indices unsorted. In the Upper|Lower mode the kernel checks only the inner index
+  // of each entry against DstIndex, so tmp takes dst's storage order and is sorted in place; dst's outer indices may
+  // exceed the range of DstIndex. The other modes check both coordinates, and the transposed copy from a temporary of
+  // the other storage order sorts. src may refer to dst.
   template <int Options>
   static void run(SparseMatrix<Scalar, Options, DstIndex>& dst, const SrcXprType& src,
                   const internal::assign_op<Scalar, typename MatrixType::Scalar>&) {
-    SparseMatrix<Scalar, (Options & RowMajor) == RowMajor ? ColMajor : RowMajor, DstIndex> tmp;
-    internal::permute_symm_to_fullsymm<Mode, false>(src.matrix(), tmp, src.perm().indices().data());
-    dst = tmp;
+    EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower)) {
+      SparseMatrix<Scalar, Options, DstIndex> tmp;
+      internal::permute_symm_to_fullsymm<Mode, false>(src.matrix(), tmp, src.perm().indices().data());
+      tmp.sortInnerIndices();
+      dst = std::move(tmp);
+    } else {
+      SparseMatrix<Scalar, (Options & RowMajor) == RowMajor ? ColMajor : RowMajor, DstIndex> tmp;
+      internal::permute_symm_to_fullsymm<Mode, false>(src.matrix(), tmp, src.perm().indices().data());
+      dst = tmp;
+    }
   }
 
   template <typename DestType, unsigned int DestMode>
