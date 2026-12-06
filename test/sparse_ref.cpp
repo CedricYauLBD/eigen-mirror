@@ -258,6 +258,36 @@ void check_vector_ref_copy() {
   VERIFY_IS_EQUAL(target.sum(), 3.0);
 }
 
+// A const Ref that is assigned a source owning a copy must take its own copy, and must keep a copy it still views.
+void check_const_ref_assignment() {
+  SparseMatrix<double> A = MatrixXd::Random(6, 6).sparseView(0.5, 1);
+  SparseMatrix<double, RowMajor> B = MatrixXd::Random(6, 6).sparseView(0.5, 1);
+  using RefType = Ref<const SparseMatrix<double>>;
+  RefType r(A);
+  r = B;
+  VERIFY_IS_EQUAL(r.toDense(), B.toDense());
+  {
+    RefType owner(A + A);
+    r = owner;
+  }
+  VERIFY_IS_EQUAL(r.toDense(), (A + A).toDense());
+  r = r.middleCols(1, 3);
+  VERIFY_IS_EQUAL(r.toDense(), (A + A).toDense().middleCols(1, 3));
+  r = A;
+  VERIFY_IS_EQUAL(r.valuePtr(), A.valuePtr());
+
+  SparseVector<double> v = VectorXd::Random(6).sparseView(0.5, 1);
+  using VectorRefType = Ref<const SparseVector<double>>;
+  VectorRefType rv(v);
+  rv = 2 * v;
+  VERIFY_IS_EQUAL(rv.toDense(), (2 * v).toDense());
+  {
+    VectorRefType owner(v + v);
+    rv = owner;
+  }
+  VERIFY_IS_EQUAL(rv.toDense(), (v + v).toDense());
+}
+
 void call_ref() {
   SparseMatrix<float> A = MatrixXf::Random(10, 10).sparseView(0.5, 1);
   SparseMatrix<float, RowMajor> B = MatrixXf::Random(10, 10).sparseView(0.5, 1);
@@ -346,6 +376,7 @@ EIGEN_DECLARE_TEST(sparse_ref) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<float>()));
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<double, RowMajor>()));
+    CALL_SUBTEST_1(check_const_ref_assignment());
     CALL_SUBTEST_2(call_ref());
     CALL_SUBTEST_4(check_ref_slice_coeffs());
     CALL_SUBTEST_4(check_noncompressed_ref_slices());

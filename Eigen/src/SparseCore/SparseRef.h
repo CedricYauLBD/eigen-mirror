@@ -172,6 +172,11 @@ class Ref<SparseMatrixType, Options>
     eigen_assert(((Options & int(StandardCompressedFormat)) == 0) || (expr.isCompressed()));
     Base::construct(expr.const_cast_derived());
   }
+
+  /** Assigning a sparse expression does not compile: it would rebind this Ref to the expression instead of writing
+   * through it. Assigning a Ref of the same type rebinds this Ref. */
+  template <typename OtherDerived>
+  Ref& operator=(const SparseMatrixBase<OtherDerived>& other) = delete;
 };
 
 // this is the const ref version
@@ -203,6 +208,27 @@ class Ref<const SparseMatrix<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     if (m_hasCopy) {
       internal::destroy_at(reinterpret_cast<TPlainObjectType*>(&m_storage));
     }
+  }
+
+  // A source that owns a copy is usually the temporary that `r = expr` converts expr to, so this takes its own copy
+  // rather than share it as the copy constructor does.
+  Ref& operator=(const Ref& other) {
+    if (other.m_hasCopy) {
+      const TPlainObjectType& source = *reinterpret_cast<const TPlainObjectType*>(&other.m_storage);
+      TPlainObjectType* obj = reinterpret_cast<TPlainObjectType*>(&m_storage);
+      if (m_hasCopy) {
+        TPlainObjectType copy(source);
+        obj->swap(copy);
+      } else {
+        internal::construct_at(obj, source);
+        m_hasCopy = true;
+      }
+      Base::construct(*obj);
+    } else {
+      // `other` can view this Ref's own copy, as in `r = r.middleCols(1, 2)`, so the copy stays until it is replaced.
+      Base::operator=(other);
+    }
+    return *this;
   }
 
  protected:
@@ -281,6 +307,11 @@ class Ref<SparseVectorType> : public SparseMapBase<Derived, WriteAccessors>
                         THIS_EXPRESSION_IS_NOT_A_LVALUE__IT_IS_READ_ONLY);
     Base::construct(expr.const_cast_derived());
   }
+
+  /** Assigning a sparse expression does not compile: it would rebind this Ref to the expression instead of writing
+   * through it. Assigning a Ref of the same type rebinds this Ref. */
+  template <typename OtherDerived>
+  Ref& operator=(const SparseMatrixBase<OtherDerived>& other) = delete;
 };
 
 // this is the const ref version
@@ -312,6 +343,25 @@ class Ref<const SparseVector<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     if (m_hasCopy) {
       internal::destroy_at(reinterpret_cast<TPlainObjectType*>(&m_storage));
     }
+  }
+
+  // See the copy assignment of Ref<const SparseMatrix>.
+  Ref& operator=(const Ref& other) {
+    if (other.m_hasCopy) {
+      const TPlainObjectType& source = *reinterpret_cast<const TPlainObjectType*>(&other.m_storage);
+      TPlainObjectType* obj = reinterpret_cast<TPlainObjectType*>(&m_storage);
+      if (m_hasCopy) {
+        TPlainObjectType copy(source);
+        obj->swap(copy);
+      } else {
+        internal::construct_at(obj, source);
+        m_hasCopy = true;
+      }
+      Base::construct(*obj);
+    } else {
+      Base::operator=(other);
+    }
+    return *this;
   }
 
  protected:
