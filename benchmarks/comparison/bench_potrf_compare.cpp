@@ -130,12 +130,12 @@ static void runPotrf(benchmark::State& state, Kernel kernel) {
   // freed before the timed loop, keeping the footprint above at 2n^2, not 3n^2.
   ColMatrix<Scalar> a(n, n);
   {
-    const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
+    const ColMatrix<Scalar> noise = eigen_bench::OperandStream({n}).matrix<Scalar>(n, n);
     // z + conj(z) is real, so this leaves the diagonal real with no second pass.
     a = noise + noise.adjoint();
   }
-  // Random() bounds every entry by 1, so an off-diagonal row sum is at most
-  // 2(n-1); 4n on the diagonal makes the matrix strictly diagonally dominant.
+  // A fill entry has modulus at most sqrt(2), so an off-diagonal row sum is at
+  // most 2*sqrt(2)*(n-1); 4n on the diagonal makes A strictly diagonally dominant.
   a.diagonal().array() += RealScalar(4 * n);
 
   ColMatrix<Scalar> out(n, n);

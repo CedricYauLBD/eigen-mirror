@@ -197,7 +197,7 @@ static void runSytrf(benchmark::State& state) {
   // matrix makes it. z + conj(z) leaves the diagonal real. The check below is a
   // residual, which conditioning does not affect.
   auto& cell = eigen_bench::reusedKernelCell<Kernel>({n}, [n]() -> ColMatrix<Scalar> {
-    const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
+    const ColMatrix<Scalar> noise = eigen_bench::OperandStream({n}).matrix<Scalar>(n, n);
     return noise + noise.adjoint();
   });
   const ColMatrix<Scalar>& a = cell.a;

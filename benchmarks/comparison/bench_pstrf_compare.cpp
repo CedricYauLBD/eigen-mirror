@@ -150,7 +150,7 @@ static void runPstrf(benchmark::State& state) {
   // pivoting interchanges at nearly every step, as it does for a general
   // operand.
   auto& cell = eigen_bench::reusedKernelCell<Kernel>({n}, [n]() -> ColMatrix<Scalar> {
-    const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
+    const ColMatrix<Scalar> noise = eigen_bench::OperandStream({n}).matrix<Scalar>(n, n);
     ColMatrix<Scalar> a = noise + noise.adjoint();
     a.diagonal().array() += RealScalar(4 * n);
     return a;

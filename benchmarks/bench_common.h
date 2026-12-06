@@ -229,7 +229,10 @@ inline constexpr const char* kFlopCounterName = "GFLOPS";
 // `flops` is the flop count of ONE benchmark iteration. The value Google
 // Benchmark writes to JSON is flops per second, not gigaflops: kIs1000 selects
 // the base for the console's k/M/G suffix and does not scale the reported
-// number. Consumers divide by 1e9 themselves, exactly once.
+// number. Consumers divide by 1e9 themselves, exactly once. The divisor is the
+// benchmark thread's CPU time unless the registration calls UseRealTime(), so a
+// threaded library's workers are missed; comparison/run.py divides the flop
+// count by real_time itself.
 inline void setFlopRate(benchmark::State& state, double flops) {
   state.counters[kFlopCounterName] =
       benchmark::Counter(flops, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);

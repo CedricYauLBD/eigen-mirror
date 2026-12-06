@@ -81,6 +81,8 @@ class EigenGeevKernel {
     benchmark::DoNotOptimize(solver_.info());
   }
 
+  bool succeeded() const { return solver_.info() == Eigen::Success; }
+
   ComplexVector<Scalar> eigenvalues() const { return solver_.eigenvalues(); }
   ComplexMatrix<Scalar> eigenvectors() const { return solver_.eigenvectors(); }
 
@@ -137,11 +139,13 @@ class ReferenceGeevKernel {
   void operator()(const ColMatrix<Scalar>& a) {
     // The one copy the Eigen arm makes inside compute(), deliberately.
     out_ = a;
-    BlasInt info = 0;
+    info_ = 0;
     referenceGeev(order(), out_.data(), wr_.data(), wi_.data(), w_.data(), rwork_.data(), vr_.data(), work_.data(),
-                  static_cast<BlasInt>(work_.size()), &info);
-    benchmark::DoNotOptimize(info);
+                  static_cast<BlasInt>(work_.size()), &info_);
+    benchmark::DoNotOptimize(info_);
   }
+
+  bool succeeded() const { return info_ == 0; }
 
   ComplexVector<Scalar> eigenvalues() const { return eigenvalues(IsComplex<Scalar>()); }
   ComplexMatrix<Scalar> eigenvectors() const { return eigenvectors(IsComplex<Scalar>()); }
@@ -183,6 +187,7 @@ class ReferenceGeevKernel {
   ColVector<Complex> w_;
   ColVector<Scalar> work_;
   RealVector<Scalar> rwork_;
+  BlasInt info_ = 0;
 };
 #endif
 
@@ -198,7 +203,7 @@ static void runGeev(benchmark::State& state) {
       11.0 * static_cast<double>(sizeof(Scalar)) * static_cast<double>(n) * static_cast<double>(n);
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, n);
+  const ColMatrix<Scalar> a = eigen_bench::OperandStream({n}).matrix<Scalar>(n, n);
   Kernel kernel(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;
@@ -209,6 +214,10 @@ static void runGeev(benchmark::State& state) {
     // conditioning. One complex product, once per shape, outside the timed
     // region.
     kernel(a);
+    if (!kernel.succeeded()) {
+      state.SkipWithError("geev reported failure at n:" + std::to_string(n));
+      return;
+    }
     const ComplexMatrix<Scalar> v = kernel.eigenvectors();
     const ComplexVector<Scalar> w = kernel.eigenvalues();
     const ComplexMatrix<Scalar> expected = a.template cast<ComplexScalarOf<Scalar>>() * v;

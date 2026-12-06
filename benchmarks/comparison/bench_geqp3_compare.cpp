@@ -147,8 +147,9 @@ static void runGeqp3(benchmark::State& state) {
 
   // A random operand has full rank: the pivoting reorders columns and the
   // factorization runs all n steps.
-  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
-      {m, n}, [m, n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(m, n); });
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>({m, n}, [m, n]() -> ColMatrix<Scalar> {
+    return eigen_bench::OperandStream({m, n}).matrix<Scalar>(m, n);
+  });
   const ColMatrix<Scalar>& a = cell.a;
   ColMatrix<Scalar>& out = cell.out;
   Kernel& kernel = cell.kernel;

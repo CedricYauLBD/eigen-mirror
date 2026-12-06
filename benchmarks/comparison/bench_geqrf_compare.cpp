@@ -128,8 +128,9 @@ static void runGeqrf(benchmark::State& state) {
       2.0 * static_cast<double>(sizeof(Scalar)) * static_cast<double>(m) * static_cast<double>(n);
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
-      {m, n}, [m, n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(m, n); });
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>({m, n}, [m, n]() -> ColMatrix<Scalar> {
+    return eigen_bench::OperandStream({m, n}).matrix<Scalar>(m, n);
+  });
   const ColMatrix<Scalar>& a = cell.a;
   ColMatrix<Scalar>& out = cell.out;
   Kernel& kernel = cell.kernel;

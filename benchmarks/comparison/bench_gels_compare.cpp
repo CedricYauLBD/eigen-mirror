@@ -156,7 +156,7 @@ static void runGels(benchmark::State& state) {
   auto& cell = eigen_bench::reusedKernelCell<Kernel>(
       {m, n, nrhs},
       [m, n]() -> ColMatrix<Scalar> {
-        ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
+        ColMatrix<Scalar> a = eigen_bench::OperandStream({m, n}).matrix<Scalar>(m, n);
         a.topRows(n).diagonal().array() += RealScalar(4) * Eigen::numext::sqrt(RealScalar(m));
         return a;
       },
@@ -164,7 +164,7 @@ static void runGels(benchmark::State& state) {
   const ColMatrix<Scalar>& a = cell.a;
   ColMatrix<Scalar>& a_out = cell.out;
   Kernel& kernel = cell.kernel;
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(m, nrhs);
+  const ColMatrix<Scalar> b = eigen_bench::OperandStream({m, n, nrhs}).matrix<Scalar>(m, nrhs);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 3>> validated;
   const std::array<Index, 3> shape = {m, n, nrhs};

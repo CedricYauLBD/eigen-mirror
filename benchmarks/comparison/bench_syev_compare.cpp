@@ -59,6 +59,8 @@ class EigenSyevKernel {
     benchmark::DoNotOptimize(solver_.info());
   }
 
+  bool succeeded() const { return solver_.info() == Eigen::Success; }
+
   const ColMatrix<Scalar>& eigenvectors() const { return solver_.eigenvectors(); }
   const RealVector<Scalar>& eigenvalues() const { return solver_.eigenvalues(); }
 
@@ -103,11 +105,13 @@ class ReferenceSyevKernel {
   void operator()(const ColMatrix<Scalar>& a) {
     // The one copy the Eigen arm makes inside compute(), deliberately.
     out_ = a;
-    BlasInt info = 0;
+    info_ = 0;
     referenceSyev(order(), out_.data(), w_.data(), work_.data(), static_cast<BlasInt>(work_.size()), rwork_.data(),
-                  &info);
-    benchmark::DoNotOptimize(info);
+                  &info_);
+    benchmark::DoNotOptimize(info_);
   }
+
+  bool succeeded() const { return info_ == 0; }
 
   const ColMatrix<Scalar>& eigenvectors() const { return out_; }
   const RealVector<Scalar>& eigenvalues() const { return w_; }
@@ -119,6 +123,7 @@ class ReferenceSyevKernel {
   RealVector<Scalar> w_;
   ColVector<Scalar> work_;
   RealVector<Scalar> rwork_;
+  BlasInt info_ = 0;
 };
 #endif
 
@@ -137,7 +142,7 @@ static void runSyev(benchmark::State& state) {
   // timed loop. z + conj(z) is real, so the diagonal is real with no second pass.
   ColMatrix<Scalar> a(n, n);
   {
-    const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
+    const ColMatrix<Scalar> noise = eigen_bench::OperandStream({n}).matrix<Scalar>(n, n);
     a = noise + noise.adjoint();
   }
   Kernel kernel(n);
@@ -147,6 +152,10 @@ static void runSyev(benchmark::State& state) {
     // A*(V*x) against V*(w.*x) for a random x: O(n^2), and it does not rely on
     // V being unitary.
     kernel(a);
+    if (!kernel.succeeded()) {
+      state.SkipWithError("syev reported failure at n:" + std::to_string(n));
+      return;
+    }
     const ColVector<Scalar> x = ColVector<Scalar>::Random(n);
     const ColMatrix<Scalar>& v = kernel.eigenvectors();
     const ColVector<Scalar> expected = a * (v * x).eval();

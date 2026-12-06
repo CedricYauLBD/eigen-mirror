@@ -77,7 +77,8 @@ void runNrm2(benchmark::State& state, Kernel kernel) {
 
   // Entries of modulus at most sqrt(2): no scaling path is taken, so the timing
   // is of the common case and norm() is exact enough to be compared.
-  const ColVector<Scalar> x = ColVector<Scalar>::Random(n);
+  eigen_bench::OperandStream operands({n});
+  const ColVector<Scalar> x = operands.vector<Scalar>(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {

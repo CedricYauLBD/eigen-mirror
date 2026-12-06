@@ -3,9 +3,9 @@
 
 // Cross-library comparison benchmarks for GEMM, the general matrix-matrix product.
 //
-// Supersedes the roles of Core/bench_gemm.cpp's BM_BlasGemm (dead code: no target
-// defines HAVE_BLAS) and Tuning/bench_blas_gemm.cpp (float only, smaller grid,
-// unguarded <cblas.h>). Both remain in the tree for now.
+// Core/bench_gemm.cpp's BM_BlasGemm (HAVE_BLAS, when CMake finds a BLAS) times
+// real sgemm_/dgemm_ beside Eigen's own GEMM benchmarks; this file adds the
+// complex scalars and a selectable reference library.
 
 #include <Eigen/Core>
 #include <array>
@@ -106,10 +106,11 @@ static void runGemm(benchmark::State& state, Kernel kernel) {
   // Allocation and fill stay per entry on purpose. Hoisting the operands out
   // would leave them resident and warm across entries and change what the timed
   // loop measures; c is additionally accumulated into by the timed loop and
-  // never reset, so it has to be re-randomized regardless.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, k);
-  ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(k, n);
-  ColMatrix<Scalar> c = ColMatrix<Scalar>::Random(m, n);
+  // never reset, so it has to be refilled regardless.
+  eigen_bench::OperandStream operands({m, n, k});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(m, k);
+  ColMatrix<Scalar> b = operands.matrix<Scalar>(k, n);
+  ColMatrix<Scalar> c = operands.matrix<Scalar>(m, n);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 3>> validated;
   const std::array<Index, 3> shape = {m, n, k};

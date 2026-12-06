@@ -132,10 +132,11 @@ static void runGetrs(benchmark::State& state) {
   // |a_ij| <= sqrt(2), so a diagonal shifted by 2n dominates every row and
   // column: the condition number does not grow with n. Reversing the rows keeps
   // it and forces row interchanges, so the solve applies a real permutation.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, n);
+  eigen_bench::OperandStream operands({n, nrhs});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(n, n);
   a.diagonal().array() += RealScalar(2 * n);
   a.colwise().reverseInPlace();
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(n, nrhs);
+  const ColMatrix<Scalar> b = operands.matrix<Scalar>(n, nrhs);
   ColMatrix<Scalar> out(n, nrhs);
   const Kernel kernel(a);
 

@@ -89,8 +89,9 @@ static void runSyrk(benchmark::State& state, Kernel kernel) {
                                                                       static_cast<double>(n) * static_cast<double>(n));
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, k);
-  ColMatrix<Scalar> c = ColMatrix<Scalar>::Random(n, n);
+  eigen_bench::OperandStream operands({n, k});
+  const ColMatrix<Scalar> a = operands.matrix<Scalar>(n, k);
+  ColMatrix<Scalar> c = operands.matrix<Scalar>(n, n);
   // ?herk reads the diagonal of C as real and writes it back real, where Eigen
   // adds the (real) update to whatever is there. A real diagonal to begin with
   // keeps the two arms computing the same thing; a no-op for a real scalar.

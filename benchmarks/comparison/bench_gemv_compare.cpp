@@ -105,10 +105,11 @@ static void runGemv(benchmark::State& state, Kernel kernel) {
   // Allocation and fill stay per entry on purpose. Hoisting the operands out
   // would leave them resident and warm across entries and change what the timed
   // loop measures; y is additionally accumulated into by the timed loop and
-  // never reset, so it has to be re-randomized regardless.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
-  ColVector<Scalar> x = ColVector<Scalar>::Random(n);
-  ColVector<Scalar> y = ColVector<Scalar>::Random(m);
+  // never reset, so it has to be refilled regardless.
+  eigen_bench::OperandStream operands({m, n});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(m, n);
+  ColVector<Scalar> x = operands.vector<Scalar>(n);
+  ColVector<Scalar> y = operands.vector<Scalar>(m);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;
   const std::array<Index, 2> shape = {m, n};

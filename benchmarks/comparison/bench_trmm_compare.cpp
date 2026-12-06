@@ -98,9 +98,10 @@ static void runTrmm(benchmark::State& state, Kernel kernel) {
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
   // Only the lower triangle is read, so the upper triangle keeps the noise
-  // Random() put there, as a caller's matrix may.
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, m);
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(m, n);
+  // the fill put there, as a caller's matrix may.
+  eigen_bench::OperandStream operands({m, n});
+  const ColMatrix<Scalar> a = operands.matrix<Scalar>(m, m);
+  const ColMatrix<Scalar> b = operands.matrix<Scalar>(m, n);
   ColMatrix<Scalar> out(m, n);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;

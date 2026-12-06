@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -136,23 +137,29 @@ using c64_t = std::complex<double>;
 // reference library but not its development headers.
 using BlasInt = Eigen::BlasIndex;
 
-#ifdef EIGEN_BENCH_REFERENCE_ILP64
+#if defined(EIGEN_BENCH_REFERENCE_ILP64)
 static_assert(sizeof(BlasInt) == 8,
               "EIGEN_BENCH_REFERENCE_ILP64 selects a 64-bit-integer reference BLAS, but Eigen::BlasIndex is 32-bit: "
               "the build must define EIGEN_64BIT_BLAS as well.");
+#elif defined(EIGEN_BENCH_REFERENCE_ARM)
+static_assert(sizeof(BlasInt) == 4,
+              "The reference BLAS has a 32-bit-integer (LP64) interface, but Eigen::BlasIndex is 64-bit: "
+              "the build defines EIGEN_64BIT_BLAS for an LP64 library.");
 #endif
 
 // Bytes a benchmark may allocate for its operands, zero meaning unenforced.
-// Google Benchmark writes its output only after every benchmark in the
+// Google Benchmark completes its JSON output only after every benchmark in the
 // invocation has finished, so a cell that outgrows the host loses every cell
-// already measured beside it; a skipped cell loses only itself.
+// already measured beside it; a skipped cell loses only itself. A value past
+// SIZE_MAX (a 64-bit host's budget given to a 32-bit binary) saturates.
 inline std::size_t memoryBudgetBytes() {
   const char* raw = std::getenv("EIGEN_BENCH_MEMORY_BUDGET_BYTES");
   if (raw == nullptr) return 0;
   char* end = nullptr;
   const unsigned long long value = std::strtoull(raw, &end, 10);
   if (end == raw || value == 0) return 0;
-  return static_cast<std::size_t>(value);
+  constexpr unsigned long long kMaxSize = (std::numeric_limits<std::size_t>::max)();
+  return static_cast<std::size_t>(value < kMaxSize ? value : kMaxSize);
 }
 
 // Call BEFORE allocating, with every array that is live at once counted.
@@ -298,27 +305,95 @@ auto& reusedKernelCell(std::vector<std::int64_t> key, MakeOperand make_operand, 
   return *static_cast<Cell*>(slot.cell.get());
 }
 
-// One numerical policy for every comparison: relative to the larger of the two
-// norms, scaled by sqrt(contraction length) because that is where the error
-// accumulates. Non-finite values are rejected explicitly: every comparison
-// against NaN is false, but an infinite entry makes both the error and the bound
-// infinite and `inf <= inf` holds.
+// One numerical policy for every comparison:
+//   ||actual - expected|| <= 64 * sqrt(contraction_length) * eps * magnitude,
+// magnitude = max(||expected||, ||actual||), or for a result that can cancel the
+// operands' scale (|x^T y| can be far below ||x|| ||y||). Non-finite values fail
+// explicitly, since `inf <= inf` holds. A zero magnitude fails too: operands are
+// random, so it means a routine wrote nothing, which a check built from its own
+// outputs on both sides (A*V against V*W) would otherwise pass.
+template <typename Derived, typename OtherDerived>
+bool agreesWithin(const Eigen::MatrixBase<Derived>& expected, const Eigen::MatrixBase<OtherDerived>& actual,
+                  Eigen::Index contraction_length,
+                  typename Eigen::NumTraits<typename Derived::Scalar>::Real magnitude) {
+  using RealScalar = typename Eigen::NumTraits<typename Derived::Scalar>::Real;
+  const RealScalar error = (actual - expected).norm();
+  if (!(Eigen::numext::isfinite)(error) || !(Eigen::numext::isfinite)(magnitude) || !(magnitude > RealScalar(0))) {
+    return false;
+  }
+  const RealScalar tolerance =
+      RealScalar(64) * Eigen::numext::sqrt(RealScalar(contraction_length)) * Eigen::NumTraits<RealScalar>::epsilon();
+  return !!(error <= tolerance * magnitude);
+}
+
 template <typename Derived, typename OtherDerived>
 bool agreesWithEigen(const Eigen::MatrixBase<Derived>& expected, const Eigen::MatrixBase<OtherDerived>& actual,
                      Eigen::Index contraction_length) {
   using RealScalar = typename Eigen::NumTraits<typename Derived::Scalar>::Real;
   const RealScalar expected_norm = expected.norm();
   const RealScalar actual_norm = actual.norm();
-  const RealScalar error = (actual - expected).norm();
-  if (!(Eigen::numext::isfinite)(expected_norm) || !(Eigen::numext::isfinite)(actual_norm) ||
-      !(Eigen::numext::isfinite)(error)) {
-    return false;
-  }
-  const RealScalar tolerance =
-      RealScalar(64) * Eigen::numext::sqrt(RealScalar(contraction_length)) * Eigen::NumTraits<RealScalar>::epsilon();
-  const RealScalar magnitude = Eigen::numext::maxi(expected_norm, actual_norm);
-  return !!(error <= tolerance * magnitude);
+  if (!(Eigen::numext::isfinite)(expected_norm) || !(Eigen::numext::isfinite)(actual_norm)) return false;
+  return agreesWithin(expected, actual, contraction_length, Eigen::numext::maxi(expected_norm, actual_norm));
 }
+
+// A grid point's operands, seeded by its dimensions so that both arms time the
+// same values (pivoting work depends on them). Entries uniform on [-1, 1) like
+// Random(). splitmix64: Steele, Lea, Flood, OOPSLA 2014.
+class OperandStream {
+ public:
+  explicit OperandStream(std::initializer_list<std::int64_t> dims) {
+    for (const std::int64_t dim : dims) {
+      state_ ^= static_cast<std::uint64_t>(dim);
+      next();
+    }
+  }
+
+  template <typename Scalar>
+  ColMatrix<Scalar> matrix(Eigen::Index rows, Eigen::Index cols) {
+    ColMatrix<Scalar> m(rows, cols);
+    fill(m);
+    return m;
+  }
+
+  template <typename Scalar>
+  ColVector<Scalar> vector(Eigen::Index size) {
+    ColVector<Scalar> v(size);
+    fill(v);
+    return v;
+  }
+
+ private:
+  std::uint64_t next() {
+    std::uint64_t z = (state_ += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+  }
+
+  // The top 53 bits as a double in [0, 1), mapped to [-1, 1).
+  double uniform() { return 2.0 * static_cast<double>(next() >> 11) * 0x1.0p-53 - 1.0; }
+
+  template <typename Scalar>
+  Scalar draw() {
+    if constexpr (Eigen::NumTraits<Scalar>::IsComplex) {
+      using RealScalar = typename Eigen::NumTraits<Scalar>::Real;
+      const RealScalar re = static_cast<RealScalar>(uniform());
+      return Scalar(re, static_cast<RealScalar>(uniform()));
+    } else {
+      return static_cast<Scalar>(uniform());
+    }
+  }
+
+  template <typename Plain>
+  void fill(Plain& m) {
+    using Scalar = typename Plain::Scalar;
+    for (Eigen::Index j = 0; j < m.cols(); ++j) {
+      for (Eigen::Index i = 0; i < m.rows(); ++i) m(i, j) = draw<Scalar>();
+    }
+  }
+
+  std::uint64_t state_ = 0;
+};
 
 }  // namespace eigen_bench
 

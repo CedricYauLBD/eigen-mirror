@@ -54,6 +54,22 @@ using eigen_bench::ColVector;
 template <typename Scalar>
 using RealVector = ColVector<typename Eigen::NumTraits<Scalar>::Real>;
 
+// ?gesdd's minimum workspace for jobz = 'S' (LAPACK 3.12 dgesdd.f, zgesdd.f),
+// r = min(m, n): lwork >= 4r^2 + 7r real or r^2 + 3r complex scalars, and for a
+// complex scalar only lrwork >= max(5r^2 + 5r, 2 max(m, n) r + 2r^2 + r) reals.
+template <typename Scalar>
+static Index gesddMinWork(Index m, Index n) {
+  const Index r = std::min(m, n);
+  return Eigen::NumTraits<Scalar>::IsComplex ? r * r + 3 * r : 4 * r * r + 7 * r;
+}
+template <typename Scalar>
+static Index gesddRwork(Index m, Index n) {
+  if (!Eigen::NumTraits<Scalar>::IsComplex) return 0;
+  const Index r = std::min(m, n);
+  const Index big = std::max(m, n);
+  return std::max<Index>(1, std::max(5 * r * r + 5 * r, 2 * big * r + 2 * r * r + r));
+}
+
 // Both kernels expose U (m-by-r), V (n-by-r, not its adjoint) and the singular
 // values, r = min(m, n).
 template <typename Scalar>
@@ -65,6 +81,8 @@ class EigenGesddKernel {
     svd_.compute(a);
     benchmark::DoNotOptimize(svd_.info());
   }
+
+  bool succeeded() const { return svd_.info() == Eigen::Success; }
 
   const ColMatrix<Scalar>& matrixU() const { return svd_.matrixU(); }
   ColMatrix<Scalar> matrixV() const { return svd_.matrixV(); }
@@ -113,7 +131,7 @@ class ReferenceGesddKernel {
         u_(m, std::min(m, n)),
         vt_(std::min(m, n), n),
         iwork_(8 * std::min(m, n)),
-        rwork_(rworkSize(m, n)) {
+        rwork_(gesddRwork<Scalar>(m, n)) {
     // Workspace query: lwork = -1 returns the optimal size in work[0] and
     // reads nothing else.
     Scalar query = Scalar(0);
@@ -126,24 +144,19 @@ class ReferenceGesddKernel {
   void operator()(const ColMatrix<Scalar>& a) {
     // The one copy the Eigen arm makes inside compute(), deliberately.
     out_ = a;
-    BlasInt info = 0;
+    info_ = 0;
     referenceGesdd(rows(), cols(), out_.data(), s_.data(), u_.data(), vt_.data(), work_.data(),
-                   static_cast<BlasInt>(work_.size()), rwork_.data(), iwork_.data(), &info);
-    benchmark::DoNotOptimize(info);
+                   static_cast<BlasInt>(work_.size()), rwork_.data(), iwork_.data(), &info_);
+    benchmark::DoNotOptimize(info_);
   }
+
+  bool succeeded() const { return info_ == 0; }
 
   const ColMatrix<Scalar>& matrixU() const { return u_; }
   ColMatrix<Scalar> matrixV() const { return vt_.adjoint(); }
   const RealVector<Scalar>& singularValues() const { return s_; }
 
  private:
-  // ?gesdd's real workspace for jobz = 'S', from its documentation; the real
-  // routines ignore it.
-  static Index rworkSize(Index m, Index n) {
-    const Index r = std::min(m, n);
-    const Index big = std::max(m, n);
-    return std::max<Index>(1, std::max(5 * r * r + 5 * r, 2 * big * r + 2 * r * r + r));
-  }
   BlasInt rows() const { return static_cast<BlasInt>(out_.rows()); }
   BlasInt cols() const { return static_cast<BlasInt>(out_.cols()); }
 
@@ -154,6 +167,7 @@ class ReferenceGesddKernel {
   ColVector<Scalar> work_;
   Eigen::Matrix<BlasInt, Eigen::Dynamic, 1> iwork_;
   RealVector<Scalar> rwork_;
+  BlasInt info_ = 0;
 };
 #endif
 
@@ -170,14 +184,17 @@ static void runGesdd(benchmark::State& state) {
 
   if (eigen_bench::skipIfDimsExceedBlasInt(state, m, n)) return;
 
-  // The operand, the working copy, U and V^H.
+  // The operand, the working copy, U, V^H and ?gesdd's minimum workspace, which
+  // is of the order of BDCSVD's own (a second m-by-n copy and r-by-r blocks).
   const double operand_bytes =
       static_cast<double>(sizeof(Scalar)) *
-      (2.0 * static_cast<double>(m) * static_cast<double>(n) + static_cast<double>(m) * static_cast<double>(r) +
-       static_cast<double>(r) * static_cast<double>(n));
+          (2.0 * static_cast<double>(m) * static_cast<double>(n) + static_cast<double>(m) * static_cast<double>(r) +
+           static_cast<double>(r) * static_cast<double>(n) + static_cast<double>(gesddMinWork<Scalar>(m, n))) +
+      static_cast<double>(sizeof(typename Eigen::NumTraits<Scalar>::Real)) *
+          static_cast<double>(gesddRwork<Scalar>(m, n));
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
+  const ColMatrix<Scalar> a = eigen_bench::OperandStream({m, n}).matrix<Scalar>(m, n);
   Kernel kernel(m, n);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;
@@ -186,6 +203,10 @@ static void runGesdd(benchmark::State& state) {
     // A*(V*x) against U*(s.*x) for a random x of length min(m, n): O(m*n), and
     // it does not rely on U or V being unitary.
     kernel(a);
+    if (!kernel.succeeded()) {
+      state.SkipWithError("gesdd reported failure at m:" + std::to_string(m) + " n:" + std::to_string(n));
+      return;
+    }
     const ColVector<Scalar> x = ColVector<Scalar>::Random(r);
     const ColMatrix<Scalar> v = kernel.matrixV();
     const ColVector<Scalar> expected = a * (v * x).eval();

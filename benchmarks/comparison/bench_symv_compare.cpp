@@ -96,14 +96,15 @@ static void runSymv(benchmark::State& state, Kernel kernel) {
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
   // Only the lower triangle is read, so the upper triangle keeps the noise
-  // Random() put there, as a caller's matrix may. ?hemv takes the diagonal as
+  // the fill put there, as a caller's matrix may. ?hemv takes the diagonal as
   // real without reading its imaginary part; a real diagonal leaves that
   // convention out of the comparison.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, n);
+  eigen_bench::OperandStream operands({n});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(n, n);
   a.diagonal() = a.diagonal().real().template cast<Scalar>();
-  ColVector<Scalar> x = ColVector<Scalar>::Random(n);
+  ColVector<Scalar> x = operands.vector<Scalar>(n);
   // Accumulated into by the timed loop and never reset, as in GEMV.
-  ColVector<Scalar> y = ColVector<Scalar>::Random(n);
+  ColVector<Scalar> y = operands.vector<Scalar>(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {

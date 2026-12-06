@@ -68,15 +68,18 @@ static void runDot(benchmark::State& state, Kernel kernel) {
   const double operand_bytes = 2.0 * static_cast<double>(sizeof(Scalar)) * static_cast<double>(n);
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  const ColVector<Scalar> x = ColVector<Scalar>::Random(n);
-  const ColVector<Scalar> y = ColVector<Scalar>::Random(n);
+  eigen_bench::OperandStream operands({n});
+  const ColVector<Scalar> x = operands.vector<Scalar>(n);
+  const ColVector<Scalar> y = operands.vector<Scalar>(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {
     using Cell = Eigen::Matrix<Scalar, 1, 1>;
     const Cell expected = Cell::Constant(x.dot(y));
     const Cell actual = Cell::Constant(kernel(x, y));
-    if (!eigen_bench::agreesWithEigen(expected, actual, n)) {
+    // |fl(x^T y) - x^T y| <= gamma_n |x|^T |y| <= gamma_n ||x|| ||y||, and
+    // |x^T y| of random x, y is about ||x|| ||y|| / sqrt(n).
+    if (!eigen_bench::agreesWithin(expected, actual, n, x.norm() * y.norm())) {
       state.SkipWithError("dot result disagrees with Eigen at n:" + std::to_string(n));
       return;
     }

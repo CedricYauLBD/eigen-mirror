@@ -118,7 +118,7 @@ static void runGetrf(benchmark::State& state) {
   // for it, and the check below is a residual, which conditioning does not
   // affect.
   auto& cell = eigen_bench::reusedKernelCell<Kernel>(
-      {n}, [n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(n, n); });
+      {n}, [n]() -> ColMatrix<Scalar> { return eigen_bench::OperandStream({n}).matrix<Scalar>(n, n); });
   const ColMatrix<Scalar>& a = cell.a;
   ColMatrix<Scalar>& out = cell.out;
   Kernel& kernel = cell.kernel;

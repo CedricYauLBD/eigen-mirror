@@ -100,12 +100,13 @@ static void runTrsm(benchmark::State& state, Kernel kernel) {
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
   // Only the lower triangle is read, so the upper triangle keeps the noise
-  // Random() put there, as a caller's matrix may. A diagonal of 2m dominates a
+  // the fill put there, as a caller's matrix may. A diagonal of 2m dominates a
   // row sum bounded by m-1, so every solve is stable and the check tests the
   // kernel rather than the operand.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, m);
+  eigen_bench::OperandStream operands({m, n});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(m, m);
   a.diagonal().array() += RealScalar(2 * m);
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(m, n);
+  const ColMatrix<Scalar> b = operands.matrix<Scalar>(m, n);
   ColMatrix<Scalar> out(m, n);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;

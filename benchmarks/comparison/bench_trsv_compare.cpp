@@ -95,9 +95,10 @@ static void runTrsv(benchmark::State& state, Kernel kernel) {
   // Only the lower triangle is read. Entries are bounded by sqrt(2) in modulus,
   // so a diagonal shifted by 2n dominates every row sum: the solve is stable and
   // the check tests the kernel rather than the operand.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, n);
+  eigen_bench::OperandStream operands({n});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(n, n);
   a.diagonal().array() += RealScalar(2 * n);
-  const ColVector<Scalar> b = ColVector<Scalar>::Random(n);
+  const ColVector<Scalar> b = operands.vector<Scalar>(n);
   ColVector<Scalar> out(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;

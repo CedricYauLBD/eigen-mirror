@@ -88,8 +88,9 @@ static void runAxpy(benchmark::State& state, Kernel kernel) {
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
   const Scalar alpha = nontrivialAlpha(Scalar());
-  const ColVector<Scalar> x = ColVector<Scalar>::Random(n);
-  ColVector<Scalar> y = ColVector<Scalar>::Random(n);
+  eigen_bench::OperandStream operands({n});
+  const ColVector<Scalar> x = operands.vector<Scalar>(n);
+  ColVector<Scalar> y = operands.vector<Scalar>(n);
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {

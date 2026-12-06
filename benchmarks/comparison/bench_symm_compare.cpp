@@ -97,13 +97,14 @@ static void runSymm(benchmark::State& state, Kernel kernel) {
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
   // Only the lower triangle is read, so the upper triangle keeps the noise
-  // Random() put there, as a caller's matrix may. ?hemm takes the diagonal of
+  // the fill put there, as a caller's matrix may. ?hemm takes the diagonal of
   // a Hermitian matrix as real; a real diagonal to begin with keeps the two
   // arms computing the same thing, and is a no-op for a real scalar.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, m);
+  eigen_bench::OperandStream operands({m, n});
+  ColMatrix<Scalar> a = operands.matrix<Scalar>(m, m);
   a.diagonal() = a.diagonal().real().template cast<Scalar>();
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(m, n);
-  ColMatrix<Scalar> c = ColMatrix<Scalar>::Random(m, n);
+  const ColMatrix<Scalar> b = operands.matrix<Scalar>(m, n);
+  ColMatrix<Scalar> c = operands.matrix<Scalar>(m, n);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;
   const std::array<Index, 2> shape = {m, n};

@@ -133,13 +133,14 @@ static void runPotrs(benchmark::State& state) {
   // POTRF's operand: Hermitian and strictly diagonally dominant, so positive
   // definite with a condition number that does not grow with n, and O(n^2) to
   // build.
+  eigen_bench::OperandStream operands({n, nrhs});
   ColMatrix<Scalar> a(n, n);
   {
-    const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
+    const ColMatrix<Scalar> noise = operands.matrix<Scalar>(n, n);
     a = noise + noise.adjoint();
   }
   a.diagonal().array() += RealScalar(4 * n);
-  const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(n, nrhs);
+  const ColMatrix<Scalar> b = operands.matrix<Scalar>(n, nrhs);
   ColMatrix<Scalar> out(n, nrhs);
   const Kernel kernel(a);
 
