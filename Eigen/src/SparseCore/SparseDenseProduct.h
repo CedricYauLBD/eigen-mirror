@@ -91,21 +91,18 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
-    LhsEval lhsEval(lhs);
-    Index n = lhs.outerSize();
-
     // Nothing to add for an empty inner dimension. A Block without rows has data() == nullptr but a non-zero
     // outerStride(), so the column pointer below would be a non-zero offset to a null pointer.
     if (rhs.rows() == 0) return;
-    for (Index c = 0; c < rhs.cols(); ++c) {
-      runCol(lhsEval, lhs, rhs, res, alpha, n, c, bool_constant<has_compressed_access<Lhs>::value>());
-    }
+    runCols(lhs, rhs, res, alpha, lhs.outerSize(), bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void runCol(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::true_type /* has_compressed_access */) {
-    runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
+  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
+                      Index n, std::true_type /* has_compressed_access */) {
+    for (Index c = 0; c < rhs.cols(); ++c) {
+      runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
+    }
   }
 
   template <typename RhsT>
@@ -186,17 +183,23 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   // Iterator fallback path
-  static void runCol(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::false_type /* has_compressed_access */) {
+  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
+                      Index n, std::false_type /* has_compressed_access */) {
+    LhsEval lhsEval(lhs);
 #ifdef EIGEN_HAS_OPENMP
     Index threads = Eigen::nbThreads();
+    // Decided once, not per column: the estimate of an inner panel of an expression walks all of its entries.
     if (threads > 1 && lhsEval.nonZerosEstimate() > 20000) {
+      for (Index c = 0; c < rhs.cols(); ++c) {
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      }
     } else
 #endif
     {
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      for (Index c = 0; c < rhs.cols(); ++c) {
+        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      }
     }
   }
 
