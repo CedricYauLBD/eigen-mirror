@@ -1001,10 +1001,10 @@ static void test_bracketing() {
                 z = random_tensor<Tensor2>(16, 2);
   const auto product = x(i, j) * y(j, k) * z(k, l);
   using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
-  VERIFY(Chain::plannable());
+  VERIFY(Chain::bracketable());
   VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
   // j in three factors: contracted left to right, as written.
-  VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::plannable());
+  VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::bracketable());
 
   // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
   constexpr Index top = NumTraits<Index>::highest();
