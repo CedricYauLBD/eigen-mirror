@@ -18,8 +18,8 @@ template <typename Scalar, int Order, typename StorageIndex>
 void init_sparse_operand(Matrix<Scalar, Dynamic, Dynamic>& reference, SparseMatrix<Scalar, Order, StorageIndex>& sparse,
                          Index empty, bool compressed) {
   initSparse<Scalar>(0.4, reference, sparse);
-  if (empty < reference.rows()) reference.row(empty).setZero();
-  if (empty < reference.cols()) reference.col(empty).setZero();
+  if (reference.rows() > 1 && empty < reference.rows()) reference.row(empty).setZero();
+  if (reference.cols() > 1 && empty < reference.cols()) reference.col(empty).setZero();
   sparse = reference.sparseView();
   if (compressed) {
     sparse.makeCompressed();
@@ -107,8 +107,14 @@ void sparse_scaled_permutation_products(Index rows, Index cols, bool compressed)
 
   // Mismatched sizes.
   const ScaledType larger = random_scaled_permutation<Scalar, StorageIndex>(cols + 1);
-  VERIFY_RAISES_ASSERT(SparseType(sparse * larger));
-  VERIFY_RAISES_ASSERT(SparseType(larger * sparse.transpose()));
+  VERIFY_RAISES_ASSERT(sparse * larger);
+  VERIFY_RAISES_ASSERT(larger * sparse.transpose());
+
+  // Sparse triangular views, such as a Cholesky factor.
+  check_sparse_result(SparseType(sparse.template triangularView<Lower>() * right),
+                      DenseMatrix(DenseMatrix(reference.template triangularView<Lower>()) * rightDense));
+  check_sparse_result(SparseType(left * sparse.template triangularView<UnitUpper>()),
+                      DenseMatrix(leftDense * DenseMatrix(reference.template triangularView<UnitUpper>())));
 
   // Mixed real and complex scalars promote in either position.
   const SparseMatrix<RealScalar, Order, StorageIndex> realSparse = reference.real().sparseView();

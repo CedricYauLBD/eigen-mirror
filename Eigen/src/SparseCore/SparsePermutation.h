@@ -228,7 +228,8 @@ struct sparse_scaled_permutation_product {
   using Scalar = typename std::conditional_t<Side == OnTheLeft, ScalarBinaryOpTraits<ScaleScalar, SparseScalar>,
                                              ScalarBinaryOpTraits<SparseScalar, ScaleScalar>>::ReturnType;
   // S with its rows or columns permuted, as the sparse permutation kernel returns it.
-  using Permuted = typename permutation_matrix_product<SparseDerived, Side, false, SparseShape>::ReturnType;
+  using PermutationProduct = permutation_matrix_product<SparseDerived, Side, false, SparseShape>;
+  using Permuted = typename PermutationProduct::ReturnType;
   using ReturnType = SparseMatrix<Scalar, Permuted::IsRowMajor ? RowMajor : ColMajor, typename Permuted::StorageIndex>;
 };
 
@@ -270,14 +271,16 @@ inline const Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct> 
  * columns of \a matrix are permuted by \f$ P \f$ and then scaled by \f$ D \f$.
  *
  * The result is a plain sparse matrix with the storage order of \a matrix, not a lazy expression. It keeps the
- * entries of \a matrix, explicit zeros included, and its inner indices are sorted if those of \a matrix are.
+ * entries of \a matrix, explicit zeros included. As for the sparse-diagonal product, the inner indices of
+ * \a matrix must be sorted; those of the result are sorted too.
  */
 template <typename SparseDerived, typename ScaledDerived>
 typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::ReturnType operator*(
     const SparseMatrixBase<SparseDerived>& matrix, const ScaledPermutationBase<ScaledDerived>& scaled) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, scaled);
   using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>;
-  const typename Types::Permuted permuted = matrix.derived() * scaled.derived().permutation();
+  typename Types::Permuted permuted;
+  Types::PermutationProduct::run(permuted, scaled.derived().permutation(), matrix.derived());
   return typename Types::ReturnType(permuted * scaled.derived().scales().asDiagonal());
 }
 
@@ -285,14 +288,16 @@ typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerive
  * rows of \a matrix are scaled by \f$ D \f$ and then permuted by \f$ P \f$.
  *
  * The result is a plain sparse matrix with the storage order of \a matrix, not a lazy expression. It keeps the
- * entries of \a matrix, explicit zeros included, and its inner indices are sorted if those of \a matrix are.
+ * entries of \a matrix, explicit zeros included. As for the sparse-diagonal product, the inner indices of
+ * \a matrix must be sorted; those of the result are sorted too.
  */
 template <typename ScaledDerived, typename SparseDerived>
 typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::ReturnType operator*(
     const ScaledPermutationBase<ScaledDerived>& scaled, const SparseMatrixBase<SparseDerived>& matrix) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(scaled, matrix);
   using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>;
-  const typename Types::Permuted permuted = scaled.derived().permutation() * matrix.derived();
+  typename Types::Permuted permuted;
+  Types::PermutationProduct::run(permuted, scaled.derived().permutation(), matrix.derived());
   // Row tau(k) of the permuted matrix is row k of S.
   const typename ScaledDerived::ScalesType rowScales = scaled.derived().permutation() * scaled.derived().scales();
   return typename Types::ReturnType(rowScales.asDiagonal() * permuted);
