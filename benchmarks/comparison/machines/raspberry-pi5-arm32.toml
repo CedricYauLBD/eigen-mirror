@@ -10,6 +10,8 @@ display_name = "Raspberry Pi 5 (Arm Cortex-A76, 4 cores), 32-bit armhf binaries"
 cpu_model = "Cortex-A76"
 max_load_avg = 1.0
 default_isa = "arm32-neon"
+# A 32-bit process addresses at most 4 GiB, below the default of half the board's 8 GiB.
+memory_budget_gib = 3
 
 notes = """
 The board of raspberry-pi5.toml: Cortex-A76 r4p1 at 2.4 GHz, 64 KiB L1d and 512 KiB L2
@@ -31,7 +33,7 @@ flags = ["-march=armv8-a", "-mfpu=neon-fp-armv8", "-mfloat-abi=hard"]
 # OpenBLAS 0.3.34 from the release tarball, cross-built with the same compiler:
 # make TARGET=ARMV7 NOFORTRAN=1 USE_OPENMP=0 NUM_THREADS=4 NO_SHARED=1 (pthread build,
 # LAPACK from OpenBLAS's bundled C translation of reference LAPACK), installed with
-# PREFIX=/home/rmlarsen/eigen-bench/pi5/armhf-prefix beside Google Benchmark.
+# PREFIX=$HOME/eigen-bench/pi5/armhf-prefix beside Google Benchmark.
 [arms.openblas]
-cmake_options = ["-DCMAKE_TOOLCHAIN_FILE=/home/rmlarsen/eigen-bench/pi5/armhf-gcc12.cmake", "-DEIGEN_BENCH_REFERENCE=openblas", "-DBLAS_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/armhf-prefix/lib/libopenblas.a", "-DLAPACK_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/armhf-prefix/lib/libopenblas.a"]
+cmake_options = ["-DCMAKE_TOOLCHAIN_FILE=$HOME/eigen-bench/pi5/armhf-gcc12.cmake", "-DEIGEN_BENCH_REFERENCE=openblas", "-DBLAS_LIBRARIES=$HOME/eigen-bench/pi5/armhf-prefix/lib/libopenblas.a", "-DLAPACK_LIBRARIES=$HOME/eigen-bench/pi5/armhf-prefix/lib/libopenblas.a"]
 thread_env = { OPENBLAS_NUM_THREADS = "{threads}" }

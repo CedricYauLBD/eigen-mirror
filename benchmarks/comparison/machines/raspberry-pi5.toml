@@ -29,14 +29,14 @@ flags = []
 # OpenBLAS 0.3.34 from the release tarball: make TARGET=CORTEXA76 NOFORTRAN=1
 # USE_OPENMP=0 NUM_THREADS=4 with GCC 12.2 (pthread build; with no Fortran compiler
 # installed, LAPACK is OpenBLAS's bundled C translation of reference LAPACK), installed
-# with PREFIX=/home/rmlarsen/eigen-bench/pi5/openblas-0.3.34-aarch64. CORTEXA76 is the
+# with PREFIX=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64. CORTEXA76 is the
 # target OpenBLAS's own CPU detection selects here.
 [arms.openblas]
-cmake_options = ["-DEIGEN_BENCH_REFERENCE=openblas", "-DBLAS_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so", "-DLAPACK_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so"]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=openblas", "-DBLAS_LIBRARIES=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so", "-DLAPACK_LIBRARIES=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so"]
 thread_env = { OPENBLAS_NUM_THREADS = "{threads}" }
 
 # The sequential LP64 library of the official deb installer (GCC build), installed
-# without root with its --install-to option under /home/rmlarsen/eigen-bench/pi5/armpl.
+# without root with its --install-to option under $HOME/eigen-bench/pi5/armpl.
 [arms.armpl]
-cmake_options = ["-DEIGEN_BENCH_REFERENCE=armpl", "-DBLAS_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so", "-DLAPACK_LIBRARIES=/home/rmlarsen/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so"]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=armpl", "-DBLAS_LIBRARIES=$HOME/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so", "-DLAPACK_LIBRARIES=$HOME/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so"]
 thread_env = { ARMPL_NUM_THREADS = "{threads}" }

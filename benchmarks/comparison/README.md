@@ -20,7 +20,8 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
 
 ## Producing the data for a new machine
 
-1. **Install the libraries** to compare against. Google Benchmark must be findable by CMake.
+1. **Install the libraries** to compare against. Google Benchmark 1.8 or newer must be findable by
+   CMake; with an older one the comparison benchmarks are skipped at configure time.
 
 2. **Write a machine profile**, `machines/<id>.toml`, copying the closest existing one. The minimum:
 
@@ -56,7 +57,8 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
 
    ```bash
    cd benchmarks/comparison
-   python3 run.py --machine <id> --arms openblas --scalars f32,f64 --exclude 'm:(6144|8192|12288|16384)/'
+   python3 run.py --machine <id> --arms openblas --scalars f32,f64 \
+       --exclude '/[mnk]:(6144|8192|12288|16384)(/|$)'
    ```
 
    Each invocation configures and builds `benchmarks/` into `build-comparison/<isa>__<arm>`, runs every
@@ -67,8 +69,12 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
    `--large-cell-flops` (10^10) run `--large-cell-repetitions` (3), since one call there is already a
    long average. The script refuses a worktree with modified tracked files and a loaded machine, so
    that every file records the commit it measured and conditions it was measured under; `--note` adds
-   free text to the record. The largest sizes in the GEMM grid take minutes per repetition, hence the
-   `--exclude` above.
+   free text to the record. The largest sizes in the grids take minutes per repetition, hence the
+   `--exclude` above. A cell whose operands would exceed the memory budget is skipped and recorded as
+   errored rather than run: `--memory-budget-gib`, else the profile's `memory_budget_gib`, else half of
+   the physical memory; 0 disables the check. A binary that dies loses only its own cells, which the
+   result lists under `run.failures`. `--no-build` reuses a tree only if it was configured from the
+   current commit and for the requested ISA target.
 
 4. **Make the page.** The website repository, <https://gitlab.com/libeigen/libeigen.gitlab.io>, has
    `scripts/benchmarks/plot_comparison.py`, which takes the result files and writes the charts, the
@@ -81,8 +87,9 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
 `machine` (id, CPU model, OS, kernel), `build` (ISA target, compiler and flags, Eigen commit and
 version, whether the worktree was dirty), `arms` (Eigen, and the library with the version string it
 reported at run time, the file it was linked from and where its LAPACK came from), `run` (times,
-thread caps, pinning, load before and after, notes) and `measurements`: one entry per benchmark name
-with the shape and the per-repetition flop rates in flops per second.
+thread caps, pinning, memory budget, load before and after, failures, operations measured Eigen-only,
+notes) and `measurements`: one entry per benchmark name with the shape, the per-repetition wall
+times and the flop rates formed from them, in flops per second of wall time.
 
 ## Adding an operation
 
@@ -97,5 +104,8 @@ point adjacently so a ratio is never formed across minutes of drift. An Eigen de
 works in place factorizes when it binds its destination, so keep the operand, the destination and
 the kernel in `eigen_bench::reusedKernelCell` across Google Benchmark's entries into the body. A
 source whose reference is a LAPACK routine carries the `// EIGEN_BENCH_REFERENCE_FAMILY: lapack`
-marker, alone on its line, so it is built Eigen-only against a library with no LAPACK. `ctest` runs
-one iteration of every tiny cell, which exercises the validation.
+marker, alone on its line, so it is built Eigen-only against a library with no LAPACK, or with a
+LAPACK that CMake found but that is not the library's own. Draw operands from
+`eigen_bench::OperandStream`, seeded by the grid point's dimensions, so both arms time the same
+values. `ctest` runs one iteration of every cell whose dimensions are all tiny, which exercises the
+validation.

@@ -12,8 +12,12 @@ target and reference arm the script configures and builds benchmarks/ into
 thread count pinned to --threads, and writes the per-repetition rates together
 with the conditions of the run to <results-dir>/<ID>/<eigen-commit>/. Cells
 above --large-cell-flops (1e10) run --large-cell-repetitions (3) repetitions
-instead of --repetitions (10). The website's chart script draws pages from those
-files.
+instead of --repetitions (10). A rate is a cell's flop count over the wall time
+of one call; Google Benchmark's own counter divides by the benchmark thread's CPU
+time, which misses a threaded library's workers. Cells whose operands exceed the
+memory budget (--memory-budget-gib, the profile's memory_budget_gib, else half
+the physical memory) are skipped and recorded as errored. The website's chart
+script draws pages from those files.
 
 Python 3.11 or newer (tomllib).
 """
@@ -33,7 +37,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-RESULT_SCHEMA = "eigen-comparison-run/2"
+# 3: samples.flop_rate is flops per second of wall time (2: of the benchmark
+# thread's CPU time).
+RESULT_SCHEMA = "eigen-comparison-run/3"
 
 # Every library's thread cap is set on every run, so an arm that is not the
 # one linked cannot race a multithreaded default against single-threaded Eigen.
@@ -126,7 +132,8 @@ def configure_and_build(build_dir: Path, profile: dict, isa: str, arm: dict, job
         "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_STANDARD=17",
         "-DCMAKE_CXX_FLAGS=" + " ".join(profile["isa"][isa].get("flags", [])),
         f"-DEIGEN_BENCH_ISA_TARGET={isa}",
-        *arm.get("cmake_options", []),
+        # $HOME and other variables expand, so a profile need not name one user's paths.
+        *(os.path.expandvars(option) for option in arm.get("cmake_options", [])),
     ]
     if subprocess.run(command).returncode != 0:
         fail("configure failed", 5)
@@ -148,30 +155,49 @@ def vendor_info(build_dir: Path) -> dict:
 # --------------------------------------------------------------------------
 
 
-def benchmark_env(threads: int, arm: dict) -> dict[str, str]:
+def physical_memory_bytes() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return 0
+
+
+def memory_budget_bytes(args: argparse.Namespace, profile: dict) -> int:
+    """EIGEN_BENCH_MEMORY_BUDGET_BYTES for the binaries; 0 leaves it unenforced."""
+    gib = args.memory_budget_gib if args.memory_budget_gib is not None else profile.get("memory_budget_gib")
+    if gib is not None:
+        return int(float(gib) * 2**30)
+    return physical_memory_bytes() // 2
+
+
+def benchmark_env(threads: int, arm: dict, budget_bytes: int) -> dict[str, str]:
     env = dict(os.environ)
     for var in THREAD_ENV_VARS:
         env[var] = str(threads)
     env.update(FIXED_ENV)
     for var, value in arm.get("thread_env", {}).items():
         env[var] = str(value).replace("{threads}", str(threads))
+    env["EIGEN_BENCH_MEMORY_BUDGET_BYTES"] = str(budget_bytes)
     return env
 
 
-def list_benchmarks(binary: Path, pattern: str, env: dict[str, str]) -> list[str]:
+def list_benchmarks(binary: Path, pattern: str, env: dict[str, str]) -> tuple[list[str], str | None]:
+    """(names, None), or ([], why) when the binary could not list its cells."""
     out = subprocess.run(
         [str(binary), "--benchmark_list_tests=true", f"--benchmark_filter={pattern}"],
         capture_output=True, text=True, env=env,
     )
-    return [line.strip() for line in out.stdout.splitlines() if NAME_RE.match(line.strip())]
+    if out.returncode != 0:
+        return [], f"{binary.name} --benchmark_list_tests exited {out.returncode}: {out.stderr.strip()}"
+    return [line.strip() for line in out.stdout.splitlines() if NAME_RE.match(line.strip())], None
 
 
-def cell_flops(binary: Path, env: dict[str, str]) -> dict[str, float]:
-    """Each cell's flop count, as the binary registered it."""
+def cell_flops(binary: Path, env: dict[str, str]) -> tuple[dict[str, float], str | None]:
+    """Each cell's flop count, as the binary registered it, or ({}, why)."""
     out = subprocess.run([str(binary), "--eigen_bench_list_flops"], capture_output=True, text=True, env=env)
     if out.returncode != 0:
-        fail(f"{binary.name} --eigen_bench_list_flops exited {out.returncode}: {out.stderr.strip()}", 2)
-    return {name: float(flops) for name, flops in (line.split() for line in out.stdout.splitlines())}
+        return {}, f"{binary.name} --eigen_bench_list_flops exited {out.returncode}: {out.stderr.strip()}"
+    return {name: float(flops) for name, flops in (line.split() for line in out.stdout.splitlines())}, None
 
 
 def run_binary(binary: Path, names: list[str], repetitions: int, args: argparse.Namespace, env: dict[str, str],
@@ -187,9 +213,15 @@ def run_binary(binary: Path, names: list[str], repetitions: int, args: argparse.
     return subprocess.run(command, env=env, stdout=subprocess.DEVNULL).returncode
 
 
-def parse_benchmark_json(path: Path) -> tuple[dict, list[dict]]:
-    """Google Benchmark's JSON -> (context, per-name measurements with one sample per repetition)."""
-    data = json.load(open(path))
+def parse_benchmark_json(path: Path, flops: dict[str, float]) -> tuple[dict, list[dict]]:
+    """Google Benchmark's JSON -> (context, per-name measurements with one sample per repetition).
+
+    Raises ValueError when the file is not complete JSON: Google Benchmark
+    closes it only after the last benchmark, so a binary that died leaves a
+    truncated file.
+    """
+    with open(path) as f:
+        data = json.load(f)
     by_name: dict[str, dict] = {}
     for row in data.get("benchmarks", []):
         if row.get("run_type", "iteration") != "iteration":
@@ -212,8 +244,11 @@ def parse_benchmark_json(path: Path) -> tuple[dict, list[dict]]:
             cell["error"] = row.get("error_message", "error")
             continue
         unit = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0}[row.get("time_unit", "ns")]
-        cell["samples"]["real_time_s"].append(row["real_time"] * unit)
-        cell["samples"]["flop_rate"].append(row.get("GFLOPS"))  # flops per second despite the name
+        # real_time is per iteration. The binary's GFLOPS counter is not used:
+        # it divides by the benchmark thread's CPU time.
+        real_time_s = row["real_time"] * unit
+        cell["samples"]["real_time_s"].append(real_time_s)
+        cell["samples"]["flop_rate"].append(flops[name] / real_time_s if name in flops and real_time_s > 0 else None)
         cell["iterations"].append(row.get("iterations"))
     return data.get("context", {}), list(by_name.values())
 
@@ -238,6 +273,9 @@ def main() -> int:
     ap.add_argument("--large-cell-flops", type=float, default=1e10, metavar="FLOPS",
                     help="cells above this many flops run --large-cell-repetitions")
     ap.add_argument("--large-cell-repetitions", type=int, default=3, metavar="N")
+    ap.add_argument("--memory-budget-gib", type=float, default=None, metavar="GIB",
+                    help="skip cells whose operands exceed this; 0 disables; "
+                         "default: the profile's memory_budget_gib, else half the physical memory")
     ap.add_argument("--build-dir", default=str(REPO / "build-comparison"), metavar="DIR")
     ap.add_argument("--results-dir", default=str(HERE / "results"), metavar="DIR")
     ap.add_argument("--machines-dir", default=str(HERE / "machines"), metavar="DIR")
@@ -261,6 +299,7 @@ def main() -> int:
     scalars = csv(args.scalars) or ["f64"]
     ops = [op.upper() for op in csv(args.ops)]
     large_cell_repetitions = min(args.repetitions, args.large_cell_repetitions)
+    budget_bytes = memory_budget_bytes(args, profile)
 
     commit = git("rev-parse", "HEAD")
     version = eigen_version()
@@ -285,34 +324,54 @@ def main() -> int:
             info = vendor_info(build_dir)
             if info.get("arm") != arm_key:
                 fail(f"{build_dir} was configured for arm {info.get('arm')!r}, not {arm_key!r}", 2)
+            # A reused tree must have been built from the commit the result will
+            # name; configure_and_build refreshes both otherwise.
+            for key, wanted in (("eigen_commit", commit), ("isa_target", isa)):
+                if info.get(key) != wanted:
+                    fail(f"{build_dir} was configured with {key} {info.get(key)!r}, not {wanted!r}; "
+                         "rebuild it (drop --no-build)", 2)
             binaries = sorted(p for p in (build_dir / "comparison").glob("bench_*_compare") if os.access(p, os.X_OK))
-            env = benchmark_env(args.threads, arm)
+            env = benchmark_env(args.threads, arm, budget_bytes)
             started = dt.datetime.now(dt.timezone.utc)
             load_before = os.getloadavg()
             context: dict = {}
             measurements: list[dict] = []
             failures: list[str] = []
+            eigen_only_ops: list[str] = []
             for binary in binaries:
                 op = binary.name[len("bench_"):-len("_compare")].upper()
                 if ops and op not in ops:
                     continue
                 pattern = f"^{op}/(eigen|{arm_key})/({'|'.join(scalars)})/"
-                names = list_benchmarks(binary, pattern, env)
+                names, error = list_benchmarks(binary, pattern, env)
+                if error:
+                    failures.append(error)
+                    continue
+                # A LAPACK operation is built Eigen-only when the arm supplies no
+                # LAPACK (comparison/CMakeLists.txt); its cells are not a comparison.
+                eigen_only = bool(names) and not any(NAME_RE.match(n)["arm"] == arm_key for n in names)
                 if args.filter:
                     names = [n for n in names if re.search(args.filter, n)]
                 if args.exclude:
                     names = [n for n in names if not re.search(args.exclude, n)]
                 if not names:
                     continue
+                if eigen_only:
+                    eigen_only_ops.append(op)
+                    print(f"run.py: warning: {isa}/{arm_key}: {binary.name} has no {arm_key} arm; "
+                          "measuring Eigen only", file=sys.stderr)
                 print(f"run.py: {isa}/{arm_key}: {binary.name}: {len(names)} cells", file=sys.stderr)
                 if args.dry_run:
                     for name in names:
                         print(name)
                     continue
+                flops, error = cell_flops(binary, env)
+                if error:
+                    failures.append(error)
+                    continue
                 # One call of a large cell is already a long average, and their
                 # repetitions were most of a run.
-                flops = cell_flops(binary, env)
-                large = [n for n in names if flops[n] > args.large_cell_flops]
+                large = [n for n in names if flops.get(n, 0.0) > args.large_cell_flops]
                 groups = [
                     ("", [n for n in names if n not in large], args.repetitions),
                     (".large", large, large_cell_repetitions),
@@ -321,14 +380,26 @@ def main() -> int:
                     if not group:
                         continue
                     out_json = build_dir / "comparison" / f"{binary.name}.{isa}.{arm_key}{suffix}.json"
+                    # An earlier run's file must not stand in for a binary that
+                    # fails before it writes its own.
+                    out_json.unlink(missing_ok=True)
                     status = run_binary(binary, group, repetitions, args, env, pin, out_json)
                     if status != 0:
-                        failures.append(f"{binary.name} exited {status}")
-                    if out_json.is_file():
-                        ctx, cells = parse_benchmark_json(out_json)
-                        context = context or ctx
-                        measurements += cells
+                        failures.append(f"{binary.name}{suffix} exited {status}")
+                    if not out_json.is_file():
+                        continue
+                    try:
+                        ctx, cells = parse_benchmark_json(out_json, flops)
+                    except ValueError as e:
+                        failures.append(f"{binary.name}{suffix}: unreadable {out_json.name} ({e}); its cells are lost")
+                        continue
+                    # An Eigen-only binary publishes an empty reference arm.
+                    if not context.get("eigen_bench.reference_arm"):
+                        context = ctx
+                    measurements += cells
             if args.dry_run:
+                for message in failures:
+                    print(f"run.py: warning: {isa}/{arm_key}: {message}", file=sys.stderr)
                 continue
             finished = dt.datetime.now(dt.timezone.utc)
             errors = [m["name"] for m in measurements if m["error"]]
@@ -370,12 +441,13 @@ def main() -> int:
                     "threads": args.threads, "repetitions": args.repetitions, "min_time": args.min_time,
                     "large_cell_flops": args.large_cell_flops,
                     "large_cell_repetitions": large_cell_repetitions,
+                    "memory_budget_bytes": budget_bytes,
                     "pinning": " ".join(pin) or None,
                     "env": {k: env[k] for k in sorted(env) if k in THREAD_ENV_VARS or k in FIXED_ENV
                             or k in arm.get("thread_env", {})},
                     "load_avg_before": load_before, "load_avg_after": os.getloadavg(),
                     "allow_dirty": args.allow_dirty, "allow_noisy": args.allow_noisy,
-                    "failures": failures, "errored_cells": errors,
+                    "failures": failures, "errored_cells": errors, "eigen_only_ops": eigen_only_ops,
                     "notes": args.note, "argv": sys.argv[1:],
                 },
                 "measurements": measurements,
