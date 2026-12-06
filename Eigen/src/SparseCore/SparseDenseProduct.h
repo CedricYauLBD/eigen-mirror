@@ -74,12 +74,6 @@ struct product_promote_storage_type<Dense, Sparse, OuterProduct> {
   using ret = Sparse;
 };
 
-// Type trait to detect if a sparse type supports direct compressed storage access
-// (i.e., has valuePtr(), innerIndexPtr(), outerIndexPtr(), isCompressed()).
-// All types deriving from SparseCompressedBase provide these methods.
-template <typename T>
-struct has_compressed_storage : std::is_base_of<SparseCompressedBase<T>, T> {};
-
 template <typename SparseLhsType, typename DenseRhsType, typename DenseResType, typename AlphaType,
           int LhsStorageOrder = ((SparseLhsType::Flags & RowMajorBit) == RowMajorBit) ? RowMajor : ColMajor,
           bool ColPerCol = ((DenseRhsType::Flags & RowMajorBit) == 0) || DenseRhsType::ColsAtCompileTime == 1>
@@ -104,13 +98,13 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     // outerStride(), so the column pointer below would be a non-zero offset to a null pointer.
     if (rhs.rows() == 0) return;
     for (Index c = 0; c < rhs.cols(); ++c) {
-      runCol(lhsEval, lhs, rhs, res, alpha, n, c, bool_constant<has_compressed_storage<Lhs>::value>());
+      runCol(lhsEval, lhs, rhs, res, alpha, n, c, bool_constant<has_compressed_access<Lhs>::value>());
     }
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void runCol(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::true_type /* has_compressed_storage */) {
+                     const ResScalar& alpha, Index n, Index c, std::true_type /* has_compressed_access */) {
     runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
   }
 
@@ -193,7 +187,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   // Iterator fallback path
   static void runCol(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::false_type /* has_compressed_storage */) {
+                     const ResScalar& alpha, Index n, Index c, std::false_type /* has_compressed_access */) {
 #ifdef EIGEN_HAS_OPENMP
     Index threads = Eigen::nbThreads();
     if (threads > 1 && lhsEval.nonZerosEstimate() > 20000) {
@@ -231,12 +225,12 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsInnerIterator = typename LhsEval::InnerIterator;
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha) {
-    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_storage<Lhs>::value>());
+    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::true_type /* has_compressed_storage */) {
+                      std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -413,7 +407,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   // Iterator-based fallback
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::false_type /* has_compressed_storage */) {
+                      std::false_type /* has_compressed_access */) {
     LhsEval lhsEval(lhs);
     for (Index c = 0; c < rhs.cols(); ++c) {
       for (Index j = 0; j < lhs.outerSize(); ++j) {
@@ -433,7 +427,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsEval = evaluator<Lhs>;
   using LhsInnerIterator = typename LhsEval::InnerIterator;
 
-  static constexpr bool IsCompressedLhs = has_compressed_storage<Lhs>::value;
+  static constexpr bool IsCompressedLhs = has_compressed_access<Lhs>::value;
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
@@ -457,7 +451,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void processRow(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::true_type /* has_compressed_storage */) {
+                         const typename Res::Scalar& alpha, Index i, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -473,7 +467,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   static void processRow(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::false_type /* has_compressed_storage */) {
+                         const typename Res::Scalar& alpha, Index i, std::false_type /* has_compressed_access */) {
     typename Res::RowXpr res_i(res.row(i));
     for (LhsInnerIterator it(lhsEval, i); it; ++it) res_i.matrix() += (alpha * it.value()) * rhs.row(it.index());
   }
@@ -490,12 +484,12 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
-    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_storage<Lhs>::value>());
+    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::true_type /* has_compressed_storage */) {
+                      const typename Res::Scalar& alpha, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
@@ -513,7 +507,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::false_type /* has_compressed_storage */) {
+                      const typename Res::Scalar& alpha, std::false_type /* has_compressed_access */) {
     evaluator<Lhs> lhsEval(lhs);
     for (Index j = 0; j < lhs.outerSize(); ++j) {
       typename Rhs::ConstRowXpr rhs_j(rhs.row(j));
