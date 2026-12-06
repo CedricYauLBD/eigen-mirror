@@ -269,7 +269,8 @@ class PermutationBase : public EigenBase<Derived> {
   template <typename Lhs, typename Rhs>
   void assignProduct(const Lhs& lhs, const Rhs& rhs) {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(lhs, rhs);
-    for (Index i = 0; i < rows(); ++i) indices().coeffRef(i) = lhs.indices().coeff(rhs.indices().coeff(i));
+    for (Index i = 0; i < rows(); ++i)
+      indices().coeffRef(i) = StorageIndex(lhs.indices().coeff(Index(rhs.indices().coeff(i))));
   }
 #endif
 
