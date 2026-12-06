@@ -733,6 +733,13 @@ static void test_multiply_scalar() {
         VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) * mat1(0, 1));
       }
     }
+
+    result(i, j) = mat1(0, 1) * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(0, 1) * mat1(ii, jj));
+      }
+    }
   }
 
   // dynamic size
@@ -753,6 +760,13 @@ static void test_multiply_scalar() {
     for (int ii = 0; ii < result.dimension(0); ++ii) {
       for (int jj = 0; jj < result.dimension(1); ++jj) {
         VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) * mat1(0, 1));
+      }
+    }
+
+    result(i, j) = mat1(0, 1) * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(0, 1) * mat1(ii, jj));
       }
     }
   }
