@@ -1165,6 +1165,37 @@ void test_pruned_product_row_vector() {
   VERIFY_IS_APPROX(MatrixXd(R.toDense()), MatrixXd(P.toDense() * Q.toDense() * S.toDense()));
 }
 
+// With OpenMP, the row-major sparse-dense kernels for an lhs without compressed storage read nonZerosEstimate() from
+// its evaluator to decide on threading. n is chosen so that both views exceed their 20000-entry threshold.
+template <int Order>
+void test_sparse_view_dense_product() {
+  using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
+  using RowMajorMat = Matrix<double, Dynamic, Dynamic, RowMajor>;
+  const Index n = 256;
+  const DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  const SparseMatrix<double, Order> A = D.sparseView();
+  const VectorXd v = VectorXd::Random(n);
+  const RowMajorMat B = RowMajorMat::Random(n, 3);
+  const VectorXd refv = D * v;
+  const MatrixXd refB = D * B;
+
+  auto estimate = [](const auto& xpr) {
+    return internal::evaluator<std::decay_t<decltype(xpr)>>(xpr).nonZerosEstimate();
+  };
+  VERIFY_IS_EQUAL(estimate(D.sparseView()), n * n);
+  VERIFY_IS_EQUAL(estimate(A.pruned()), A.nonZeros());
+  VERIFY(A.nonZeros() > 20000);
+
+  VectorXd resv = D.sparseView() * v;
+  VERIFY_IS_APPROX(resv, refv);
+  resv = A.pruned() * v;
+  VERIFY_IS_APPROX(resv, refv);
+  MatrixXd resB = D.sparseView() * B;
+  VERIFY_IS_APPROX(resB, refB);
+  resB = A.pruned() * B;
+  VERIFY_IS_APPROX(resB, refB);
+}
+
 template <typename = void>
 void test_sparse_product_mul_assign() {
   SparseMatrix<double> A(3, 3), B(3, 3);
@@ -2279,6 +2310,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_10((test_dense_sparse_array_destination<ColMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<RowMajor>()));
     CALL_SUBTEST_12((test_sparse_outer_quaternion_order<>()));
+    CALL_SUBTEST_12((test_sparse_view_dense_product<ColMajor>()));
+    CALL_SUBTEST_12((test_sparse_view_dense_product<RowMajor>()));
     CALL_SUBTEST_14((test_dense_sparse_quaternion_order<ColMajor>()));
     CALL_SUBTEST_14((test_dense_sparse_quaternion_order<RowMajor>()));
     CALL_SUBTEST_11((test_sparse_product_operand_order<true, ColMajor, ColMajor, ColMajor>()));

@@ -119,6 +119,9 @@ struct unary_evaluator<SparseView<ArgType>, IteratorBased> : public evaluator_ba
 
   explicit unary_evaluator(const XprType& xpr) : m_argImpl(xpr.nestedExpression()), m_view(xpr) {}
 
+  // Pruning only removes entries.
+  Index nonZerosEstimate() const { return m_argImpl.nonZerosEstimate(); }
+
  protected:
   evaluator<ArgType> m_argImpl;
   const XprType& m_view;
@@ -175,6 +178,9 @@ struct unary_evaluator<SparseView<ArgType>, IndexBased> : public evaluator_base<
   enum { CoeffReadCost = evaluator<ArgType>::CoeffReadCost, Flags = XprType::Flags };
 
   explicit unary_evaluator(const XprType& xpr) : m_argImpl(xpr.nestedExpression()), m_view(xpr) {}
+
+  // The inner iterators read every dense coefficient, so the size bounds both the entries and the work.
+  Index nonZerosEstimate() const { return m_view.size(); }
 
  protected:
   evaluator<ArgType> m_argImpl;
