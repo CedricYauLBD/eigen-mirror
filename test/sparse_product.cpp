@@ -1235,11 +1235,12 @@ void test_sparse_unary_view_dense_product() {
 
 // An inner panel of a sparse expression derives from SparseCompressedBase but has no storage arrays: the sparse-dense
 // kernels must read it through its evaluator, for a vector, a column-major and a row-major rhs. The panel exceeds the
-// 20000-entry threshold of the OpenMP kernels.
+// 20000-entry threshold of the OpenMP kernels. The row-major rhs has two columns at compile time: with Dynamic columns
+// the product copies the panel into a SparseMatrix first and never reaches the evaluator path.
 template <int Order>
 void test_sparse_expression_panel_dense_product() {
   using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
-  using RowMajorMat = Matrix<double, Dynamic, Dynamic, RowMajor>;
+  using RowMajorMat = Matrix<double, Dynamic, 2, RowMajor>;
   const Index n = 256, start = 40, size = 160;
   const DenseMat D1 = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
   const DenseMat D2 = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
@@ -1249,10 +1250,11 @@ void test_sparse_expression_panel_dense_product() {
   const auto panel = (A1 + A2).innerVectors(start, size);
   STATIC_CHECK((internal::has_compressed_access<std::decay_t<decltype(A1.innerVectors(start, size))>>::value));
   STATIC_CHECK((!internal::has_compressed_access<std::decay_t<decltype(panel)>>::value));
+  STATIC_CHECK((!internal::nested_eval<std::decay_t<decltype(panel)>, RowMajorMat::ColsAtCompileTime>::Evaluate));
   VERIFY(panel.nonZeros() > 20000);
   const VectorXd v = VectorXd::Random(ref.cols());
   const MatrixXd C = MatrixXd::Random(ref.cols(), 3);
-  const RowMajorMat B = RowMajorMat::Random(ref.cols(), 3);
+  const RowMajorMat B = RowMajorMat::Random(ref.cols(), 2);
 
   VectorXd resv = panel * v;
   VERIFY_IS_APPROX(resv, (ref * v).eval());
