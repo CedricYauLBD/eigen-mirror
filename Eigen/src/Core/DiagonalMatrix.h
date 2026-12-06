@@ -105,7 +105,7 @@ class DiagonalBase : public EigenBase<Derived> {
       DiagonalWrapper<const CwiseUnaryOp<internal::scalar_opposite_op<Scalar>, const DiagonalVectorType>>;
 
   /** \returns the opposite of \c *this, as a lazy expression of a diagonal matrix. */
-  EIGEN_DEVICE_FUNC inline const DiagonalOppositeReturnType operator-() const { return (-diagonal()).asDiagonal(); }
+  EIGEN_DEVICE_FUNC const DiagonalOppositeReturnType operator-() const { return (-diagonal()).asDiagonal(); }
 
   using DiagonalInverseReturnType =
       DiagonalWrapper<const CwiseUnaryOp<internal::scalar_inverse_op<Scalar>, const DiagonalVectorType>>;

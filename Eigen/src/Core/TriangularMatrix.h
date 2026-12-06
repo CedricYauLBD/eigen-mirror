@@ -321,28 +321,28 @@ class TriangularBase : public EigenBase<Derived> {
    * <tt>a = a.triangularView&lt;Lower&gt;().transpose() + b</tt>, aliases it as <tt>a = a.transpose() + b</tt> does;
    * debug builds report it. */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& other) const {
+  EIGEN_DEVICE_FUNC auto operator+(const MatrixBase<OtherDerived>& other) const {
     return internal::TriangularDenseView<Derived>(derived()) + other.derived();
   }
 
   /** \returns the lazy dense difference of \c *this and the dense matrix \a other. The same holds as for the sum: a
    * self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& other) const {
+  EIGEN_DEVICE_FUNC auto operator-(const MatrixBase<OtherDerived>& other) const {
     return internal::TriangularDenseView<Derived>(derived()) - other.derived();
   }
 
   /** \returns the lazy dense sum of the dense matrix \a lhs and the view \a rhs. The same holds as for the sum
    * \c view+matrix: a self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
-  friend EIGEN_DEVICE_FUNC inline auto operator+(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
+  friend EIGEN_DEVICE_FUNC auto operator+(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
     return lhs.derived() + internal::TriangularDenseView<Derived>(rhs);
   }
 
   /** \returns the lazy dense difference of the dense matrix \a lhs and the view \a rhs. The same holds as for the sum
    * \c view+matrix: a self-adjoint view is assigned through a temporary unless the assignment uses \c noalias(). */
   template <typename OtherDerived>
-  friend EIGEN_DEVICE_FUNC inline auto operator-(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
+  friend EIGEN_DEVICE_FUNC auto operator-(const MatrixBase<OtherDerived>& lhs, const Derived& rhs) {
     return lhs.derived() - internal::TriangularDenseView<Derived>(rhs);
   }
 
