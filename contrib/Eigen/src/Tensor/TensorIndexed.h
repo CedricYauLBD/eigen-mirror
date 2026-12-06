@@ -600,6 +600,19 @@ template <typename A, typename B>
 const typename IndexedProduct<A, B>::Factors& indexed_factors(IndexedProduct<A, B> const& p) {
   return p.factors();
 }
+
+template <typename F>
+F indexed_fold(const F& f) {
+  return f;
+}
+template <typename F, typename G, typename... Fs>
+auto indexed_fold(const F& f, const G& g, const Fs&... fs) {
+  return indexed_fold(f * g, fs...);
+}
+template <typename Scalar, typename Factors, size_t... Is>
+auto indexed_scale(const Scalar& s, const Factors& fs, std::index_sequence<Is...>) {
+  return indexed_fold(s, std::get<Is>(fs)...);
+}
 }  // namespace internal
 
 /** \brief The product a * b of indexed tensors or products, such as A(i,j)*B(j,k)*C(k,l).
@@ -639,6 +652,14 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
     typename internal::indexed_scalar<Base>::type result{};
     evaluate_into(result);
     return result;
+  }
+
+  // s scales the first factor, so the product keeps its bracketing.
+  friend auto operator*(const typename internal::indexed_list<Base>::Scalar& s, const IndexedProduct& p) {
+    return internal::indexed_scale(s, p.m_factors, std::make_index_sequence<std::tuple_size<Factors>::value>{});
+  }
+  friend auto operator*(const IndexedProduct& p, const typename internal::indexed_list<Base>::Scalar& s) {
+    return s * p;
   }
 
  private:
