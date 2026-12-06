@@ -45,6 +45,19 @@ void different_layouts_of_one_buffer() {
   // The same buffer read in the other storage order is the transposed layout.
   Map<OtherMat> other(square.data(), square.rows(), square.cols());
   VERIFY(!is_same_dense(square, other));
+
+  // The stride of a dimension of length <= 1 does not move any coefficient address.
+  VERIFY(is_same_dense(v.head(3), Ref<VectorXd>(v.head(3))));
+  VERIFY(is_same_dense(v.head(3), Map<VectorXd>(v.data(), 3)));
+  VERIFY(!is_same_dense(v.head(3), Map<VectorXd, 0, InnerStride<2> >(v.data(), 3)));
+  VERIFY(is_same_dense(square.row(1), Ref<RowVectorXd, 0, InnerStride<> >(square.row(1))));
+  VERIFY(is_same_dense(square.col(1), Ref<VectorXd, 0, InnerStride<> >(square.col(1))));
+  VERIFY(is_same_dense(square.diagonal(), Ref<VectorXd, 0, InnerStride<> >(square.diagonal())));
+  VERIFY(is_same_dense(square.topLeftCorner(1, 1), square.topLeftCorner(1, 1).transpose()));
+  Mat empty(0, 0);
+  VERIFY(is_same_dense(empty, empty.transpose()));
+  VERIFY(is_same_dense(Map<Mat>(square.data(), 0, 3), Map<OtherMat>(square.data(), 0, 3)));
+  VERIFY(!is_same_dense(Map<Mat>(square.data(), 0, 3), Map<Mat>(square.data(), 3, 0)));
 }
 
 // Callers skip the copy of an operand that is the destination itself. A transposed view of the destination is
