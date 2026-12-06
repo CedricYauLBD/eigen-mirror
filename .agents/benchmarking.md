@@ -162,6 +162,34 @@ performance claim; an unqualified ratio from a loaded host is not.
 Never infer a general speedup from one convenient size or one warm run. State the tested domain. Include regressions
 as well as improvements. Keep numerical accuracy results separate from performance measurements.
 
+### Code Placement
+
+A before/after difference can come from where the hot loop lands in memory, not from the change. An edit to the
+function that holds the loop moves the loop, even when the loop's own instructions stay the same.
+
+When a before/after timing differs by more than the run-to-run variation, check that the difference survives a change
+of layout before you report it:
+
+1. Build both variants with `-falign-functions=64 -falign-loops=16`. On Intel x86, also keep jumps within 32-byte
+   boundaries (the JCC erratum): pass `-Wa,-mbranches-within-32B-boundaries` to GCC, or
+   `-mbranches-within-32B-boundaries` to Clang.
+2. Rebuild both variants with a second loop alignment, for example `-falign-loops=64`, and measure again.
+3. Treat a difference whose sign or size follows the alignment as placement. Confirm a difference that remains with an
+   instruction count or an assembly diff of the hot loop; see
+   [Supporting Performance Evidence](#supporting-performance-evidence).
+
+`-falign-functions=64` alone does not settle the question. It fixes where a function starts, not where a loop sits
+inside it.
+
+Do not add these flags to a comparison of Eigen against another library. Such a comparison reports what a default
+build gets, and the library was not built with these flags either.
+
+These steps exist because the failures happened here. During work on the loop order of the GEBP kernel, an ARMv7 build
+with GCC 14 lost 6 to 17 %. The loss came from one unchanged 848-byte loop, which started 8 bytes into a 64-byte line
+on master and 30 bytes into it on the branch. It disappeared with `-falign-functions=64 -falign-loops=16`. In the same
+work, apparent losses on Intel were JCC placement, and the JCC flag turned them into changes of -2 to +7 %. Sparse
+benchmarks with a few entries per vector have shown about ±14 % from placement alone.
+
 ## Supporting Performance Evidence
 
 A good merge request connects the hypothesis, the code change, and supporting evidence. Benchmark measurements
