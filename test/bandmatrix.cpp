@@ -406,6 +406,32 @@ void bandmatrix_composition_types() {
   }
 }
 
+// Updates a 6 x 6 destination at buf.data() + dstOffset from a tridiagonal view of coeffs, which shares buf, and
+// checks all of buf.
+template <typename Buffer, typename Coeffs>
+void bandmatrix_shared_strided_update(Buffer& buf, Index dstOffset, const Coeffs& coeffs) {
+  using DenseType = Matrix<typename Buffer::Scalar, Dynamic, Dynamic>;
+  STATIC_CHECK((int(internal::traits<Coeffs>::Flags) & DirectAccessBit) != 0);
+  const internal::BandMatrixWrapper<Coeffs, Dynamic, Dynamic, Dynamic, Dynamic, 0> view(coeffs, 6, 6, 1, 1);
+  Map<DenseType> dst(buf.data() + dstOffset, 6, 6);
+  const Buffer buf0 = buf;
+  const DenseType dst0 = dst, viewRef = referenceDense(view);
+  const auto expected = [&](const DenseType& result) {
+    Buffer res = buf0;
+    Map<DenseType>(res.data() + dstOffset, 6, 6) = result;
+    return res;
+  };
+  dst += view;
+  VERIFY_IS_EQUAL(buf, expected(dst0 + viewRef));
+  buf = buf0;
+  dst -= view;
+  VERIFY_IS_EQUAL(buf, expected(dst0 - viewRef));
+  buf = buf0;
+  dst = view;
+  VERIFY_IS_EQUAL(buf, expected(viewRef));
+  buf = buf0;
+}
+
 // A destination that shares storage with the band: the band is read in full before the destination is written.
 template <typename Scalar>
 void bandmatrix_shared_storage() {
@@ -439,6 +465,24 @@ void bandmatrix_shared_storage() {
   big = big0;
   big = view;
   VERIFY_IS_EQUAL(big, viewRef);
+
+  // Coefficient views with negative strides. Each destination lies inside the coefficients' address range but
+  // outside the range [data, data + innerSpan + outerSpan] that nonnegative strides would give.
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  using ColMajorType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  VectorType buf = randomIntegers<Scalar>(160, 1);
+  // Column j of the coefficients starts at 150 - 30 j.
+  const Map<ColMajorType, 0, OuterStride<>> backward(buf.data() + 150, 3, 6, OuterStride<>(-30));
+  bandmatrix_shared_strided_update(buf, 60, backward);
+  // Coefficient (i, j) at 2 - i + 6 j.
+  const Map<ColMajorType, 0, Stride<Dynamic, Dynamic>> mixed(buf.data() + 2, 3, 6, Stride<Dynamic, Dynamic>(6, -1));
+  bandmatrix_shared_strided_update(buf, 31, mixed);
+  // Runtime steps: coefficient (i, j) at 152 - i - 30 j, then at 150 + i - 30 j.
+  Map<ColMajorType> grid(buf.data(), 3, 51);
+  const auto reversed = grid(seq(2, 0, -1), seq(50, 0, -10));
+  bandmatrix_shared_strided_update(buf, 60, reversed);
+  const auto reversedCols = grid(placeholders::all, seq(50, 0, -10));
+  bandmatrix_shared_strided_update(buf, 60, reversedCols);
 }
 
 // Diagonal products with scalar types whose product type depends on the operand order: C++14 instantiates only the

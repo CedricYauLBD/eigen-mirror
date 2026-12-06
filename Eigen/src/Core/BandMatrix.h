@@ -606,10 +606,14 @@ struct band_storage_may_overlap {
 
 template <typename A, typename B>
 struct band_storage_may_overlap<A, B, true> {
+  // Strides may be negative (Map, IndexedView with a negative step), so data() need not be the lowest address.
   template <typename Xpr>
   static void range(const Xpr& xpr, std::uintptr_t& begin, std::uintptr_t& end) {
-    const Index last = (xpr.innerSize() - 1) * xpr.innerStride() + (xpr.outerSize() - 1) * xpr.outerStride();
-    begin = reinterpret_cast<std::uintptr_t>(xpr.data());
+    const Index innerSpan = (xpr.innerSize() - 1) * xpr.innerStride();
+    const Index outerSpan = (xpr.outerSize() - 1) * xpr.outerStride();
+    const Index first = numext::mini<Index>(0, innerSpan) + numext::mini<Index>(0, outerSpan);
+    const Index last = numext::maxi<Index>(0, innerSpan) + numext::maxi<Index>(0, outerSpan);
+    begin = reinterpret_cast<std::uintptr_t>(xpr.data() + first);
     end = reinterpret_cast<std::uintptr_t>(xpr.data() + last + 1);
   }
 
