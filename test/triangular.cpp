@@ -430,6 +430,13 @@ void triangular_dense_sum_mixed() {
   VERIFY_IS_EQUAL((a1 - t1.triangularView<UnitLower>()).sum(), a1(0) - 1.0f);
   VERIFY_IS_EQUAL((t1.triangularView<StrictlyUpper>() - a1).sum(), -a1(0));
 
+  // A self-adjoint view of Random(), which returns a new value on each read, reads each stored coefficient once.
+  const MatrixXd symmetric = MatrixXd::Zero(5, 5) + MatrixXd::Random(5, 5).selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(symmetric, MatrixXd(symmetric.transpose()));
+  const MatrixXcd hermitian = MatrixXcd::Random(5, 5).selfadjointView<Lower>() - MatrixXcd::Zero(5, 5);
+  VERIFY_IS_EQUAL(MatrixXcd(hermitian.triangularView<StrictlyUpper>()),
+                  MatrixXcd(hermitian.adjoint().triangularView<StrictlyUpper>()));
+
   // A vector-shaped view has no linear access; its coefficients are read by (row, column).
   using Vector4 = Matrix<double, 4, 1>;
   using RowVector4 = Matrix<double, 1, 4>;

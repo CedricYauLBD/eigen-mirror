@@ -917,8 +917,13 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
   using CoeffReturnType = Scalar;
 
   static constexpr unsigned int Mode = ViewType::Mode;
-  static constexpr int CoeffReadCost =
-      int(evaluator<NestedExpression>::CoeffReadCost) + int(NumTraits<Scalar>::AddCost);
+  // A self-adjoint view reads a stored coefficient twice, at (i, j) and (j, i). A nested expression that asks to be
+  // evaluated before nesting may not return the same value twice (Random()), so it is evaluated once into a
+  // temporary. A nested product holds such a temporary already; this one replaces it.
+  using NestedEvaluator =
+      std::conditional_t<(Mode & SelfAdjoint) != 0 && (evaluator<NestedExpression>::Flags & EvalBeforeNestingBit) != 0,
+                         evaluator<EvalToTemp<NestedExpression>>, evaluator<NestedExpression>>;
+  static constexpr int CoeffReadCost = int(NestedEvaluator::CoeffReadCost) + int(NumTraits<Scalar>::AddCost);
   // A nested product is evaluated once into a temporary, as in a dense sum, instead of by every evaluator built
   // from this expression.
   static constexpr unsigned int Flags =
@@ -937,7 +942,7 @@ struct evaluator<TriangularDenseView<ViewType>> : evaluator_base<TriangularDense
   }
 
  protected:
-  evaluator<NestedExpression> m_nested;
+  NestedEvaluator m_nested;
 };
 
 // Coefficient (i, j) of a self-adjoint view reads coefficient (j, i) of its nested expression, so an assignment
