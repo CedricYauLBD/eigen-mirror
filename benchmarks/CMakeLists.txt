@@ -12,7 +12,7 @@ option(EIGEN_BENCH_CUDA "Build the CUDA benchmarks under GPU/ (needs a CUDA comp
 # Eigen is a header-only library; find it relative to this directory.
 set(EIGEN_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
-# Eigen's own find modules (FindAOCL, FindBLASEXT, ...) are otherwise unreachable
+# Eigen's own find modules (FindAOCL, FindAccelerate, ...) are otherwise unreachable
 # from this standalone project.
 list(APPEND CMAKE_MODULE_PATH "${EIGEN_SOURCE_DIR}/cmake")
 
@@ -41,7 +41,7 @@ find_package(Threads REQUIRED)
 # It must run before any unqualified find_package(BLAS): FindBLAS creates the
 # BLAS::BLAS imported target once and never revises it, so a generic search first
 # would pin that target to a vendor the table did not choose. On success it also
-# sets BLAS_FOUND and BLAS_LIBRARIES, which is what Tuning/CMakeLists.txt guards on.
+# sets BLAS_FOUND and BLAS_LIBRARIES, which is what Core/CMakeLists.txt guards on.
 include(${CMAKE_CURRENT_SOURCE_DIR}/comparison/vendors.cmake)
 eigen_bench_select_blas_vendor()
 if(NOT BLAS_FOUND)
@@ -88,7 +88,14 @@ if(EIGEN_BENCH_CPU)
   add_subdirectory(Tuning)
   add_subdirectory(BLAS)
   add_subdirectory(ThreadPool)
-  add_subdirectory(comparison)
+  # The comparison sources use Google Benchmark 1.8 API: SkipWithError taking a
+  # std::string, and the "<N>x" and "<T>s" forms of --benchmark_min_time.
+  if(benchmark_VERSION AND benchmark_VERSION VERSION_LESS 1.8)
+    message(WARNING "Google Benchmark ${benchmark_VERSION} is older than 1.8: "
+                    "skipping the comparison benchmarks under comparison/.")
+  else()
+    add_subdirectory(comparison)
+  endif()
 endif()
 
 if(EIGEN_BENCH_CUDA)

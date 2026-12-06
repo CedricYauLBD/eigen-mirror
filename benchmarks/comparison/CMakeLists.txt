@@ -88,7 +88,8 @@ endif()
 # Where ?potrf comes from: the vendor's own library, the vendor's separate
 # LAPACK package, a LAPACK found beside the vendor's BLAS (AOCL's libflame next
 # to libblis), or an unrelated LAPACK elsewhere on the system. Only the last
-# owes an attribution note, and it is recorded rather than flattened.
+# owes an attribution note, and it is recorded rather than flattened; it is
+# used only when -DLAPACK_LIBRARIES names it.
 set(EIGEN_BENCH_LAPACK_AVAILABLE FALSE)
 set(EIGEN_BENCH_LAPACK_PROVIDER "")
 set(EIGEN_BENCH_LAPACK_LINK_LIBRARIES "")
@@ -107,32 +108,71 @@ if(EIGEN_BENCH_BLAS_FOUND)
       endif()
     endif()
   else()
+    # BLA_VENDOR set inside eigen_bench_select_blas_vendor() does not reach this
+    # scope; without it FindLAPACK searches "All" and takes whichever LAPACK the
+    # system lists first.
+    set(_lapack_pinned FALSE)
+    if(DEFINED CACHE{LAPACK_LIBRARIES})
+      set(_lapack_pinned TRUE)
+    endif()
+    if(EIGEN_BENCH_BLAS_MATCHED_BLA_VENDOR)
+      set(BLA_VENDOR "${EIGEN_BENCH_BLAS_MATCHED_BLA_VENDOR}")
+    endif()
     find_package(LAPACK QUIET)
+    unset(BLA_VENDOR)
     if(LAPACK_FOUND)
       set(EIGEN_BENCH_LAPACK_AVAILABLE TRUE)
-      set(EIGEN_BENCH_LAPACK_PROVIDER "separate")
       if(TARGET LAPACK::LAPACK)
         set(EIGEN_BENCH_LAPACK_LINK_LIBRARIES LAPACK::LAPACK)
       else()
         set(EIGEN_BENCH_LAPACK_LINK_LIBRARIES ${LAPACK_LIBRARIES})
       endif()
       eigen_bench_resolve_linkables("${EIGEN_BENCH_LAPACK_LINK_LIBRARIES}" _lapack_paths)
-      if(EIGEN_BENCH_BLAS_LIBRARY_PATH)
-        get_filename_component(_blas_dir "${EIGEN_BENCH_BLAS_LIBRARY_PATH}" DIRECTORY)
-        foreach(_lapack_path IN LISTS _lapack_paths)
-          # FindLAPACK lists the BLAS it was linked with too; only the LAPACK
-          # libraries themselves say where the routines come from.
+      # "vendor": every LAPACK library is one of the BLAS libraries, or one of
+      # them sits in the BLAS library's directory (libflame beside libblis),
+      # symlinks resolved on both sides. FindLAPACK lists the BLAS and runtime
+      # libraries (libomp, libgfortran) too, which say nothing either way.
+      set(_blas_reals "")
+      foreach(_blas_lib IN LISTS EIGEN_BENCH_BLAS_LIBRARIES)
+        if(IS_ABSOLUTE "${_blas_lib}" AND EXISTS "${_blas_lib}")
+          get_filename_component(_blas_real "${_blas_lib}" REALPATH)
+          list(APPEND _blas_reals "${_blas_real}")
+        endif()
+      endforeach()
+      get_filename_component(_blas_dir "${EIGEN_BENCH_BLAS_LIBRARY_PATH}" DIRECTORY)
+      set(_lapack_own_libs FALSE)
+      set(_lapack_beside_blas FALSE)
+      foreach(_lapack_path IN LISTS _lapack_paths)
+        set(_lapack_real "${_lapack_path}")
+        if(IS_ABSOLUTE "${_lapack_path}" AND EXISTS "${_lapack_path}")
           get_filename_component(_lapack_real "${_lapack_path}" REALPATH)
-          if(_lapack_real STREQUAL EIGEN_BENCH_BLAS_LIBRARY_PATH OR _lapack_path IN_LIST EIGEN_BENCH_BLAS_LIBRARIES)
-            continue()
-          endif()
-          get_filename_component(_lapack_dir "${_lapack_path}" DIRECTORY)
-          if(_lapack_dir STREQUAL _blas_dir)
-            set(EIGEN_BENCH_LAPACK_PROVIDER "vendor")
-          endif()
-        endforeach()
+        endif()
+        if(_lapack_real IN_LIST _blas_reals OR _lapack_path IN_LIST EIGEN_BENCH_BLAS_LIBRARIES)
+          continue()
+        endif()
+        set(_lapack_own_libs TRUE)
+        get_filename_component(_lapack_dir "${_lapack_real}" DIRECTORY)
+        if(_blas_dir AND _lapack_dir STREQUAL _blas_dir)
+          set(_lapack_beside_blas TRUE)
+        endif()
+      endforeach()
+      if(NOT _lapack_own_libs OR _lapack_beside_blas)
+        set(EIGEN_BENCH_LAPACK_PROVIDER "vendor")
+      else()
+        set(EIGEN_BENCH_LAPACK_PROVIDER "separate")
       endif()
-      message(STATUS "Comparison benchmarks: lapack from ${_lapack_paths} (${EIGEN_BENCH_LAPACK_PROVIDER})")
+      if(EIGEN_BENCH_LAPACK_PROVIDER STREQUAL "separate" AND NOT _lapack_pinned)
+        # Found by search, not chosen: its timings would stand under this arm's
+        # name. A -DLAPACK_LIBRARIES pin opts in, and the result records it.
+        message(WARNING "Comparison benchmarks: the LAPACK found (${_lapack_paths}) does not come from the "
+                        "${EIGEN_BENCH_BLAS_ARM} arm's library; LAPACK operations build Eigen-only. "
+                        "Pass -DLAPACK_LIBRARIES=<path> to measure it anyway.")
+        set(EIGEN_BENCH_LAPACK_AVAILABLE FALSE)
+        set(EIGEN_BENCH_LAPACK_PROVIDER "")
+        set(EIGEN_BENCH_LAPACK_LINK_LIBRARIES "")
+      else()
+        message(STATUS "Comparison benchmarks: lapack from ${_lapack_paths} (${EIGEN_BENCH_LAPACK_PROVIDER})")
+      endif()
     else()
       message(STATUS "Comparison benchmarks: no LAPACK found; LAPACK operations build Eigen-only")
     endif()
@@ -230,12 +270,15 @@ foreach(_source IN LISTS _comparison_sources)
   add_dependencies(bench_comparison_all ${_target})
 
   # Smoke tests: every registered name is well formed, and one iteration of
-  # every tiny cell runs, which validates the reference arm against Eigen.
+  # every cell whose dimensions are ALL tiny runs, which validates the reference
+  # arm against Eigen. A filter matching any one tiny dimension would also run
+  # cells like k:16 beside m:n:4096.
   add_test(NAME ${_target}_names COMMAND ${_target} --benchmark_list_tests=true)
   set_tests_properties(${_target}_names PROPERTIES FAIL_REGULAR_EXPRESSION "[<>]" PASS_REGULAR_EXPRESSION "/eigen/")
   add_test(NAME ${_target}_smoke COMMAND ${_target} --benchmark_min_time=1x --benchmark_repetitions=1
-           "--benchmark_filter=:(2|3|4|6|8|12|16)(/|$)")
-  set_tests_properties(${_target}_smoke PROPERTIES TIMEOUT 300 FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
+           "--benchmark_filter=^[A-Z0-9]+/[a-z0-9_]+/[a-z0-9]+(/[a-z]+:(1|2|3|4|6|8|12|16))+$")
+  set_tests_properties(${_target}_smoke PROPERTIES TIMEOUT 300
+                       FAIL_REGULAR_EXPRESSION "ERROR OCCURRED;Failed to match any benchmarks")
   # One thread, as run.py sets: a threaded library oversubscribes a busy host
   # under ctest -j, and the tiny cells then run into the timeout.
   set_property(TEST ${_target}_smoke PROPERTY ENVIRONMENT ${_smoke_single_thread_env})

@@ -127,7 +127,7 @@ eigen_bench_declare_vendor(accelerate
   INTERFACE_WIDTH lp64
   THREAD_ENV VECLIB_MAXIMUM_THREADS
   PROVIDES blas lapack
-  NOTES "Accelerate exposes no version query; record the macOS version in the profile's version fallback.")
+  NOTES "Accelerate exposes no version query; the binary records the macOS release and build it runs on.")
 
 eigen_bench_declare_vendor(openblas
   DISPLAY_NAME "OpenBLAS"
@@ -157,7 +157,7 @@ eigen_bench_declare_vendor(mkl
 eigen_bench_declare_vendor(aocl
   DISPLAY_NAME "AOCL-BLIS"
   ALIASES amd
-  BLA_VENDOR AOCL AOCL_mt FLAME
+  BLA_VENDOR AOCL AOCL_mt
   INTERFACE_WIDTH lp64
   THREAD_ENV BLIS_NUM_THREADS
   PROVIDES blas
@@ -211,18 +211,24 @@ eigen_bench_declare_vendor(netlib
 # Selection
 # ---------------------------------------------------------------------------
 
+# Keys and aliases first, BLA_VENDOR names second: a name that is one row's
+# alias and another row's BLA_VENDOR selects the row that declared it an alias.
 function(eigen_bench_normalize_vendor request out)
   string(TOLOWER "${request}" needle)
   eigen_bench_vendor_keys(keys)
-  foreach(key IN LISTS keys)
-    eigen_bench_vendor_get(${key} ALIASES aliases)
-    eigen_bench_vendor_get(${key} BLA_VENDOR bla_vendors)
-    foreach(alias IN LISTS key aliases bla_vendors)
-      string(TOLOWER "${alias}" alias)
-      if(needle STREQUAL alias)
-        set(${out} "${key}" PARENT_SCOPE)
-        return()
+  foreach(field IN ITEMS ALIASES BLA_VENDOR)
+    foreach(key IN LISTS keys)
+      eigen_bench_vendor_get(${key} ${field} names)
+      if(field STREQUAL "ALIASES")
+        list(PREPEND names ${key})
       endif()
+      foreach(name IN LISTS names)
+        string(TOLOWER "${name}" name)
+        if(needle STREQUAL name)
+          set(${out} "${key}" PARENT_SCOPE)
+          return()
+        endif()
+      endforeach()
     endforeach()
   endforeach()
   set(${out} "${needle}" PARENT_SCOPE)
@@ -237,6 +243,7 @@ endfunction()
 #   EIGEN_BENCH_BLAS_LINK_LIBRARIES   what a target links against
 #   EIGEN_BENCH_BLAS_LIBRARIES        the library files
 #   EIGEN_BENCH_BLAS_LIBRARY_PATH     the first library, symlinks resolved
+#   EIGEN_BENCH_BLAS_MATCHED_BLA_VENDOR  the BLA_VENDOR that found it, empty for PACKAGE
 #   EIGEN_BENCH_BLAS_<FIELD>          every table field of the selected row
 # and leaves BLAS_FOUND/BLAS_LIBRARIES set as find_package(BLAS) would.
 function(eigen_bench_select_blas_vendor)
@@ -258,6 +265,7 @@ function(eigen_bench_select_blas_vendor)
 
   set(found FALSE)
   set(link_libraries "")
+  set(matched_bla_vendor "")
   eigen_bench_vendor_get(${key} PACKAGE package)
   eigen_bench_vendor_get(${key} PACKAGE_TARGETS package_targets)
   if(package)
@@ -273,12 +281,14 @@ function(eigen_bench_select_blas_vendor)
     foreach(bla_vendor IN LISTS bla_vendors)
       set(BLA_VENDOR ${bla_vendor})
       # A -DBLAS_LIBRARIES=<path> on the command line is a cache entry and
-      # survives this; FindBLAS then validates it instead of searching.
+      # survives this; FindBLAS then adopts it as given, without searching or
+      # checking that it links.
       unset(BLAS_FOUND)
       unset(BLAS_LIBRARIES)
       find_package(BLAS QUIET)
       if(BLAS_FOUND)
         set(found TRUE)
+        set(matched_bla_vendor ${bla_vendor})
         # BLAS::BLAS is created on FindBLAS's first success and never revised;
         # adopt it only when it describes this call's own BLAS_LIBRARIES.
         set(link_libraries "${BLAS_LIBRARIES}")
@@ -316,6 +326,7 @@ function(eigen_bench_select_blas_vendor)
   set(EIGEN_BENCH_BLAS_LINK_LIBRARIES "${link_libraries}" PARENT_SCOPE)
   set(EIGEN_BENCH_BLAS_LIBRARIES "${library_files}" PARENT_SCOPE)
   set(EIGEN_BENCH_BLAS_LIBRARY_PATH "${library_path}" PARENT_SCOPE)
+  set(EIGEN_BENCH_BLAS_MATCHED_BLA_VENDOR "${matched_bla_vendor}" PARENT_SCOPE)
   foreach(field IN LISTS EIGEN_BENCH_VENDOR_FIELDS)
     eigen_bench_vendor_get(${key} ${field} value)
     set(EIGEN_BENCH_BLAS_${field} "${value}" PARENT_SCOPE)
