@@ -83,8 +83,10 @@ OpenMP threads each. It runs on schedules, web pipelines, merge requests labeled
 `libeigen` merge requests that change a file with an `EIGEN_HAS_OPENMP` branch. `.rules:libeigen:openmp` in
 [`ci/common.gitlab-ci.yml`](../ci/common.gitlab-ci.yml) lists those files.
 
-- When a change reaches the parallel products through another file, such as the GEMM blocking, recommend
-  `openmp-tests`.
+- When a change reaches the parallel products through another file, recommend `openmp-tests`. Such files include the
+  GEMM blocking and any new sparse evaluator or expression type. The OpenMP branches of the sparse-dense product call
+  `nonZerosEstimate()` on the lhs evaluator, which the `SparseView` evaluators once lacked: a row-major
+  `D.sparseView() * x` then failed to compile only under `-fopenmp`.
 - When you add an `EIGEN_HAS_OPENMP` branch to a file outside that list, add the file to the list.
 - When no test in the pair runs a new branch, add one to both the build job's target list and the test job's regex.
 
