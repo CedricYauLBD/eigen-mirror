@@ -511,7 +511,7 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
   dest.outerIndexPtr()[0] = 0;
   for (Index j = 0; j < size; ++j)
     dest.outerIndexPtr()[j + 1] = internal::convert_index<DestIndex>(dest.outerIndexPtr()[j] + count[j]);
-  for (Index j = 0; j < size; ++j) count[j] = dest.outerIndexPtr()[j];
+  for (Index j = 0; j < size; ++j) count[j] = internal::convert_index<Index>(dest.outerIndexPtr()[j]);
 
   // copy data
   for (Index j = 0; j < size; ++j) {
@@ -597,7 +597,7 @@ void permute_symm_to_symm(const MatrixType& mat, SparseMatrix<typename MatrixTyp
   dest.outerIndexPtr()[0] = 0;
   for (Index j = 0; j < size; ++j)
     dest.outerIndexPtr()[j + 1] = internal::convert_index<DstIndex>(dest.outerIndexPtr()[j] + count[j]);
-  for (Index j = 0; j < size; ++j) count[j] = dest.outerIndexPtr()[j];
+  for (Index j = 0; j < size; ++j) count[j] = internal::convert_index<Index>(dest.outerIndexPtr()[j]);
 
   for (Index j = 0; j < size; ++j) {
     for (MatIterator it(matEval, j); it; ++it) {

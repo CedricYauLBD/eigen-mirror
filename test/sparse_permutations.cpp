@@ -40,7 +40,7 @@ bool is_sorted(const T& mat) {
     Index prev = -1;
     for (typename T::InnerIterator it(mat, k); it; ++it) {
       if (prev >= it.index()) return false;
-      prev = it.index();
+      prev = internal::convert_index<Index>(it.index());
     }
   }
   return true;
