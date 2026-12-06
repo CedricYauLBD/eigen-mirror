@@ -153,11 +153,18 @@ static void runGels(benchmark::State& state) {
   // conditioned at every shape, square ones included. That lets the check below
   // compare normal equations, whose error grows with the square of the
   // condition number, at a fixed tolerance.
-  ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
-  a.topRows(n).diagonal().array() += RealScalar(4) * Eigen::numext::sqrt(RealScalar(m));
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
+      {m, n, nrhs},
+      [m, n]() -> ColMatrix<Scalar> {
+        ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
+        a.topRows(n).diagonal().array() += RealScalar(4) * Eigen::numext::sqrt(RealScalar(m));
+        return a;
+      },
+      nrhs);
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& a_out = cell.out;
+  Kernel& kernel = cell.kernel;
   const ColMatrix<Scalar> b = ColMatrix<Scalar>::Random(m, nrhs);
-  ColMatrix<Scalar> a_out = a;
-  Kernel kernel(a_out, nrhs);
 
   static eigen_bench::ValidatedShapes<std::array<Index, 3>> validated;
   const std::array<Index, 3> shape = {m, n, nrhs};
@@ -203,7 +210,7 @@ static void BM_GelsReference(benchmark::State& state) {
 static const std::vector<std::string> kGelsDimNames = {"m", "n", "nrhs"};
 // clang-format off
 #define GELS_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GELS, BM_GelsEigen, BM_GelsReference, kGelsDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GELS, BM_GelsEigen, BM_GelsReference, kGelsDimNames, eigen_bench::gelsFlops, __VA_ARGS__)
 #define GELS_SINGLE(n) GELS_POINT(n, n, 1)
 EIGEN_BENCH_SIZES_SQUARE(GELS_SINGLE)
 /* tall and skinny */

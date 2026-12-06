@@ -128,9 +128,11 @@ static void runGeqrf(benchmark::State& state) {
       2.0 * static_cast<double>(sizeof(Scalar)) * static_cast<double>(m) * static_cast<double>(n);
   if (eigen_bench::skipIfOverMemoryBudget(state, operand_bytes)) return;
 
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
-  ColMatrix<Scalar> out = a;
-  Kernel kernel(out);
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
+      {m, n}, [m, n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(m, n); });
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& out = cell.out;
+  Kernel& kernel = cell.kernel;
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;
   const std::array<Index, 2> shape = {m, n};
@@ -175,8 +177,9 @@ static void BM_GeqrfReference(benchmark::State& state) {
 // Every shape has m >= n, the case the flop count is for.
 static const std::vector<std::string> kGeqrfDimNames = {"m", "n"};
 // clang-format off
-#define GEQRF_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GEQRF, BM_GeqrfEigen, BM_GeqrfReference, kGeqrfDimNames, __VA_ARGS__)
+#define GEQRF_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(GEQRF, BM_GeqrfEigen, BM_GeqrfReference, kGeqrfDimNames, \
+                              eigen_bench::geqrfFlops, __VA_ARGS__)
 #define GEQRF_SQUARE(n) GEQRF_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(GEQRF_SQUARE)
 /* tall and skinny */

@@ -184,7 +184,7 @@ static void BM_SyevReference(benchmark::State& state) {
 static const std::vector<std::string> kSyevDimNames = {"n"};
 // clang-format off
 #define SYEV_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(SYEV, BM_SyevEigen, BM_SyevReference, kSyevDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(SYEV, BM_SyevEigen, BM_SyevReference, kSyevDimNames, eigen_bench::syevFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_TO_4096(SYEV_POINT) EIGEN_BENCH_SIZES_ALIASING(SYEV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

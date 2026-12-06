@@ -157,6 +157,11 @@ class ReferenceGesddKernel {
 };
 #endif
 
+template <typename Scalar>
+static double gesddFlops(Index m, Index n) {
+  return eigen_bench::gesvdFlops<Scalar>(std::max(m, n), std::min(m, n));
+}
+
 template <typename Scalar, typename Kernel>
 static void runGesdd(benchmark::State& state) {
   const Index m = static_cast<Index>(state.range(0));
@@ -199,7 +204,7 @@ static void runGesdd(benchmark::State& state) {
     benchmark::ClobberMemory();
   }
 
-  eigen_bench::setFlopRate(state, eigen_bench::gesvdFlops<Scalar>(std::max(m, n), r));
+  eigen_bench::setFlopRate(state, gesddFlops<Scalar>(m, n));
 }
 
 template <typename Scalar>
@@ -219,7 +224,7 @@ static void BM_GesddReference(benchmark::State& state) {
 static const std::vector<std::string> kGesddDimNames = {"m", "n"};
 // clang-format off
 #define GESDD_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GESDD, BM_GesddEigen, BM_GesddReference, kGesddDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GESDD, BM_GesddEigen, BM_GesddReference, kGesddDimNames, gesddFlops, __VA_ARGS__)
 #define GESDD_SQUARE(n) GESDD_POINT(n, n)
 EIGEN_BENCH_SIZES_TO_4096(GESDD_SQUARE) EIGEN_BENCH_SIZES_ALIASING(GESDD_SQUARE)
 /* tall and skinny */

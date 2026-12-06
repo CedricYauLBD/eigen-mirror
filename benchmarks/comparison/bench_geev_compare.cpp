@@ -245,7 +245,7 @@ static void BM_GeevReference(benchmark::State& state) {
 static const std::vector<std::string> kGeevDimNames = {"n"};
 // clang-format off
 #define GEEV_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GEEV, BM_GeevEigen, BM_GeevReference, kGeevDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GEEV, BM_GeevEigen, BM_GeevReference, kGeevDimNames, eigen_bench::geevFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_TO_4096(GEEV_POINT) EIGEN_BENCH_SIZES_ALIASING(GEEV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

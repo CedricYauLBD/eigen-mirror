@@ -141,7 +141,7 @@ static void BM_SyrkReference(benchmark::State& state) {
 static const std::vector<std::string> kSyrkDimNames = {"n", "k"};
 // clang-format off
 #define SYRK_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(SYRK, BM_SyrkEigen, BM_SyrkReference, kSyrkDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(SYRK, BM_SyrkEigen, BM_SyrkReference, kSyrkDimNames, eigen_bench::syrkFlops, __VA_ARGS__)
 #define SYRK_SQUARE(n) SYRK_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(SYRK_SQUARE)
 /* a few columns update a large matrix */

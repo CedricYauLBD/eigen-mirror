@@ -196,13 +196,13 @@ static void runSytrf(benchmark::State& state) {
   // that the pivoting takes 2x2 blocks and interchanges as a general indefinite
   // matrix makes it. z + conj(z) leaves the diagonal real. The check below is a
   // residual, which conditioning does not affect.
-  ColMatrix<Scalar> a(n, n);
-  {
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>({n}, [n]() -> ColMatrix<Scalar> {
     const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
-    a = noise + noise.adjoint();
-  }
-  ColMatrix<Scalar> out = a;
-  Kernel kernel(out);
+    return noise + noise.adjoint();
+  });
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& out = cell.out;
+  Kernel& kernel = cell.kernel;
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {
@@ -243,8 +243,9 @@ static void BM_SytrfReference(benchmark::State& state) {
 
 static const std::vector<std::string> kSytrfDimNames = {"n"};
 // clang-format off
-#define SYTRF_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(SYTRF, BM_SytrfEigen, BM_SytrfReference, kSytrfDimNames, __VA_ARGS__)
+#define SYTRF_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(SYTRF, BM_SytrfEigen, BM_SytrfReference, kSytrfDimNames, \
+                              eigen_bench::symmetricFactorizationFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(SYTRF_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

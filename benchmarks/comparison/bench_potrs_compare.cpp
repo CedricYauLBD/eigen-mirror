@@ -188,8 +188,9 @@ static void BM_PotrsReference(benchmark::State& state) {
 // factorization costs minutes per entry.
 static const std::vector<std::string> kPotrsDimNames = {"n", "nrhs"};
 // clang-format off
-#define POTRS_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(POTRS, BM_PotrsEigen, BM_PotrsReference, kPotrsDimNames, __VA_ARGS__)
+#define POTRS_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(POTRS, BM_PotrsEigen, BM_PotrsReference, kPotrsDimNames, \
+                              eigen_bench::potrsFlops, __VA_ARGS__)
 #define POTRS_SINGLE(n) POTRS_POINT(n, 1)
 #define POTRS_SQUARE(n) POTRS_POINT(n, n)
 /* one right-hand side */

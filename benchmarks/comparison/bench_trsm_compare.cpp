@@ -150,7 +150,7 @@ static void BM_TrsmReference(benchmark::State& state) {
 static const std::vector<std::string> kTrsmDimNames = {"m", "n"};
 // clang-format off
 #define TRSM_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(TRSM, BM_TrsmEigen, BM_TrsmReference, kTrsmDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(TRSM, BM_TrsmEigen, BM_TrsmReference, kTrsmDimNames, eigen_bench::trsmFlops, __VA_ARGS__)
 #define TRSM_SQUARE(n) TRSM_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(TRSM_SQUARE)
 /* few right-hand sides against a large triangle */

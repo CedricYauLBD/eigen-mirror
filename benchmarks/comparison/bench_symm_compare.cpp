@@ -148,7 +148,7 @@ static void BM_SymmReference(benchmark::State& state) {
 static const std::vector<std::string> kSymmDimNames = {"m", "n"};
 // clang-format off
 #define SYMM_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(SYMM, BM_SymmEigen, BM_SymmReference, kSymmDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(SYMM, BM_SymmEigen, BM_SymmReference, kSymmDimNames, eigen_bench::symmFlops, __VA_ARGS__)
 #define SYMM_SQUARE(n) SYMM_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(SYMM_SQUARE)
 /* few columns against a large symmetric matrix */

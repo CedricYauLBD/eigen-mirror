@@ -149,14 +149,15 @@ static void runPstrf(benchmark::State& state) {
   // with n. Its diagonal entries differ by the noise added to 4n, so the
   // pivoting interchanges at nearly every step, as it does for a general
   // operand.
-  ColMatrix<Scalar> a(n, n);
-  {
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>({n}, [n]() -> ColMatrix<Scalar> {
     const ColMatrix<Scalar> noise = ColMatrix<Scalar>::Random(n, n);
-    a = noise + noise.adjoint();
-  }
-  a.diagonal().array() += RealScalar(4 * n);
-  ColMatrix<Scalar> out = a;
-  Kernel kernel(out);
+    ColMatrix<Scalar> a = noise + noise.adjoint();
+    a.diagonal().array() += RealScalar(4 * n);
+    return a;
+  });
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& out = cell.out;
+  Kernel& kernel = cell.kernel;
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {
@@ -197,8 +198,9 @@ static void BM_PstrfReference(benchmark::State& state) {
 
 static const std::vector<std::string> kPstrfDimNames = {"n"};
 // clang-format off
-#define PSTRF_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(PSTRF, BM_PstrfEigen, BM_PstrfReference, kPstrfDimNames, __VA_ARGS__)
+#define PSTRF_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(PSTRF, BM_PstrfEigen, BM_PstrfReference, kPstrfDimNames, \
+                              eigen_bench::symmetricFactorizationFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(PSTRF_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

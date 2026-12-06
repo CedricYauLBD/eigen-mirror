@@ -128,7 +128,7 @@ static void BM_AxpyReference(benchmark::State& state) {
 static const std::vector<std::string> kAxpyDimNames = {"n"};
 // clang-format off
 #define AXPY_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(AXPY, BM_AxpyEigen, BM_AxpyReference, kAxpyDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(AXPY, BM_AxpyEigen, BM_AxpyReference, kAxpyDimNames, eigen_bench::axpyFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_VECTOR(AXPY_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

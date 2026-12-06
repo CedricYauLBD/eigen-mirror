@@ -186,8 +186,9 @@ static void BM_PotrfReference(benchmark::State& state) {
 
 static const std::vector<std::string> kPotrfDimNames = {"n"};
 // clang-format off
-#define POTRF_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(POTRF, BM_PotrfEigen, BM_PotrfReference, kPotrfDimNames, __VA_ARGS__)
+#define POTRF_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(POTRF, BM_PotrfEigen, BM_PotrfReference, kPotrfDimNames, \
+                              eigen_bench::symmetricFactorizationFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(POTRF_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

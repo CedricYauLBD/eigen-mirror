@@ -184,8 +184,9 @@ static void BM_GetrsReference(benchmark::State& state) {
 // factorization costs minutes per entry.
 static const std::vector<std::string> kGetrsDimNames = {"n", "nrhs"};
 // clang-format off
-#define GETRS_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GETRS, BM_GetrsEigen, BM_GetrsReference, kGetrsDimNames, __VA_ARGS__)
+#define GETRS_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(GETRS, BM_GetrsEigen, BM_GetrsReference, kGetrsDimNames, \
+                              eigen_bench::getrsFlops, __VA_ARGS__)
 #define GETRS_SINGLE(n) GETRS_POINT(n, 1)
 #define GETRS_SQUARE(n) GETRS_POINT(n, n)
 /* one right-hand side */

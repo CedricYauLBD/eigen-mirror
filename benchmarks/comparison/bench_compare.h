@@ -17,12 +17,16 @@
 #include <Eigen/Core>
 #include <complex>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <typeinfo>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -63,32 +67,33 @@
 // {"m", "n"}: braces do not protect commas from macro argument splitting. For
 // the same reason SCALAR_TYPE is one argument; eigen_bench::c32_t and c64_t
 // below exist so a comma-spelled type can be passed.
+//
+// FLOPS names the flop count's function template, called as
+// FLOPS<SCALAR_TYPE>(dims...) with the grid point's dimensions in DIM_NAMES
+// order; see recordCell().
+#define REGISTER_COMPARISON_ARM(NAME, FN, SCALAR_TYPE, DIM_NAMES, FLOPS, ...) \
+  BENCHMARK_TEMPLATE(FN, SCALAR_TYPE)                                         \
+      ->Name(NAME)                                                            \
+      ->ArgNames(DIM_NAMES)                                                   \
+      ->Args(::eigen_bench::recordCell(NAME, DIM_NAMES, {__VA_ARGS__}, FLOPS<SCALAR_TYPE>(__VA_ARGS__)));
 #ifdef EIGEN_BENCH_REFERENCE_ARM
-#define REGISTER_COMPARISON_POINT(MNEMONIC, SCALAR_TAG, SCALAR_TYPE, EIGEN_FN, REF_FN, DIM_NAMES, ...) \
-  BENCHMARK_TEMPLATE(EIGEN_FN, SCALAR_TYPE)                                                            \
-      ->Name(#MNEMONIC "/eigen/" #SCALAR_TAG)                                                          \
-      ->ArgNames(DIM_NAMES)                                                                            \
-      ->Args({__VA_ARGS__});                                                                           \
-  BENCHMARK_TEMPLATE(REF_FN, SCALAR_TYPE)                                                              \
-      ->Name(#MNEMONIC "/" EIGEN_BENCH_REFERENCE_ARM_STR "/" #SCALAR_TAG)                              \
-      ->ArgNames(DIM_NAMES)                                                                            \
-      ->Args({__VA_ARGS__});
+#define REGISTER_COMPARISON_POINT(MNEMONIC, SCALAR_TAG, SCALAR_TYPE, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, ...)          \
+  REGISTER_COMPARISON_ARM(#MNEMONIC "/eigen/" #SCALAR_TAG, EIGEN_FN, SCALAR_TYPE, DIM_NAMES, FLOPS, __VA_ARGS__)       \
+  REGISTER_COMPARISON_ARM(#MNEMONIC "/" EIGEN_BENCH_REFERENCE_ARM_STR "/" #SCALAR_TAG, REF_FN, SCALAR_TYPE, DIM_NAMES, \
+                          FLOPS, __VA_ARGS__)
 #else
-#define REGISTER_COMPARISON_POINT(MNEMONIC, SCALAR_TAG, SCALAR_TYPE, EIGEN_FN, REF_FN, DIM_NAMES, ...) \
-  BENCHMARK_TEMPLATE(EIGEN_FN, SCALAR_TYPE)                                                            \
-      ->Name(#MNEMONIC "/eigen/" #SCALAR_TAG)                                                          \
-      ->ArgNames(DIM_NAMES)                                                                            \
-      ->Args({__VA_ARGS__});
+#define REGISTER_COMPARISON_POINT(MNEMONIC, SCALAR_TAG, SCALAR_TYPE, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, ...) \
+  REGISTER_COMPARISON_ARM(#MNEMONIC "/eigen/" #SCALAR_TAG, EIGEN_FN, SCALAR_TYPE, DIM_NAMES, FLOPS, __VA_ARGS__)
 #endif
 
 // One grid point for the four scalar types. REF_FN is defined only with a vendor
 // linked; without one REGISTER_COMPARISON_POINT drops the argument, so the name
 // is never substituted.
-#define REGISTER_COMPARISON_SCALARS(MNEMONIC, EIGEN_FN, REF_FN, DIM_NAMES, ...)                          \
-  REGISTER_COMPARISON_POINT(MNEMONIC, f32, float, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)              \
-  REGISTER_COMPARISON_POINT(MNEMONIC, f64, double, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)             \
-  REGISTER_COMPARISON_POINT(MNEMONIC, c32, eigen_bench::c32_t, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(MNEMONIC, c64, eigen_bench::c64_t, EIGEN_FN, REF_FN, DIM_NAMES, __VA_ARGS__)
+#define REGISTER_COMPARISON_SCALARS(MNEMONIC, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, ...)                          \
+  REGISTER_COMPARISON_POINT(MNEMONIC, f32, float, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, __VA_ARGS__)              \
+  REGISTER_COMPARISON_POINT(MNEMONIC, f64, double, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, __VA_ARGS__)             \
+  REGISTER_COMPARISON_POINT(MNEMONIC, c32, eigen_bench::c32_t, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, __VA_ARGS__) \
+  REGISTER_COMPARISON_POINT(MNEMONIC, c64, eigen_bench::c64_t, EIGEN_FN, REF_FN, DIM_NAMES, FLOPS, __VA_ARGS__)
 
 // The sizes the grids share, as POINT(n). A source maps POINT onto its own
 // shape, lists the pieces in the order they are to run, and appends the shapes
@@ -212,6 +217,86 @@ class ValidatedShapes {
   mutable std::mutex mutex_;
   std::set<Key> set_;
 };
+
+// Every registered cell's name and flop count. run.py reads them back with
+// --eigen_bench_list_flops and gives the cells above its threshold fewer
+// repetitions; a per-benchmark Repetitions() would do it here, but Google
+// Benchmark then appends "/repeats:N" to the name.
+struct CellFlops {
+  std::string name;
+  double flops;
+};
+
+inline std::vector<CellFlops>& registeredCells() {
+  static std::vector<CellFlops> cells;
+  return cells;
+}
+
+// Records a cell under the name Google Benchmark gives it and returns its
+// dimensions, so that the call can stand as the argument of Args().
+inline std::vector<std::int64_t> recordCell(const std::string& name, const std::vector<std::string>& dim_names,
+                                            std::vector<std::int64_t> dims, double flops) {
+  std::string full_name = name;
+  for (std::size_t i = 0; i < dims.size(); ++i) full_name += "/" + dim_names[i] + ":" + std::to_string(dims[i]);
+  registeredCells().push_back({full_name, flops});
+  return dims;
+}
+
+// Checked ahead of benchmark::ReportUnrecognizedArguments(), which would reject
+// the flag.
+inline bool listCellFlops(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) != "--eigen_bench_list_flops") continue;
+    for (const CellFlops& cell : registeredCells()) std::printf("%s %.17g\n", cell.name.c_str(), cell.flops);
+    return true;
+  }
+  return false;
+}
+
+// A cell's operand, its destination and the kernel bound to the destination,
+// kept between the entries Google Benchmark makes into one body. An in-place
+// Eigen decomposition factorizes when it binds, so a kernel built on every entry
+// would run one full untimed factorization per repetition.
+template <typename Operand, typename Kernel>
+struct KernelCell {
+  template <typename... KernelArgs>
+  explicit KernelCell(Operand operand, KernelArgs&&... kernel_args)
+      : a(std::move(operand)), out(a), kernel(out, std::forward<KernelArgs>(kernel_args)...) {}
+
+  const Operand a;
+  Operand out;
+  Kernel kernel;
+};
+
+struct KernelCellSlot {
+  std::shared_ptr<void> cell;
+  const std::type_info* type = nullptr;
+  std::vector<std::int64_t> key;
+};
+
+// One slot for every cell: a new cell frees the previous one before it
+// allocates, so skipIfOverMemoryBudget still sees one cell's buffers. Not
+// thread-safe; every comparison body runs on one thread.
+inline KernelCellSlot& kernelCellSlot() {
+  static KernelCellSlot slot;
+  return slot;
+}
+
+// The cell for `key`, building it with make_operand() only when the previous
+// entry was for another cell.
+template <typename Kernel, typename MakeOperand, typename... KernelArgs>
+auto& reusedKernelCell(std::vector<std::int64_t> key, MakeOperand make_operand, KernelArgs&&... kernel_args) {
+  using Cell = KernelCell<decltype(make_operand()), Kernel>;
+  KernelCellSlot& slot = kernelCellSlot();
+  if (slot.type == nullptr || *slot.type != typeid(Cell) || slot.key != key) {
+    slot.cell.reset();
+    slot.type = nullptr;
+    slot.cell = std::make_shared<Cell>(make_operand(), std::forward<KernelArgs>(kernel_args)...);
+    slot.type = &typeid(Cell);
+    slot.key = std::move(key);
+  }
+  return *static_cast<Cell*>(slot.cell.get());
+}
 
 // One numerical policy for every comparison: relative to the larger of the two
 // norms, scaled by sqrt(contraction length) because that is where the error
@@ -369,6 +454,7 @@ inline void publishArmContext() {
 #define EIGEN_BENCH_COMPARISON_MAIN()                                   \
   int main(int argc, char** argv) {                                     \
     ::eigen_bench::publishArmContext();                                 \
+    if (::eigen_bench::listCellFlops(argc, argv)) return 0;             \
     ::benchmark::Initialize(&argc, argv);                               \
     if (::benchmark::ReportUnrecognizedArguments(argc, argv)) return 1; \
     ::benchmark::RunSpecifiedBenchmarks();                              \

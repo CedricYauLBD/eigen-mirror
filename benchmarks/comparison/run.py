@@ -10,8 +10,10 @@ A machine profile is machines/<ID>.toml (see README.md). For every requested ISA
 target and reference arm the script configures and builds benchmarks/ into
 <build-dir>/<isa>__<arm>, runs each bench_*_compare binary with every library's
 thread count pinned to --threads, and writes the per-repetition rates together
-with the conditions of the run to <results-dir>/<ID>/<eigen-commit>/. The
-website's chart script draws pages from those files.
+with the conditions of the run to <results-dir>/<ID>/<eigen-commit>/. Cells
+above --large-cell-flops (1e10) run --large-cell-repetitions (3) repetitions
+instead of --repetitions (10). The website's chart script draws pages from those
+files.
 
 Python 3.11 or newer (tomllib).
 """
@@ -164,12 +166,20 @@ def list_benchmarks(binary: Path, pattern: str, env: dict[str, str]) -> list[str
     return [line.strip() for line in out.stdout.splitlines() if NAME_RE.match(line.strip())]
 
 
-def run_binary(binary: Path, names: list[str], args: argparse.Namespace, env: dict[str, str],
+def cell_flops(binary: Path, env: dict[str, str]) -> dict[str, float]:
+    """Each cell's flop count, as the binary registered it."""
+    out = subprocess.run([str(binary), "--eigen_bench_list_flops"], capture_output=True, text=True, env=env)
+    if out.returncode != 0:
+        fail(f"{binary.name} --eigen_bench_list_flops exited {out.returncode}: {out.stderr.strip()}", 2)
+    return {name: float(flops) for name, flops in (line.split() for line in out.stdout.splitlines())}
+
+
+def run_binary(binary: Path, names: list[str], repetitions: int, args: argparse.Namespace, env: dict[str, str],
                pin: list[str], out_json: Path) -> int:
     command = [
         *pin, str(binary),
         f"--benchmark_filter=^({'|'.join(names)})$",
-        f"--benchmark_repetitions={args.repetitions}",
+        f"--benchmark_repetitions={repetitions}",
         f"--benchmark_min_time={args.min_time}",
         f"--benchmark_out={out_json}", "--benchmark_out_format=json",
         "--benchmark_report_aggregates_only=false",
@@ -225,6 +235,9 @@ def main() -> int:
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--repetitions", type=int, default=10)
     ap.add_argument("--min-time", default="0.2s", metavar="SPEC", help="--benchmark_min_time")
+    ap.add_argument("--large-cell-flops", type=float, default=1e10, metavar="FLOPS",
+                    help="cells above this many flops run --large-cell-repetitions")
+    ap.add_argument("--large-cell-repetitions", type=int, default=3, metavar="N")
     ap.add_argument("--build-dir", default=str(REPO / "build-comparison"), metavar="DIR")
     ap.add_argument("--results-dir", default=str(HERE / "results"), metavar="DIR")
     ap.add_argument("--machines-dir", default=str(HERE / "machines"), metavar="DIR")
@@ -247,6 +260,7 @@ def main() -> int:
             fail(f"profile {args.machine} has no [isa.\"{isa}\"]", 2)
     scalars = csv(args.scalars) or ["f64"]
     ops = [op.upper() for op in csv(args.ops)]
+    large_cell_repetitions = min(args.repetitions, args.large_cell_repetitions)
 
     commit = git("rev-parse", "HEAD")
     version = eigen_version()
@@ -295,14 +309,25 @@ def main() -> int:
                     for name in names:
                         print(name)
                     continue
-                out_json = build_dir / "comparison" / f"{binary.name}.{isa}.{arm_key}.json"
-                status = run_binary(binary, names, args, env, pin, out_json)
-                if status != 0:
-                    failures.append(f"{binary.name} exited {status}")
-                if out_json.is_file():
-                    ctx, cells = parse_benchmark_json(out_json)
-                    context = context or ctx
-                    measurements += cells
+                # One call of a large cell is already a long average, and their
+                # repetitions were most of a run.
+                flops = cell_flops(binary, env)
+                large = [n for n in names if flops[n] > args.large_cell_flops]
+                groups = [
+                    ("", [n for n in names if n not in large], args.repetitions),
+                    (".large", large, large_cell_repetitions),
+                ]
+                for suffix, group, repetitions in groups:
+                    if not group:
+                        continue
+                    out_json = build_dir / "comparison" / f"{binary.name}.{isa}.{arm_key}{suffix}.json"
+                    status = run_binary(binary, group, repetitions, args, env, pin, out_json)
+                    if status != 0:
+                        failures.append(f"{binary.name} exited {status}")
+                    if out_json.is_file():
+                        ctx, cells = parse_benchmark_json(out_json)
+                        context = context or ctx
+                        measurements += cells
             if args.dry_run:
                 continue
             finished = dt.datetime.now(dt.timezone.utc)
@@ -343,6 +368,8 @@ def main() -> int:
                     "finished_utc": finished.isoformat(timespec="seconds"),
                     "duration_s": round((finished - started).total_seconds(), 1),
                     "threads": args.threads, "repetitions": args.repetitions, "min_time": args.min_time,
+                    "large_cell_flops": args.large_cell_flops,
+                    "large_cell_repetitions": large_cell_repetitions,
                     "pinning": " ".join(pin) or None,
                     "env": {k: env[k] for k in sorted(env) if k in THREAD_ENV_VARS or k in FIXED_ENV
                             or k in arm.get("thread_env", {})},

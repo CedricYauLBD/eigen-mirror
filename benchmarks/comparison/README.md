@@ -63,10 +63,12 @@ Benchmark names are `OP/arm/scalar/dim:value/...`, for example `GEMM/openblas/f6
    `bench_*_compare` binary with every library's thread count set to `--threads` (default 1), and
    writes `results/<id>/<eigen-commit>/<id>-<isa>-<arm>-<commit>-<time>.json`. `--ops`, `--scalars`,
    `--filter` and `--exclude` narrow a run; `--isa` selects other `[isa.*]` targets from the profile;
-   `--repetitions` (10) and `--min-time` (0.2s) go to Google Benchmark. The script refuses a worktree
-   with modified tracked files and a loaded machine, so that every file records the commit it
-   measured and conditions it was measured under; `--note` adds free text to the record. The largest
-   sizes in the GEMM grid take minutes per repetition, hence the `--exclude` above.
+   `--repetitions` (10) and `--min-time` (0.2s) go to Google Benchmark; cells above
+   `--large-cell-flops` (10^10) run `--large-cell-repetitions` (3), since one call there is already a
+   long average. The script refuses a worktree with modified tracked files and a loaded machine, so
+   that every file records the commit it measured and conditions it was measured under; `--note` adds
+   free text to the record. The largest sizes in the GEMM grid take minutes per repetition, hence the
+   `--exclude` above.
 
 4. **Make the page.** The website repository, <https://gitlab.com/libeigen/libeigen.gitlab.io>, has
    `scripts/benchmarks/plot_comparison.py`, which takes the result files and writes the charts, the
@@ -89,8 +91,11 @@ reference kernels, and run both through one driver, so that allocation, fill, va
 region and the counter cannot drift apart between the arms. Validate the reference result against
 Eigen outside the timed loop and report the flop count through `eigen_bench::setFlopRate` with a
 formula from `bench_common.h`. Register the grid with `REGISTER_COMPARISON_SCALARS`, composing it
-from the `EIGEN_BENCH_SIZES_*` lists in `bench_compare.h`; it registers both arms of each point
-adjacently so a ratio is never formed across minutes of drift. A source whose reference is a LAPACK
-routine carries the `// EIGEN_BENCH_REFERENCE_FAMILY: lapack` marker, alone on its line, so it is
-built Eigen-only against a library with no LAPACK. `ctest` runs one iteration of every tiny cell,
-which exercises the validation.
+from the `EIGEN_BENCH_SIZES_*` lists in `bench_compare.h` and naming the same flop formula, which
+the binary prints for run.py under `--eigen_bench_list_flops`. The macro registers both arms of each
+point adjacently so a ratio is never formed across minutes of drift. An Eigen decomposition that
+works in place factorizes when it binds its destination, so keep the operand, the destination and
+the kernel in `eigen_bench::reusedKernelCell` across Google Benchmark's entries into the body. A
+source whose reference is a LAPACK routine carries the `// EIGEN_BENCH_REFERENCE_FAMILY: lapack`
+marker, alone on its line, so it is built Eigen-only against a library with no LAPACK. `ctest` runs
+one iteration of every tiny cell, which exercises the validation.

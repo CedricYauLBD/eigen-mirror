@@ -98,6 +98,11 @@ class ReferenceGetrfKernel {
 };
 #endif
 
+template <typename Scalar>
+static double getrfFlops(Index n) {
+  return eigen_bench::getrfFlops<Scalar>(n, n);
+}
+
 template <typename Scalar, typename Kernel>
 static void runGetrf(benchmark::State& state) {
   const Index n = static_cast<Index>(state.range(0));
@@ -112,9 +117,11 @@ static void runGetrf(benchmark::State& state) {
   // A dense random operand: partial pivoting keeps the factorization stable
   // for it, and the check below is a residual, which conditioning does not
   // affect.
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(n, n);
-  ColMatrix<Scalar> out = a;
-  Kernel kernel(out);
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
+      {n}, [n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(n, n); });
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& out = cell.out;
+  Kernel& kernel = cell.kernel;
 
   static eigen_bench::ValidatedShapes<Index> validated;
   if (!validated.contains(n)) {
@@ -138,7 +145,7 @@ static void runGetrf(benchmark::State& state) {
     benchmark::ClobberMemory();
   }
 
-  eigen_bench::setFlopRate(state, eigen_bench::getrfFlops<Scalar>(n, n));
+  eigen_bench::setFlopRate(state, getrfFlops<Scalar>(n));
 }
 
 template <typename Scalar>
@@ -156,7 +163,7 @@ static void BM_GetrfReference(benchmark::State& state) {
 static const std::vector<std::string> kGetrfDimNames = {"n"};
 // clang-format off
 #define GETRF_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GETRF, BM_GetrfEigen, BM_GetrfReference, kGetrfDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GETRF, BM_GetrfEigen, BM_GetrfReference, kGetrfDimNames, getrfFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(GETRF_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

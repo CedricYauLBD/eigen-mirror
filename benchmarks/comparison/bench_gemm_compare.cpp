@@ -157,7 +157,7 @@ static void BM_GemmReference(benchmark::State& state) {
 static const std::vector<std::string> kGemmDimNames = {"m", "n", "k"};
 // clang-format off
 #define GEMM_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GEMM, BM_GemmEigen, BM_GemmReference, kGemmDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GEMM, BM_GemmEigen, BM_GemmReference, kGemmDimNames, eigen_bench::gemmFlops, __VA_ARGS__)
 #define GEMM_CUBE(n) GEMM_POINT(n, n, n)
 EIGEN_BENCH_SIZES_TO_4096(GEMM_CUBE) EIGEN_BENCH_SIZES_XLARGE(GEMM_CUBE)
 /* legacy_square_sweep */

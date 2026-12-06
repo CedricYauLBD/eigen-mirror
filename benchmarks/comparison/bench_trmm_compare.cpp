@@ -145,7 +145,7 @@ static void BM_TrmmReference(benchmark::State& state) {
 static const std::vector<std::string> kTrmmDimNames = {"m", "n"};
 // clang-format off
 #define TRMM_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(TRMM, BM_TrmmEigen, BM_TrmmReference, kTrmmDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(TRMM, BM_TrmmEigen, BM_TrmmReference, kTrmmDimNames, eigen_bench::trmmFlops, __VA_ARGS__)
 #define TRMM_SQUARE(n) TRMM_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(TRMM_SQUARE)
 /* few columns against a large triangle */

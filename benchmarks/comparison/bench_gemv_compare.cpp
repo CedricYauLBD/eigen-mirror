@@ -158,7 +158,7 @@ static void BM_GemvReference(benchmark::State& state) {
 static const std::vector<std::string> kGemvDimNames = {"m", "n"};
 // clang-format off
 #define GEMV_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GEMV, BM_GemvEigen, BM_GemvReference, kGemvDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(GEMV, BM_GemvEigen, BM_GemvReference, kGemvDimNames, eigen_bench::gemvFlops, __VA_ARGS__)
 #define GEMV_SQUARE(n) GEMV_POINT(n, n)
 EIGEN_BENCH_SIZES_SQUARE(GEMV_SQUARE)
 /* tall_skinny */

@@ -147,9 +147,11 @@ static void runGeqp3(benchmark::State& state) {
 
   // A random operand has full rank: the pivoting reorders columns and the
   // factorization runs all n steps.
-  const ColMatrix<Scalar> a = ColMatrix<Scalar>::Random(m, n);
-  ColMatrix<Scalar> out = a;
-  Kernel kernel(out);
+  auto& cell = eigen_bench::reusedKernelCell<Kernel>(
+      {m, n}, [m, n]() -> ColMatrix<Scalar> { return ColMatrix<Scalar>::Random(m, n); });
+  const ColMatrix<Scalar>& a = cell.a;
+  ColMatrix<Scalar>& out = cell.out;
+  Kernel& kernel = cell.kernel;
 
   static eigen_bench::ValidatedShapes<std::array<Index, 2>> validated;
   const std::array<Index, 2> shape = {m, n};
@@ -194,13 +196,18 @@ static void BM_Geqp3Reference(benchmark::State& state) {
 // Every shape has m >= n, the case the flop count is for.
 static const std::vector<std::string> kGeqp3DimNames = {"m", "n"};
 // clang-format off
-#define GEQP3_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(GEQP3, BM_Geqp3Eigen, BM_Geqp3Reference, kGeqp3DimNames, __VA_ARGS__)
+#define GEQP3_POINT(...)                                                               \
+  REGISTER_COMPARISON_SCALARS(GEQP3, BM_Geqp3Eigen, BM_Geqp3Reference, kGeqp3DimNames, \
+                              eigen_bench::geqrfFlops, __VA_ARGS__)
 #define GEQP3_SQUARE(n) GEQP3_POINT(n, n)
-EIGEN_BENCH_SIZES_SQUARE(GEQP3_SQUARE)
+// GEQRF's shapes without the squares above 4096, whose operands already exceed
+// the caches, and without 10000 x 4000. Eigen's column-pivoted QR is unblocked,
+// so those cells cost minutes per call: 4097 x 4097 and 10000 x 4000 alone took
+// half or more of a run's timed calls.
+EIGEN_BENCH_SIZES_TO_4096(GEQP3_SQUARE) EIGEN_BENCH_SIZES_ALIASING(GEQP3_SQUARE)
 /* tall and skinny */
 GEQP3_POINT(4096,8) GEQP3_POINT(4096,64) GEQP3_POINT(4096,256) GEQP3_POINT(4096,1024)
-GEQP3_POINT(10000,8) GEQP3_POINT(10000,100) GEQP3_POINT(10000,1000) GEQP3_POINT(10000,4000)
+GEQP3_POINT(10000,8) GEQP3_POINT(10000,100) GEQP3_POINT(10000,1000)
 GEQP3_POINT(100000,8) GEQP3_POINT(100000,64) GEQP3_POINT(100000,256)
 
 EIGEN_BENCH_COMPARISON_MAIN();

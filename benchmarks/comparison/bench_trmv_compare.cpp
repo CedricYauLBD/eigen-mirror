@@ -133,7 +133,7 @@ static void BM_TrmvReference(benchmark::State& state) {
 static const std::vector<std::string> kTrmvDimNames = {"n"};
 // clang-format off
 #define TRMV_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(TRMV, BM_TrmvEigen, BM_TrmvReference, kTrmvDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(TRMV, BM_TrmvEigen, BM_TrmvReference, kTrmvDimNames, eigen_bench::trmvFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(TRMV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

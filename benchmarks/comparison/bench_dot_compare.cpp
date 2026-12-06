@@ -105,9 +105,11 @@ static void BM_DotReference(benchmark::State& state) {
 
 static const std::vector<std::string> kDotDimNames = {"n"};
 // clang-format off
-#define DOT_POINT(...)                                                                                  \
-  REGISTER_COMPARISON_POINT(DOT, f32, float,  BM_DotEigen, BM_DotReference, kDotDimNames, __VA_ARGS__) \
-  REGISTER_COMPARISON_POINT(DOT, f64, double, BM_DotEigen, BM_DotReference, kDotDimNames, __VA_ARGS__)
+#define DOT_POINT(...)                                                                     \
+  REGISTER_COMPARISON_POINT(DOT, f32, float,  BM_DotEigen, BM_DotReference, kDotDimNames, \
+                            eigen_bench::dotFlops, __VA_ARGS__)                           \
+  REGISTER_COMPARISON_POINT(DOT, f64, double, BM_DotEigen, BM_DotReference, kDotDimNames, \
+                            eigen_bench::dotFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_VECTOR(DOT_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();

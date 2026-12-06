@@ -143,7 +143,7 @@ static void BM_SymvReference(benchmark::State& state) {
 static const std::vector<std::string> kSymvDimNames = {"n"};
 // clang-format off
 #define SYMV_POINT(...) \
-  REGISTER_COMPARISON_SCALARS(SYMV, BM_SymvEigen, BM_SymvReference, kSymvDimNames, __VA_ARGS__)
+  REGISTER_COMPARISON_SCALARS(SYMV, BM_SymvEigen, BM_SymvReference, kSymvDimNames, eigen_bench::symvFlops, __VA_ARGS__)
 EIGEN_BENCH_SIZES_SQUARE(SYMV_POINT)
 
 EIGEN_BENCH_COMPARISON_MAIN();
