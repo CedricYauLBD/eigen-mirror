@@ -1347,20 +1347,40 @@ void sparse_assign_diagonal_aliased_missing() {
   }
 }
 
-// Assigning the diagonal of an owning vector, or of a fixed-size expression, to a sparse matrix that already has room
-// for it does not allocate.
+// Whether ei_declare_aligned_stack_constructed_variable puts a buffer of `bytes` on the stack rather than the heap.
+inline bool stack_holds(std::size_t bytes) {
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
+  return bytes <= std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+#else
+  EIGEN_UNUSED_VARIABLE(bytes);
+  return false;
+#endif
+}
+
+// Assigning a diagonal to a sparse matrix that already has room for it does not allocate. An overwrite needs no
+// scratch. += and -= insert through a workspace of n indices, and a diagonal that is copied first takes n scalars:
+// those are checked only where the stack holds them, and the results are checked everywhere.
 template <int Options>
 void sparse_assign_diagonal_no_malloc() {
   using SparseType = SparseMatrix<double, Options>;
+  using StorageIndex = typename SparseType::StorageIndex;
+  const auto scratchOnStack = [](Index n, bool copied) {
+    return stack_holds(std::size_t(n) * sizeof(StorageIndex)) &&
+           (!copied || stack_holds(std::size_t(n) * sizeof(double)));
+  };
+  const bool inPlaceScratch = scratchOnStack(4, false), copyScratch = scratchOnStack(4, true);
   const Vector4d fixed(1, 2, 3, 4);
   const VectorXd dynamic = fixed;
   SparseType A(4, 4);
   A.setIdentity();
   internal::set_is_malloc_allowed(false);
   A = fixed.asDiagonal();
+  internal::set_is_malloc_allowed(!inPlaceScratch);
   A += fixed.asDiagonal();
   A -= (0.5 * fixed).asDiagonal();
+  internal::set_is_malloc_allowed(false);
   A = dynamic.asDiagonal();
+  internal::set_is_malloc_allowed(!inPlaceScratch);
   A += dynamic.asDiagonal();
   A -= DiagonalMatrix<double, 4>(fixed);
   internal::set_is_malloc_allowed(true);
@@ -1370,6 +1390,7 @@ void sparse_assign_diagonal_no_malloc() {
   const MatrixXd dense = MatrixXd::Random(4, 6);
   internal::set_is_malloc_allowed(false);
   A = (2.0 * dynamic).asDiagonal();
+  internal::set_is_malloc_allowed(!inPlaceScratch);
   A += dense.col(1).asDiagonal();
   A -= (dense.row(2).head(4) * 3.0).asDiagonal();
   A += dense.leftCols(4).diagonal().asDiagonal();
@@ -1381,16 +1402,17 @@ void sparse_assign_diagonal_no_malloc() {
   const VectorXd x = VectorXd::Random(large);
   SparseType B(large, large);
   B.setIdentity();
-  internal::set_is_malloc_allowed(false);
+  internal::set_is_malloc_allowed(!scratchOnStack(large, false));
   B += (2.0 * x).asDiagonal();
   B -= x.asDiagonal();
+  internal::set_is_malloc_allowed(false);
   B = (-x).asDiagonal();
   internal::set_is_malloc_allowed(true);
   VERIFY_IS_EQUAL(B.nonZeros(), large);
   VERIFY_IS_EQUAL(VectorXd(B.diagonal()), VectorXd(-x));
 
   // Any other expression, A's own diagonal included, is copied to the stack below EIGEN_STACK_ALLOCATION_LIMIT.
-  internal::set_is_malloc_allowed(false);
+  internal::set_is_malloc_allowed(!copyScratch);
   A = (dynamic + dynamic).asDiagonal();
   A += A.diagonal().reverse().asDiagonal();
   A -= dynamic.cwiseAbs().asDiagonal();
