@@ -797,7 +797,11 @@ void transposition_products_over_narrow_indices() {
 template <typename StorageIndex>
 void transposition_products_over_large_fixed_bound() {
 #if EIGEN_STACK_ALLOCATION_LIMIT > 0 && EIGEN_STACK_ALLOCATION_LIMIT < 4 * 46340
-  constexpr int kMaxSize = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(int)) + 1;
+  // A narrow index type must also be widened, which a small stack limit alone does not force.
+  constexpr int kStackBound = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(int)) + 1;
+  constexpr std::size_t kWidenedBound =
+      sizeof(StorageIndex) < sizeof(int) ? std::size_t(NumTraits<StorageIndex>::highest()) + 2 : 0;
+  constexpr int kMaxSize = std::size_t(kStackBound) > kWidenedBound ? kStackBound : int(kWidenedBound);
   using Dense = MatrixXd;
   const Index n = 10;
   Matrix<StorageIndex, Dynamic, 1> partners(n);
