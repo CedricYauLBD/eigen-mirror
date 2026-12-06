@@ -454,7 +454,9 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
 namespace internal {
 
 // The destination has an index type of its own: the full matrix has up to twice the entries of the stored triangle,
-// so they are counted in Index and must fit DestIndex, or std::bad_alloc is thrown as by the other insertion paths.
+// so they are counted in Index. The entry count and every stored inner index must fit DestIndex, or std::bad_alloc is
+// thrown as by the other insertion paths, before the destination is modified. The dimension itself may exceed the
+// range of DestIndex when the stored coordinates do not.
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
 void permute_symm_to_fullsymm(const MatrixType& mat,
                               SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
@@ -469,11 +471,15 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
   Dest& dest(_dest.derived());
   enum { StorageOrderMatch = int(Dest::IsRowMajor) == int(MatrixType::IsRowMajor) };
 
+  const Index maxStored = sparse_max_stored_entries<DestIndex>();
+  const auto checkStoredIndex = [maxStored](Index inner) {
+    if (inner > maxStored) throw_std_bad_alloc();
+  };
+
   Index size = mat.rows();
   VectorI count;
   count.resize(size);
   count.setZero();
-  dest.resize(size, size);
   for (Index j = 0; j < size; ++j) {
     Index jp = perm ? internal::convert_index<Index>(perm[j]) : j;
     for (MatIterator it(matEval, j); it; ++it) {
@@ -481,20 +487,28 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
       Index r = it.row();
       Index c = it.col();
       Index ip = perm ? internal::convert_index<Index>(perm[i]) : i;
-      EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower))
+      EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower)) {
+        checkStoredIndex(StorageOrderMatch ? ip : jp);
         count[StorageOrderMatch ? jp : ip]++;
-      else if (r == c)
+      } else if (r == c) {
+        checkStoredIndex(ip);
         count[ip]++;
-      else if ((Mode == Lower && r > c) || (Mode == Upper && r < c)) {
+      } else if ((Mode == Lower && r > c) || (Mode == Upper && r < c)) {
+        checkStoredIndex(numext::maxi(ip, jp));
         count[ip]++;
         count[jp]++;
       }
     }
   }
-  const Index nnz = count.sum();
-  if (nnz > sparse_max_stored_entries<DestIndex>()) throw_std_bad_alloc();
+  // The sum of the counts can exceed the range of Index.
+  Index nnz = 0;
+  for (Index j = 0; j < size; ++j) {
+    if (count[j] > maxStored - nnz) throw_std_bad_alloc();
+    nnz += count[j];
+  }
 
   // reserve space
+  dest.resize(size, size);
   dest.resizeNonZeros(nnz);
   dest.outerIndexPtr()[0] = 0;
   for (Index j = 0; j < size; ++j)

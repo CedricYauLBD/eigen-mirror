@@ -1558,6 +1558,56 @@ void test_sparse_selfadjoint_index_limit() {
 #endif
 }
 
+// A 257 by 257 matrix fits a signed char destination when its stored inner indices do; one that would need inner index
+// 256 throws std::bad_alloc and leaves the destination as it was.
+template <int Order>
+void test_sparse_selfadjoint_narrow_coordinates() {
+  using IntMat = SparseMatrix<double, Order, int>;
+  using CharMat = SparseMatrix<double, Order, signed char>;
+  using DenseMat = Matrix<double, Dynamic, Dynamic>;
+  const Index size = 257;
+  const auto makeMatrix = [size](const std::vector<Triplet<double, int>>& triplets) {
+    IntMat m(size, size);
+    m.setFromTriplets(triplets.begin(), triplets.end());
+    return m;
+  };
+
+  const IntMat fits = makeMatrix({{2, 2, 1.0}, {10, 2, 2.0}, {100, 50, 3.0}});
+  DenseMat ref = DenseMat::Zero(size, size);
+  ref(2, 2) = 1.0;
+  ref(10, 2) = ref(2, 10) = 2.0;
+  ref(100, 50) = ref(50, 100) = 3.0;
+  CharMat narrow = fits.template selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+  narrow = fits.transpose().template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+  const IntMat full = ref.sparseView();
+  narrow = full.template selfadjointView<Upper | Lower>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+
+#ifdef EIGEN_EXCEPTIONS
+  const auto throwsBadAlloc = [](const std::function<void()>& assign) {
+    try {
+      assign();
+    } catch (const std::bad_alloc&) {
+      return true;
+    }
+    return false;
+  };
+  // A diagonal entry at inner index 256, and an off-diagonal entry at (200, 1), one of whose two mirror images needs
+  // inner index 200.
+  const IntMat diagonal = makeMatrix({{256, 256, 1.0}});
+  const IntMat offDiagonal = makeMatrix({{200, 1, 1.0}});
+  VERIFY(throwsBadAlloc([&] { narrow = diagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throwsBadAlloc([&] { narrow = diagonal.template selfadjointView<Upper>(); }));
+  VERIFY(throwsBadAlloc([&] { narrow = offDiagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throwsBadAlloc([&] { narrow = offDiagonal.transpose().template selfadjointView<Upper>(); }));
+  const IntMat fullOffDiagonal = DenseMat(offDiagonal.toDense().template selfadjointView<Lower>()).sparseView();
+  VERIFY(throwsBadAlloc([&] { narrow = fullOffDiagonal.template selfadjointView<Upper | Lower>(); }));
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+#endif
+}
+
 // Pruned selects the pruned product and drops the entries whose product row or column is empty.
 template <bool Pruned, int LOrder, int ROrder, int DstOrder>
 void test_sparse_product_operand_order() {
@@ -2482,6 +2532,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<ColMajor>()));
     CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_narrow_coordinates<ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_narrow_coordinates<RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, ColMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, RowMajor, ColMajor>()));
