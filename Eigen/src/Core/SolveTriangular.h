@@ -101,6 +101,14 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic> {
       return;
     }
 
+    if (othersize == 1) {
+      using RhsVector = Block<Rhs, Side == OnTheLeft ? int(Rhs::RowsAtCompileTime) : 1,
+                              Side == OnTheLeft ? 1 : int(Rhs::ColsAtCompileTime)>;
+      RhsVector rhsVector(rhs, 0, 0, Side == OnTheLeft ? rhs.rows() : 1, Side == OnTheLeft ? 1 : rhs.cols());
+      triangular_solver_selector<Lhs, RhsVector, Side, Mode, NoUnrolling, 1>::run(lhs, rhsVector);
+      return;
+    }
+
     BlockingType blocking(rhs.rows(), rhs.cols(), size, 1, false);
 
     triangular_solve_matrix<Scalar, Index, Side, Mode, LhsProductTraits::NeedToConjugate,
