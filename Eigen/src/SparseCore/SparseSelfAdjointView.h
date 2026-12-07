@@ -454,8 +454,10 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
  ***************************************************************************/
 namespace internal {
 
-// Whether the arrays of a sparse object with compressed access include an outer index array, which is then never null.
-// Inner panels and transposes forward the arrays of the object they view; a SparseVector, and a Ref to one, has none.
+// Whether the arrays of a sparse object with compressed access include an outer index array. Its pointer is null only
+// for an empty object, such as a Map made with none. Inner panels and transposes forward the arrays of the object they
+// view. A SparseVector has none, nor has a panel or transpose of one. A Ref to a vector has one, but is excluded too,
+// as a vector at compile time.
 template <typename Xpr>
 struct symm_to_fullsymm_has_outer_array : bool_constant<!Xpr::IsVectorAtCompileTime> {};
 template <typename Xpr>
@@ -497,11 +499,11 @@ void symm_to_fullsymm_unpermuted(
   constexpr Index kMinBlockCopy = 8;
 
   const StorageIndex* outer = mat.outerIndexPtr();
-  eigen_internal_assert(outer != nullptr);
   const StorageIndex* innerNonZeros = mat.innerNonZeroPtr();
   const StorageIndex* indices = mat.innerIndexPtr();
   const Scalar* values = mat.valuePtr();
   Index size = mat.outerSize();
+  eigen_internal_assert(size == 0 || outer != nullptr);
 
   // kept[j] = entries of vector j in the triangle, count[v] = entries mirrored into vector v. Each fits StorageIndex,
   // as mat stores that many entries, but their sum need not. A mirrored entry stores its outer index j as an inner

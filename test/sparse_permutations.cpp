@@ -626,6 +626,20 @@ void sparse_selfadjoint_to_full_vector_panel() {
   VERIFY_IS_EQUAL(full.coeff(0, 0), Scalar(3));
 }
 
+// An empty Map may be made without an outer index array. The array path then reads none of it.
+template <typename Scalar>
+void sparse_selfadjoint_to_full_empty_map() {
+  using EmptyMap = Map<const SparseMatrix<Scalar>>;
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, EmptyMap>::value));
+  EmptyMap empty(0, 0, 0, nullptr, nullptr, nullptr);
+  SparseMatrix<Scalar> full(2, 2);
+  full.insert(1, 0) = Scalar(1);
+  full = empty.template selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(full.rows(), 0);
+  VERIFY_IS_EQUAL(full.cols(), 0);
+  VERIFY_IS_EQUAL(full.nonZeros(), 0);
+}
+
 // Asserts that the full copy of the triangle Mode of src throws std::bad_alloc and leaves the destination as it was,
 // through the public assignment, through symm_to_fullsymm, which reads src's arrays, and through the general path of
 // permute_symm_to_fullsymm.
@@ -1069,6 +1083,7 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
     CALL_SUBTEST_2((sparse_selfadjoint_to_full_all<std::complex<double>>()));
   }
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_vector_panel<double>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_empty_map<double>()));
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<ColMajor, ColMajor>()));
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<ColMajor, RowMajor>()));
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<RowMajor, ColMajor>()));
