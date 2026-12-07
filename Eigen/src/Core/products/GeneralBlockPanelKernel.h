@@ -1513,8 +1513,9 @@ constexpr int gebp_depth_unroll_factor = 8;
 template <int MrPackets, int NrCols>
 struct gebp_peeled_loop {
 #ifndef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
-  // Keep both packets for each column local across the depth block. A native packet times a scalar
-  // broadcasts the RHS without forwarding each update through the lane and conjugation helpers at -O0.
+  // Without FMA, the generic path computes c = padd(pmul(a, b), c). This overload computes the same sums in the
+  // same order, but keeps the accumulators in locals and uses vector-extension operators, which stay inline at -O0.
+  // It is selected at every optimization level.
   template <typename Packet, typename Scalar, int Arch, typename LhsArray, typename AccArray, typename AccArrayD,
             std::enable_if_t<MrPackets == 2 && NrCols == 4 && has_native_packet_scalar_product<Packet>::value &&
                                  std::is_same<Scalar, typename unpacket_traits<Packet>::type>::value,
@@ -1768,8 +1769,8 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       mr >= LhsProgressQuarter
           ? peeled_mc_half + ((rows - peeled_mc_half) / (LhsProgressQuarter)) * (LhsProgressQuarter)
           : 0;
-  constexpr int pk = gebp_depth_unroll_factor;  // NOTE Such a large peeling factor is important for large matrices (~
-                                                // +5% when >1000 on Haswell)
+  // NOTE Such a large peeling factor is important for large matrices (~ +5% when >1000 on Haswell)
+  constexpr int pk = gebp_depth_unroll_factor;
   const Index peeled_kc = depth & ~(pk - 1);
   const int prefetch_res_offset = 32 / sizeof(ResScalar);
 
