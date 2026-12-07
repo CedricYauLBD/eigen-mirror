@@ -18,6 +18,130 @@ namespace Eigen {
 
 namespace internal {
 
+template <typename Scalar>
+EIGEN_STRONG_INLINE Scalar trsv_multiply(const Scalar& a, const Scalar& b) {
+  return a * b;
+}
+
+// Without the C99 Annex G recovery of infinite products.
+template <typename T>
+EIGEN_STRONG_INLINE std::complex<T> trsv_multiply(const std::complex<T>& a, const std::complex<T>& b) {
+  return complex_multiply(a, b);
+}
+
+// 1 / a for a with a safe reciprocal (see has_safe_reciprocal).
+template <typename Scalar>
+EIGEN_STRONG_INLINE Scalar trsv_reciprocal(const Scalar& a) {
+  return Scalar(1) / a;
+}
+
+// b = a / norm1(a) has |b|^2 in [1/2, 1], so no intermediate step of 1 / a = conj(b) (1 / norm1(a)) / |b|^2 overflows
+// for a with a safe reciprocal. Only the smaller component of b can underflow, at no cost in normwise accuracy.
+template <typename T>
+EIGEN_STRONG_INLINE std::complex<T> trsv_reciprocal(const std::complex<T>& a) {
+  const T scale = T(1) / numext::norm1(a);
+  const T re = numext::real(a) * scale;
+  const T im = numext::imag(a) * scale;
+  const T factor = scale / (re * re + im * im);
+  return std::complex<T>(re * factor, -im * factor);
+}
+
+// Solves the Width x Width diagonal block of tri at (start, start) for x, unrolled: column k = 0, .., Width - 1
+// (Lower) or Width - 1, .., 0 (Upper) multiplies x[k] by inv[k] = 1 / tri(k, k), then subtracts x[k] times the rest of
+// the column from x.
+template <int Mode, int Width, int K = 0>
+struct trsv_panel_solve {
+  static constexpr bool IsLower = (Mode & Lower) == Lower;
+  static constexpr int kColumn = IsLower ? K : Width - 1 - K;
+  static constexpr int kBegin = IsLower ? kColumn + 1 : 0;
+  static constexpr int kEnd = IsLower ? Width : kColumn;
+
+  template <int J, int End>
+  struct update {
+    template <typename Tri, typename Index, typename Scalar>
+    static EIGEN_ALWAYS_INLINE void run(const Tri& tri, Index start, Scalar xk, Scalar* x) {
+      x[J] -= trsv_multiply(xk, tri.coeff(start + J, start + kColumn));
+      update<J + 1, End>::run(tri, start, xk, x);
+    }
+  };
+  template <int End>
+  struct update<End, End> {
+    template <typename Tri, typename Index, typename Scalar>
+    static EIGEN_ALWAYS_INLINE void run(const Tri&, Index, Scalar, Scalar*) {}
+  };
+
+  template <typename Tri, typename Index, typename Scalar>
+  static EIGEN_ALWAYS_INLINE void run(const Tri& tri, Index start, Scalar* x, const Scalar* inv) {
+    if (!is_identically_zero(x[kColumn])) {
+      EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) x[kColumn] = trsv_multiply(x[kColumn], inv[kColumn]);
+      update<kBegin, kEnd>::run(tri, start, x[kColumn], x);
+    }
+    trsv_panel_solve<Mode, Width, K + 1>::run(tri, start, x, inv);
+  }
+};
+
+template <int Mode, int Width>
+struct trsv_panel_solve<Mode, Width, Width> {
+  template <typename Tri, typename Index, typename Scalar>
+  static EIGEN_ALWAYS_INLINE void run(const Tri&, Index, Scalar*, const Scalar*) {}
+};
+
+// Solves the panel in registers and returns true, unless a diagonal coefficient lacks a safe reciprocal: then it
+// returns false, and the caller divides.
+template <int Mode, int Width, typename Tri, typename Index, typename Scalar>
+EIGEN_ALWAYS_INLINE bool trsv_solve_panel_in_registers(const Tri& tri, Index start, Scalar* rhs) {
+  // Value-initialized: under UnitDiag it is never read, but GCC at -O0 warns that it may be.
+  Scalar inv[Width] = {};
+  EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) {
+    bool safe = true;
+    for (int k = 0; k < Width; ++k) safe &= has_safe_reciprocal(tri.coeff(start + k, start + k));
+    if (!safe) return false;
+    for (int k = 0; k < Width; ++k) inv[k] = trsv_reciprocal(tri.coeff(start + k, start + k));
+  }
+  Scalar x[Width];
+  for (int k = 0; k < Width; ++k) x[k] = rhs[start + k];
+  trsv_panel_solve<Mode, Width>::run(tri, start, x, inv);
+  for (int k = 0; k < Width; ++k) rhs[start + k] = x[k];
+  return true;
+}
+
+// Solves a panel of width w <= Width in registers; see trsv_solve_panel_in_registers.
+template <int Mode, int Width>
+struct trsv_panel_dispatch {
+  template <typename Tri, typename Index, typename Scalar>
+  static EIGEN_ALWAYS_INLINE bool run(Index w, const Tri& tri, Index start, Scalar* rhs) {
+    if (w == Width) return trsv_solve_panel_in_registers<Mode, Width>(tri, start, rhs);
+    return trsv_panel_dispatch<Mode, Width - 1>::run(w, tri, start, rhs);
+  }
+};
+
+template <int Mode>
+struct trsv_panel_dispatch<Mode, 0> {
+  template <typename Tri, typename Index, typename Scalar>
+  static EIGEN_ALWAYS_INLINE bool run(Index, const Tri&, Index, Scalar*) {
+    return false;
+  }
+};
+
+// Built-in real and complex scalars are solved in registers when the triangle has the same scalar type; others keep
+// the loops below, and so do panels wider than 8, since the unrolled code grows as Width^3.
+template <int Mode, int Width, typename Tri, typename Index, typename Scalar>
+EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, Index start, Scalar* rhs, true_type) {
+  return trsv_panel_dispatch<Mode, Width>::run(w, tri, start, rhs);
+}
+
+template <int Mode, int Width, typename Tri, typename Index, typename Scalar>
+EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index, const Tri&, Index, Scalar*, false_type) {
+  return false;
+}
+
+template <int Mode, int Width, typename Tri, typename Index, typename Scalar>
+EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, Index start, Scalar* rhs) {
+  using InRegisters = bool_constant<std::is_floating_point<typename NumTraits<Scalar>::Real>::value &&
+                                    std::is_same<typename Tri::Scalar, Scalar>::value>;
+  return trsv_try_panel_in_registers<Mode, plain_enum_min(Width, 8)>(w, tri, start, rhs, InRegisters());
+}
+
 template <typename LhsScalar, typename RhsScalar, typename Index, int Mode, bool Conjugate, int StorageOrder>
 struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheRight, Mode, Conjugate, StorageOrder> {
   static void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
@@ -59,6 +183,8 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
                                                   RhsMapper(rhs + startCol, 1), rhs + startRow, 1, RhsScalar(-1));
       }
 
+      const Index startBlock = IsLower ? pi : pi - actualPanelWidth;
+      if (trsv_try_panel_in_registers<Mode, PanelWidth>(actualPanelWidth, cjLhs, startBlock, rhs)) continue;
       for (Index k = 0; k < actualPanelWidth; ++k) {
         Index i = IsLower ? pi + k : pi - k - 1;
         Index s = IsLower ? pi : i + 1;
@@ -94,14 +220,16 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
       Index startBlock = IsLower ? pi : pi - actualPanelWidth;
       Index endBlock = IsLower ? pi + actualPanelWidth : 0;
 
-      for (Index k = 0; k < actualPanelWidth; ++k) {
-        Index i = IsLower ? pi + k : pi - k - 1;
-        if (!is_identically_zero(rhs[i])) {
-          EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs.coeff(i, i);
+      if (!trsv_try_panel_in_registers<Mode, PanelWidth>(actualPanelWidth, cjLhs, startBlock, rhs)) {
+        for (Index k = 0; k < actualPanelWidth; ++k) {
+          Index i = IsLower ? pi + k : pi - k - 1;
+          if (!is_identically_zero(rhs[i])) {
+            EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs.coeff(i, i);
 
-          Index r = actualPanelWidth - k - 1;  // remaining size
-          Index s = IsLower ? i + 1 : i - r;
-          if (r > 0) Map<Matrix<RhsScalar, Dynamic, 1> >(rhs + s, r) -= rhs[i] * cjLhs.col(i).segment(s, r);
+            Index r = actualPanelWidth - k - 1;  // remaining size
+            Index s = IsLower ? i + 1 : i - r;
+            if (r > 0) Map<Matrix<RhsScalar, Dynamic, 1> >(rhs + s, r) -= rhs[i] * cjLhs.col(i).segment(s, r);
+          }
         }
       }
       Index r = IsLower ? size - endBlock : startBlock;  // remaining size

@@ -65,10 +65,11 @@ static void BM_TRSM_Right(benchmark::State& state) {
 }
 
 // ---------- TRSV benchmarks ----------
-// Only Lower is benchmarked; Upper exercises the same kernel via transposed storage.
 
-BENCHMARK(BM_TRSV<float, Lower>)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_float_Lower");
-BENCHMARK(BM_TRSV<double, Lower>)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_double_Lower");
+BENCHMARK(BM_TRSV<float, Lower>)->Arg(8)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_float_Lower");
+BENCHMARK(BM_TRSV<double, Lower>)->Arg(8)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_double_Lower");
+BENCHMARK(BM_TRSV<float, Upper>)->Arg(8)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_float_Upper");
+BENCHMARK(BM_TRSV<double, Upper>)->Arg(8)->Arg(32)->Arg(128)->Arg(512)->Name("TRSV_double_Upper");
 
 // ---------- TRSM Left benchmarks ----------
 
