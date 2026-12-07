@@ -314,9 +314,10 @@ void sparse_permutations_all(int size) {
 }
 
 // Copies of a self-adjoint view into a full matrix, for a source read through its arrays (a SparseMatrix, compressed or
-// not, or a Map) or through its evaluator, against a dense reference. Vectors hold 0 to 40 entries, around the length
-// from which the vectors in the triangle are copied as blocks, and some have no diagonal entry. The other triangle of
-// the source holds unrelated values, which the copy must ignore.
+// not, a Map, a Ref, a Transpose or an inner panel) or through its evaluator, against a dense reference. Vectors hold 0
+// to 40 entries, around the length from which the vectors in the triangle are copied as blocks, and some have no
+// diagonal entry. Each source is built from the triangle alone, whose longer vectors are copied as blocks, and with
+// unrelated values in the other triangle, which the copy must ignore entry by entry.
 template <typename Scalar, int SrcOrder, int DstOrder, typename StorageIndex, int Mode>
 void sparse_selfadjoint_to_full() {
   using Src = SparseMatrix<Scalar, SrcOrder, StorageIndex>;
@@ -338,39 +339,56 @@ void sparse_selfadjoint_to_full() {
   DenseMatrix full = triangle.template selfadjointView<Mode>();
   Index triangleNonZeros = (triangle.array() != Scalar(0)).count();
   Index diagonalNonZeros = (triangle.diagonal().array() != Scalar(0)).count();
-  Src tri = triangle.sparseView(), both = DenseMatrix(triangle + other).sparseView();
+  using SrcTransposed = SparseMatrix<Scalar, SrcOrder == ColMajor ? RowMajor : ColMajor, StorageIndex>;
 
   auto check = [&](const Dst& res, bool sorted) {
     VERIFY_IS_EQUAL(res.nonZeros(), 2 * triangleNonZeros - diagonalNonZeros);
     VERIFY_IS_CWISE_EQUAL(res.toDense(), full);
     if (sorted) VERIFY(is_sorted(res));
   };
-  check(Dst(tri.template selfadjointView<Mode>()), true);
-  check(Dst(both.template selfadjointView<Mode>()), true);
-  check(Dst(make_map(both).template selfadjointView<Mode>()), true);
-  // An expression, read through its evaluator.
-  check(Dst((tri + Src(n, n)).template selfadjointView<Mode>()), true);
-  // An inner panel of an expression derives from SparseCompressedBase but has no arrays: read through its evaluator.
-  const Index offset = 5;
-  DenseMatrix padded = DenseMatrix::Zero(SrcOrder == RowMajor ? n + offset : n, SrcOrder == ColMajor ? n + offset : n);
-  padded.block(SrcOrder == RowMajor ? offset : 0, SrcOrder == ColMajor ? offset : 0, n, n) = triangle + other;
-  const Src wide = padded.sparseView();
-  check(Dst((wide + Src(wide.rows(), wide.cols())).innerVectors(offset, n).template selfadjointView<Mode>()), true);
+  for (const DenseMatrix& source : {triangle, DenseMatrix(triangle + other)}) {
+    Src src = source.sparseView();
+    check(Dst(src.template selfadjointView<Mode>()), true);
+    check(Dst(make_map(src).template selfadjointView<Mode>()), true);
+    check(Dst(Ref<const Src>(src).template selfadjointView<Mode>()), true);
+    SrcTransposed srcTransposed = DenseMatrix(source.transpose()).sparseView();
+    check(Dst(srcTransposed.transpose().template selfadjointView<Mode>()), true);
+    // An expression, read through its evaluator.
+    check(Dst((src + Src(n, n)).template selfadjointView<Mode>()), true);
+    // Inner panels starting past the first outer vector: of a matrix, read through its arrays, and of an expression,
+    // which derives from SparseCompressedBase but has no arrays, read through its evaluator.
+    Index offset = 5;
+    DenseMatrix padded =
+        DenseMatrix::Zero(SrcOrder == RowMajor ? n + offset : n, SrcOrder == ColMajor ? n + offset : n);
+    padded.block(SrcOrder == RowMajor ? offset : 0, SrcOrder == ColMajor ? offset : 0, n, n) = source;
+    Src wide = padded.sparseView();
+    check(Dst(wide.innerVectors(offset, n).template selfadjointView<Mode>()), true);
+    check(Dst((wide + Src(wide.rows(), wide.cols())).innerVectors(offset, n).template selfadjointView<Mode>()), true);
 
-  // Uncompressed, with spare room after each vector.
-  Src gaps = both;
-  gaps.reserve(Matrix<StorageIndex, Dynamic, 1>::Constant(n, 3));
-  VERIFY(!gaps.isCompressed());
-  check(Dst(gaps.template selfadjointView<Mode>()), true);
+    // Uncompressed, with spare room after each vector.
+    Src gaps = src;
+    gaps.reserve(Matrix<StorageIndex, Dynamic, 1>::Constant(n, 3));
+    VERIFY(!gaps.isCompressed());
+    check(Dst(gaps.template selfadjointView<Mode>()), true);
 
-  // Unsorted: the entries of each vector reversed.
-  Src reversed = both;
-  for (Index j = 0; j < n; ++j) {
-    Index begin = reversed.outerIndexPtr()[j], end = reversed.outerIndexPtr()[j + 1];
-    std::reverse(reversed.innerIndexPtr() + begin, reversed.innerIndexPtr() + end);
-    std::reverse(reversed.valuePtr() + begin, reversed.valuePtr() + end);
+    // Unsorted: the entries of each vector reversed.
+    Src reversed = src;
+    for (Index j = 0; j < n; ++j) {
+      Index begin = reversed.outerIndexPtr()[j], end = reversed.outerIndexPtr()[j + 1];
+      std::reverse(reversed.innerIndexPtr() + begin, reversed.innerIndexPtr() + end);
+      std::reverse(reversed.valuePtr() + begin, reversed.valuePtr() + end);
+    }
+    check(Dst(reversed.template selfadjointView<Mode>()), false);
   }
-  check(Dst(reversed.template selfadjointView<Mode>()), false);
+
+  // The symmetric, not Hermitian, copy that SimplicialCholesky makes: no entry is conjugated.
+  Src tri = triangle.sparseView();
+  Dst symmetric;
+  internal::permute_symm_to_fullsymm<Mode, true>(tri, symmetric, nullptr);
+  DenseMatrix strict = triangle;
+  strict.diagonal().setZero();
+  VERIFY_IS_CWISE_EQUAL(symmetric.toDense(), DenseMatrix(triangle + strict.transpose()));
+  VERIFY(is_sorted(symmetric));
 }
 
 template <typename Scalar>
@@ -383,6 +401,7 @@ void sparse_selfadjoint_to_full_all() {
   STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<
                 Lower, CwiseBinaryOp<internal::scalar_sum_op<Scalar>, const Sp, const Sp>>::value));
   STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, Block<Sp, Dynamic, Dynamic, true>>::value));
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Upper, Transpose<const Sp>>::value));
   using Sum = CwiseBinaryOp<internal::scalar_sum_op<Scalar>, const Sp, const Sp>;
   STATIC_CHECK((!internal::symm_to_fullsymm_reads_arrays<Lower, Block<Sum, Dynamic, Dynamic, true>>::value));
   CALL_SUBTEST((sparse_selfadjoint_to_full<Scalar, ColMajor, ColMajor, int, Lower>()));
