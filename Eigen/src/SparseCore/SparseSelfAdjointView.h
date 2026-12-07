@@ -489,23 +489,36 @@ bool symm_to_fullsymm_unpermuted(
   const Scalar* values = mat.valuePtr();
   Index size = mat.outerSize();
 
-  // count[v] = entries mirrored into vector v; dest's outer index holds the entries kept in place until the sum.
-  VectorI count = VectorI::Zero(size);
-  dest.resize(size, size);
-  StorageIndex* destOuter = dest.outerIndexPtr();
+  // kept[j] = entries of vector j in the triangle, count[v] = entries mirrored into vector v. Each fits StorageIndex,
+  // as mat stores that many entries, but their sum need not. A mirrored entry stores its outer index j as an inner
+  // index, which exceeds the range of StorageIndex when j does and i < j (!InnerGE). Either throws std::bad_alloc
+  // before dest is modified, as in permute_symm_to_fullsymm.
+  VectorI kept(size), count = VectorI::Zero(size);
+  const Index maxStored = sparse_max_stored_entries<StorageIndex>();
+  Index total = 0;
   for (Index j = 0; j < size; ++j) {
     Index begin = outer[j], end = innerNonZeros ? begin + innerNonZeros[j] : outer[j + 1];
-    Index inPlace = 0;
+    Index inPlace = 0, mirrored = 0;
     for (Index p = begin; p < end; ++p) {
       Index i = indices[p];
       if (!(InnerGE ? i >= j : i <= j)) continue;
       ++inPlace;
-      if (i != j) ++count[i];
+      if (i != j) {
+        ++mirrored;
+        ++count[i];
+      }
     }
-    destOuter[j + 1] = convert_index<StorageIndex>(inPlace);
+    if ((!InnerGE && mirrored > 0 && j > maxStored) || inPlace > maxStored - total) throw_std_bad_alloc();
+    total += inPlace;
+    if (mirrored > maxStored - total) throw_std_bad_alloc();
+    total += mirrored;
+    kept[j] = convert_index<StorageIndex>(inPlace);
   }
+  dest.resize(size, size);
+  StorageIndex* destOuter = dest.outerIndexPtr();
   destOuter[0] = 0;
-  for (Index v = 0; v < size; ++v) destOuter[v + 1] += destOuter[v] + count[v];
+  for (Index v = 0; v < size; ++v)
+    destOuter[v + 1] = convert_index<StorageIndex>(Index(destOuter[v]) + Index(kept[v]) + Index(count[v]));
   dest.resizeNonZeros(destOuter[size]);
   StorageIndex* destIndices = dest.innerIndexPtr();
   Scalar* destValues = dest.valuePtr();

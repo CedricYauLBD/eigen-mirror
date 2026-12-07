@@ -413,6 +413,80 @@ void sparse_selfadjoint_to_full_movable() {
   VERIFY(is_sorted(back));
 }
 
+// Asserts that the full copy of the triangle Mode of src throws std::bad_alloc and leaves the destination as it was,
+// through the public assignment and through permute_symm_to_fullsymm itself.
+template <int Mode, typename Dst, typename Src>
+void verify_full_copy_throws(const Src& src) {
+#ifdef EIGEN_EXCEPTIONS
+  for (int direct = 0; direct < 2; ++direct) {
+    Dst dst(2, 2);
+    dst.insert(1, 0) = 3.0;
+    bool threw = false;
+    try {
+      if (direct)
+        internal::permute_symm_to_fullsymm<Mode, false>(src, dst, nullptr);
+      else
+        dst = src.template selfadjointView<Mode>();
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    VERIFY(threw);
+    VERIFY_IS_EQUAL(dst.rows(), 2);
+    VERIFY_IS_EQUAL(dst.nonZeros(), 1);
+    VERIFY_IS_EQUAL(dst.coeff(1, 0), 3.0);
+  }
+#else
+  EIGEN_UNUSED_VARIABLE(src);
+#endif
+}
+
+// The full copy read from the arrays checks what permute_symm_to_fullsymm checks, with signed char indices: 63 entries
+// below the diagonal and one on it make 127 entries and fit, 64 below it make 128 and throw. A 300 x 300 source with
+// one entry off the diagonal at inner index 5 and outer index j fits for j = 100, and throws for j = 200, which the
+// full matrix also stores as an inner index.
+template <int SrcOrder, int DstOrder>
+void sparse_selfadjoint_to_full_index_limit() {
+  using Src = SparseMatrix<double, SrcOrder, signed char>;
+  using Dst = SparseMatrix<double, DstOrder, signed char>;
+  using DenseMat = Matrix<double, Dynamic, Dynamic>;
+  // The triangle in which the source stores (5, j) or (j, 5) at inner index 5.
+  constexpr int Far = SrcOrder == ColMajor ? Upper : Lower;
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Lower, Src>::value));
+  STATIC_CHECK((internal::symm_to_fullsymm_reads_arrays<Far, Src>::value));
+
+  const auto lower = [](Index n, Index strict, bool diagonal) {
+    std::vector<Triplet<double, int>> triplets;
+    for (int j = 0; j < n; ++j)
+      for (int i = j + 1; i < n && Index(triplets.size()) < strict; ++i) triplets.emplace_back(i, j, 1.0 + i + j);
+    if (diagonal) triplets.emplace_back(0, 0, 1.0);
+    Src m(n, n);
+    m.setFromTriplets(triplets.begin(), triplets.end());
+    return m;
+  };
+  const auto far = [](Index j) {
+    Src m(300, 300);
+    if (SrcOrder == ColMajor)
+      m.insert(5, j) = 2.0;
+    else
+      m.insert(j, 5) = 2.0;
+    m.makeCompressed();
+    return m;
+  };
+
+  const Src fits = lower(12, 63, true);
+  const Dst full = fits.template selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(full.nonZeros(), 127);
+  VERIFY_IS_EQUAL(DenseMat(full), DenseMat(DenseMat(fits).selfadjointView<Lower>()));
+  const Src near = far(100);
+  const Dst nearFull = near.template selfadjointView<Far>();
+  VERIFY_IS_EQUAL(nearFull.nonZeros(), 2);
+  VERIFY_IS_EQUAL(nearFull.coeff(5, 100), 2.0);
+  VERIFY_IS_EQUAL(nearFull.coeff(100, 5), 2.0);
+
+  verify_full_copy_throws<Lower, Dst>(lower(12, 64, false));
+  verify_full_copy_throws<Far, Dst>(far(200));
+}
+
 // Products of permutations with a sparse matrix and with products of one, for both storage orders of the matrix and of
 // the destination, against a dense reference.
 template <int SrcOrder, int DstOrder>
@@ -772,6 +846,10 @@ EIGEN_DECLARE_TEST(sparse_permutations) {
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<ColMajor, RowMajor>()));
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<RowMajor, ColMajor>()));
   CALL_SUBTEST_1((sparse_selfadjoint_to_full_movable<RowMajor, RowMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_index_limit<ColMajor, ColMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_index_limit<ColMajor, RowMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_index_limit<RowMajor, ColMajor>()));
+  CALL_SUBTEST_1((sparse_selfadjoint_to_full_index_limit<RowMajor, RowMajor>()));
 
   VERIFY((std::is_same<
           internal::permutation_matrix_product<SparseMatrix<double>, OnTheRight, false, SparseShape>::ReturnType,
