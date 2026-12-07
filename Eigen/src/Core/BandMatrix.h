@@ -680,28 +680,27 @@ struct generic_product_impl<Lhs, Rhs, BandShape, DenseShape, ProductTag>
   template <typename Dest>
   static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.setZero();
-    accumulate<false>(dst, lhs, rhs);
+    accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
   static void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    accumulate<false>(dst, lhs, rhs);
+    accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
   static void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    accumulate<true>(dst, lhs, rhs);
+    accumulate<-1>(dst, lhs, rhs);
   }
 
-  template <bool Subtract, typename Dest>
+  // dst += Sign * lhs * rhs. dense_block_update instantiates only the operator of that sign: C++14 compiles both arms
+  // of EIGEN_IF_CONSTEXPR, and bool has no subtraction. dst may be an Array, so the blocks are viewed as matrices.
+  template <int Sign, typename Dest>
   static void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename nested_eval<Rhs, Dynamic>::type actualRhs(rhs);
     lhs.forEachDiagonal([&dst, &actualRhs](Index k, const auto& d) {
-      auto dstRows = dst.middleRows(numext::maxi<Index>(0, -k), d.size());
-      EIGEN_IF_CONSTEXPR (Subtract)
-        dstRows -= d.asDiagonal() * actualRhs.middleRows(numext::maxi<Index>(0, k), d.size());
-      else
-        dstRows += d.asDiagonal() * actualRhs.middleRows(numext::maxi<Index>(0, k), d.size());
+      dense_block_update<false, Sign>::run(dst.middleRows(numext::maxi<Index>(0, -k), d.size()).matrix(),
+                                           d.asDiagonal() * actualRhs.middleRows(numext::maxi<Index>(0, k), d.size()));
     });
   }
 
@@ -710,7 +709,7 @@ struct generic_product_impl<Lhs, Rhs, BandShape, DenseShape, ProductTag>
     // Each diagonal reads the dense operand again.
     typename nested_eval<Rhs, Dynamic>::type actualRhs(rhs);
     lhs.forEachDiagonal([&dst, &actualRhs, &alpha](Index k, const auto& d) {
-      dst.middleRows(numext::maxi<Index>(0, -k), d.size()) +=
+      dst.middleRows(numext::maxi<Index>(0, -k), d.size()).matrix() +=
           (alpha * d).asDiagonal() * actualRhs.middleRows(numext::maxi<Index>(0, k), d.size());
     });
   }
@@ -726,28 +725,25 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
   template <typename Dest>
   static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.setZero();
-    accumulate<false>(dst, lhs, rhs);
+    accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
   static void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    accumulate<false>(dst, lhs, rhs);
+    accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
   static void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    accumulate<true>(dst, lhs, rhs);
+    accumulate<-1>(dst, lhs, rhs);
   }
 
-  template <bool Subtract, typename Dest>
+  template <int Sign, typename Dest>
   static void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename nested_eval<Lhs, Dynamic>::type actualLhs(lhs);
     rhs.forEachDiagonal([&dst, &actualLhs](Index k, const auto& d) {
-      auto dstCols = dst.middleCols(numext::maxi<Index>(0, k), d.size());
-      EIGEN_IF_CONSTEXPR (Subtract)
-        dstCols -= actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size()) * d.asDiagonal();
-      else
-        dstCols += actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size()) * d.asDiagonal();
+      dense_block_update<false, Sign>::run(dst.middleCols(numext::maxi<Index>(0, k), d.size()).matrix(),
+                                           actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size()) * d.asDiagonal());
     });
   }
 
@@ -755,7 +751,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
   static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     typename nested_eval<Lhs, Dynamic>::type actualLhs(lhs);
     rhs.forEachDiagonal([&dst, &actualLhs, &alpha](Index k, const auto& d) {
-      dst.middleCols(numext::maxi<Index>(0, k), d.size()) +=
+      dst.middleCols(numext::maxi<Index>(0, k), d.size()).matrix() +=
           (alpha * actualLhs.middleCols(numext::maxi<Index>(0, -k), d.size())) * d.asDiagonal();
     });
   }
