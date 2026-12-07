@@ -125,8 +125,6 @@ struct trsv_panel_dispatch<Mode, 0, SafeDiagonal> {
   }
 };
 
-// Built-in real and complex scalars are solved in registers when the triangle has the same scalar type; others keep
-// the loops below, and so do panels wider than 8, since the unrolled code grows as Width^3.
 template <int Mode, int Width, bool SafeDiagonal, typename Tri, typename Index, typename Scalar>
 EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, Index start, Scalar* rhs, true_type) {
   return trsv_panel_dispatch<Mode, Width, SafeDiagonal>::run(w, tri, start, rhs);
@@ -137,6 +135,8 @@ EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index, const Tri&, Index, S
   return false;
 }
 
+// Built-in real and complex scalars are solved in registers when the triangle has the same scalar type; others keep
+// the loops below, and so do panels wider than 8, since the unrolled code grows as Width^3.
 template <int Mode, int Width, bool SafeDiagonal, typename Tri, typename Index, typename Scalar>
 EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, Index start, Scalar* rhs) {
   using InRegisters = bool_constant<std::is_floating_point<typename NumTraits<Scalar>::Real>::value &&
