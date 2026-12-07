@@ -157,9 +157,9 @@ void sparse_dense_product_openmp_scratch_gate() {
 
 void sparse_wide_assembly_count() {
 #ifdef EIGEN_EXCEPTIONS
-  SparseMatrix<double, ColMajor, long long> matrix(1, 1);
-  Matrix<long long, 1, 1> counts;
-  counts[0] = 1LL << 32;
+  SparseMatrix<double, ColMajor, long long> matrix(2, 2);
+  VectorX<Index> counts(2);
+  counts << NumTraits<Index>::highest(), 1;
   bool threw = false;
   try {
     internal::sparse_allocate_counted_entries(matrix, counts);

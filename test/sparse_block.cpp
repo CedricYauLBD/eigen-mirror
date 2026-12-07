@@ -750,6 +750,16 @@ void check_sparse_vector_block_assignment() {
   matrix.innerVector(1) = source;
   VERIFY_IS_EQUAL(matrix.nonZeros(), 2);
   VERIFY_IS_EQUAL(MatrixXd(matrix.innerVector(1)), MatrixXd(source.transpose()));
+  matrix.innerVector(1) = 2.0 * source;
+  VERIFY_IS_EQUAL(MatrixXd(matrix.innerVector(1)), MatrixXd(2.0 * source.transpose()));
+
+  SparseMatrix<double, Order> other = matrix.transpose();
+  EIGEN_IF_CONSTEXPR (Order == RowMajor) {
+    matrix.innerVector(0) = other.col(1);
+  } else {
+    matrix.innerVector(0) = other.row(1);
+  }
+  VERIFY_IS_EQUAL(MatrixXd(matrix.innerVector(0)), MatrixXd(2.0 * source.transpose()));
 }
 
 void check_sparse_vector_middle_block_assignment() {

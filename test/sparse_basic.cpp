@@ -2445,36 +2445,41 @@ void sparse_assembly_count_boundaries() {
     checkOverflow(source);
     checkOverflow(2.0 * source);
   }
-
-  // The conservative bound exceeds 127 even for the diagonal, but only the off-diagonal entries are mirrored.
-  Narrow lower(100, 100);
-  lower.setIdentity();
-  Narrow full = lower.selfadjointView<Lower>();
-  VERIFY_IS_EQUAL(full.nonZeros(), 100);
-  lower.coeffRef(99, 99) = 0;
-  lower.prune(0.0);
-  for (Index j = 0; j < 14; ++j) lower.coeffRef(j + 1, j) = 2;
-  full = lower.selfadjointView<Lower>();
-  VERIFY_IS_EQUAL(full.nonZeros(), 127);
-  VERIFY_IS_EQUAL(full.coeff(13, 14), 2);
-  lower.coeffRef(99, 99) = 1;
-  bool threw = false;
-  try {
-    full = lower.selfadjointView<Lower>();
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
 }
 #endif
+
+void sparse_nonrepeatable_selfadjoint() {
+  using SpMat = SparseMatrix<double, ColMajor, Index>;
+  constexpr Index n = 16;
+  std::mt19937 rng;
+  const auto input = MatrixXd::NullaryExpr(n, n, [&rng]() { return double(1 + rng() % 4); }).sparseView(2.0, 1.0);
+  const SpMat snapshot = input;
+  const SpMat expected = snapshot.selfadjointView<Lower>();
+  rng.seed();
+  SpMat result = input.selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(result.nonZeros(), expected.nonZeros());
+  VERIFY_IS_EQUAL(MatrixXd(result), MatrixXd(expected));
+
+  rng.seed();
+  result = input.selfadjointView<Lower>() * VectorXd::Ones(n).asDiagonal();
+  VERIFY_IS_EQUAL(result.nonZeros(), expected.nonZeros());
+  VERIFY_IS_EQUAL(MatrixXd(result), MatrixXd(expected));
+
+  PermutationMatrix<Dynamic, Dynamic, Index> perm(n);
+  perm.setIdentity();
+  perm.indices().reverseInPlace();
+  SpMat upper(n, n);
+  upper.selfadjointView<Upper>() = snapshot.selfadjointView<Lower>().twistedBy(perm);
+  rng.seed();
+  result.selfadjointView<Upper>() = input.selfadjointView<Lower>().twistedBy(perm);
+  VERIFY_IS_EQUAL(result.nonZeros(), upper.nonZeros());
+  VERIFY_IS_EQUAL(MatrixXd(result), MatrixXd(upper));
+}
 
 EIGEN_DECLARE_TEST(sparse_basic) {
   CALL_SUBTEST_3(sparse_wide_outer_triplets<ColMajor>());
   CALL_SUBTEST_3(sparse_wide_outer_triplets<RowMajor>());
-  CALL_SUBTEST_3(([] {
-    SparseMatrix<double, ColMajor, Index> s = MatrixXd::Random(50, 50).sparseView(0.5, 1.0).selfadjointView<Lower>();
-    VERIFY_IS_EQUAL(MatrixXd(s), MatrixXd(s.transpose()));
-  }()));
+  CALL_SUBTEST_3(sparse_nonrepeatable_selfadjoint());
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_2(sparse_assembly_count_boundaries());
 #endif

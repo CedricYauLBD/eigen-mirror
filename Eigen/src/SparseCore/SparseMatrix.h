@@ -120,8 +120,6 @@ template <typename Expr>
 using sparse_two_pass_input =
     std::conditional_t<has_compressed_access<Expr>::value, const Expr&, typename Expr::PlainObject>;
 
-// The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
-// StorageIndex can be wider than Index (long long with a 32-bit Index).
 template <typename StorageIndex>
 inline void sparse_count_entry(StorageIndex& count) {
   if (count == NumTraits<StorageIndex>::highest()) throw_std_bad_alloc();
@@ -129,18 +127,18 @@ inline void sparse_count_entry(StorageIndex& count) {
 }
 
 // Convert per-vector counts into insertion cursors and compressed offsets.
-template <typename Dest, typename Counts>
-void sparse_allocate_counted_entries(Dest& dest, Counts& counts) {
+template <typename Dest>
+void sparse_allocate_counted_entries(Dest& dest, VectorX<Index>& counts) {
   using StorageIndex = typename Dest::StorageIndex;
   Index total = 0;
   for (Index j = 0; j < counts.size(); ++j) {
-    const auto count = counts[j];
+    const Index count = counts[j];
     if (count > sparse_max_stored_entries<StorageIndex>() - total) throw_std_bad_alloc();
-    counts[j] = StorageIndex(total);
-    total += static_cast<Index>(count);
+    counts[j] = total;
+    total += count;
   }
   dest.resizeNonZeros(total);
-  for (Index j = 0; j < counts.size(); ++j) dest.outerIndexPtr()[j] = counts[j];
+  for (Index j = 0; j < counts.size(); ++j) dest.outerIndexPtr()[j] = convert_index<StorageIndex>(counts[j]);
   dest.outerIndexPtr()[counts.size()] = StorageIndex(total);
 }
 
@@ -1361,6 +1359,17 @@ template <typename InputIterator, typename SparseMatrixType, typename DupFunctor
 void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
                               DupFunctor dup_func);
 
+// A generated triplet range need only support advancing; reserve when its length is available without a traversal.
+template <typename Iterator>
+auto sparse_triplet_reserve_size(const Iterator& begin, const Iterator& end, int)
+    -> decltype(static_cast<std::size_t>(end - begin)) {
+  return static_cast<std::size_t>(end - begin);
+}
+template <typename Iterator>
+std::size_t sparse_triplet_reserve_size(const Iterator&, const Iterator&, long) {
+  return 0;
+}
+
 template <typename InputIterator, typename SparseMatrixType, typename DupFunctor>
 void set_from_triplets(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
                        DupFunctor dup_func) {
@@ -1385,6 +1394,7 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
   if (mat.outerSize() - 1 > sparse_max_stored_entries<StorageIndex>()) {
     using WideTriplet = Triplet<Scalar, Index>;
     std::vector<WideTriplet> ordered;
+    ordered.reserve(sparse_triplet_reserve_size(begin, end, 0));
     for (auto it = begin; it != end; ++it) ordered.emplace_back(it->row(), it->col(), it->value());
     std::stable_sort(ordered.begin(), ordered.end(), [](const WideTriplet& a, const WideTriplet& b) {
       return SparseMatrixType::IsRowMajor ? std::make_pair(a.row(), a.col()) < std::make_pair(b.row(), b.col())

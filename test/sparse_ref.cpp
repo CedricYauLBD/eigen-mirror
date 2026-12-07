@@ -342,14 +342,17 @@ void call_ref() {
   VERIFY_EVALUATION_COUNT(call_ref_5(A.row(2), A.row(2).transpose()), 1);
 }
 
-EIGEN_DECLARE_TEST(sparse_ref) {
+void check_sparse_vector_ref_orientation() {
   SparseVector<double> column(3);
   column.insert(1) = 2;
   Ref<const SparseMatrix<double, RowMajor>> row_major(column);
   VERIFY_IS_EQUAL(row_major.rows(), 3);
   VERIFY_IS_EQUAL(row_major.cols(), 1);
   VERIFY_IS_EQUAL(row_major.coeff(1, 0), 2);
+}
 
+EIGEN_DECLARE_TEST(sparse_ref) {
+  CALL_SUBTEST_2(check_sparse_vector_ref_orientation());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<float>()));
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<double, RowMajor>()));

@@ -81,7 +81,8 @@ struct sparse_selfadjoint_diagonal_product_impl {
   using MatrixIterator = typename MatrixEvaluator::InnerIterator;
   using DiagonalEvaluator = vector_evaluator<DiagonalType>;
   using StorageIndex = typename Dest::StorageIndex;
-  using VectorI = Matrix<StorageIndex, Dynamic, 1>;
+  // Each source entry contributes at most once to any one output vector. Only the total can overflow Index.
+  using VectorI = Matrix<Index, Dynamic, 1>;
   enum { IsFullMode = Mode == int(Upper | Lower), IsLowerMode = (Mode & int(Lower)) == int(Lower) };
 
   static void run(Dest& dest, const SelfAdjointViewType& selfadjoint, const DiagonalType& diagonal) {
@@ -125,10 +126,10 @@ struct sparse_selfadjoint_diagonal_product_impl {
 
   static void countEntry(VectorI& count, Index row, Index col) {
     if (isStored(row, col)) {
-      sparse_count_entry(count[outerIndex(row, col)]);
+      ++count[outerIndex(row, col)];
     }
     if (mirrorsStoredEntry(row, col)) {
-      sparse_count_entry(count[outerIndex(col, row)]);
+      ++count[outerIndex(col, row)];
     }
   }
 
