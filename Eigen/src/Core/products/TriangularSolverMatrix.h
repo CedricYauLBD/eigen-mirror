@@ -19,6 +19,19 @@ namespace Eigen {
 
 namespace internal {
 
+// True when 1 / a neither overflows nor flushes to zero: min <= norm1(a) <= 1 / min, which bounds |1 / a| to
+// [min, sqrt(2) / min]. Triangular solves multiply by such reciprocals and divide by other diagonal coefficients, as
+// LAPACK's xGETF2 does below min. Scalars without IEEE 754 limits always multiply: their numeric_limits::min() need not
+// be the smallest normal number (mpq_class's is 0).
+template <typename Scalar>
+EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  EIGEN_IF_CONSTEXPR (!std::numeric_limits<RealScalar>::is_iec559) return true;
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar norm = numext::norm1(a);
+  return (norm >= smallest) & (norm <= RealScalar(1) / smallest);
+}
+
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
           bool Specialized>
 struct trsmKernelL {
@@ -261,7 +274,8 @@ struct triangular_solve_packet_kernel {
     rest = padded.leftCols(cols);
   }
 
-  static EIGEN_DONT_INLINE void kernel(Index size, Index cols, const Scalar* tri, Index triStride, Scalar* other,
+  // Returns false, leaving the right-hand sides untouched, when a diagonal coefficient lacks a safe reciprocal.
+  static EIGEN_DONT_INLINE bool kernel(Index size, Index cols, const Scalar* tri, Index triStride, Scalar* other,
                                        Index otherStride) {
     eigen_internal_assert(size <= Traits::WorkspaceRows && cols >= PacketSize &&
                           (TriStorageOrder == RowMajor || cols % PacketSize == 0));
@@ -271,13 +285,17 @@ struct triangular_solve_packet_kernel {
     }
     TriMapper a(tri, triStride);
     Scalar inverse[Traits::WorkspaceRows];
-    Map<Vector<Scalar, Dynamic>> mapped(inverse, size);
     EIGEN_IF_CONSTEXPR (Mode & UnitDiag) {
-      mapped.setOnes();
+      Map<Vector<Scalar, Dynamic>>(inverse, size).setOnes();
     } else {
       const Map<const Vector<Scalar, Dynamic>, Unaligned, InnerStride<Dynamic>> diagonal(
           tri, size, InnerStride<Dynamic>(triStride + 1));
-      mapped = diagonal.cwiseInverse();
+      bool unsafe = false;
+      for (Index k = 0; k < size; ++k) {
+        unsafe |= !has_safe_reciprocal(diagonal[k]);
+        inverse[k] = Scalar(1) / diagonal[k];
+      }
+      if (unsafe) return false;
     }
     Index j = 0;
     EIGEN_IF_CONSTEXPR (Traits::RhsPackets > 1) {
@@ -292,6 +310,7 @@ struct triangular_solve_packet_kernel {
     EIGEN_IF_CONSTEXPR (TriStorageOrder == RowMajor) {
       if (j < cols) solve_padded(size, a, inverse, other + j * otherStride, otherStride, cols - j);
     }
+    return true;
   }
 };
 
@@ -307,11 +326,12 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
       // The packet kernel pads the last columns only for a row-major triangle; see solve_padded.
       const Index packetCols =
           TriStorageOrder == RowMajor ? otherSize : numext::round_down(otherSize, Index(packet_traits<Scalar>::size));
-      triangular_solve_packet_kernel<Scalar, Index, Mode, TriStorageOrder>::kernel(size, packetCols, _tri, triStride,
-                                                                                   _other, otherStride);
-      if (packetCols == otherSize) return;
-      otherSize -= packetCols;
-      _other += packetCols * otherStride;
+      if (triangular_solve_packet_kernel<Scalar, Index, Mode, TriStorageOrder>::kernel(
+              size, packetCols, _tri, triStride, _other, otherStride)) {
+        if (packetCols == otherSize) return;
+        otherSize -= packetCols;
+        _other += packetCols * otherStride;
+      }
     }
   }
   using TriMapper = const_blas_data_mapper<Scalar, Index, TriStorageOrder>;
@@ -329,7 +349,14 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
     Index rs = size - k - 1;  // remaining size
     Index s = TriStorageOrder == RowMajor ? (IsLower ? 0 : i + 1) : IsLower ? i + 1 : i - rs;
 
-    Scalar a = (Mode & UnitDiag) ? Scalar(1) : Scalar(Scalar(1) / conj(tri(i, i)));
+    const Scalar d = (Mode & UnitDiag) ? Scalar(1) : Scalar(conj(tri(i, i)));
+    const bool divide = !(Mode & UnitDiag) && !has_safe_reciprocal(d);
+    const Scalar a = divide ? Scalar(1) : Scalar(Scalar(1) / d);
+    EIGEN_IF_CONSTEXPR (TriStorageOrder != RowMajor) {
+      if (divide) {
+        for (Index j = 0; j < otherSize; ++j) other(i, j) /= d;
+      }
+    }
     for (Index j = 0; j < otherSize; ++j) {
       EIGEN_IF_CONSTEXPR (TriStorageOrder == RowMajor) {
         Scalar b(0);
@@ -345,6 +372,11 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
         typename OtherMapper::LinearMapper r = other.getLinearMapper(s, j);
         typename TriMapper::LinearMapper l = tri.getLinearMapper(s, i);
         for (Index i3 = 0; i3 < rs; ++i3) r(i3) -= b * conj(l(i3));
+      }
+    }
+    EIGEN_IF_CONSTEXPR (TriStorageOrder == RowMajor) {
+      if (divide) {
+        for (Index j = 0; j < otherSize; ++j) other(i, j) /= d;
       }
     }
   }
@@ -416,13 +448,18 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
       }
       // Vectorized diagonal scaling.
       EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0) {
-        Scalar inv_rjj = RealScalar(1) / conj(rhs(j, j));
-        Packet pinv = pset1<Packet>(inv_rjj);
-        Index i = 0;
-        for (; i + PS <= otherSize; i += PS) {
-          r.template storePacket<Packet>(i, pmul(r.template loadPacket<Packet>(i), pinv));
+        const Scalar rjj = conj(rhs(j, j));
+        if (has_safe_reciprocal(rjj)) {
+          Scalar inv_rjj = RealScalar(1) / rjj;
+          Packet pinv = pset1<Packet>(inv_rjj);
+          Index i = 0;
+          for (; i + PS <= otherSize; i += PS) {
+            r.template storePacket<Packet>(i, pmul(r.template loadPacket<Packet>(i), pinv));
+          }
+          for (; i < otherSize; ++i) r(i) *= inv_rjj;
+        } else {
+          for (Index i = 0; i < otherSize; ++i) r(i) /= rjj;
         }
-        for (; i < otherSize; ++i) r(i) *= inv_rjj;
       }
     } else {
       for (Index k3 = 0; k3 < k; ++k3) {
@@ -431,8 +468,13 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
         for (Index i = 0; i < otherSize; ++i) r(i) -= a(i) * b;
       }
       EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0) {
-        Scalar inv_rjj = RealScalar(1) / conj(rhs(j, j));
-        for (Index i = 0; i < otherSize; ++i) r(i) *= inv_rjj;
+        const Scalar rjj = conj(rhs(j, j));
+        if (has_safe_reciprocal(rjj)) {
+          Scalar inv_rjj = RealScalar(1) / rjj;
+          for (Index i = 0; i < otherSize; ++i) r(i) *= inv_rjj;
+        } else {
+          for (Index i = 0; i < otherSize; ++i) r(i) /= rjj;
+        }
       }
     }
   }
