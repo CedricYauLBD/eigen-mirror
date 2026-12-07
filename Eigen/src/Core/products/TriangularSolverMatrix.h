@@ -26,7 +26,7 @@ namespace internal {
 template <typename Scalar>
 EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  EIGEN_IF_CONSTEXPR (!std::numeric_limits<RealScalar>::is_iec559) return true;
+  EIGEN_IF_CONSTEXPR (!numeric_limits_is_iec559<RealScalar>::value) return true;
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   const RealScalar norm = numext::norm1(a);
   return (norm >= smallest) & (norm <= RealScalar(1) / smallest);

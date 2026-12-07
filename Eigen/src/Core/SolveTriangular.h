@@ -86,6 +86,20 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
   using LhsProductTraits = blas_traits<Lhs>;
   using ActualLhsType = typename LhsProductTraits::DirectLinearAccessType;
 
+  // Only a Dynamic other dimension can be 1 at run time; a fixed 1 selects the vector solver. Instantiating the block
+  // for a dimension fixed at 0 would not compile: a Block keeps that dimension 0 whatever its block size.
+  static constexpr bool OtherSizeIsDynamic =
+      int(Side == OnTheLeft ? Rhs::ColsAtCompileTime : Rhs::RowsAtCompileTime) == Dynamic;
+
+  static EIGEN_DEVICE_FUNC void run_one_column(const Lhs&, Rhs&, false_type) {}
+
+  static EIGEN_DEVICE_FUNC void run_one_column(const Lhs& lhs, Rhs& rhs, true_type) {
+    using RhsVector = Block<Rhs, Side == OnTheLeft ? int(Rhs::RowsAtCompileTime) : 1,
+                            Side == OnTheLeft ? 1 : int(Rhs::ColsAtCompileTime)>;
+    RhsVector rhsVector(rhs, 0);
+    triangular_solver_selector<Lhs, RhsVector, Side, Mode, NoUnrolling, 1, SafeDiagonal>::run(lhs, rhsVector);
+  }
+
   static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
     add_const_on_value_type_t<ActualLhsType> actualLhs = LhsProductTraits::extract(lhs);
 
@@ -101,11 +115,8 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
       return;
     }
 
-    if (othersize == 1) {
-      using RhsVector = Block<Rhs, Side == OnTheLeft ? int(Rhs::RowsAtCompileTime) : 1,
-                              Side == OnTheLeft ? 1 : int(Rhs::ColsAtCompileTime)>;
-      RhsVector rhsVector(rhs, 0);
-      triangular_solver_selector<Lhs, RhsVector, Side, Mode, NoUnrolling, 1, SafeDiagonal>::run(lhs, rhsVector);
+    if (OtherSizeIsDynamic && othersize == 1) {
+      run_one_column(lhs, rhs, bool_constant<OtherSizeIsDynamic>());
       return;
     }
 
