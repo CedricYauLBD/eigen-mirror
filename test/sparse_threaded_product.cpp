@@ -437,8 +437,6 @@ void run_grid() {
   }
 }
 
-// The partition targets are floor(t * nnz / chunks), computed without forming the product t * nnz, which can overflow
-// Index. Compare with the product formed in long long, on an outer index array with one entry per outer vector.
 // A mirror in the other storage order stores the outer indices of the matrix as inner indices: columns 200 and 250 of
 // a column-major matrix with signed char indices, or rows of a row-major one.
 template <int Options>
@@ -463,6 +461,8 @@ void verify_threaded_narrow_index_mirror() {
   VERIFY_IS_APPROX(ya, VectorXd(dense.adjoint() * xa));
 }
 
+// The partition targets are floor(t * nnz / chunks), computed without forming the product t * nnz, which can overflow
+// Index. Compare with the product formed in long long, on an outer index array with one entry per outer vector.
 void verify_nnz_balanced_partition() {
   for (Index totalNnz : {Index(1), Index(7), Index(1000), Index(123457), Index(1) << 30}) {
     for (int chunks : {2, 3, 7, 64, 1000, 46341}) {

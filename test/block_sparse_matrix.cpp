@@ -832,16 +832,6 @@ BSM narrow_block_matrix(Index outerSize, Index innerSize, const std::vector<Wide
   return m;
 }
 
-template <typename F>
-bool throws_bad_alloc(F f) {
-  try {
-    f();
-  } catch (const std::bad_alloc&) {
-    return true;
-  }
-  return false;
-}
-
 // Assembly: a triplet's outer coordinate is not stored, and duplicates count once; an inner coordinate, a distinct
 // block count or a block identity beyond the range throws before the matrix changes.
 template <int Options>
