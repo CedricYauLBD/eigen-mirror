@@ -29,7 +29,8 @@ EIGEN_STRONG_INLINE std::complex<T> trsv_multiply(const std::complex<T>& a, cons
   return complex_multiply(a, b);
 }
 
-// Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal): x / a = x (1 / a).
+// Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal): x / a = x (1 / a). Rounded
+// twice, x (1 / a) can overflow where x / a rounds to max, as TRSM's reciprocals always could.
 template <typename Scalar>
 struct trsv_inverse {
   Scalar inverse = Scalar(0);
@@ -37,22 +38,21 @@ struct trsv_inverse {
   EIGEN_STRONG_INLINE Scalar divide(const Scalar& x) const { return x * inverse; }
 };
 
-// x / a = (x conj(b)) s with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)). Since norm1(b) = 1 and |b|^2 is in
-// [1/2, 1], no step of s overflows, and each component of x conj(b) is at most max(|Re x|, |Im x|): the quotient
-// overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) adds at most denorm_min to each component,
-// which s <= 2 / min magnifies to at most 2 epsilon (denorm_min / min = epsilon). The result is thus the quotient of
-// an x perturbed by at most 2 denorm_min, though the quotient of a subnormal x can lose all its digits. Only the
-// smaller component of b can underflow, at no cost in normwise accuracy.
+// x / a = (x conj(b) / 2) (2 s) with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min), both
+// formed from 1 / (2 norm1(a)). As norm1(b) = 1, each component of x conj(b) / 2 is at most max(|Re x|, |Im x|) / 2:
+// the quotient overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) / 2 adds at most denorm_min to
+// each component, which 2 s magnifies to at most (1 + sqrt(2)) epsilon: the quotient of a subnormal x can lose all its
+// digits. Only the smaller component of b can underflow, at no cost in normwise accuracy.
 template <typename T>
 struct trsv_inverse<std::complex<T>> {
   std::complex<T> direction = std::complex<T>(0);
   T scale = T(0);
   EIGEN_STRONG_INLINE void set(const std::complex<T>& a) {
-    const T inverseNorm = T(1) / numext::norm1(a);
-    const T re = numext::real(a) * inverseNorm;
-    const T im = numext::imag(a) * inverseNorm;
+    const T halfInverseNorm = T(0.5) / numext::norm1(a);
+    const T re = numext::real(a) * halfInverseNorm;
+    const T im = numext::imag(a) * halfInverseNorm;
     direction = std::complex<T>(re, -im);
-    scale = inverseNorm / (re * re + im * im);
+    scale = halfInverseNorm / (re * re + im * im);
   }
   EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
     const std::complex<T> rotated = complex_multiply(x, direction);

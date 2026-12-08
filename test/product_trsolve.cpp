@@ -800,6 +800,46 @@ void trsolve_subnormal_diagonal_flush_to_zero() {
   }
 }
 
+// b(k) / a(k, k) where rotating b(k) by conj(a) / norm1(a) rounds past max although the quotient is about 0.14 max, and
+// where a subnormal b(k) loses its digits in that rotation: the vector solver must stay finite in the one and keep the
+// absolute error within (1 + sqrt(2)) epsilon in the other.
+template <typename Real, int StorageOrder>
+void trsolve_complex_division_range() {
+  using Scalar = std::complex<Real>;
+  using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  const Real smallest = (std::numeric_limits<Real>::min)();
+  const Real big = (std::numeric_limits<Real>::max)();
+  const Real eps = NumTraits<Real>::epsilon();
+  const bool gradualUnderflow = subnormalDivisionIsExact<Real>() && underflowProbe<Real>() != Real(0);
+  if (!gradualUnderflow)
+    std::cout << "SKIP: trsolve_complex_division_range's subnormal case needs gradual underflow." << std::endl;
+  struct Case {
+    Scalar d, b, expected;
+    Real tolerance;
+  };
+  // (big + i big) / (1 + 10 i) = big (11 - 9 i) / 101, and denorm_min / (min (1 + i)) = (eps / 2) (1 - i).
+  const Scalar large(big / Real(101) * Real(11), -(big / Real(101) * Real(9)));
+  const Case cases[] = {{Scalar(Real(1), Real(10)), Scalar(big, big), large, Real(4) * eps * numext::abs(large)},
+                        {Scalar(smallest, smallest), Scalar((std::numeric_limits<Real>::denorm_min)(), Real(0)),
+                         Scalar(eps / Real(2), -eps / Real(2)), Real(2.5) * eps}};
+  for (int c = 0; c < (gradualUnderflow ? 2 : 1); ++c) {
+    const Case& test = cases[c];
+    for (Index n : {1, 9}) {
+      for (Index k : {Index(0), n / 2, n - 1}) {
+        Tri tri = Tri::Identity(n, n);
+        tri(k, k) = test.d;
+        for (bool upper : {false, true}) {
+          const Matrix<Scalar, Dynamic, Dynamic> x = trsolve_single_row_rhs(tri, upper, k, test.b, 16);
+          Matrix<Scalar, Dynamic, Dynamic> solution = Matrix<Scalar, Dynamic, Dynamic>::Zero(n, x.cols());
+          solution.row(k).setConstant(test.expected);
+          VERIFY(x.allFinite());
+          VERIFY((x - solution).cwiseAbs().maxCoeff() <= test.tolerance);
+        }
+      }
+    }
+  }
+}
+
 struct trsolve_custom_complex {};
 
 namespace Eigen {
@@ -889,4 +929,7 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, RowMajor>()));
   CALL_SUBTEST_21(trsolve_register_panel_scalars());
+  CALL_SUBTEST_21((trsolve_complex_division_range<float, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_division_range<double, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_division_range<double, RowMajor>()));
 }
