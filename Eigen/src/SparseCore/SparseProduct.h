@@ -143,69 +143,65 @@ struct Assignment<
   }
 };
 
-// dst = dst + s(lhs * rhs) for sparse dst, lhs and rhs: dst is the addend of the product kernel, so neither the
-// product nor the sum is a temporary. Each entry is p + c, with p the sum of the terms of s(lhs * rhs) and c the entry
-// of dst, which equals the c + p of dst + s(lhs * rhs) through a temporary product bit for bit, unless the compiler
-// contracts the last term with c into an FMA. A compressed dst that holds the pattern of a vector of the product takes
-// it in place (sparse_product_addend::addInPlace). If an exception leaves the kernel after that, dst stays a valid
-// matrix whose leading vectors may already hold their sums.
+// dst = dst + s(lhs * rhs) with dst as the kernel's addend. Fused: p + c, which equals the c + p of a temporary sum
+// without FMA contraction, up to the sign of a zero. Merged: c + p, c + 0, 0 + p, as the temporary sum. In place, an
+// exception gives only the basic guarantee (sparse_product_addend::addInPlace).
 template <bool PruneProduct = false, typename Dst, typename Lhs, typename Rhs, typename Scale,
-          typename Keep = sparse_product_keep_all>
-void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale, const Keep& keep = Keep()) {
+          typename Merge = sparse_product_fused, typename Keep = sparse_product_keep_all>
+void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale, const Merge& merge = Merge(),
+                           const Keep& keep = Keep()) {
   eigen_assert(dst.rows() == lhs.rows() && dst.cols() == rhs.cols() && "invalid sparse matrix sum");
   using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
   using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
   LhsNested lhsNested(lhs);
   RhsNested rhsNested(rhs);
   conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>, Dst>::run(
-      lhsNested, rhsNested, dst, keep, sparse_product_addend<Dst, Scale, PruneProduct>(dst, scale));
+      lhsNested, rhsNested, dst, keep, sparse_product_addend<Dst, Scale, Merge, PruneProduct>(dst, scale, merge));
 }
 
-// Whether the conservative kernel takes lhs * rhs into a destination of scalar type DstScalar.
-template <typename DstScalar, typename Lhs, typename Rhs>
+// Whether the product selectors' final res = result writes into dst: a SparseMatrix, a SparseVector, or an inner
+// panel of a SparseMatrix, which has an assignment of its own. Not a Ref, which that assignment would rebind to the
+// result instead, a Map, or another block, which is read-only: dst += src keeps computing dst = dst + src for those.
+template <typename Dst>
+struct sparse_product_assignable_addend : std::false_type {};
+template <typename Scalar, int Options, typename StorageIndex>
+struct sparse_product_assignable_addend<SparseMatrix<Scalar, Options, StorageIndex>> : std::true_type {};
+template <typename Scalar, int Options, typename StorageIndex>
+struct sparse_product_assignable_addend<SparseVector<Scalar, Options, StorageIndex>> : std::true_type {};
+template <typename Scalar, int Options, typename StorageIndex, int BlockRows, int BlockCols>
+struct sparse_product_assignable_addend<Block<SparseMatrix<Scalar, Options, StorageIndex>, BlockRows, BlockCols, true>>
+    : std::true_type {};
+
+// Whether the conservative kernel takes lhs * rhs into dst as an addend.
+template <typename Dst, typename Lhs, typename Rhs>
 struct sparse_product_takes_addend
-    : bool_constant<(std::is_same<typename evaluator_traits<Lhs>::Shape, SparseShape>::value ||
+    : bool_constant<sparse_product_assignable_addend<Dst>::value &&
+                    (std::is_same<typename evaluator_traits<Lhs>::Shape, SparseShape>::value ||
                      std::is_same<typename evaluator_traits<Lhs>::Shape, SparseTriangularShape>::value) &&
                     (std::is_same<typename evaluator_traits<Rhs>::Shape, SparseShape>::value ||
                      std::is_same<typename evaluator_traits<Rhs>::Shape, SparseTriangularShape>::value) &&
-                    std::is_same<DstScalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>::value> {};
+                    std::is_same<typename Dst::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>::value> {};
 
-// Whether -y is exact and x * (-y) = -(x * y) for the scalars x of Lhs and y of Rhs: a signed scalar that is not an
-// integer. Not an unsigned type, on which -y draws MSVC warning C4146, nor a signed integer, whose most negative value
-// has no negation where c - x * y may still be defined.
-template <typename Lhs, typename Rhs>
-struct sparse_product_moves_negation
-    : bool_constant<NumTraits<typename Lhs::Scalar>::IsSigned && NumTraits<typename Rhs::Scalar>::IsSigned &&
-                    !NumTraits<typename Lhs::Scalar>::IsInteger && !NumTraits<typename Rhs::Scalar>::IsInteger> {};
-
-// Whether x * (alpha * y) may replace alpha * (x * y), up to rounding: every scalar of lhs * rhs is Scalar, a signed
-// floating-point type or std::complex of one, whose product commutes. Not a custom Scalar, whose product may not, nor
-// an integer, for which alpha * y may overflow where alpha * (x * y) does not.
-template <typename Scalar, typename Lhs, typename Rhs, typename Real = typename NumTraits<Scalar>::Real>
-struct sparse_product_moves_scale
-    : bool_constant<std::is_same<typename Lhs::Scalar, Scalar>::value &&
-                    std::is_same<typename Rhs::Scalar, Scalar>::value && NumTraits<Real>::IsSigned &&
-                    !NumTraits<Real>::IsInteger &&
+// Whether -y is exact for every value y of Scalar, and x * (-y) = -(x * y) up to the sign of a zero: a signed
+// floating-point type or std::complex of one. Not an integer, whose most negative value has no negation where c - x * y
+// may still be defined, nor a custom scalar, which need not have that property, as a fixed-point type with an
+// asymmetric range does not.
+template <typename Scalar, typename Real = typename NumTraits<Scalar>::Real>
+struct sparse_exactly_negatable
+    : bool_constant<NumTraits<Real>::IsSigned && !NumTraits<Real>::IsInteger &&
                     (is_arithmetic<Scalar>::value ||
                      (is_arithmetic<Real>::value && std::is_same<Scalar, std::complex<Real>>::value))> {};
 
-// dst + src and dst - src through a temporary product in the storage order of dst, for the products whose scalars
-// cannot move a factor onto the rhs values.
-template <typename Dst, typename Src>
-void sparse_add_product_through_temporary(Dst& dst, const Src& src, bool subtract) {
-  using Temporary =
-      SparseMatrix<typename Dst::Scalar, (Dst::Flags & RowMajorBit) ? RowMajor : ColMajor, typename Dst::StorageIndex>;
-  Temporary product(src);
-  if (subtract)
-    dst = dst - product;
-  else
-    dst = dst + product;
-}
+// Whether -= may negate each rhs value of a fused product: the scalars of both factors are exactly negatable.
+template <typename Lhs, typename Rhs>
+struct sparse_product_moves_negation : bool_constant<sparse_exactly_negatable<typename Lhs::Scalar>::value &&
+                                                     sparse_exactly_negatable<typename Rhs::Scalar>::value> {};
 
-// dst += lhs * rhs and dst -= lhs * rhs. -= negates each rhs value.
+// dst += lhs * rhs and dst -= lhs * rhs. -= negates each rhs value where that is exact, and otherwise subtracts the
+// finished product, which needs the vectors of dst to have increasing indices, as dst - product does.
 template <typename Dst, typename Lhs, typename Rhs>
 struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
-                              std::enable_if_t<sparse_product_takes_addend<typename Dst::Scalar, Lhs, Rhs>::value>> {
+                              std::enable_if_t<sparse_product_takes_addend<Dst, Lhs, Rhs>::value>> {
   using Src = Product<Lhs, Rhs, AliasFreeProduct>;
   static void add(Dst& dst, const Src& src) {
     sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_unscaled());
@@ -216,55 +212,51 @@ struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
   static void sub(Dst& dst, const Src& src, std::true_type) {
     sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_negated());
   }
-  static void sub(Dst& dst, const Src& src, std::false_type) { sparse_add_product_through_temporary(dst, src, true); }
+  static void sub(Dst& dst, const Src& src, std::false_type) {
+    sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_unscaled(),
+                          sparse_product_merged<sparse_product_unscaled, true>());
+  }
 };
 
 // dst += (lhs * rhs).pruned(reference, epsilon) and dst -= (lhs * rhs).pruned(reference, epsilon): the product is
-// pruned before dst is added, so dst keeps all its entries and an entry of both is (pruned sum) + c, as dst + pruned
-// product gives. The vectors of dst must have increasing indices, as that sum requires.
+// pruned before dst is merged with it, so dst keeps all its entries, and an entry is c + p, c + 0 or 0 + p (or the
+// differences), as dst + pruned product gives. The vectors of dst must have increasing indices, as that sum requires.
 template <typename Dst, typename Lhs, typename Rhs>
 struct sparse_compound_assign<Dst, SparseView<Product<Lhs, Rhs, AliasFreeProduct>>,
-                              std::enable_if_t<sparse_product_takes_addend<typename Dst::Scalar, Lhs, Rhs>::value>> {
+                              std::enable_if_t<sparse_product_takes_addend<Dst, Lhs, Rhs>::value>> {
   using Src = SparseView<Product<Lhs, Rhs, AliasFreeProduct>>;
-  static void add(Dst& dst, const Src& src) { run(dst, src, sparse_product_unscaled()); }
-  static void sub(Dst& dst, const Src& src) { sub(dst, src, sparse_product_moves_negation<Lhs, Rhs>()); }
+  static void add(Dst& dst, const Src& src) { run(dst, src, sparse_product_merged<sparse_product_unscaled, false>()); }
+  static void sub(Dst& dst, const Src& src) { run(dst, src, sparse_product_merged<sparse_product_unscaled, true>()); }
 
  private:
-  static void sub(Dst& dst, const Src& src, std::true_type) { run(dst, src, sparse_product_negated()); }
-  static void sub(Dst& dst, const Src& src, std::false_type) { sparse_add_product_through_temporary(dst, src, true); }
-  template <typename Scale>
-  static void run(Dst& dst, const Src& src, const Scale& scale) {
+  template <typename Merge>
+  static void run(Dst& dst, const Src& src, const Merge& merge) {
     using RealScalar = typename NumTraits<typename Dst::Scalar>::Real;
-    // |-p| = |p|, so the negated product prunes the entries the product would.
     sparse_product_keep_above<RealScalar> keep{static_cast<RealScalar>(numext::abs(src.reference()) * src.epsilon())};
-    sparse_product_add_to<true>(dst, src.nestedExpression().lhs(), src.nestedExpression().rhs(), scale, keep);
+    sparse_product_add_to<true>(dst, src.nestedExpression().lhs(), src.nestedExpression().rhs(),
+                                sparse_product_unscaled(), merge, keep);
   }
 };
 
-// dst += alpha * (lhs * rhs) and dst -= alpha * (lhs * rhs), and the same with alpha on the right: alpha (-alpha for
-// -=) scales each rhs value, so an entry is c + sum of x * (alpha * y) rather than c + alpha * (sum of x * y).
+// dst += alpha * (lhs * rhs) and dst -= alpha * (lhs * rhs), and the same with alpha on the right: the finished sum p
+// of the product is scaled, then merged with dst, so an entry is c + alpha * p (or c - alpha * p), as through a
+// temporary product, and never overflows or underflows where that does not. The vectors of dst must have increasing
+// indices, as that sum requires.
 template <typename Dst, typename Lhs, typename Rhs, typename Scalar>
-struct sparse_scaled_product_compound_assign {
-  using ProductXpr = Product<Lhs, Rhs, AliasFreeProduct>;
-  template <typename Src>
-  static void run(Dst& dst, const Src& src, const ProductXpr& product, const Scalar& alpha, bool subtract) {
-    run(dst, src, product, alpha, subtract, sparse_product_moves_scale<Scalar, Lhs, Rhs>());
-  }
-
- private:
-  template <typename Src>
-  static void run(Dst& dst, const Src&, const ProductXpr& product, const Scalar& alpha, bool subtract, std::true_type) {
-    sparse_product_add_to(dst, product.lhs(), product.rhs(), sparse_product_scaled<Scalar>{subtract ? -alpha : alpha});
-  }
-  template <typename Src>
-  static void run(Dst& dst, const Src& src, const ProductXpr&, const Scalar&, bool subtract, std::false_type) {
-    sparse_add_product_through_temporary(dst, src, subtract);
-  }
-};
-
-template <typename Dst, typename Lhs, typename Rhs, typename Scalar>
-struct sparse_takes_scaled_product : bool_constant<sparse_product_takes_addend<typename Dst::Scalar, Lhs, Rhs>::value &&
+struct sparse_takes_scaled_product : bool_constant<sparse_product_takes_addend<Dst, Lhs, Rhs>::value &&
                                                    std::is_same<typename Dst::Scalar, Scalar>::value> {};
+
+template <typename Dst, typename Lhs, typename Rhs, typename Scalar, bool OnRight>
+void sparse_add_scaled_product(Dst& dst, const Product<Lhs, Rhs, AliasFreeProduct>& product, const Scalar& alpha,
+                               bool subtract) {
+  using Post = sparse_product_post_scaled<Scalar, OnRight>;
+  if (subtract)
+    sparse_product_add_to(dst, product.lhs(), product.rhs(), sparse_product_unscaled(),
+                          sparse_product_merged<Post, true>(Post{alpha}));
+  else
+    sparse_product_add_to(dst, product.lhs(), product.rhs(), sparse_product_unscaled(),
+                          sparse_product_merged<Post, false>(Post{alpha}));
+}
 
 template <typename Dst, typename Lhs, typename Rhs, typename Scalar, typename Plain>
 struct sparse_compound_assign<
@@ -274,9 +266,12 @@ struct sparse_compound_assign<
     std::enable_if_t<sparse_takes_scaled_product<Dst, Lhs, Rhs, Scalar>::value>> {
   using Src = CwiseBinaryOp<scalar_product_op<Scalar, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scalar>, Plain>,
                             const Product<Lhs, Rhs, AliasFreeProduct>>;
-  using Impl = sparse_scaled_product_compound_assign<Dst, Lhs, Rhs, Scalar>;
-  static void add(Dst& dst, const Src& src) { Impl::run(dst, src, src.rhs(), src.lhs().functor()(), false); }
-  static void sub(Dst& dst, const Src& src) { Impl::run(dst, src, src.rhs(), src.lhs().functor()(), true); }
+  static void add(Dst& dst, const Src& src) {
+    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), false);
+  }
+  static void sub(Dst& dst, const Src& src) {
+    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), true);
+  }
 };
 
 template <typename Dst, typename Lhs, typename Rhs, typename Scalar, typename Plain>
@@ -287,9 +282,12 @@ struct sparse_compound_assign<
     std::enable_if_t<sparse_takes_scaled_product<Dst, Lhs, Rhs, Scalar>::value>> {
   using Src = CwiseBinaryOp<scalar_product_op<Scalar, Scalar>, const Product<Lhs, Rhs, AliasFreeProduct>,
                             const CwiseNullaryOp<scalar_constant_op<Scalar>, Plain>>;
-  using Impl = sparse_scaled_product_compound_assign<Dst, Lhs, Rhs, Scalar>;
-  static void add(Dst& dst, const Src& src) { Impl::run(dst, src, src.lhs(), src.rhs().functor()(), false); }
-  static void sub(Dst& dst, const Src& src) { Impl::run(dst, src, src.lhs(), src.rhs().functor()(), true); }
+  static void add(Dst& dst, const Src& src) {
+    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), false);
+  }
+  static void sub(Dst& dst, const Src& src) {
+    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), true);
+  }
 };
 
 template <typename Lhs, typename Rhs, int Options>

@@ -650,7 +650,8 @@ class sparse_terms_with_addend {
 //          of term t, or lo[t] = highest() and hi[t] = 0 if it is empty, Term term(Index t) for t < count(), void
 //          forEachTerm(const F& f) calling f(Term) in order
 //   Term:  explicit operator bool(), operator++(), StorageIndex index(), void assignTo(Scalar&), void addTo(Scalar&)
-// An addend, summed after the terms, has Index entries(), range() as Terms has, and a Term term() of its own type.
+// An addend, summed after the terms, has Index entries(), range() as Terms has, and a Term term() of its own type,
+// which for appendThenAdd also has Scalar value().
 //
 // A sum of two or more terms with at most bucket_sorter::kCapacity entries goes through its branch-free network; a
 // merge or an insertion sort mispredicts at most entries of so short a vector. Any other sum of one or two terms with
@@ -753,14 +754,15 @@ class sparse_accumulator {
     closeVector(keys, maxKeys);
   }
 
-  // Appends the vector that is the sum of terms without the entries that keep rejects, plus addend, all of whose
-  // entries are kept: an index of both sums to (sum of the terms) + addend. The indices of addend must increase.
-  template <typename Terms, typename Addend, typename Keep>
-  void appendThenAdd(const Terms& terms, const Addend& addend, const Keep& keep) {
+  // Appends the vector that is the sum of terms without the entries that keep rejects, combined with addend as a
+  // sparse sum combines two vectors. With p = merge.post(sum of the terms) and c the entry of addend, an index of both
+  // is merge.combine(c, p), one of addend alone merge.combine(c, 0), and one of the terms alone merge.combine(0, p).
+  // The indices of addend must increase.
+  template <typename Terms, typename Addend, typename Keep, typename Merge>
+  void appendThenAdd(const Terms& terms, const Addend& addend, const Keep& keep, const Merge& merge) {
     Index start = m_size;
     append(terms, keep);
     Index n = addend.entries();
-    if (n == 0) return;
     Index kept = m_size - start;
     reserve(n);
     StorageIndex* indices = m_data.indexPtr() + start;
@@ -768,11 +770,11 @@ class sparse_accumulator {
     // The kept entries move up by n, so that the merge, which writes at most n entries more than it has read of them,
     // writes none it has yet to read.
     std::copy_backward(indices, indices + kept, indices + kept + n);
-    for (Index k = kept; k-- > 0;) values[k + n] = move_if_assignable(values[k]);
+    for (Index k = kept; k-- > 0;) values[k + n] = merge.post(move_if_assignable(values[k]));
     Index r = n, w = 0, end = n + kept;
     auto take = [&]() {
       indices[w] = indices[r];
-      if (w != r) values[w] = move_if_assignable(values[r]);
+      values[w] = merge.combine(Scalar(0), values[r]);
     };
     EIGEN_STATIC_ASSERT(NumTraits<StorageIndex>::IsSigned, THE_INDEX_TYPE_MUST_BE_A_SIGNED_TYPE)
     StorageIndex last = -1;  // Below every index, which is nonnegative.
@@ -781,13 +783,12 @@ class sparse_accumulator {
       eigen_assert(last < i && "the inner indices of the addend must increase");
       last = i;
       for (; r < end && indices[r] < i; ++r, ++w) take();
+      indices[w] = i;
       if (r < end && indices[r] == i) {
-        take();
+        values[w] = merge.combine(c.value(), values[r]);
         ++r;
-        c.addTo(values[w]);
       } else {
-        indices[w] = i;
-        c.assignTo(values[w]);
+        values[w] = merge.combine(c.value(), Scalar(0));
       }
     }
     for (; r < end; ++r, ++w) take();

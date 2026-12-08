@@ -118,8 +118,8 @@ class sparse_product_lhs_stats {
   bool* m_known;
 };
 
-// The factor s(y) that a product applies to each rhs value y: y, -y, or alpha * y. x * (-y) = -(x * y) exactly, so the
-// terms of a negated product sum to the negated sum.
+// The factor s(y) that a product applies to each rhs value y: y or -y. x * (-y) = -(x * y) exactly, so the terms of a
+// negated product sum to the negated sum, up to the sign of a zero.
 struct sparse_product_unscaled {
   template <typename Scalar>
   EIGEN_ALWAYS_INLINE Scalar operator()(const Scalar& y) const {
@@ -132,9 +132,59 @@ struct sparse_product_negated {
     return -y;
   }
 };
-template <typename Scalar>
-struct sparse_product_scaled {
-  EIGEN_ALWAYS_INLINE Scalar operator()(const Scalar& y) const { return alpha * y; }
+
+// How an addend takes the product: fused into the sums, as one more term after those of the product, so that an
+// entry is p + c, or merged with the finished vector of the product as dst + s(p) merges it, so that an entry is
+// combine(c, post(p)), and combine(c, 0) or combine(0, post(p)) where only one of the two holds the index.
+struct sparse_product_fused {
+  static constexpr bool kMerged = false;
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE void addSum(Scalar& value, const Scalar& sum) const {
+    value = sum + value;
+  }
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE void addNone(Scalar&) const {}
+};
+template <typename Post, bool Subtract>
+struct sparse_product_merged : private Post {
+  static constexpr bool kMerged = true;
+  explicit sparse_product_merged(const Post& post = Post()) : Post(post) {}
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE Scalar post(const Scalar& p) const {
+    return static_cast<const Post&>(*this)(p);
+  }
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE Scalar combine(const Scalar& c, const Scalar& p) const {
+    return combine(c, p, bool_constant<Subtract>());
+  }
+  // In place, for an entry that a term reached, and one that none reached.
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE void addSum(Scalar& value, const Scalar& sum) const {
+    value = combine(value, post(sum));
+  }
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE void addNone(Scalar& value) const {
+    value = combine(value, Scalar(0));
+  }
+
+ private:
+  // The functors of dst + product and dst - product, which also reject a boolean difference at compile time.
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE static Scalar combine(const Scalar& c, const Scalar& p, std::false_type) {
+    return scalar_sum_op<Scalar, Scalar>()(c, p);
+  }
+  template <typename Scalar>
+  EIGEN_ALWAYS_INLINE static Scalar combine(const Scalar& c, const Scalar& p, std::true_type) {
+    return scalar_difference_op<Scalar, Scalar>()(c, p);
+  }
+};
+
+// alpha * p, or p * alpha with OnRight, as alpha * (lhs * rhs) and (lhs * rhs) * alpha scale a finished sum p.
+template <typename Scalar, bool OnRight>
+struct sparse_product_post_scaled {
+  EIGEN_ALWAYS_INLINE Scalar operator()(const Scalar& p) const {
+    return OnRight ? Scalar(p * alpha) : Scalar(alpha * p);
+  }
   Scalar alpha;
 };
 
@@ -243,7 +293,8 @@ struct sparse_product_adds_in_place<SparseMatrix<Scalar, Options, StorageIndex>>
 // the identity of the scalar's addition, so that a term at an entry is added the same way whether or not it is the
 // first: -0 for a floating-point type (x + -0 = x for every x, where +0 would turn a sum of -0 into +0), 0 for an
 // integer, and their std::complex. For any other scalar, whose zero may not be such an identity or constructible, a
-// flag marks the entries that a term reached, and the first term is assigned.
+// flag marks the entries that a term reached, and the first term is assigned. A merged addend also takes the flags:
+// it combines an entry that no term reached with 0, as dst + s(lhs * rhs) does, not with an identity.
 template <typename Scalar, typename Real = typename NumTraits<Scalar>::Real>
 struct sparse_sum_has_identity
     : bool_constant<is_arithmetic<Scalar>::value ||
@@ -259,7 +310,10 @@ class sparse_in_place_sums {
   EIGEN_ALWAYS_INLINE void add(Index q, const LhsScalar& x, const RhsScalar& y) {
     Product().accumulate(m_sums[q], x, y);
   }
-  void addTo(Index q, Scalar& value) const { value = m_sums[q] + value; }
+  template <typename Merge>
+  void addTo(Index q, Scalar& value, const Merge& merge) const {
+    merge.addSum(value, m_sums[q]);
+  }
 
  private:
   static Scalar identity(std::true_type) { return Scalar(0); }
@@ -282,8 +336,12 @@ class sparse_in_place_sums<Scalar, false> {
       m_added[q] = true;
     }
   }
-  void addTo(Index q, Scalar& value) const {
-    if (m_added[q]) value = m_sums[q] + value;
+  template <typename Merge>
+  void addTo(Index q, Scalar& value, const Merge& merge) const {
+    if (m_added[q])
+      merge.addSum(value, m_sums[q]);
+    else
+      merge.addNone(value);
   }
 
  private:
@@ -313,12 +371,14 @@ bool sparse_may_read_values(const Xpr& xpr, const Scalar* begin, const Scalar* e
   return size > 0 && less(values, end) && less(begin, values + size);
 }
 
-// The inner vectors of dst as the addend of res = dst + s(lhs * rhs), which the kernel builds in the storage order of
-// dst. res must not share storage with dst, which is read while res is written. With PruneProduct, the entries that
-// keep rejects are pruned from s(lhs * rhs) before dst is added, rather than from the sum, so res keeps every entry
-// of dst; the vectors of dst must then have increasing indices.
-template <typename Dst, typename Scale_, bool PruneProduct = false>
+// The inner vectors of dst as the addend of res = dst + s(lhs * rhs), fused or merged as Merge says, which the kernel
+// builds in the storage order of dst. res must not share storage with dst, which is read while res is written. A
+// merged addend takes the product after the entries that keep rejects are pruned, so res keeps every entry of dst; the
+// vectors of dst must then have increasing indices. PruneProduct, which needs a merged addend, also keeps dst from
+// taking the product in place.
+template <typename Dst, typename Scale_, typename Merge = sparse_product_fused, bool PruneProduct = false>
 class sparse_product_addend {
+  EIGEN_STATIC_ASSERT(Merge::kMerged || !PruneProduct, YOU_MADE_A_PROGRAMMING_MISTAKE)
   using DstEvaluator = evaluator<Dst>;
   using DstIterator = typename DstEvaluator::InnerIterator;
   using Pointers = sparse_outer_pointers<Dst>;
@@ -347,6 +407,7 @@ class sparse_product_addend {
       EIGEN_ALWAYS_INLINE void addTo(Scalar& value) const {
         value += m_it.value();
       }
+      EIGEN_ALWAYS_INLINE typename Dst::Scalar value() const { return m_it.value(); }
 
      private:
       DstIterator m_it;
@@ -370,20 +431,21 @@ class sparse_product_addend {
     Index m_j, m_entries;
   };
 
-  sparse_product_addend(Dst& dst, const Scale& scale)
+  sparse_product_addend(Dst& dst, const Scale& scale, const Merge& merge = Merge())
       : m_dst(dst),
         m_dstEval(dst),
         m_outer(Pointers::outer(dst)),
         m_innerNonZeros(Pointers::innerNonZeros(dst)),
         m_vectorSize(Pointers::vectorSize(dst)),
-        m_scale(scale) {}
+        m_scale(scale),
+        m_merge(merge) {}
 
   const Scale& scale() const { return m_scale; }
   Index nonZerosEstimate() const { return m_dstEval.nonZerosEstimate(); }
 
   template <typename Accumulator, typename Terms, typename Keep>
   EIGEN_ALWAYS_INLINE void append(Accumulator& acc, const Terms& terms, Index j, const Keep& keep) const {
-    append(acc, terms, j, keep, bool_constant<PruneProduct>());
+    append(acc, terms, j, keep, bool_constant<Merge::kMerged>());
   }
   // Appends the first count vectors of dst unchanged, which addInPlace() has already added to, and sets their starts
   // in outer. Not inlined: inlined, it would enlarge the kernel past inlining the accumulator's main path.
@@ -399,8 +461,8 @@ class sparse_product_addend {
   // pattern of the vector of dst, and returns how many vectors it added: all of them, or those before the first that
   // would gain an entry, which it leaves unchanged. Returns -1, adding none, if dst is not a compressed SparseMatrix
   // with at least innerSize() entries, or an operand may read its values. A vector of dst must have sorted indices, as
-  // a vector of res has. An entry is (sum of the terms in order) + c, as in res, so without FMA contraction it does
-  // not depend on where its vector was added.
+  // a vector of res has. An entry is computed from (sum of the terms in order) and c as in res, so without FMA
+  // contraction it does not depend on where its vector was added.
   template <bool ReverseProduct, typename Lhs, typename Rhs>
   Index addInPlace(const Lhs& lhs, const evaluator<Lhs>& lhsEval, const Rhs& rhs, const evaluator<Rhs>& rhsEval) const {
     using AddsInPlace = bool_constant<!PruneProduct && sparse_product_adds_in_place<Dst>::value>;
@@ -416,7 +478,7 @@ class sparse_product_addend {
   template <typename Accumulator, typename Terms, typename Keep>
   EIGEN_ALWAYS_INLINE void append(Accumulator& acc, const Terms& terms, Index j, const Keep& keep,
                                   std::true_type) const {
-    acc.appendThenAdd(terms, Vector(m_dstEval, j, entries(j)), keep);
+    acc.appendThenAdd(terms, Vector(m_dstEval, j, entries(j)), keep, m_merge);
   }
 
   template <bool ReverseProduct, typename Lhs, typename Rhs>
@@ -447,7 +509,7 @@ class sparse_product_addend {
     // position[i] is the entry of inner index i in the current vector, or -1; each vector clears its own marks.
     ei_declare_aligned_stack_constructed_variable(StorageIndex, position, m_dst.innerSize(), 0);
     std::fill_n(position, m_dst.innerSize(), StorageIndex(-1));
-    using Sums = sparse_in_place_sums<Scalar>;
+    using Sums = sparse_in_place_sums<Scalar, sparse_sum_has_identity<Scalar>::value && !Merge::kMerged>;
     ei_declare_aligned_stack_constructed_variable(Scalar, sumBuffer, widest, 0);
     ei_declare_aligned_stack_constructed_variable(bool, added, Sums::kFlags ? widest : 0, 0);
     Sums sums(sumBuffer, added);
@@ -467,7 +529,7 @@ class sparse_product_addend {
         }
       }
       for (Index p = begin; p < end; ++p) {
-        sums.addTo(p - begin, values[p]);
+        sums.addTo(p - begin, values[p], m_merge);
         position[inner[p]] = StorageIndex(-1);
       }
     }
@@ -489,6 +551,7 @@ class sparse_product_addend {
   const typename Pointers::StorageIndex* m_innerNonZeros;
   Index m_vectorSize;
   Scale m_scale;
+  Merge m_merge;
 };
 
 // Computes res = addend + s(lhs * rhs) with sorted inner vectors and no transpose, without the entries that keep

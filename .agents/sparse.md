@@ -98,30 +98,37 @@ that the operands' sparsity patterns generate, even one whose sum cancels to exa
 finished values at or below its tolerance. So the two produce different patterns from the same operands, and a test
 written against one does not transfer to the other.
 
-`C += A * B` and `C -= A * B` with sparse `C`, and the same with a scalar factor on the product, pass `C` to the
-kernel as an addend (`sparse_compound_assign` in [`SparseProduct.h`](../Eigen/src/SparseCore/SparseProduct.h)). The
-accumulator sums each vector of `C` after the product terms, so an entry is `p + c`, which equals the `c + p` of a sum
-through a temporary product bit for bit, except where the compiler contracts the last product term with `c` into an
-FMA. Keep the addend after the terms when you change the order in which `sparse_accumulator` sums. For a signed
-floating-point or complex scalar, `-=` negates each rhs value, which is exact, and a factor `alpha` scales each rhs
-value, so the entry is `c + sum x (alpha y)`, not `c + alpha sum x y`. Scalars for which those moves do not hold go
-through a temporary product in the storage order of `C`: a scalar whose product does not commute, and an integer, for
-which `-y` and `alpha y` can overflow where `c - x y` and `alpha (x y)` do not.
+`C += A * B` and `C -= A * B` with sparse `C`, the same with a scalar factor on the product, and the pruned forms pass
+`C` to the kernel as an addend (`sparse_compound_assign` in [`SparseProduct.h`](../Eigen/src/SparseCore/SparseProduct.h)).
+Only a `SparseMatrix`, a `SparseVector` or an inner panel of one is an addend: the selectors end in `res = result`, which
+would rebind a `Ref`. The addend is fused or merged.
+
+- Fused, for `+=`, and for `-=` with signed floating-point or complex scalars: the accumulator sums each vector of `C`
+  after the product terms, so an entry is `p + c`, and `-=` negates each rhs value. Without FMA contraction that equals
+  the `c + p` and `c - p` of a sum through a temporary product bit for bit, except in the sign of a zero: the temporary
+  sum computes `c + 0` and `0 + p` where only one side holds the index, which turns `-0` into `+0`, and `-=` sums
+  `-x y` to `+0` where `c - p` gives `-0` for `c = -0`, `p = +0`. With contraction, the results can differ in any
+  term, since `C` adds to the entry count that picks the path of a vector, and so whether its terms are contracted.
+  Keep the addend after the terms when you change the order in which `sparse_accumulator` sums.
+- Merged, for the scaled and pruned forms and for `-=` with any other scalar: the kernel finishes, prunes and scales the
+  vector of the product, then merges `C` into it with `c + p`, `c + 0` and `0 + p` (`sparse_accumulator::appendThenAdd`),
+  the operations of the sum through a temporary product. So `C += alpha * (A * B)` is `c + alpha p`, not
+  `c + sum x (alpha y)`, which can overflow or underflow where `alpha p` does not and would put `alpha` on a different
+  operand for each storage order. The vectors of `C` must be sorted, as for that sum.
 
 A compressed `SparseMatrix` `C` with sorted vectors and at least `innerSize()` entries, whose values neither operand
 can read, first takes the product into its own values, vector by vector, while the vector of the product lies in the
 pattern of the vector of `C` (`sparse_product_addend::addInPlace`). The entry count bounds the marker of inner indices
 that the attempt allocates by the storage of `C`, which the out-of-place result copies anyway. At the first vector that
-would gain an entry, the kernel builds the result out of place, copying the vectors already added. An entry added in
-place is also `(sum of the terms in order) + c`, so without FMA contraction a result does not depend on how many
-vectors were added in place; keep the two paths summing in the same order. Contraction can fuse the last term with `c`
-out of place but not in place. If the out-of-place part throws, `C` remains a valid matrix, but the vectors added in
-place keep their sums: the sum gives the basic exception guarantee, not the strong one of a temporary.
+would gain an entry, or that is unsorted, the kernel builds the result out of place, copying the vectors already added.
+An entry added in place is computed from `(sum of the terms in order)` and `c` as out of place, merged entries that no
+term reaches included, so without FMA contraction a result does not depend on how many vectors were added in place;
+keep the two paths summing in the same order. If the out-of-place part throws, `C` remains a valid matrix, but the
+vectors added in place keep their sums: the sum gives the basic exception guarantee, not the strong one of a temporary.
 
 `C += (A * B).pruned(ref, eps)` and `-=` prune the product, not the sum: `C` keeps every entry, an index of the
-product alone stays only if `keep(p)`, and an index of both is `keep(p) ? p + c : c`. The predicate therefore runs on
-`p` before `C` is added (`sparse_accumulator::appendThenAdd`, which merges the vector of `C` into the pruned vector),
-and this form never adds in place. Pruning `p + c` instead would drop entries of `C`.
+product alone stays only if `keep(p)`, and an index of both is `keep(p) ? c + p : c + 0`. The predicate therefore runs
+on `p` before `C` is merged, and this form never adds in place. Pruning `c + p` instead would drop entries of `C`.
 
 When you change where the predicate runs, apply it only to the finished sum of an index. A partial sum can be small
 while the final sum is large. `prune_inner_vector` therefore filters each inner vector once it is complete.
