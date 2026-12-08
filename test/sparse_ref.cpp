@@ -326,6 +326,26 @@ void check_const_ref_assignment() {
   VERIFY_EVALUATION_COUNT(std::swap(rv2, rv3), 0);
   VERIFY_IS_EQUAL(rv2.toDense(), (4 * v).toDense());
   VERIFY_IS_EQUAL(rv3.toDense(), w.toDense());
+
+  // A move-constructed Ref takes over the copy, so it outlives its source.
+  {
+    RefType source(3 * B);
+    r1 = RefType(std::move(source));
+  }
+  VERIFY_IS_EQUAL(r1.toDense(), (3 * B).toDense());
+  {
+    VectorRefType source(3 * v);
+    rv2 = VectorRefType(std::move(source));
+  }
+  VERIFY_IS_EQUAL(rv2.toDense(), (3 * v).toDense());
+
+  // owner views rv3's copy, so rv3 cannot take owner's copy in exchange for its own.
+  {
+    VectorRefType owner(v + v);
+    owner = VectorRefType(rv3);
+    rv3 = std::move(owner);
+  }
+  VERIFY_IS_EQUAL(rv3.toDense(), w.toDense());
 }
 
 void call_ref() {
