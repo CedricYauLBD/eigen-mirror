@@ -22,6 +22,9 @@ namespace Eigen {
  * \brief a sparse vector class
  *
  * \tparam Scalar_ the scalar type, i.e. the type of the coefficients
+ * \tparam StorageIndex_ the type of the indices, a \b signed type. Default is \c int. The size may exceed its range,
+ * but the number of stored entries and each stored index must fit: an operation that would store more throws
+ * std::bad_alloc.
  *
  * See http://www.netlib.org/linalg/html_templates/node91.html for details on the storage scheme.
  *
@@ -114,6 +117,9 @@ class SparseVector : public SparseCompressedBase<SparseVector<Scalar_, Options_,
    * exist yet, then a sorted insertion into a sequential buffer is performed.
    *
    * This insertion might be very costly if the number of nonzeros above \a i is large.
+   *
+   * \throws std::bad_alloc if the coefficient does not exist and \a i or the number of stored entries would exceed the
+   * range of \c StorageIndex; the vector is then left unchanged.
    */
   inline Scalar& coeffRef(Index i) {
     eigen_assert(i >= 0 && i < m_size);

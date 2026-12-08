@@ -37,7 +37,8 @@ namespace Eigen {
  * \tparam Options_ Union of bit flags controlling the storage scheme. Currently the only possibility
  *                 is ColMajor or RowMajor. The default is 0 which means column-major.
  * \tparam StorageIndex_ the type of the indices. It has to be a \b signed type (e.g., short, int, std::ptrdiff_t).
- * Default is \c int.
+ * Default is \c int. The dimensions may exceed its range, but the number of stored entries and each stored inner index
+ * must fit: an operation that would store more throws std::bad_alloc.
  *
  * \warning In %Eigen 3.2, the undocumented type \c SparseMatrix::Index was improperly defined as the storage index type
  * (e.g., int), whereas it is now (starting from %Eigen 3.3) deprecated and always defined as Eigen::Index. Codes making
@@ -360,6 +361,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    *
    * This is a O(log(nnz_j)) operation (binary search) plus the cost of insert(Index,Index)
    * function if the element does not already exist.
+   *
+   * \throws std::bad_alloc, as insert(Index,Index) does, if the element does not exist.
    */
   inline Scalar& coeffRef(Index row, Index col) { return findOrInsertCoeff(row, col, nullptr); }
 
@@ -379,6 +382,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    * if the elements of each inner vector are inserted in increasing inner index order, and in O(nnz_j) for a random
    * insertion.
    *
+   * \throws std::bad_alloc if the inner index of the element or the number of stored entries would exceed the range
+   * of \c StorageIndex; the stored entries are then left unchanged.
    */
   inline Scalar& insert(Index row, Index col);
 
@@ -1775,6 +1780,9 @@ class sparse_transposed_copy_source<Src, true> {
     // m is ready to go!
   * \endcode
   *
+  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate exceeds the range of \c StorageIndex. An
+  * outer coordinate is not stored and may exceed it.
+  *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
   * be explicitly stored into a std::vector for instance.
@@ -1869,6 +1877,9 @@ void SparseMatrix<Scalar, Options_, StorageIndex_>::setFromSortedTriplets(const 
     m.insertFromTriplets(tripletList.begin(), tripletList.end());
     // m is ready to go!
   * \endcode
+  *
+  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate exceeds the range of \c StorageIndex. An
+  * outer coordinate is not stored and may exceed it.
   *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
