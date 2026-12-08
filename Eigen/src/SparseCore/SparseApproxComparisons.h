@@ -98,7 +98,8 @@ struct sparse_approx_comparison<Scalar, true> {
   template <typename X, typename Y>
   static EIGEN_DONT_INLINE bool isApprox_scaled(const X& xExpr, const Y& yExpr, const RealScalar& prec) {
     constexpr int Order = X::IsRowMajor ? RowMajor : ColMajor;
-    using StorageIndex = typename X::StorageIndex;
+    // y keeps its inner indices: those of the wider operand need not fit X::StorageIndex.
+    using StorageIndex = typename promote_index_type<typename X::StorageIndex, typename Y::StorageIndex>::type;
     using WideX = approx_comparison_wide_t<X>;
     using WideY = approx_comparison_wide_t<Y>;
     using WideDifference = std::conditional_t<NumTraits<WideX>::IsComplex, WideX, WideY>;
@@ -137,8 +138,12 @@ template <typename Derived>
 template <typename OtherDerived>
 bool SparseMatrixBase<Derived>::isApprox(const SparseMatrixBase<OtherDerived>& other, const RealScalar& prec) const {
   const typename internal::nested_eval<Derived, 2, PlainObject>::type actualA(derived());
+  // An evaluated other keeps its inner indices: they need not fit StorageIndex.
+  using OtherPlain =
+      SparseMatrix<Scalar, IsRowMajor ? RowMajor : ColMajor,
+                   typename internal::promote_index_type<StorageIndex, typename OtherDerived::StorageIndex>::type>;
   std::conditional_t<bool(IsRowMajor) == bool(OtherDerived::IsRowMajor),
-                     const typename internal::nested_eval<OtherDerived, 2, PlainObject>::type, const PlainObject>
+                     const typename internal::nested_eval<OtherDerived, 2, OtherPlain>::type, const OtherPlain>
       actualB(other.derived());
 
   return internal::sparse_approx_comparison<Scalar>::isApprox(actualA, actualB, prec);
