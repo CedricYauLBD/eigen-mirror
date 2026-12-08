@@ -314,10 +314,12 @@ static void BM_ChainedBlocks(benchmark::State& state) {
 BENCHMARK(BM_MatMul<float, 2>);
 BENCHMARK(BM_MatMul<float, 3>);
 BENCHMARK(BM_MatMul<float, 4>);
+BENCHMARK(BM_MatMul<float, 5>);
 BENCHMARK(BM_MatMul<float, 6>);
 BENCHMARK(BM_MatMul<double, 2>);
 BENCHMARK(BM_MatMul<double, 3>);
 BENCHMARK(BM_MatMul<double, 4>);
+BENCHMARK(BM_MatMul<double, 5>);
 BENCHMARK(BM_MatMul<double, 6>);
 BENCHMARK(BM_DiagonalProduct);
 BENCHMARK(BM_StridedRealProduct);

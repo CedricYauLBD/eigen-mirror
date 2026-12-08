@@ -470,11 +470,33 @@ void product_verify_update(const Scalar &large_alpha) {
   }
 }
 
+template <typename Scalar, int N>
+void small_plain_square_product() {
+  using Mat = Matrix<Scalar, N, N>;
+  // Small integer coefficients keep the reference exact for both fused and unfused products.
+  const Mat a = (Mat::Random() * 16).array().round();
+  const Mat b = (Mat::Random() * 16).array().round();
+  const Mat expected = a.lazyProduct(b);
+  Mat dst;
+  dst.noalias() = a * b;
+  VERIFY_IS_EQUAL(dst, expected);
+}
+
 EIGEN_DECLARE_TEST(product_small) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(product(Matrix<float, 3, 2>()));
     CALL_SUBTEST_2(product(Matrix<int, 3, 17>()));
     CALL_SUBTEST_8(product(Matrix<double, 3, 17>()));
+    CALL_SUBTEST_3((small_plain_square_product<float, 2>()));
+    CALL_SUBTEST_3((small_plain_square_product<float, 3>()));
+    CALL_SUBTEST_3((small_plain_square_product<float, 4>()));
+    CALL_SUBTEST_3((small_plain_square_product<float, 5>()));
+    CALL_SUBTEST_3((small_plain_square_product<float, 6>()));
+    CALL_SUBTEST_3((small_plain_square_product<double, 2>()));
+    CALL_SUBTEST_3((small_plain_square_product<double, 3>()));
+    CALL_SUBTEST_3((small_plain_square_product<double, 4>()));
+    CALL_SUBTEST_3((small_plain_square_product<double, 5>()));
+    CALL_SUBTEST_3((small_plain_square_product<double, 6>()));
     CALL_SUBTEST_3(product(Matrix3d()));
     CALL_SUBTEST_4(product(Matrix4d()));
     CALL_SUBTEST_5(product(Matrix4f()));

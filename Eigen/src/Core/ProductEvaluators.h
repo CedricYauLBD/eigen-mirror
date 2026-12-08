@@ -867,6 +867,89 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void product_packet_assign(std::false_type
   call_assignment_no_alias(dst, lhs.lazyProduct(rhs), func);
 }
 
+#if EIGEN_UNALIGNED_VECTORIZE && !defined(EIGEN_HAS_SINGLE_INSTRUCTION_MADD) && !defined(EIGEN_DEBUG_ASSIGN) && \
+    !defined(EIGEN_SCALAR_BINARY_OP_PLUGIN)
+template <typename Scalar_, int Stride>
+struct fixed_product_terms {
+  using Scalar = Scalar_;
+  const Scalar* row;
+  const Scalar* col;
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar coeff(Index k) const { return row[k * Stride] * col[k]; }
+};
+
+template <typename Packet, typename Scalar, int N, int... K>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet fixed_product_packet(const Scalar* a, const Scalar* b,
+                                                                  std::integer_sequence<int, K...>) {
+  Packet acc = ploadu<Packet>(a) * b[0];
+  int unused[] = {0, (acc += ploadu<Packet>(a + (K + 1) * N) * b[K + 1], 0)...};
+  EIGEN_UNUSED_VARIABLE(unused);
+  return acc;
+}
+
+// Use native packet/scalar multiplication for small plain products with an unfused, unrolled depth.
+// Keep the assignment traversal's packet width and the scalar reduction tree for leftover coefficients.
+// Assignment has already excluded destination aliasing; the two inputs may still be the same matrix.
+template <typename Scalar, int N, int Options,
+          std::enable_if_t<(N >= 2 && N <= 6 && !(Options & RowMajor) &&
+                            (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value)),
+                           int> = 0,
+          typename Mat = Matrix<Scalar, N, N, Options>,
+          typename Traits = copy_using_evaluator_traits<evaluator<Mat>, evaluator<Product<Mat, Mat, LazyProduct>>,
+                                                        assign_op<Scalar, Scalar>>,
+          typename Packet = typename Traits::PacketType,
+          std::enable_if_t<has_native_packet_scalar_product<Packet>::value && !is_fused_madd<Packet>::value &&
+                               std::is_same<Scalar, typename unpacket_traits<Packet>::type>::value &&
+                               evaluator<Product<Mat, Mat, LazyProduct>>::Unroll &&
+                               int(Traits::Unrolling) != int(NoUnrolling) &&
+                               (int(Traits::Traversal) != int(SliceVectorizedTraversal) || !Traits::UsePacketSegment ||
+                                Traits::MayUnrollCompletely),
+                           int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void product_packet_assign(std::false_type, const assign_op<Scalar, Scalar>&,
+                                                                 Matrix<Scalar, N, N, Options>& EIGEN_RESTRICT dst,
+                                                                 const Matrix<Scalar, N, N, Options>& lhs,
+                                                                 const Matrix<Scalar, N, N, Options>& rhs) {
+  constexpr int width = unpacket_traits<Packet>::size;
+  constexpr int packetEnd = Traits::Vectorized ? N / width * width : 0;
+  const Scalar* a = lhs.data();
+  const Scalar* rhsData = rhs.data();
+  Scalar* dstData = dst.data();
+  EIGEN_IF_CONSTEXPR (N == 2 && width == 4) {
+    // Each term is a permutation of all four coefficients, so each operand needs only one full load.
+    const Scalar a0[] = {a[0], a[3], a[2], a[1]}, a1[] = {a[2], a[1], a[0], a[3]};
+    const Scalar b0[] = {rhsData[0], rhsData[1], rhsData[3], rhsData[2]};
+    const Scalar b1[] = {rhsData[1], rhsData[0], rhsData[2], rhsData[3]};
+    pstoreu(dstData, padd(pmul(ploadu<Packet>(a0), ploadu<Packet>(b0)), pmul(ploadu<Packet>(a1), ploadu<Packet>(b1))));
+    return;
+  }
+  EIGEN_IF_CONSTEXPR (N == 2 && packetEnd == N && width == N) {
+    const Packet first = ploadu<Packet>(a);
+    const Packet second = ploadu<Packet>(a + N);
+    Packet c0 = first * rhsData[0], c1 = first * rhsData[N];
+    c0 += second * rhsData[1];
+    c1 += second * rhsData[N + 1];
+    pstoreu(dstData, c0);
+    pstoreu(dstData + N, c1);
+    return;
+  }
+  for (int j = 0; j < N; ++j) {
+    const Scalar* b = rhsData + j * N;
+    Scalar* c = dstData + j * N;
+    for (int i = 0; i < packetEnd; i += width)
+      pstoreu(c + i, fixed_product_packet<Packet, Scalar, N>(a + i, b, std::make_integer_sequence<int, N - 1>()));
+    for (int i = packetEnd; i < N; ++i) {
+      using Terms = fixed_product_terms<Scalar, N>;
+      using Sum = scalar_sum_op<Scalar, Scalar>;
+      EIGEN_IF_CONSTEXPR (N == 2)
+        c[i] = a[i] * b[0] + a[i + N] * b[1];
+      else EIGEN_IF_CONSTEXPR (N == 3)
+        c[i] = a[i] * b[0] + (a[i + N] * b[1] + a[i + 2 * N] * b[2]);
+      else
+        c[i] = redux_novec_linear_unroller<Sum, Terms, 0, N>::run({a + i, b}, Sum());
+    }
+  }
+}
+#endif
+
 template <typename Lhs, typename Rhs>
 struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, CoeffBasedProductMode> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
@@ -875,7 +958,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, CoeffBasedProductM
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
     // Same as: dst.noalias() = lhs.lazyProduct(rhs);
     // but easier on the compiler side.
-    // NB: same-scalar plain assignment stays on the generic path.
+    // Small plain matrices can use the native packet overload without the cascade.
     // The packet cascade is a measured win for the compound (+=, -=) case, but
     // for plain assignment the generic InnerVectorized path is already well
     // tuned -- the cascade was at best neutral there and could regress float
