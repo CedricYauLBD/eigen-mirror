@@ -530,7 +530,7 @@ void test_bunch_kaufman_shared_array() {
   shared.topRows(n).template triangularView<Upper>() = random_hermitian<Scalar>(n);
   shared.bottomRows(n).template triangularView<Lower>() = random_hermitian<Scalar>(n);
   const Mat<Scalar> input = shared;
-  const auto factor = [&shared, n](char uplo, std::vector<Int>& ipiv, Int& info) {
+  const auto factor = [&shared](char uplo, std::vector<Int>& ipiv, Int& info) {
     Int size = n, lda = n + 1, lwork = n;
     std::vector<Scalar> work(lwork);
     Scalar* a = shared.data() + (uplo == 'U' ? 0 : 1);

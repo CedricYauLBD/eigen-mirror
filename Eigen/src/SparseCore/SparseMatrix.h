@@ -296,8 +296,10 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
 
     const Index outer = IsRowMajor ? row : col;
     const Index inner = IsRowMajor ? col : row;
-    Index end = m_innerNonZeros ? m_outerIndex[outer] + m_innerNonZeros[outer] : m_outerIndex[outer + 1];
-    return m_data.atInRange(m_outerIndex[outer], end, inner);
+    Index start = internal::convert_index<Index>(m_outerIndex[outer]);
+    Index end = m_innerNonZeros ? start + internal::convert_index<Index>(m_innerNonZeros[outer])
+                                : internal::convert_index<Index>(m_outerIndex[outer + 1]);
+    return m_data.atInRange(start, end, inner);
   }
 
   /** \returns a non-const reference to the value of the matrix at position \a i, \a j.
@@ -315,12 +317,13 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     eigen_assert(row >= 0 && row < rows() && col >= 0 && col < cols());
     const Index outer = IsRowMajor ? row : col;
     const Index inner = IsRowMajor ? col : row;
-    Index start = m_outerIndex[outer];
-    Index end = isCompressed() ? m_outerIndex[outer + 1] : m_outerIndex[outer] + m_innerNonZeros[outer];
+    Index start = internal::convert_index<Index>(m_outerIndex[outer]);
+    Index end = isCompressed() ? internal::convert_index<Index>(m_outerIndex[outer + 1])
+                               : start + internal::convert_index<Index>(m_innerNonZeros[outer]);
     eigen_assert(end >= start && "you probably called coeffRef on a non finalized matrix");
     Index dst = start == end ? end : m_data.searchLowerIndex(start, end, inner);
     if (dst == end) {
-      Index capacity = m_outerIndex[outer + 1] - end;
+      Index capacity = internal::convert_index<Index>(m_outerIndex[outer + 1]) - end;
       if (capacity > 0) {
         // implies uncompressed: push to back of vector
         m_innerNonZeros[outer]++;
@@ -386,6 +389,9 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    */
   inline void setZero() {
     m_data.clear();
+    // Never taken: the outer index array was allocated. It shows GCC that the byte counts below do not wrap, which
+    // -Wstringop-overflow otherwise reports.
+    if (m_outerSize >= NumTraits<Index>::highest() / Index(sizeof(StorageIndex))) internal::throw_std_bad_alloc();
     using std::fill_n;
     fill_n(m_outerIndex, m_outerSize + 1, StorageIndex(0));
     if (m_innerNonZeros) {
@@ -1152,7 +1158,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     eigen_assert(!isCompressed());
     eigen_assert(m_innerNonZeros[outer] <= (m_outerIndex[outer + 1] - m_outerIndex[outer]));
 
-    Index p = m_outerIndex[outer] + m_innerNonZeros[outer]++;
+    Index p = internal::convert_index<Index>(m_outerIndex[outer] + m_innerNonZeros[outer]++);
     m_data.index(p) = StorageIndex(inner);
     m_data.value(p) = Scalar(0);
     return m_data.value(p);
