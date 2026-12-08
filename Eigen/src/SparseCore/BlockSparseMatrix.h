@@ -806,8 +806,7 @@ class BlockSparseMatrix
     result.resizeBlockStorage_(nonZeroBlocks() + other.nonZeroBlocks());
     Index nnz = 0;
     for (Index j = 0; j < m_blockOuterSize; ++j) {
-      // The union of two patterns can hold more blocks than StorageIndex_ counts.
-      result.m_outerIndex(j) = internal::sparse_stored_index<StorageIndex_>(nnz);
+      result.m_outerIndex(j) = StorageIndex_(nnz);
       Index aId = m_outerIndex(j);
       Index aEnd = m_outerIndex(j + 1);
       Index bId = other.m_outerIndex(j);
@@ -832,6 +831,8 @@ class BlockSparseMatrix
         ++nnz;
       }
     }
+    // The union of two patterns can hold more blocks than StorageIndex_ counts. nnz only grows, so the final count
+    // bounds the offsets cast above; if it throws, result is discarded with them.
     result.m_outerIndex(m_blockOuterSize) = internal::sparse_stored_index<StorageIndex_>(nnz);
     result.conservativeResizeBlockStorage_(nnz);
     return result;
@@ -990,8 +991,10 @@ void BlockSparseMatrix<Scalar_, Options_, BlockRows_, BlockCols_, StorageIndex_>
   Index capacity = IsMultiPass ? static_cast<Index>(std::distance(begin, end)) : 0;
 
   // Copy triplet coordinates and block values into Eigen arrays. An outer coordinate is never stored and may exceed
-  // the range of StorageIndex; an inner one beyond it throws before the matrix changes.
-  Array<Index, Dynamic, 1> tOuter(capacity);
+  // the range of StorageIndex, so it is held as a transposed copy holds one; an inner one beyond that range throws
+  // before the matrix changes.
+  using OuterIndex = internal::transposed_storage_index_t<StorageIndex>;
+  Array<OuterIndex, Dynamic, 1> tOuter(capacity);
   Array<StorageIndex, Dynamic, 1> tInner(capacity);
   Array<Scalar, Dynamic, 1> tValues(capacity * BlockSize);
 
@@ -1005,7 +1008,7 @@ void BlockSparseMatrix<Scalar_, Options_, BlockRows_, BlockCols_, StorageIndex_>
     }
     eigen_assert(it->row() >= 0 && it->row() < blockRows() && "setFromTriplets: block row out of range");
     eigen_assert(it->col() >= 0 && it->col() < blockCols() && "setFromTriplets: block col out of range");
-    tOuter(k) = IsRowMajor ? Index(it->row()) : Index(it->col());
+    tOuter(k) = internal::sparse_stored_index<OuterIndex>(IsRowMajor ? Index(it->row()) : Index(it->col()));
     tInner(k) = internal::sparse_stored_index<StorageIndex>(IsRowMajor ? Index(it->col()) : Index(it->row()));
     BlockMap(tValues.data() + k * BlockSize) = it->value();
   }
@@ -1681,8 +1684,9 @@ class BlockSparseSelfAdjointView {
     Index nTotal = nDiag + 2 * nOff;
     if (nTotal > maxStored) internal::throw_std_bad_alloc();
 
-    // Block coordinates in Index: an outer one may exceed the range of StorageIndex.
-    Array<Index, Dynamic, 1> brows(nTotal), bcols(nTotal);
+    // Every block coordinate below fits StorageIndex: an inner one is stored, and an outer one was checked above or
+    // equals the inner one.
+    Array<StorageIndex, Dynamic, 1> brows(nTotal), bcols(nTotal);
     Array<Scalar, Dynamic, 1> bvals(nTotal * BlockSize);
 
     Index k = 0;
@@ -1693,8 +1697,8 @@ class BlockSparseSelfAdjointView {
         Index bj = IsRowMajor ? inner : out;
         if (IsUpper ? (bj < bi) : (bj > bi)) continue;
 
-        brows(k) = bi;
-        bcols(k) = bj;
+        brows(k) = StorageIndex(bi);
+        bcols(k) = StorageIndex(bj);
         if (!DiagIsSelfAdjoint && bi == bj)
           BlockMap(bvals.data() + k * BlockSize) = m.blockRef(id).template selfadjointView<DiagUpLo>();
         else
@@ -1702,8 +1706,8 @@ class BlockSparseSelfAdjointView {
         ++k;
 
         if (bi != bj) {
-          brows(k) = bj;
-          bcols(k) = bi;
+          brows(k) = StorageIndex(bj);
+          bcols(k) = StorageIndex(bi);
           BlockMap(bvals.data() + k * BlockSize) = m.blockRef(id).adjoint();
           ++k;
         }
@@ -1713,8 +1717,8 @@ class BlockSparseSelfAdjointView {
     Array<Index, Dynamic, 1> perm(nTotal);
     std::iota(perm.data(), perm.data() + nTotal, Index(0));
     std::sort(perm.data(), perm.data() + nTotal, [&](Index a, Index b) {
-      Index ao = IsRowMajor ? brows(a) : bcols(a);
-      Index bo = IsRowMajor ? brows(b) : bcols(b);
+      StorageIndex ao = IsRowMajor ? brows(a) : bcols(a);
+      StorageIndex bo = IsRowMajor ? brows(b) : bcols(b);
       if (ao != bo) return ao < bo;
       return (IsRowMajor ? bcols(a) : brows(a)) < (IsRowMajor ? bcols(b) : brows(b));
     });
@@ -1724,10 +1728,10 @@ class BlockSparseSelfAdjointView {
 
     for (Index ki = 0; ki < nTotal; ++ki) {
       Index pi = perm(ki);
-      Index outer = IsRowMajor ? brows(pi) : bcols(pi);
-      Index inner = IsRowMajor ? bcols(pi) : brows(pi);
+      StorageIndex outer = IsRowMajor ? brows(pi) : bcols(pi);
+      StorageIndex inner = IsRowMajor ? bcols(pi) : brows(pi);
       result.m_outerIndex(outer + 1)++;
-      result.m_innerIndex(ki) = StorageIndex(inner);
+      result.m_innerIndex(ki) = inner;
       result.m_values.template segment<BlockSize>(ki * BlockSize) = bvals.template segment<BlockSize>(pi * BlockSize);
     }
     for (Index j = 0; j < result.m_blockOuterSize; ++j) result.m_outerIndex(j + 1) += result.m_outerIndex(j);

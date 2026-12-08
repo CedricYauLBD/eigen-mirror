@@ -317,13 +317,15 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     eigen_assert(row >= 0 && row < rows() && col >= 0 && col < cols());
     const Index outer = IsRowMajor ? row : col;
     const Index inner = IsRowMajor ? col : row;
-    const StorageIndex storedInner = internal::sparse_stored_index<StorageIndex>(inner);
     Index start = internal::convert_index<Index>(m_outerIndex[outer]);
     Index end = isCompressed() ? internal::convert_index<Index>(m_outerIndex[outer + 1])
                                : start + internal::convert_index<Index>(m_innerNonZeros[outer]);
     eigen_assert(end >= start && "you probably called coeffRef on a non finalized matrix");
     Index dst = start == end ? end : m_data.searchLowerIndex(start, end, inner);
     if (dst == end) {
+      // Checked only here: an index beyond the range of StorageIndex exceeds every stored one, so it gives dst == end.
+      // Otherwise inner < index(dst) and fits.
+      const StorageIndex storedInner = internal::sparse_stored_index<StorageIndex>(inner);
       Index capacity = internal::convert_index<Index>(m_outerIndex[outer + 1]) - end;
       if (capacity > 0) {
         // implies uncompressed: push to back of vector

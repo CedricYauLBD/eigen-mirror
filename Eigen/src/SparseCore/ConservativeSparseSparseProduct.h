@@ -643,21 +643,6 @@ static bool conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const
   return true;
 }
 
-// Helper template to generate new sparse matrix types.
-// A copy in the other storage order stores the outer positions of Source as inner indices, and StorageIndex bounds
-// the stored indices of Source, not its outer dimension. A copy with a StorageIndex narrower than int therefore
-// stores Index. Wider index types are kept: outgrowing them takes an outer index array of 8 GiB or more.
-// Kept as a class template (not a namespace-scope alias template) to avoid Clang header-module redefinition errors.
-template <typename Source, int Order>
-struct sparse_product_with_storage_order {
-  using StorageIndex = typename Source::StorageIndex;
-  using type =
-      SparseMatrix<typename Source::Scalar, Order,
-                   std::conditional_t<(((traits<Source>::Flags & RowMajorBit) ? RowMajor : ColMajor) != Order) &&
-                                          (sizeof(StorageIndex) < sizeof(int)),
-                                      Index, StorageIndex>>;
-};
-
 template <typename Lhs, typename Rhs, typename ResultType,
           int LhsStorageOrder = (traits<Lhs>::Flags & RowMajorBit) ? RowMajor : ColMajor,
           int RhsStorageOrder = (traits<Rhs>::Flags & RowMajorBit) ? RowMajor : ColMajor,
