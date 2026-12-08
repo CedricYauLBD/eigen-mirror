@@ -15,7 +15,7 @@ using namespace Eigen;
 // Fixed-size matrix multiply (the fundamental operation)
 // ============================================================================
 
-template <typename Scalar, int N>
+template <typename Scalar, int N, bool NoAlias = true>
 static void BM_MatMul(benchmark::State& state) {
   Matrix<Scalar, N, N> a, b, c;
   a.setRandom();
@@ -23,7 +23,10 @@ static void BM_MatMul(benchmark::State& state) {
   for (auto _ : state) {
     benchmark::DoNotOptimize(a.data());
     benchmark::DoNotOptimize(b.data());
-    c.noalias() = a * b;
+    if (NoAlias)
+      c.noalias() = a * b;
+    else
+      c = a * b;
     benchmark::DoNotOptimize(c.data());
     benchmark::ClobberMemory();
   }
@@ -321,6 +324,8 @@ BENCHMARK(BM_MatMul<double, 3>);
 BENCHMARK(BM_MatMul<double, 4>);
 BENCHMARK(BM_MatMul<double, 5>);
 BENCHMARK(BM_MatMul<double, 6>);
+BENCHMARK(BM_MatMul<float, 3, false>);
+BENCHMARK(BM_MatMul<double, 3, false>);
 BENCHMARK(BM_DiagonalProduct);
 BENCHMARK(BM_StridedRealProduct);
 

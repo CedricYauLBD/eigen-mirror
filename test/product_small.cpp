@@ -480,6 +480,15 @@ void small_plain_square_product() {
   Mat dst;
   dst.noalias() = a * b;
   VERIFY_IS_EQUAL(dst, expected);
+  dst.setZero();
+  dst = a * b;
+  VERIFY_IS_EQUAL(dst, expected);
+  dst = a;
+  dst = dst * b;
+  VERIFY_IS_EQUAL(dst, expected);
+  dst = b;
+  dst = a * dst;
+  VERIFY_IS_EQUAL(dst, expected);
 }
 
 EIGEN_DECLARE_TEST(product_small) {

@@ -1042,6 +1042,24 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment(Dst& dst, c
   call_assignment_no_alias(dst, src, func);
 }
 
+// Distinct fixed-size owning matrices have disjoint inline coefficient arrays.
+template <
+    typename Scalar, int N, int Options,
+    std::enable_if_t<(N >= 2 && N <= 6 && (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value)),
+                     int> = 0,
+    typename Mat = Matrix<Scalar, N, N, Options>,
+    std::enable_if_t<std::is_same<Mat, typename plain_matrix_type<Product<Mat, Mat, DefaultProduct>>::type>::value,
+                     int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment(
+    Matrix<Scalar, N, N, Options>& dst,
+    const Product<Matrix<Scalar, N, N, Options>, Matrix<Scalar, N, N, Options>, DefaultProduct>& src) {
+  const assign_op<Scalar, Scalar> assign;
+  if (&dst == &src.lhs() || &dst == &src.rhs())
+    call_assignment(dst, src, assign);
+  else
+    call_assignment_no_alias(dst, src, assign);
+}
+
 // by-pass "assume-aliasing"
 // When there is no aliasing, we require that 'dst' has been properly resized
 template <typename Dst, template <typename> class StorageBase, typename Src, typename Func>
