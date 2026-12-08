@@ -642,6 +642,20 @@ void test_cref_move_ctor_empty(const DenseBase<Derived> &expr) {
   VERIFY_IS_EQUAL(cref3.cols(), expr.cols());
 }
 
+// std::vector moves const Refs when it reallocates, since their move constructor cannot throw. A copy would view the
+// m_object of the Ref it was copied from, which the reallocation destroys.
+template <typename MatrixType>
+void test_cref_vector_reallocation(const MatrixType &m) {
+  using CRef = Ref<const MatrixType>;
+  STATIC_CHECK(std::is_nothrow_move_constructible<CRef>::value);
+  std::vector<CRef> refs;
+  refs.reserve(1);
+  refs.emplace_back(m + m);
+  refs.emplace_back(m);
+  VERIFY_IS_APPROX(refs[0], (m + m).eval());
+  VERIFY(refs[1].data() == m.data());
+}
+
 template <typename MatrixType>
 void test_contiguous_ref_no_copy(const PlainObjectBase<MatrixType> &obj) {
   using Ref_ = Ref<MatrixType, Unaligned, Stride<0, 0>>;
@@ -762,6 +776,11 @@ EIGEN_DECLARE_TEST(ref) {
   CALL_SUBTEST_9(test_cref_move_ctor_empty<Ref<const MatrixXd>>(MatrixXd(5, 4).middleCols(1, 0)));
   CALL_SUBTEST_9(test_cref_move_ctor_empty<Ref<const RowMatrixXd>>(RowMatrixXd(0, 5)));
   CALL_SUBTEST_9((test_cref_move_ctor_empty<Ref<const MatrixXd, Unaligned, Stride<0, 0>>>(MatrixXd(5, 0))));
+  CALL_SUBTEST_9(test_cref_vector_reallocation<VectorXd>(VectorXd::Random(9)));
+  CALL_SUBTEST_9(test_cref_vector_reallocation<MatrixXd>(MatrixXd::Random(9, 5)));
+  CALL_SUBTEST_9(test_cref_vector_reallocation<Matrix3d>(Matrix3d::Random()));
+  CALL_SUBTEST_9(test_cref_vector_reallocation<MatrixXcf>(MatrixXcf::Random(4, 3)));
+  CALL_SUBTEST_9((test_cref_vector_reallocation<Matrix<half, Dynamic, 1>>(VectorXf::Random(7).cast<half>())));
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(VectorXd(9)));
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(Vector3d()));
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(MatrixXd(9, 5)));
