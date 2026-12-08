@@ -1265,8 +1265,8 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
     using ValueMap = typename ScalarVector::AlignedMapType;
 
     Index n = diag.size();
-    // Every diagonal entry is stored, the last at inner index n - 1.
-    if (n - 1 > internal::sparse_max_stored_entries<StorageIndex>()) internal::throw_std_bad_alloc();
+    // Every diagonal entry is stored: n entries, which bounds the largest inner index n - 1 too.
+    if (n > internal::sparse_max_stored_entries<StorageIndex>()) internal::throw_std_bad_alloc();
 
     // Any source scalar type: a real diagonal assigned to a complex matrix overwrites it too.
     const bool overwrite = internal::is_plain_assign<Func>::value;
