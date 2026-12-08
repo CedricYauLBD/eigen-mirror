@@ -67,6 +67,8 @@ Bug fixes:
 - `deserialize()` accepted buffers that made later operations write or read out of bounds: a `SparseMatrix` header whose `rows * cols` wraps in 64 bits, a `SparseMatrix` or `SparseVector` with unsorted or repeated inner indices, a dense size that differs from that of a `Map`, `Ref` or `Block` destination (a destination with strides now receives the coefficients one by one instead of through one `memcpy` that wrote outside it), and a `bool` coefficient whose byte is neither 0 nor 1. It now sorts unsorted inner indices, so such an object does not round-trip byte for byte, and rejects the others. `serialize()` wrote the padding bytes of the `SparseMatrix` header, of x87 `long double` coefficients and the reserved slots of an uncompressed `SparseMatrix` as it found them; it now zeroes them [#3240, #3241, #3283, #3309, #3340, !3633]
 
 Breaking changes:
+- Removed triSYCL and ComputeCpp support from SYCL test builds. Use DPC++ instead of the removed
+  `EIGEN_SYCL_TRISYCL` and `EIGEN_SYCL_ComputeCpp` configurations; DPC++ is now the only supported backend.
 - `PaStiXSupport` now requires PaStiX 6.x; version 5 is no longer supported. `FindPASTIX.cmake` uses pkg-config metadata
   instead of dependency-selection components. Removed the unused `FindBLASEXT`, `FindHWLOC`, `FindSCOTCH` and
   `FindPTSCOTCH` modules. Renamed `FindMetis.cmake` to `FindMETIS.cmake` to match `find_package(METIS)` [#2256, !3467]
