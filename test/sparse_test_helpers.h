@@ -110,19 +110,23 @@ struct single_pass_triplet_iterator {
 };
 
 #ifdef EIGEN_EXCEPTIONS
+template <typename F>
+bool throws_bad_alloc(F f) {
+  try {
+    f();
+  } catch (const std::bad_alloc&) {
+    return true;
+  }
+  return false;
+}
+
 // Assigns xpr to a Dst that holds -1 at (0, 0). With throws, the assignment must throw std::bad_alloc and leave that
 // entry alone; otherwise it must give expected.
 template <typename Dst, typename Xpr>
 void verify_sparse_assignment(bool throws, const Xpr& xpr, const MatrixXd& expected) {
   Dst dst(expected.rows(), expected.cols());
   dst.insert(0, 0) = -1.0;
-  bool threw = false;
-  try {
-    dst = xpr;
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY_IS_EQUAL(threw, throws);
+  VERIFY_IS_EQUAL(throws_bad_alloc([&] { dst = xpr; }), throws);
   if (throws) {
     VERIFY_IS_EQUAL(dst.nonZeros(), 1);
     VERIFY_IS_EQUAL(dst.coeff(0, 0), -1.0);

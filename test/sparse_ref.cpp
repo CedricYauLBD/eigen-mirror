@@ -233,7 +233,6 @@ void check_noncompressed_ref_inner_vectors() {
       [](auto &xpr, auto &matrix, int variant) { verify_noncompressed_inner_vector_binding(xpr, matrix, variant); });
 }
 
-// A copied vector Ref must not keep pointing into the outer index of its source.
 void call_ref_int(const Ref<const SparseMatrix<double, ColMajor, int>> &a, const MatrixXd &expected) {
   VERIFY_IS_EQUAL(MatrixXd(a), expected);
 }
@@ -260,6 +259,7 @@ void check_ref_other_index_type() {
   VERIFY_IS_EQUAL(MatrixXd(A.leftCols(2)), D.middleCols(1, 2));
 }
 
+// A copied vector Ref must not keep pointing into the outer index of its source.
 void check_vector_ref_copy() {
   using RefType = Ref<const SparseVector<double>>;
   SparseVector<double> v(5);
