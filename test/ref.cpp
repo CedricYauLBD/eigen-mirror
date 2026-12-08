@@ -785,20 +785,6 @@ EIGEN_DECLARE_TEST(ref) {
   CALL_SUBTEST_9(test_cref_move_ctor_empty<Ref<const MatrixXd>>(MatrixXd(5, 4).middleCols(1, 0)));
   CALL_SUBTEST_9(test_cref_move_ctor_empty<Ref<const RowMatrixXd>>(RowMatrixXd(0, 5)));
   CALL_SUBTEST_9((test_cref_move_ctor_empty<Ref<const MatrixXd, Unaligned, Stride<0, 0>>>(MatrixXd(5, 0))));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<VectorXd>(VectorXd::Random(9)));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<MatrixXd>(MatrixXd::Random(9, 5)));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<Matrix3d>(Matrix3d::Random()));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<MatrixXcf>(MatrixXcf::Random(4, 3)));
-  CALL_SUBTEST_9((test_cref_vector_reallocation<Matrix<half, Dynamic, 1>>(VectorXf::Random(7).cast<half>())));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<Vector3cf>(Vector3cf::Random()));
-  CALL_SUBTEST_9(
-      (test_cref_vector_reallocation<Matrix<std::complex<float>, Dynamic, 1, 0, 3, 1>>(Vector3cf::Random())));
-  CALL_SUBTEST_9((test_cref_vector_reallocation<Matrix<half, 3, 1>>(Vector3f::Random().cast<half>())));
-  CALL_SUBTEST_9((test_cref_vector_reallocation<Matrix<bfloat16, 3, 1>>(Vector3f::Random().cast<bfloat16>())));
-  CALL_SUBTEST_9(test_cref_vector_reallocation<Array33f>(Array33f::Random()));
-  CALL_SUBTEST_9(
-      (test_cref_vector_reallocation<Matrix<AnnoyingScalar, Dynamic, 1>>(VectorXf::Random(5).cast<AnnoyingScalar>())));
-  CALL_SUBTEST_9(test_cref_move_may_throw());
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(VectorXd(9)));
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(Vector3d()));
   CALL_SUBTEST_10(test_contiguous_ref_no_copy(MatrixXd(9, 5)));
@@ -815,4 +801,18 @@ EIGEN_DECLARE_TEST(ref) {
   CALL_SUBTEST_11(test_cref_runtime_transpose<Vector3d>());
   CALL_SUBTEST_11(test_cref_runtime_transpose<RowVector3d>());
   CALL_SUBTEST_11(test_cref_runtime_transpose<RowVectorXcf>());
+  CALL_SUBTEST_12(test_cref_vector_reallocation<VectorXd>(VectorXd::Random(9)));
+  CALL_SUBTEST_12(test_cref_vector_reallocation<MatrixXd>(MatrixXd::Random(9, 5)));
+  CALL_SUBTEST_12(test_cref_vector_reallocation<Matrix3d>(Matrix3d::Random()));
+  CALL_SUBTEST_12(test_cref_vector_reallocation<MatrixXcf>(MatrixXcf::Random(4, 3)));
+  CALL_SUBTEST_12((test_cref_vector_reallocation<Matrix<half, Dynamic, 1>>(VectorXf::Random(7).cast<half>())));
+  CALL_SUBTEST_12(test_cref_vector_reallocation<Vector3cf>(Vector3cf::Random()));
+  CALL_SUBTEST_12(
+      (test_cref_vector_reallocation<Matrix<std::complex<float>, Dynamic, 1, 0, 3, 1>>(Vector3cf::Random())));
+  CALL_SUBTEST_12((test_cref_vector_reallocation<Matrix<half, 3, 1>>(Vector3f::Random().cast<half>())));
+  CALL_SUBTEST_12((test_cref_vector_reallocation<Matrix<bfloat16, 3, 1>>(Vector3f::Random().cast<bfloat16>())));
+  CALL_SUBTEST_12(test_cref_vector_reallocation<Array33f>(Array33f::Random()));
+  CALL_SUBTEST_12(
+      (test_cref_vector_reallocation<Matrix<AnnoyingScalar, Dynamic, 1>>(VectorXf::Random(5).cast<AnnoyingScalar>())));
+  CALL_SUBTEST_12(test_cref_move_may_throw());
 }
