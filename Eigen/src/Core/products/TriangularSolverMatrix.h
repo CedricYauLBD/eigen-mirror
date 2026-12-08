@@ -21,15 +21,17 @@ namespace internal {
 
 // True when 1 / a neither overflows nor flushes to zero: min <= norm1(a) <= 1 / min, which bounds |1 / a| to
 // [min, sqrt(2) / min]. Triangular solves multiply by such reciprocals and divide by other diagonal coefficients, as
-// LAPACK's xGETF2 does below min. Scalars without IEEE 754 limits always multiply: their numeric_limits::min() need not
+// LAPACK's xGETF2 does below min. The bounds are tested without forming norm1(a) = |Re a| + |Im a|, which overflows for
+// complex coefficients near max. Scalars without IEEE 754 limits always multiply: their numeric_limits::min() need not
 // be the smallest normal number (mpq_class's is 0).
 template <typename Scalar>
 EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   EIGEN_IF_CONSTEXPR (!numeric_limits_is_iec559<RealScalar>::value) return true;
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
-  const RealScalar norm = numext::norm1(a);
-  return (norm >= smallest) & (norm <= RealScalar(1) / smallest);
+  const RealScalar re = numext::abs(numext::real(a));
+  const RealScalar im = numext::abs(numext::imag(a));
+  return (re >= smallest - im) & (re <= RealScalar(1) / smallest - im);
 }
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
@@ -290,12 +292,11 @@ struct triangular_solve_packet_kernel {
     } else {
       const Map<const Vector<Scalar, Dynamic>, Unaligned, InnerStride<Dynamic>> diagonal(
           tri, size, InnerStride<Dynamic>(triStride + 1));
-      bool unsafe = false;
+      // Checked before dividing, since 1 / diagonal[k] can overflow for a coefficient the check rejects.
       for (Index k = 0; k < size; ++k) {
-        unsafe |= !has_safe_reciprocal(diagonal[k]);
+        if (!has_safe_reciprocal(diagonal[k])) return false;
         inverse[k] = Scalar(1) / diagonal[k];
       }
-      if (unsafe) return false;
     }
     Index j = 0;
     EIGEN_IF_CONSTEXPR (Traits::RhsPackets > 1) {
@@ -351,7 +352,8 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
 
     const Scalar d = (Mode & UnitDiag) ? Scalar(1) : Scalar(conj(tri(i, i)));
     const bool divide = !(Mode & UnitDiag) && !has_safe_reciprocal(d);
-    const Scalar a = divide ? Scalar(1) : Scalar(Scalar(1) / d);
+    // Selecting the divisor, not the quotient, keeps a compiler from speculatively forming 1 / d, which can overflow.
+    const Scalar a = Scalar(1) / (divide ? Scalar(1) : d);
     EIGEN_IF_CONSTEXPR (TriStorageOrder != RowMajor) {
       if (divide) {
         for (Index j = 0; j < otherSize; ++j) other(i, j) /= d;

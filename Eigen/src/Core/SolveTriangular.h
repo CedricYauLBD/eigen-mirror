@@ -101,10 +101,16 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
   }
 
   static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
-    add_const_on_value_type_t<ActualLhsType> actualLhs = LhsProductTraits::extract(lhs);
-
     const Index size = lhs.rows();
     const Index othersize = Side == OnTheLeft ? rhs.cols() : rhs.rows();
+
+    // Ahead of extracting lhs, which evaluates a lazy triangle that the vector solver would evaluate again.
+    if (OtherSizeIsDynamic && othersize == 1) {
+      run_one_column(lhs, rhs, bool_constant<OtherSizeIsDynamic>());
+      return;
+    }
+
+    add_const_on_value_type_t<ActualLhsType> actualLhs = LhsProductTraits::extract(lhs);
 
     using BlockingType = internal::gemm_blocking_space<(Rhs::Flags & RowMajorBit) ? RowMajor : ColMajor, Scalar, Scalar,
                                                        Rhs::MaxRowsAtCompileTime, Rhs::MaxColsAtCompileTime,
@@ -112,11 +118,6 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
 
     // Nothing to solve.
     if (actualLhs.size() == 0 || rhs.size() == 0) {
-      return;
-    }
-
-    if (OtherSizeIsDynamic && othersize == 1) {
-      run_one_column(lhs, rhs, bool_constant<OtherSizeIsDynamic>());
       return;
     }
 
