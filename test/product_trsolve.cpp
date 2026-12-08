@@ -711,6 +711,27 @@ void trsolve_complex_near_overflow() {
   }
 }
 
+// (inf, 0) / (0.6, 0.8) = (inf, -inf) in packets and in scalar code alike: multiplying (inf, -inf) by the complex
+// number (s, 0) would give NaN through -inf * 0. On the right, the 17 rows of x fill whole packets and leave a tail
+// for every packet size from 2 to 16.
+template <typename Real>
+void trsolve_complex_infinite_rhs() {
+  using Scalar = std::complex<Real>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Real inf = std::numeric_limits<Real>::infinity();
+  const Mat tri = Mat::Constant(1, 1, Scalar(Real(0.6), Real(0.8)));
+  for (bool right : {false, true}) {
+    Mat x = right ? Mat::Constant(17, 1, Scalar(inf, 0)) : Mat::Constant(1, 17, Scalar(inf, 0));
+    if (right)
+      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+    else
+      tri.template triangularView<Lower>().solveInPlace(x);
+    for (Index j = 0; j < x.cols(); ++j) {
+      for (Index i = 0; i < x.rows(); ++i) VERIFY_IS_EQUAL(x(i, j), Scalar(inf, -inf));
+    }
+  }
+}
+
 // One evaluation of a lazy triangle reads each coefficient once.
 struct trsolve_counting_diagonal {
   int* calls;
@@ -997,6 +1018,11 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_complex_near_overflow<float, RowMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, RowMajor>()));
+#ifndef EIGEN_TEST_NO_LONGDOUBLE
+  CALL_SUBTEST_21((trsolve_complex_near_overflow<long double, ColMajor>()));
+#endif
+  CALL_SUBTEST_21(trsolve_complex_infinite_rhs<float>());
+  CALL_SUBTEST_21(trsolve_complex_infinite_rhs<double>());
   CALL_SUBTEST_21(trsolve_lazy_triangle_evaluated_once());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<float>());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<double>());

@@ -75,16 +75,21 @@ struct diagonal_divider<std::complex<T>> {
     return std::complex<T>(numext::real(rotated) * scale, numext::imag(rotated) * scale);
   }
 
-  // A packet of complex numbers multiplies by s as by the complex number (s, 0), exactly for finite values.
+  // Scales both components by s, as divide() does: multiplying by (s, 0) maps an infinite component to NaN (inf * 0).
   template <typename Packet>
   struct packet_divider {
+    // T when Packet is std::complex<T>: before C++17 EIGEN_IF_CONSTEXPR is a plain if, so trsmKernelR's packet branch
+    // is also instantiated for complex types that no backend vectorizes.
+    using RealPacket = typename real_view<Packet>::type;
     Packet direction;
-    Packet scale;
-    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const { return pmul(pmul(x, direction), scale); }
+    RealPacket scale;
+    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const {
+      return conj_helper<Packet, RealPacket, false, false>().pmul(pmul(x, direction), scale);
+    }
   };
   template <typename Packet>
   EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
-    return {pset1<Packet>(direction), pset1<Packet>(std::complex<T>(scale))};
+    return {pset1<Packet>(direction), pset1<typename packet_divider<Packet>::RealPacket>(scale)};
   }
 };
 
