@@ -321,26 +321,26 @@ bool sparse_triangular_solve_throws_bad_alloc(Index n) {
 #endif
 }
 
-// A unit-diagonal lhs with signed char indices and 300 rows, and an rhs with int indices: the rhs entries at rows 200
-// and 250 are roots of the reach beyond the lhs's StorageIndex. From root 250 the upper reach continues to row 5.
-template <typename = void>
-void sparse_triangular_solve_wide_rhs() {
+// A unit-diagonal lhs with signed char indices and 300 rows: the rhs entries at rows 200 and 250 are roots of the reach
+// beyond the lhs's StorageIndex. From root 250 the upper reach continues to row 5. An rhs with int indices holds the
+// rows as inner indices; the column-major copy of a row-major rhs with signed char indices stores them as such.
+template <typename Rhs>
+void sparse_triangular_solve_narrow_lhs() {
   using Narrow = SparseMatrix<double, ColMajor, signed char>;
-  using Wide = SparseMatrix<double, ColMajor, int>;
   const Index n = 300;
   Narrow lower(n, n), upper(n, n);
   lower.insert(1, 0) = 2.0;
   upper.insert(5, 250) = 4.0;
   lower.makeCompressed();
   upper.makeCompressed();
-  Wide b(n, 2);
+  Rhs b(n, 2);
   b.insert(0, 0) = 1.0;
   b.insert(200, 0) = 3.0;
   b.insert(250, 1) = 5.0;
   b.makeCompressed();
   const MatrixXd B(b);
 
-  Wide x = b;
+  Rhs x = b;
   lower.triangularView<Lower | UnitDiag>().solveInPlace(x);
   VERIFY_IS_APPROX(MatrixXd(x), MatrixXd(MatrixXd(lower).triangularView<Lower | UnitDiag>().solve(B)));
   x = b;
@@ -450,7 +450,8 @@ EIGEN_DECLARE_TEST(sparse_solvers) {
     CALL_SUBTEST_2(sparse_triangular_solve_same_type<std::complex<double> >(s));
   }
   CALL_SUBTEST_1(sparse_triangular_solve_workspace_overflow());
-  CALL_SUBTEST_1(sparse_triangular_solve_wide_rhs());
+  CALL_SUBTEST_1((sparse_triangular_solve_narrow_lhs<SparseMatrix<double, ColMajor, int> >()));
+  CALL_SUBTEST_1((sparse_triangular_solve_narrow_lhs<SparseMatrix<double, RowMajor, signed char> >()));
   CALL_SUBTEST_1(sparse_triangular_solve_fill_in<SparseMatrix<double> >(1000));
   CALL_SUBTEST_1((sparse_triangular_solve_fill_in<SparseMatrix<double, RowMajor> >(1000)));
 }

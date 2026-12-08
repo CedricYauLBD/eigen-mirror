@@ -2132,6 +2132,23 @@ void sparse_insert_narrow_inner_index() {
     VERIFY_IS_EQUAL(coeff_by_outer(m, 5, 250), 0.0);
   }
 
+  // A diagonal of 128 entries does not fit signed char, although its largest inner index, 127, does.
+  for (Index size = 127; size <= 128; ++size) {
+    Narrow m(size, size);
+    VectorXi room = VectorXi::Zero(size);
+    room(1) = 2;
+    m.reserve(room);
+    insert_by_outer(m, 1, 2) = -1.0;
+    const auto assign = [size](Narrow& x) { x = VectorXd::Ones(size).asDiagonal(); };
+    if (size == 128) {
+      verify_store_throws(m, assign);
+      VERIFY(!m.isCompressed());
+    } else {
+      assign(m);
+      VERIFY_IS_EQUAL(MatrixXd(m), MatrixXd::Identity(size, size));
+    }
+  }
+
   Narrow m(n, n);
   m.reserve(2);
   m.startVec(0);
@@ -2260,6 +2277,25 @@ void sparse_compare_print_narrow_index() {
   c.coeffRef(328, 1) = 1e-200;
   VERIFY(!a.isApprox(c));
   VERIFY(a.isApprox(SparseMatrix<double, ColMajor, int>(a)));
+
+  // Both operands with signed char indices, in opposite storage orders: the copy of the other in the order of a stores
+  // its outer index 200.
+  SparseMatrix<double, ColMajor, signed char> s(300, 300);
+  s.insert(1, 200) = 1.0;
+  SparseMatrix<double, RowMajor, signed char> t(300, 300);
+  t.insert(200, 1) = 1.0;
+  VERIFY(!s.isApprox(s.transpose()));
+  VERIFY(!s.isApprox(t));
+  VERIFY(!t.isApprox(s));
+  // The difference holds the union of both patterns, 200 entries, although each operand's 100 fit.
+  for (double value : {1.0, 1e-200}) {
+    SparseMatrix<double, ColMajor, signed char> u(100, 2), w(100, 2);
+    for (Index i = 0; i < 100; ++i) {
+      u.insert(i, 0) = value;
+      w.insert(i, 1) = value;
+    }
+    VERIFY(!u.isApprox(w));
+  }
 
   SparseMatrix<int, ColMajor, signed char> p(2, 200);
   p.insert(0, 150) = 7;

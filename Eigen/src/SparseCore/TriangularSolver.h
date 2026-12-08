@@ -315,7 +315,8 @@ struct sparse_solve_triangular_sparse_selector<Lhs, Rhs, Mode, UpLo, ColMajor> {
   }
 };
 
-// The solvers above walk the rhs by columns. A row-major rhs is solved through a column-major copy.
+// The solvers above walk the rhs by columns. A row-major rhs is solved through a column-major copy, whose inner indices
+// are the rows of the rhs: they need not fit its StorageIndex.
 template <typename Lhs, typename Rhs, int Mode, bool RowMajorRhs = bool(int(traits<Rhs>::Flags) & RowMajorBit)>
 struct sparse_solve_triangular_sparse_rhs {
   static void run(const Lhs& lhs, Rhs& other) {
@@ -326,7 +327,7 @@ struct sparse_solve_triangular_sparse_rhs {
 template <typename Lhs, typename Rhs, int Mode>
 struct sparse_solve_triangular_sparse_rhs<Lhs, Rhs, Mode, true> {
   static void run(const Lhs& lhs, Rhs& other) {
-    using ColMajorRhs = SparseMatrix<typename Rhs::Scalar, ColMajor, typename Rhs::StorageIndex>;
+    using ColMajorRhs = typename sparse_product_with_storage_order<Rhs, ColMajor>::type;
     ColMajorRhs copy(other);
     sparse_solve_triangular_sparse_selector<Lhs, ColMajorRhs, Mode>::run(lhs, copy);
     other = copy;
