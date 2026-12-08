@@ -731,6 +731,96 @@ void trsolve_reciprocal_check_near_max() {
 #endif
 }
 
+// Solves T x = b in place for a vector x and for x of one column (both take the vector solver) and, when cols > 1, for
+// x of cols columns; b(k, :) = value, b is zero elsewhere. Returns the solutions side by side.
+template <typename Tri>
+Matrix<typename Tri::Scalar, Dynamic, Dynamic> trsolve_single_row_rhs(const Tri& tri, bool upper, Index k,
+                                                                      const typename Tri::Scalar& value, Index cols) {
+  using Scalar = typename Tri::Scalar;
+  using Rhs = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index n = tri.rows();
+  const auto solve = [&](auto& x) {
+    if (upper)
+      tri.template triangularView<Upper>().solveInPlace(x);
+    else
+      tri.template triangularView<Lower>().solveInPlace(x);
+  };
+  Matrix<Scalar, Dynamic, 1> vector = Matrix<Scalar, Dynamic, 1>::Zero(n);
+  vector(k) = value;
+  Rhs column = vector;
+  Rhs matrix = Rhs::Zero(n, cols);
+  matrix.row(k).setConstant(value);
+  solve(vector);
+  solve(column);
+  if (cols > 1) solve(matrix);
+  Rhs all(n, cols > 1 ? cols + 2 : 2);
+  all.col(0) = vector;
+  all.col(1) = column;
+  if (cols > 1) all.rightCols(cols) = matrix;
+  return all;
+}
+
+// Under x86 FTZ without DAZ, min - |Im a| and |Re a| + |Im a| flush to 0 for a = i |Im a| with |Im a| subnormal. The
+// reciprocal check must still reject a, so that every solver divides by it, as std::complex does. The right-hand side
+// b = i min stays normal: FTZ would flush a subnormal one as soon as the solvers add 0 to it.
+template <typename Real, int StorageOrder>
+void trsolve_subnormal_diagonal_flush_to_zero() {
+  using Scalar = std::complex<Real>;
+  using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  const ScopedFlushToZero flush(FlushToZeroMode::Results);
+  if (!flush.isSupported() || flush.mode() != FlushToZeroMode::Results) {
+    std::cout << "SKIP: trsolve_subnormal_diagonal_flush_to_zero needs flush-to-zero of results alone (x86 FTZ)."
+              << std::endl;
+    return;
+  }
+  const Real smallest = (std::numeric_limits<Real>::min)();
+  for (const Real im : {smallest / Real(2), (std::numeric_limits<Real>::denorm_min)()}) {
+    volatile Real opaque = im;
+    const Scalar a(Real(0), Real(opaque));
+    const Scalar b(Real(0), smallest);
+    // min / |Im a| is 2 or 2^(digits - 1), exact.
+    const Scalar expected(smallest / im, Real(0));
+    volatile Real quotient = numext::real(b / a);
+    if (!(Real(quotient) == numext::real(expected))) {
+      std::cout << "SKIP: std::complex division by i |Im a| is inexact under FTZ." << std::endl;
+      continue;
+    }
+    for (Index n : {1, 9}) {
+      for (Index k : {Index(0), n / 2, n - 1}) {
+        Tri tri = Tri::Identity(n, n);
+        tri(k, k) = a;
+        for (bool upper : {false, true}) {
+          const Matrix<Scalar, Dynamic, Dynamic> x = trsolve_single_row_rhs(tri, upper, k, b, 16);
+          Matrix<Scalar, Dynamic, Dynamic> solution = Matrix<Scalar, Dynamic, Dynamic>::Zero(n, x.cols());
+          solution.row(k).setConstant(expected);
+          VERIFY_IS_EQUAL(x, solution);
+        }
+      }
+    }
+  }
+}
+
+struct trsolve_custom_complex {};
+
+namespace Eigen {
+template <>
+struct NumTraits<trsolve_custom_complex> : NumTraits<std::complex<double>> {};
+}  // namespace Eigen
+
+// The vector solver's register panels take built-in real scalars with IEEE 754 limits and std::complex of them, when
+// the triangle has the same scalar type.
+void trsolve_register_panel_scalars() {
+  STATIC_CHECK((internal::trsv_solves_in_registers<float, float>::value));
+  STATIC_CHECK((internal::trsv_solves_in_registers<double, double>::value));
+  STATIC_CHECK((internal::trsv_solves_in_registers<std::complex<float>, std::complex<float>>::value));
+  STATIC_CHECK((internal::trsv_solves_in_registers<std::complex<double>, std::complex<double>>::value));
+  STATIC_CHECK((internal::trsv_solves_in_registers<long double, long double>::value ==
+                std::numeric_limits<long double>::is_iec559));
+  STATIC_CHECK((!internal::trsv_solves_in_registers<std::complex<double>, double>::value));
+  STATIC_CHECK((!internal::trsv_solves_in_registers<trsolve_custom_complex, trsolve_custom_complex>::value));
+  STATIC_CHECK((!internal::trsv_solves_in_registers<half, half>::value));
+}
+
 EIGEN_DECLARE_TEST(product_trsolve) {
   for (int i = 0; i < g_repeat; i++) {
     // matrices
@@ -795,4 +885,8 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21(trsolve_lazy_triangle_evaluated_once());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<float>());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<double>());
+  CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<float, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, RowMajor>()));
+  CALL_SUBTEST_21(trsolve_register_panel_scalars());
 }

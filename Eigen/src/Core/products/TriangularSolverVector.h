@@ -39,8 +39,10 @@ struct trsv_inverse {
 
 // x / a = (x conj(b)) s with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)). Since norm1(b) = 1 and |b|^2 is in
 // [1/2, 1], no step of s overflows, and each component of x conj(b) is at most max(|Re x|, |Im x|): the quotient
-// overflows only if x / a does, unlike x (1 / a). Only the smaller component of b can underflow, at no cost in normwise
-// accuracy.
+// overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) adds at most denorm_min to each component,
+// which s <= 2 / min magnifies to at most 2 epsilon (denorm_min / min = epsilon). The result is thus the quotient of
+// an x perturbed by at most 2 denorm_min, though the quotient of a subnormal x can lose all its digits. Only the
+// smaller component of b can underflow, at no cost in normwise accuracy.
 template <typename T>
 struct trsv_inverse<std::complex<T>> {
   std::complex<T> direction = std::complex<T>(0);
@@ -98,8 +100,27 @@ struct trsv_panel_solve<Mode, Width, Width> {
   static EIGEN_ALWAYS_INLINE void run(const Tri&, Index, Scalar*, const trsv_inverse<Scalar>*) {}
 };
 
-// Solves the panel in registers and returns true, unless a diagonal coefficient lacks a safe reciprocal: then it
-// returns false, and the caller divides.
+// Classifies bits where it can: fast-math may assume that arithmetic results are finite.
+template <typename Real>
+EIGEN_ALWAYS_INLINE bool trsv_is_finite(Real value, true_type) {
+  using FloatTraits = binary_floating_point_traits<Real>;
+  EIGEN_FAST_MATH_CONSTANT_BARRIER(value);
+  return (FloatTraits::bits(value) & FloatTraits::kExponentMask) != FloatTraits::kExponentMask;
+}
+
+template <typename Real>
+EIGEN_ALWAYS_INLINE bool trsv_is_finite(const Real& value, false_type) {
+  return (numext::isfinite)(value);
+}
+
+template <typename Scalar>
+EIGEN_ALWAYS_INLINE bool trsv_is_finite(const Scalar& x) {
+  using Classify = has_iec559_binary_encoding<typename NumTraits<Scalar>::Real>;
+  return trsv_is_finite(numext::real(x), Classify()) & trsv_is_finite(numext::imag(x), Classify());
+}
+
+// Solves the panel in registers and returns true, unless a diagonal coefficient lacks a safe reciprocal or a
+// row-major panel overflows: then it returns false, leaving rhs untouched, and the caller solves the panel.
 template <int Mode, int Width, bool SafeDiagonal, typename Tri, typename Index, typename Scalar>
 EIGEN_ALWAYS_INLINE bool trsv_solve_panel_in_registers(const Tri& tri, Index start, Scalar* rhs) {
   // trsv_inverse initializes its members: under UnitDiag inv is never read, but GCC at -O0 warns that it may be.
@@ -115,6 +136,18 @@ EIGEN_ALWAYS_INLINE bool trsv_solve_panel_in_registers(const Tri& tri, Index sta
   Scalar x[Width];
   for (int k = 0; k < Width; ++k) x[k] = rhs[start + k];
   trsv_panel_solve<Mode, Width>::run(tri, start, x, inv);
+  // The caller solves a row-major triangle with each row's dot product, whose terms can cancel before they overflow;
+  // the column updates above cannot. A nonzero x[k] updates every later row, so the last one solved is not finite if
+  // any is. Under fast-math a NaN can compare equal to zero and skip its column, so every x[k] is checked.
+  EIGEN_IF_CONSTEXPR (Tri::IsRowMajor) {
+#if (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
+    bool finite = true;
+    for (int k = 0; k < Width; ++k) finite &= trsv_is_finite(x[k]);
+    if (!finite) return false;
+#else
+    if (!trsv_is_finite(x[(Mode & Lower) == Lower ? Width - 1 : 0])) return false;
+#endif
+  }
   for (int k = 0; k < Width; ++k) rhs[start + k] = x[k];
   return true;
 }
@@ -147,12 +180,19 @@ EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index, const Tri&, Index, S
   return false;
 }
 
-// Built-in real and complex scalars are solved in registers when the triangle has the same scalar type; others keep
-// the loops below, and so do panels wider than 8, since the unrolled code grows as Width^3.
+// Built-in real scalars with IEEE 754 limits, and std::complex of them, are solved in registers when the triangle has
+// the same scalar type. Other scalars keep the loops below: for them has_safe_reciprocal accepts every coefficient,
+// trsv_inverse lacks the scaled complex division, or x[k] t(j, k), which the panels form, need not be t(j, k) x[k].
+template <typename Scalar, typename TriScalar, typename Real = typename NumTraits<Scalar>::Real>
+struct trsv_solves_in_registers
+    : bool_constant<std::is_floating_point<Real>::value && numeric_limits_is_iec559<Real>::value &&
+                    (std::is_same<Scalar, Real>::value || std::is_same<Scalar, std::complex<Real>>::value) &&
+                    std::is_same<TriScalar, Scalar>::value> {};
+
+// Panels wider than 8 keep the loops below, since the unrolled code grows as Width^3.
 template <int Mode, int Width, bool SafeDiagonal, typename Tri, typename Index, typename Scalar>
 EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, Index start, Scalar* rhs) {
-  using InRegisters = bool_constant<std::is_floating_point<typename NumTraits<Scalar>::Real>::value &&
-                                    std::is_same<typename Tri::Scalar, Scalar>::value>;
+  using InRegisters = bool_constant<trsv_solves_in_registers<Scalar, typename Tri::Scalar>::value>;
   return trsv_try_panel_in_registers<Mode, plain_enum_min(Width, 8), SafeDiagonal>(w, tri, start, rhs, InRegisters());
 }
 

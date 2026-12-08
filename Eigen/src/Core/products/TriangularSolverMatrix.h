@@ -19,11 +19,11 @@ namespace Eigen {
 
 namespace internal {
 
-// True when 1 / a neither overflows nor flushes to zero: min <= norm1(a) <= 1 / min, which bounds |1 / a| to
-// [min, sqrt(2) / min]. Triangular solves multiply by such reciprocals and divide by other diagonal coefficients, as
-// LAPACK's xGETF2 does below min. The bounds are tested without forming norm1(a) = |Re a| + |Im a|, which overflows for
-// complex coefficients near max. Scalars without IEEE 754 limits always multiply: their numeric_limits::min() need not
-// be the smallest normal number (mpq_class's is 0).
+// True when 1 / a neither overflows nor flushes to zero: max(|Re a|, |Im a|) >= min and norm1(a) <= 1 / min, which
+// bound |1 / a| to [min, 1 / min]. Triangular solves multiply by such reciprocals and divide by other diagonal
+// coefficients, as LAPACK's xGETF2 does below min. The tests form neither norm1(a) = |Re a| + |Im a|, which overflows
+// near max, nor min - |Im a|, which is subnormal and flushes to 0 under FTZ. Scalars without IEEE 754 limits always
+// multiply: their numeric_limits::min() need not be the smallest normal number (mpq_class's is 0).
 template <typename Scalar>
 EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -31,7 +31,7 @@ EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   const RealScalar re = numext::abs(numext::real(a));
   const RealScalar im = numext::abs(numext::imag(a));
-  return (re >= smallest - im) & (re <= RealScalar(1) / smallest - im);
+  return ((numext::maxi)(re, im) >= smallest) & (re <= RealScalar(1) / smallest - im);
 }
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
