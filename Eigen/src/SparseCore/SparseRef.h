@@ -216,8 +216,9 @@ class Ref<const SparseMatrix<MatScalar, MatOptions, MatIndex>, Options, StrideTy
     }
   }
 
-  // Moving a SparseMatrix hands over its buffers, so the view taken from other stays valid.
-  Ref(Ref&& other) : Base(other), m_hasCopy(false) {
+  // Taking over the copy keeps its buffers, so the view taken from other stays valid. std::vector moves a Ref when it
+  // reallocates only if this is noexcept. A copied Ref would read the original's copy, which the reallocation destroys.
+  Ref(Ref&& other) noexcept : Base(other), m_hasCopy(false) {
     if (other.reads_copy_of(other)) take_copy(other);
   }
 
@@ -257,17 +258,20 @@ class Ref<const SparseMatrix<MatScalar, MatOptions, MatIndex>, Options, StrideTy
   TPlainObjectType* owned_copy() { return reinterpret_cast<TPlainObjectType*>(&m_storage); }
   const TPlainObjectType* owned_copy() const { return reinterpret_cast<const TPlainObjectType*>(&m_storage); }
 
-  // Takes over what other views along with other's copy, and leaves other viewing the copy it gets back: this Ref's
-  // old copy, or an empty matrix.
-  void take_copy(Ref& other) {
+  // Takes over what other views along with other's copy, without allocating. other then views this Ref's old copy, or
+  // nothing if this Ref had none.
+  void take_copy(Ref& other) noexcept {
+    Base::operator=(other);
     if (m_hasCopy) {
       owned_copy()->swap(*other.owned_copy());
+      other.Base::construct(*other.owned_copy());
     } else {
-      internal::construct_at(owned_copy(), std::move(*other.owned_copy()));
+      internal::construct_at(owned_copy(), internal::take_storage_tag(), *other.owned_copy());
       m_hasCopy = true;
+      internal::destroy_at(other.owned_copy());
+      other.m_hasCopy = false;
+      other.Base::operator=(Base());
     }
-    Base::operator=(other);
-    other.Base::construct(*other.owned_copy());
   }
 
   // True if this Ref's view reads an array of owner's copy. A view whose arrays all come from elsewhere does not depend
@@ -395,7 +399,7 @@ class Ref<const SparseVector<MatScalar, MatOptions, MatIndex>, Options, StrideTy
   }
 
   // The move and assignment operators follow those of Ref<const SparseMatrix>.
-  Ref(Ref&& other) : Base(other), m_hasCopy(false) {
+  Ref(Ref&& other) noexcept : Base(other), m_hasCopy(false) {
     if (other.reads_copy_of(other)) take_copy(other);
   }
 
@@ -430,7 +434,8 @@ class Ref<const SparseVector<MatScalar, MatOptions, MatIndex>, Options, StrideTy
   TPlainObjectType* owned_copy() { return reinterpret_cast<TPlainObjectType*>(&m_storage); }
   const TPlainObjectType* owned_copy() const { return reinterpret_cast<const TPlainObjectType*>(&m_storage); }
 
-  void take_copy(Ref& other) {
+  // Moving a SparseVector allocates nothing, so other can keep the empty vector it gets back.
+  void take_copy(Ref& other) noexcept {
     if (m_hasCopy) {
       owned_copy()->swap(*other.owned_copy());
     } else {

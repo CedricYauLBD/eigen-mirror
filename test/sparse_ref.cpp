@@ -13,6 +13,8 @@
 #undef EIGEN_DEFAULT_TO_ROW_MAJOR
 #endif
 
+#define EIGEN_RUNTIME_NO_MALLOC
+
 static long int nb_temporaries;
 
 inline void on_temporary_creation() {
@@ -360,7 +362,7 @@ void check_const_ref_assignment() {
   }
   VERIFY_IS_EQUAL(rv2.toDense(), (3 * v).toDense());
 
-  // The source of a move views the copy it gets back instead of the one it handed over.
+  // The source of a move views the destination's old copy, or nothing, instead of the copy it handed over.
   // NOLINTBEGIN(bugprone-use-after-move): the checks read moved-from Refs on purpose.
   {
     RefType source(3 * B);
@@ -387,6 +389,42 @@ void check_const_ref_assignment() {
     rv3 = std::move(owner);
   }
   VERIFY_IS_EQUAL(rv3.toDense(), (2 * w).toDense());
+}
+
+// std::vector moves const Refs when it reallocates, since their move constructors are noexcept. A copied Ref would read
+// the original's copy, which the reallocation destroys.
+void check_const_ref_vector_reallocation() {
+  using RefType = Ref<const SparseMatrix<double>>;
+  using VectorRefType = Ref<const SparseVector<double>>;
+  STATIC_CHECK(std::is_nothrow_move_constructible<RefType>::value);
+  STATIC_CHECK((std::is_nothrow_move_constructible<Ref<const SparseMatrix<double>, StandardCompressedFormat>>::value));
+  STATIC_CHECK(std::is_nothrow_move_constructible<VectorRefType>::value);
+
+  SparseMatrix<double> A = MatrixXd::Random(6, 6).sparseView(0.5, 1);
+  SparseMatrix<double, RowMajor> B = MatrixXd::Random(6, 6).sparseView(0.5, 1);
+  std::vector<RefType> refs;
+  refs.reserve(1);
+  refs.emplace_back(2 * B);
+  refs.emplace_back(A);
+  VERIFY_IS_EQUAL(refs[0].toDense(), (2 * B).toDense());
+  VERIFY_IS_EQUAL(refs[1].valuePtr(), A.valuePtr());
+
+  SparseVector<double> v = VectorXd::Random(6).sparseView(0.5, 1);
+  std::vector<VectorRefType> vectorRefs;
+  vectorRefs.reserve(1);
+  vectorRefs.emplace_back(2 * v);
+  vectorRefs.emplace_back(v);
+  VERIFY_IS_EQUAL(vectorRefs[0].toDense(), (2 * v).toDense());
+
+  // Taking over the copy allocates nothing, which is what lets the move constructor be noexcept.
+  RefType source(3 * B);
+  VectorRefType vectorSource(3 * v);
+  internal::set_is_malloc_allowed(false);
+  RefType target(std::move(source));
+  VectorRefType vectorTarget(std::move(vectorSource));
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL(target.toDense(), (3 * B).toDense());
+  VERIFY_IS_EQUAL(vectorTarget.toDense(), (3 * v).toDense());
 }
 
 void call_ref() {
@@ -478,6 +516,7 @@ EIGEN_DECLARE_TEST(sparse_ref) {
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<float>()));
     CALL_SUBTEST_1(check_const_correctness(SparseMatrix<double, RowMajor>()));
     CALL_SUBTEST_1(check_const_ref_assignment());
+    CALL_SUBTEST_1(check_const_ref_vector_reallocation());
     CALL_SUBTEST_2(call_ref());
     CALL_SUBTEST_4(check_ref_slice_coeffs());
     CALL_SUBTEST_4(check_noncompressed_ref_slices());
