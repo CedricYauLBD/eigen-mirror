@@ -105,8 +105,8 @@ inline Index sparse_max_stored_entries() {
   return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
 }
 
-// A stored inner index as StorageIndex. A dimension may exceed the range of StorageIndex, but an index that is stored
-// may not: it throws std::bad_alloc, as an entry count beyond that range does.
+// A stored inner index or entry count as StorageIndex. A dimension may exceed the range of StorageIndex, but a value
+// that is stored may not: it throws std::bad_alloc.
 template <typename StorageIndex>
 EIGEN_STRONG_INLINE StorageIndex sparse_stored_index(Index i) {
   if (EIGEN_PREDICT_FALSE(i > sparse_max_stored_entries<StorageIndex>())) throw_std_bad_alloc();
