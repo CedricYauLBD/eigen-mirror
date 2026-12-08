@@ -33,6 +33,7 @@ static long long max_sparse_reallocation;
   if (static_cast<long long>(size) > max_sparse_reallocation) max_sparse_reallocation = static_cast<long long>(size);
 
 #include "sparse.h"
+#include "sparse_test_helpers.h"
 #include <map>
 #include <set>
 #include <functional>
@@ -3071,6 +3072,29 @@ void test_selfadjoint_view_product_nesting() {
   VERIFY_IS_APPROX(sparseRes.toDense(), refS * refLo);
 }
 
+// A product into signed char indices with 300 rows. An entry in row 200 is an inner index of a column-major result,
+// which throws std::bad_alloc, plain or pruned, and leaves the destination as it was; an outer index of a row-major
+// one. An lhs entry in row 200 that no term reads is never stored.
+template <int LhsOrder, int RhsOrder, int ResOrder>
+void sparse_product_narrow_result() {
+#ifdef EIGEN_EXCEPTIONS
+  using Narrow = SparseMatrix<double, ResOrder, signed char>;
+  SparseMatrix<double, LhsOrder, int> a(300, 4);
+  SparseMatrix<double, RhsOrder, int> b(4, 3);
+  a.insert(10, 2) = 1.0;
+  a.insert(200, 3) = 5.0;
+  b.insert(1, 0) = 3.0;
+  b.insert(2, 1) = 1.0;
+  a.makeCompressed();
+  b.makeCompressed();
+  verify_sparse_assignment<Narrow>(false, a * b, MatrixXd(a) * MatrixXd(b));
+  verify_sparse_assignment<Narrow>(false, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
+  a.coeffRef(200, 1) = 2.0;
+  verify_sparse_assignment<Narrow>(ResOrder == ColMajor, a * b, MatrixXd(a) * MatrixXd(b));
+  verify_sparse_assignment<Narrow>(ResOrder == ColMajor, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
+#endif
+}
+
 // Products large enough that the kernel takes each of its ways of building a vector. Long vectors whose indices
 // rarely repeat go through a direct table if they are dense in their range, and are otherwise appended to buckets.
 // A bucket is sorted by insertion; one that a cluster overfills goes through a direct table or is split again. The
@@ -3809,4 +3833,12 @@ EIGEN_DECLARE_TEST(sparse_product) {
   CALL_SUBTEST_3((sparse_product_large<RowMajor, RowMajor, RowMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, ColMajor, ColMajor>()));
   CALL_SUBTEST_3((sparse_product_large<ColMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, ColMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, RowMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, RowMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, ColMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, RowMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, RowMajor, RowMajor>()));
 }

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <type_traits>
 #include <vector>
 
@@ -107,6 +108,29 @@ struct single_pass_triplet_iterator {
   bool operator==(const single_pass_triplet_iterator&) const { return *next == source->size(); }
   bool operator!=(const single_pass_triplet_iterator& other) const { return !(*this == other); }
 };
+
+#ifdef EIGEN_EXCEPTIONS
+// Assigns xpr to a Dst that holds -1 at (0, 0). With throws, the assignment must throw std::bad_alloc and leave that
+// entry alone; otherwise it must give expected.
+template <typename Dst, typename Xpr>
+void verify_sparse_assignment(bool throws, const Xpr& xpr, const MatrixXd& expected) {
+  Dst dst(expected.rows(), expected.cols());
+  dst.insert(0, 0) = -1.0;
+  bool threw = false;
+  try {
+    dst = xpr;
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  VERIFY_IS_EQUAL(threw, throws);
+  if (throws) {
+    VERIFY_IS_EQUAL(dst.nonZeros(), 1);
+    VERIFY_IS_EQUAL(dst.coeff(0, 0), -1.0);
+  } else {
+    VERIFY_IS_EQUAL(MatrixXd(dst), expected);
+  }
+}
+#endif
 
 }  // namespace Eigen
 

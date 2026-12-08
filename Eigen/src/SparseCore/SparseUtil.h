@@ -105,6 +105,14 @@ inline Index sparse_max_stored_entries() {
   return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
 }
 
+// A stored inner index as StorageIndex. A dimension may exceed the range of StorageIndex, but an index that is stored
+// may not: it throws std::bad_alloc, as an entry count beyond that range does.
+template <typename StorageIndex>
+EIGEN_STRONG_INLINE StorageIndex sparse_stored_index(Index i) {
+  if (EIGEN_PREDICT_FALSE(i > sparse_max_stored_entries<StorageIndex>())) throw_std_bad_alloc();
+  return static_cast<StorageIndex>(i);
+}
+
 // Defined in SparseApproxComparisons.h; BlockSparseMatrix.h uses it before that.
 template <typename Scalar, bool = use_scaled_comparison<Scalar>::value>
 struct sparse_approx_comparison;
