@@ -285,7 +285,7 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
 
             Index r = actualPanelWidth - k - 1;  // remaining size
             Index s = IsLower ? i + 1 : i - r;
-            if (r > 0) Map<Matrix<RhsScalar, Dynamic, 1> >(rhs + s, r) -= rhs[i] * cjLhs.col(i).segment(s, r);
+            if (r > 0) Map<Matrix<RhsScalar, Dynamic, 1>>(rhs + s, r) -= rhs[i] * cjLhs.col(i).segment(s, r);
           }
         }
       }
