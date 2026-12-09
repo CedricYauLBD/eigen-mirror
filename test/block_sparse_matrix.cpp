@@ -901,7 +901,8 @@ void test_block_sparse_narrow_results() {
   VERIFY(throws_bad_alloc([&]() { BSM t = far.transpose(); }));
   // Mirroring the off-diagonal block stores its outer index 200 as an inner index.
   constexpr int FarTriangle = BSM::IsRowMajor ? Lower : Upper;
-  VERIFY(throws_bad_alloc([&]() { BSM f = far.template selfadjointView<FarTriangle>().eval(); }));
+  const auto farFull = far.template selfadjointView<FarTriangle>();
+  VERIFY(throws_bad_alloc([&]() { BSM f = farFull.eval(); }));
   const BSM near = narrow_block_matrix<BSM>(300, 300, {narrow_block_at<BSM>(100, 5, 1.0)});
   const BSM t = near.transpose();
   VERIFY_IS_EQUAL(narrow_block_coeff(t, 5, 100), 1.0);
@@ -938,7 +939,7 @@ void test_block_sparse_narrow_from_sparse() {
   VERIFY_IS_EQUAL(m.nonZeroBlocks(), 1);
   VERIFY_IS_EQUAL(int(m.innerIndexPtr()[0]), 0);
   // toSparse() would store the zeros of the block at inner indices beyond the range, so read coefficients instead.
-  const auto at = [&m](Index inner) { return IsRowMajor ? m.coeff(0, inner) : m.coeff(inner, 0); };
+  const auto at = [&m](Index inner) { return BSM::IsRowMajor ? m.coeff(0, inner) : m.coeff(inner, 0); };
   VERIFY_IS_EQUAL(at(5), 1.0);
   VERIFY_IS_EQUAL(at(120), 2.0);
   VERIFY_IS_EQUAL(at(InnerBlock + 5), 0.0);
