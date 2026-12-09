@@ -510,7 +510,7 @@ void bandmatrix_complex_infinity() {
           res(i, j) += lhs(i, k) * rhs(k, j);
     return res;
   };
-  const auto denseTimesBand = [&](const DenseType& lhs, const DenseType& rhs) {
+  const auto denseTimesBand = [&](const DenseType& lhs, const auto& rhs) {
     DenseType res = DenseType::Zero(lhs.rows(), rhs.cols());
     for (Index i = 0; i < lhs.rows(); ++i)
       for (Index j = 0; j < rhs.cols(); ++j)
@@ -540,6 +540,16 @@ void bandmatrix_complex_infinity() {
   const DenseType refInf = referenceDense(band);
   check(band * x, bandTimesDense(refInf, x));
   check(u * band, denseTimesBand(u, refInf));
+
+  // A complex dense operand times a real band. Each term is complex * real, which scales both parts, while a unit
+  // scale would give (1, 0) * (inf, 1) = (inf, NaN), which no later multiplication recovers, with or without
+  // vectorization. Band * dense is not checked this way: its terms are real * complex, which MSVC's STL evaluates as
+  // complex<T>(a) * b, so 2 * (inf, 1) = (inf, NaN).
+  BandMatrix<double, Dynamic, Dynamic, Dynamic, Dynamic, Options> realBand(4, 4, 1, 1);
+  realBand.coeffs().setConstant(2.0);
+  DenseType uMixed = u;
+  uMixed(0, 1) = Scalar(inf, 1);
+  check(uMixed * realBand, denseTimesBand(uMixed, referenceDense(realBand)));
 }
 
 // bool has no subtraction, and C++14 compiles both arms of EIGEN_IF_CONSTEXPR: =, += and the products must not
