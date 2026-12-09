@@ -658,32 +658,54 @@ void trsolve_extreme_diagonal(Index n, const Scalar& phase) {
   }
 }
 
-// b(k) / a(k, k) is about 0.95 max, while b(k) (1 / a(k, k)) passes through 1.05 max without fused multiply-adds:
-// the vector solver, which also takes matrices of one column, must not overflow where the quotient does not.
+// b / a(k, k) is about 0.95 max, while b (1 / a(k, k)) passes through 1.05 max without fused multiply-adds: no solver,
+// for one right-hand side or several, on either side, may overflow where the quotient does not.
 template <typename Real, int StorageOrder>
 void trsolve_complex_near_overflow() {
   using Scalar = std::complex<Real>;
   using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  using ColMajorRhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RowMajorRhs = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
   const Real big = (std::numeric_limits<Real>::max)();
   const Scalar d(Real(0.75), Real(-0.25));
   const Scalar b(Real(0.875) * big, Real(0.25) * big);
   const Scalar expected(Real(0.95) * big, Real(0.65) * big);
-  const auto check = [&](const Tri& tri, bool upper, Index k, auto x) {
-    x(k) = b;
-    if (upper)
+  // Puts b in row k of a zero x (column k on the right) and solves: that row (column) becomes x(k), the rest stays 0.
+  const auto check = [&](const Tri& tri, bool upper, bool right, Index k, auto x) {
+    if (right)
+      x.col(k).setConstant(b);
+    else
+      x.row(k).setConstant(b);
+    if (upper && right)
+      tri.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
+    else if (upper)
       tri.template triangularView<Upper>().solveInPlace(x);
+    else if (right)
+      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
     else
       tri.template triangularView<Lower>().solveInPlace(x);
     VERIFY(x.allFinite());
-    VERIFY_IS_APPROX(x(k), expected);
+    for (Index i = 0; i < x.rows(); ++i) {
+      for (Index j = 0; j < x.cols(); ++j) {
+        if ((right ? j : i) == k)
+          VERIFY_IS_APPROX(x(i, j), expected);
+        else
+          VERIFY_IS_EQUAL(x(i, j), Scalar(0));
+      }
+    }
   };
-  for (Index n : {1, 8, 9, 19}) {
+  for (Index n : {1, 8, 9, 19, 70}) {
     for (Index k : {Index(0), n / 2, n - 1}) {
       Tri tri = Tri::Identity(n, n);
       tri(k, k) = d;
       for (bool upper : {false, true}) {
-        check(tri, upper, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
-        check(tri, upper, k, Matrix<Scalar, Dynamic, Dynamic>::Zero(n, 1).eval());
+        check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
+        for (Index m : {1, 3, 16}) {
+          check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
+          check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
+          check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
+          check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
+        }
       }
     }
   }
@@ -972,6 +994,7 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_extreme_diagonal<std::complex<double>, ColMajor>(19, std::complex<double>(0.6, 0.8))));
   CALL_SUBTEST_21((trsolve_extreme_diagonal<std::complex<double>, RowMajor>(19, std::complex<double>(0.6, 0.8))));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<float, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_near_overflow<float, RowMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, RowMajor>()));
   CALL_SUBTEST_21(trsolve_lazy_triangle_evaluated_once());

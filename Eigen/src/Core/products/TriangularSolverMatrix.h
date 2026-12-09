@@ -34,6 +34,60 @@ EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
   return (int((numext::maxi)(re, im) >= smallest) & int(re <= RealScalar(1) / smallest - im)) != 0;
 }
 
+// Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal) through factors computed once:
+// x / a = x (1 / a). Rounded twice, x (1 / a) can overflow where x / a rounds to max. packets<Packet>() divides packets
+// of Scalar the same way.
+template <typename Scalar>
+struct diagonal_divider {
+  Scalar inverse = Scalar(0);
+  EIGEN_STRONG_INLINE void set(const Scalar& a) { inverse = Scalar(1) / a; }
+  EIGEN_STRONG_INLINE Scalar divide(const Scalar& x) const { return x * inverse; }
+
+  template <typename Packet>
+  struct packet_divider {
+    Packet inverse;
+    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const { return pmul(x, inverse); }
+  };
+  template <typename Packet>
+  EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
+    return {pset1<Packet>(inverse)};
+  }
+};
+
+// x / a = (x conj(b) / 2) (2 s) with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min), both
+// formed from 1 / (2 norm1(a)). As norm1(b) = 1, each component of x conj(b) / 2 is at most max(|Re x|, |Im x|) / 2:
+// the quotient overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) / 2 adds at most denorm_min to
+// each component, which 2 s magnifies to at most (1 + sqrt(2)) epsilon: the quotient of a subnormal x can lose all its
+// digits. Only the smaller component of b can underflow, at no cost in normwise accuracy.
+template <typename T>
+struct diagonal_divider<std::complex<T>> {
+  std::complex<T> direction = std::complex<T>(0);
+  T scale = T(0);
+  EIGEN_STRONG_INLINE void set(const std::complex<T>& a) {
+    const T halfInverseNorm = T(0.5) / numext::norm1(a);
+    const T re = numext::real(a) * halfInverseNorm;
+    const T im = numext::imag(a) * halfInverseNorm;
+    direction = std::complex<T>(re, -im);
+    scale = halfInverseNorm / (re * re + im * im);
+  }
+  EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
+    const std::complex<T> rotated = complex_multiply(x, direction);
+    return std::complex<T>(numext::real(rotated) * scale, numext::imag(rotated) * scale);
+  }
+
+  // A packet of complex numbers multiplies by s as by the complex number (s, 0), exactly for finite values.
+  template <typename Packet>
+  struct packet_divider {
+    Packet direction;
+    Packet scale;
+    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const { return pmul(pmul(x, direction), scale); }
+  };
+  template <typename Packet>
+  EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
+    return {pset1<Packet>(direction), pset1<Packet>(std::complex<T>(scale))};
+  }
+};
+
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
           bool Specialized>
 struct trsmKernelL {
@@ -352,8 +406,12 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
 
     const Scalar d = (Mode & UnitDiag) ? Scalar(1) : Scalar(conj(tri(i, i)));
     const bool divide = !(Mode & UnitDiag) && !has_safe_reciprocal(d);
-    // Selecting the divisor, not the quotient, keeps a compiler from speculatively forming 1 / d, which can overflow.
-    const Scalar a = Scalar(1) / (divide ? Scalar(1) : d);
+    // Under UnitDiag, or after the division by d, a coefficient passes through: complex_multiply(y, 1) maps an infinite
+    // component to NaN (inf * 0).
+    const bool useDivider = !(Mode & UnitDiag) && !divide;
+    // Selecting the divisor keeps a compiler from speculatively forming the divider's factors of d, which can overflow.
+    diagonal_divider<Scalar> inverse;
+    inverse.set(divide ? Scalar(1) : d);
     EIGEN_IF_CONSTEXPR (TriStorageOrder != RowMajor) {
       if (divide) {
         for (Index j = 0; j < otherSize; ++j) other(i, j) /= d;
@@ -366,10 +424,11 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
         typename OtherMapper::LinearMapper r = other.getLinearMapper(s, j);
         for (Index i3 = 0; i3 < k; ++i3) b += conj(l[i3]) * r(i3);
 
-        other(i, j) = (other(i, j) - b) * a;
+        const Scalar y = other(i, j) - b;
+        other(i, j) = useDivider ? inverse.divide(y) : y;
       } else {
         Scalar& otherij = other(i, j);
-        otherij *= a;
+        if (useDivider) otherij = inverse.divide(otherij);
         Scalar b = otherij;
         typename OtherMapper::LinearMapper r = other.getLinearMapper(s, j);
         typename TriMapper::LinearMapper l = tri.getLinearMapper(s, i);
@@ -390,7 +449,6 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
                                      Specialized>::kernel(Index size, Index otherSize, const Scalar* _tri,
                                                           Index triStride, Scalar* _other, Index otherIncr,
                                                           Index otherStride) {
-  using RealScalar = typename NumTraits<Scalar>::Real;
   using LhsMapper = blas_data_mapper<Scalar, Index, ColMajor, Unaligned, OtherInnerStride>;
   using RhsMapper = const_blas_data_mapper<Scalar, Index, TriStorageOrder>;
   LhsMapper lhs(_other, otherStride, otherIncr);
@@ -452,13 +510,14 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
       EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0) {
         const Scalar rjj = conj(rhs(j, j));
         if (has_safe_reciprocal(rjj)) {
-          Scalar inv_rjj = RealScalar(1) / rjj;
-          Packet pinv = pset1<Packet>(inv_rjj);
+          diagonal_divider<Scalar> inverse;
+          inverse.set(rjj);
+          const auto packetDivider = inverse.template packets<Packet>();
           Index i = 0;
           for (; i + PS <= otherSize; i += PS) {
-            r.template storePacket<Packet>(i, pmul(r.template loadPacket<Packet>(i), pinv));
+            r.template storePacket<Packet>(i, packetDivider.divide(r.template loadPacket<Packet>(i)));
           }
-          for (; i < otherSize; ++i) r(i) *= inv_rjj;
+          for (; i < otherSize; ++i) r(i) = inverse.divide(r(i));
         } else {
           for (Index i = 0; i < otherSize; ++i) r(i) /= rjj;
         }
@@ -472,8 +531,9 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
       EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0) {
         const Scalar rjj = conj(rhs(j, j));
         if (has_safe_reciprocal(rjj)) {
-          Scalar inv_rjj = RealScalar(1) / rjj;
-          for (Index i = 0; i < otherSize; ++i) r(i) *= inv_rjj;
+          diagonal_divider<Scalar> inverse;
+          inverse.set(rjj);
+          for (Index i = 0; i < otherSize; ++i) r(i) = inverse.divide(r(i));
         } else {
           for (Index i = 0; i < otherSize; ++i) r(i) /= rjj;
         }
