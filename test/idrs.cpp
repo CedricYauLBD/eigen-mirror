@@ -117,7 +117,8 @@ void test_idrs_default_tolerance() {
   using MatrixType = Matrix<T, Dynamic, Dynamic>;
   using VectorType = Matrix<T, Dynamic, 1>;
   const Index n = 16;
-  const MatrixType A = MatrixType::Identity(n, n) + RealScalar(0.1) * MatrixType::Random(n, n);
+  const MatrixType R = MatrixType::Random(n, n);
+  const MatrixType A = MatrixType::Identity(n, n) + RealScalar(0.1) * R;
   IDRS<MatrixType, IdentityPreconditioner> solver(A);
   const RealScalar eps = NumTraits<RealScalar>::epsilon();
   const RealScalar confirmable = RealScalar(8) * numext::sqrt(RealScalar(n)) * eps;
@@ -126,7 +127,9 @@ void test_idrs_default_tolerance() {
   const VectorType b = VectorType::Random(n);
   VectorType x = solver.solve(b);
   VERIFY_IS_EQUAL(solver.info(), Success);
-  VERIFY_LE((b - A * x).norm(), RealScalar(2) * confirmable * b.norm());
+  // A normwise backward error of at most 8 sqrt(n) eps, with |A|_2 <= 1 + 0.1 |R|_F.
+  const RealScalar normA = RealScalar(1) + RealScalar(0.1) * R.norm();
+  VERIFY_LE((b - A * x).norm(), RealScalar(2) * confirmable * (normA * x.norm() + b.norm()));
 
   // A negative tolerance selects the default, see MINRES::tolerance().
   solver.setTolerance(RealScalar(-1));
@@ -257,10 +260,10 @@ void test_idrs_stagnation() {
     VERIFY_IS_EQUAL(solver.info(), solver.error() <= eps ? Success : NoConvergence);
   }
 
-  // The default tolerance is eps too. The residual stagnates above it, and IDRS returns Success there as it is at most
-  // 8 sqrt(n) eps. That error() exceeds eps, which proves that the relaxed branch ran, holds for almost every solve but
-  // not for all (a solve confirms eps in about one of a few thousand for m = 40, and in 3% for m = 25), so it is
-  // required of at least one of four.
+  // The default tolerance is eps too. The residual stagnates above it, and IDRS returns Success there as the normwise
+  // backward error is at most 8 sqrt(n) eps. That error() exceeds eps, which proves that the relaxed branch ran, holds
+  // for almost every solve but not for all (a solve confirms eps in about one of a few thousand for m = 40, and in 3%
+  // for m = 25), so it is required of at least one of four.
   const Index m = 40;
   const SpMat A = idrs_poisson2d<SpMat>(m);
   const Index n = A.rows();
@@ -272,12 +275,49 @@ void test_idrs_stagnation() {
     const VectorXd x = solver.solve(b);
     VERIFY_IS_EQUAL(solver.tolerance(), eps);
     VERIFY_IS_EQUAL(solver.info(), Success);
-    VERIFY_LE(solver.error(), confirmable);
     VERIFY_LE(solver.iterations(), 5 * m);
-    VERIFY_LE((b - A * x).norm(), 2 * confirmable * b.norm());
+    // |A|_2 < 8.
+    VERIFY_LE((b - A * x).norm(), 2 * confirmable * (8 * x.norm() + b.norm()));
     relaxed |= solver.error() > eps;
   }
   VERIFY(relaxed);
+}
+
+// For a generic b, the rounding error of b - A x exceeds 8 sqrt(n) eps |b| by up to cond(A): on float tridiag(-1, 2,
+// -1), n = 200 (cond(A) = 1.6e4), IDRS reported Success for 6 of 500 random b at the default tolerance, and
+// 193 of them ran into maxIterations(). The default tolerance now accepts a normwise backward error
+// |b - A x| / (|A| |x| + |b|) of at most 8 sqrt(n) eps, and a failed confirmation with b - A x that meets it ends the
+// iteration, except the first one: Success for 476 of 500, 73 at maxIterations().
+template <typename = void>
+void test_idrs_generic_rhs() {
+  using SpMat = SparseMatrix<float>;
+  const Index n = 200;
+  std::vector<Triplet<float>> triplets;
+  for (Index i = 0; i < n; ++i) {
+    triplets.emplace_back(i, i, 2.0f);
+    if (i + 1 < n) {
+      triplets.emplace_back(i, i + 1, -1.0f);
+      triplets.emplace_back(i + 1, i, -1.0f);
+    }
+  }
+  SpMat A(n, n);
+  A.setFromTriplets(triplets.begin(), triplets.end());
+  const SparseMatrix<double> Ad = A.cast<double>();
+  // Twice the backward error accepted at the default tolerance, with |A|_2 < 4.
+  const double bound = 2 * 8 * numext::sqrt(double(n)) * double(NumTraits<float>::epsilon());
+  IDRS<SpMat> solver(A);
+  int successes = 0, atMaxIterations = 0;
+  for (int k = 0; k < 200; ++k) {
+    const VectorXf b = VectorXf::Random(n);
+    const VectorXf x = solver.solve(b);
+    atMaxIterations += solver.iterations() >= solver.maxIterations();
+    if (solver.info() != Success) continue;
+    ++successes;
+    const VectorXd bd = b.cast<double>(), xd = x.cast<double>();
+    VERIFY_LE((bd - Ad * xd).norm(), bound * (4 * xd.norm() + bd.norm()));
+  }
+  VERIFY_GE(successes, 175);
+  VERIFY_LE(atMaxIterations, 55);
 }
 
 EIGEN_DECLARE_TEST(idrs) {
@@ -295,5 +335,6 @@ EIGEN_DECLARE_TEST(idrs) {
   CALL_SUBTEST_1(test_idrs_stagnation<>());
   CALL_SUBTEST_1(test_idrs_final_residual<>());
   CALL_SUBTEST_1(test_idrs_default_accuracy<>());
+  CALL_SUBTEST_1(test_idrs_generic_rhs<>());
   CALL_SUBTEST_1((check_matrix_free_accessors<IDRS<MatrixFreeOperator, IdentityPreconditioner>>()));
 }

@@ -26,12 +26,15 @@ namespace internal {
         \param precond A preconditioner being able to efficiently solve for an
                   approximation of Ax=b (regardless of b)
         \param iter On input the max number of iteration, on output the number of performed iterations.
-        \param relres On input the tolerance error, on output an estimation of the relative error.
+        \param relres On input the tolerance error, on output the computed relative residual |b - A x| / |b|.
         \param S On input Number of the dimension of the shadow space.
                 \param smoothing switches residual smoothing on.
                 \param angle small omega lead to faster convergence at the expense of numerical stability
                 \param replacement switches on a residual replacement strategy to increase accuracy of residual at the
-   expense of more Mat*vec products \return false in the case of numerical issue, for example a break down of IDRS.
+   expense of more Mat*vec products
+                \param backward_error_tol If positive, a confirmation with b - A x that misses the tolerance, after the
+   first such confirmation, still ends the iteration when |b - A x| / (|A| |x| + |b|) <= backward_error_tol.
+                \return false in the case of numerical issue, for example a break down of IDRS.
 */
 template <typename Vector, typename RealScalar>
 typename Vector::Scalar omega(const Vector& t, const Vector& s, RealScalar angle) {
@@ -57,7 +60,7 @@ typename Vector::Scalar omega(const Vector& t, const Vector& s, RealScalar angle
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditioner& precond, Index& iter,
                    typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle,
-                   bool replacement) {
+                   bool replacement, typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
   using RealScalar = typename Dest::RealScalar;
   using Scalar = typename Dest::Scalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -137,9 +140,13 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
   // confirmations fail again and again. A failed confirmation at least 5 iterations after |b - A x| last dropped to
   // half of its reference value, without such a drop, ends the iteration instead of restarting until maxit.
   // residualIsTrue is set when normr is the computed |b - A x| at the end of the iteration.
+  // backward_error_tol is checked only after a failed confirmation: r and x drift apart even on well-conditioned
+  // systems, and one restart from b - A x then reaches eps.
   bool residualIsTrue = false;
-  RealScalar referenceNorm = (std::numeric_limits<RealScalar>::max)();
+  RealScalar referenceNorm = NumTraits<RealScalar>::highest();
   Index referenceIter = 0;
+  RealScalar opNorm(-1);
+  bool confirmationFailed = false;
   const auto done = [&]() {
     if (!(numext::isfinite)(normr)) {
       return true;
@@ -152,10 +159,13 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
     }
     r.noalias() = b - A * x;
     normr = r.stableNorm();
-    if (normr <= tolb || iter >= maxit) {
+    if (normr <= tolb || iter >= maxit ||
+        (confirmationFailed && internal::iterative_solver_backward_error_met(
+                                   RealScalar(normr / normb), backward_error_tol, A, b, r, normb, x, opNorm))) {
       residualIsTrue = true;
       return true;
     }
+    confirmationFailed = true;
     if (normr <= RealScalar(0.5) * referenceNorm) {
       referenceNorm = normr;
       referenceIter = iter;
@@ -307,11 +317,12 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
 
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool idrs(const MatrixType& A, const Rhs& b, Dest& x, const Preconditioner& precond, Index& iter,
-          typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle,
-          bool replacement) {
+          typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle, bool replacement,
+          typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
   // The products of omega() are of the order of the residual squared, see iterative_solver_on_scaled_problem().
   return iterative_solver_on_scaled_problem(b, x, [&](const auto& scaledRhs, auto& scaledGuess) {
-    return idrs_unscaled(A, scaledRhs, scaledGuess, precond, iter, relres, S, smoothing, angle, replacement);
+    return idrs_unscaled(A, scaledRhs, scaledGuess, precond, iter, relres, S, smoothing, angle, replacement,
+                         backward_error_tol);
   });
 }
 
@@ -359,8 +370,9 @@ struct traits<Eigen::IDRS<MatrixType_, Preconditioner_> > {
  * number of iterations and NumTraits<Scalar>::epsilon() for the tolerance, see tolerance().
  *
  * The tolerance corresponds to the relative residual error: |Ax-b|/|b|. The solver reports Success only when
- * \f$ \| b - A x \| / \| b \| \f$, computed from the returned x, meets it, or, with the default tolerance, the
- * confirmable bound \f$ 8 \sqrt{n}\, \epsilon \f$, see tolerance().
+ * \f$ \| b - A x \| / \| b \| \f$, computed from the returned x, meets it, or, with the default tolerance, when the
+ * normwise backward error \f$ \| b - A x \| / (\|A\| \|x\| + \|b\|) \f$ is at most \f$ 8 \sqrt{n}\, \epsilon \f$, see
+ * tolerance().
  *
  * \b Performance: when using sparse matrices, best performance is achieved for a row-major sparse matrix format.
  * Moreover, in this case multi-threading can be exploited if the user code is compiled with OpenMP enabled.
@@ -415,15 +427,12 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
   /** \returns the tolerance set by setTolerance(), or by default NumTraits<Scalar>::epsilon().
    *
    * IDRS reports Success only when \f$ \| b - A x \| / \| b \| \f$, computed from the returned x, meets the
-   * tolerance. With m nonzeros in a row of A, each component of the computed b - A x carries a rounding error of order
-   * \f$ \sqrt{m+1}\, \epsilon\, (|b_i| + (|A| |x|)_i) \f$ (Higham and Mary, A new approach to probabilistic
-   * rounding error analysis, SIAM J. Sci. Comput. 41(5), 2019), and the recurrences for r and x add to it, so the
-   * residual of the computed x stagnates at a level that depends on the matrix and often exceeds
-   * \f$ \epsilon \f$. With the default tolerance the iteration therefore aims at \f$ \epsilon \f$, ends when the
-   * computed residual stagnates, and reports Success if the computed residual is then at most
-   * \f$ 8 \sqrt{n}\, \epsilon \f$ for an n x n matrix, whichever way it ends. A tolerance set by setTolerance() is
-   * never relaxed, so a tolerance below what the arithmetic can confirm ends in NoConvergence. See MINRES::tolerance()
-   * for the same rule, and for the meaning of a negative tolerance.
+   * tolerance, or, with the default tolerance only, when b - A x confirms a normwise backward error
+   * \f$ \| b - A x \| / (\|A\| \|x\| + \|b\|) \f$ of at most \f$ 8 \sqrt{n}\, \epsilon \f$ for an n x n matrix. Its
+   * recurrences for r and x drift from b - A x, so convergence of the recurrence is confirmed with b - A x, and the
+   * iteration restarts from the current iterate when neither bound holds, at least once before it ends on the backward
+   * error. See MINRES::tolerance() for the rounding error of b - A x, when the iteration stops, and the meaning of a
+   * negative tolerance.
    */
   RealScalar tolerance() const { return Base::toleranceOrEps(); }
 
@@ -439,9 +448,9 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
     m_error = tol;
 
     bool ret = internal::idrs(matrix(), b, x, Base::m_preconditioner, m_iterations, m_error, m_S, m_smoothing, m_angle,
-                              m_residual);
+                              m_residual, Base::backwardErrorStopTolerance());
 
-    m_info = (!ret) ? NumericalIssue : Base::infoAtDefaultOrSetTolerance(m_error, tol);
+    m_info = (!ret) ? NumericalIssue : Base::infoAtDefaultOrSetTolerance(m_error, matrix(), b, x);
   }
 
   /** Sets the parameter S, indicating the dimension of the shadow space. Default is 4*/
