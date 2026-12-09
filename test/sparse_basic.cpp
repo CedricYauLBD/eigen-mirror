@@ -2495,12 +2495,15 @@ void sparse_resize_invalid_sizes() {
   VERIFY_RAISES_ASSERT(m.conservativeResize(-1, 3));
   VERIFY_RAISES_ASSERT(m.conservativeResize(3, -1));
 #ifdef EIGEN_EXCEPTIONS
-  // With a 32-bit Index, highest() + 1 ints fit PTRDIFF_MAX bytes and would really be allocated.
-  if (sizeof(Index) >= sizeof(std::ptrdiff_t)) {
-    const Index highest = NumTraits<Index>::highest();
-    for (Index outer : {highest / Index(sizeof(int)), highest}) {
-      const Index rows = SpMat::IsRowMajor ? outer : 3, cols = SpMat::IsRowMajor ? 3 : outer;
-      for (int conservative = 0; conservative < 2; ++conservative) {
+  // With a 32-bit Index, highest() / sizeof(int) + 1 ints fit PTRDIFF_MAX bytes and would really be allocated.
+  std::vector<Index> outerSizes{NumTraits<Index>::highest()};
+  if (sizeof(Index) >= sizeof(std::ptrdiff_t)) outerSizes.push_back(NumTraits<Index>::highest() / Index(sizeof(int)));
+  for (bool compressed : {true, false}) {
+    if (!compressed) m.uncompress();
+    for (Index outer : outerSizes) {
+      // The requested inner size differs from the current one, so that assigning it before the allocation shows.
+      Index rows = SpMat::IsRowMajor ? outer : 4, cols = SpMat::IsRowMajor ? 4 : outer;
+      for (bool conservative : {false, true}) {
         bool threw = false;
         try {
           if (conservative)
@@ -2513,14 +2516,15 @@ void sparse_resize_invalid_sizes() {
         VERIFY(threw);
         VERIFY_IS_EQUAL(m.rows(), 3);
         VERIFY_IS_EQUAL(m.cols(), 3);
-        VERIFY(m.isCompressed());
+        VERIFY_IS_EQUAL(m.isCompressed(), compressed);
         // A compressed matrix stores exactly its nonzeros: resize() used to clear them before the allocation threw.
-        VERIFY_IS_EQUAL(m.data().size(), 1);
+        if (compressed) VERIFY_IS_EQUAL(m.data().size(), 1);
         VERIFY_IS_EQUAL(m.nonZeros(), 1);
         VERIFY_IS_EQUAL(m.coeff(1, 1), 2.0);
       }
     }
   }
+  m.makeCompressed();
 #endif
   VERIFY_IS_EQUAL(m.rows(), 3);
   VERIFY_IS_EQUAL(m.nonZeros(), 1);
