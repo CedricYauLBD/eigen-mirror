@@ -2033,8 +2033,8 @@ void sparse_copy_narrow_inner_index() {
   constexpr bool DstRowMajor = (DstOptions & RowMajorBit) != 0;
   const Index n = 300;
   const auto entry = [](const Narrow& x) { return coeff_by_outer(x, 1, 2); };
-  const auto row = [](Index outer, Index inner) { return DstRowMajor ? outer : inner; };
-  const auto col = [](Index outer, Index inner) { return DstRowMajor ? inner : outer; };
+  const auto row = [](Index outer, Index inner) { return Narrow::IsRowMajor ? outer : inner; };
+  const auto col = [](Index outer, Index inner) { return Narrow::IsRowMajor ? inner : outer; };
   for (int fits = 0; fits < 2; ++fits) {
     Wide source(n, n);
     source.insert(row(250, 5), col(250, 5)) = 1.0;
