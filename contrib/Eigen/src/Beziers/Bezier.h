@@ -255,9 +255,7 @@ void Bezier<Scalar_, Dim_, Degree_>::split(Scalar u, Bezier& left, Bezier& right
   left.m_ctrls.resize(Dimension, p + 1);
   left.m_ctrls.col(0) = w.col(0);
   for (Index r = 1; r <= p; ++r) {
-    // Overlapping shifted blocks: correct only because Eigen assigns columns in ascending order,
-    // so column j+1 is read before it is overwritten.
-    w.leftCols(p - r + 1) = u1 * w.leftCols(p - r + 1) + u * w.middleCols(1, p - r + 1);
+    for (Index j = 0; j <= p - r; ++j) w.col(j) = u1 * w.col(j) + u * w.col(j + 1);
     left.m_ctrls.col(r) = w.col(0);
   }
 }
@@ -277,8 +275,7 @@ void Bezier<Scalar_, Dim_, Degree_>::keepRight(Scalar u) {
   const Scalar u1 = Scalar(1) - u;
   // col(p-r) holds R_{p-r} after level r and is not written again.
   for (Index r = 1; r <= p; ++r)
-    // rely on ascending colu,n order
-    m_ctrls.leftCols(p - r + 1) = u1 * m_ctrls.leftCols(p - r + 1) + u * m_ctrls.middleCols(1, p - r + 1);
+    for (Index j = 0; j <= p - r; ++j) m_ctrls.col(j) = u1 * m_ctrls.col(j) + u * m_ctrls.col(j + 1);
 }
 
 }  // namespace Eigen
