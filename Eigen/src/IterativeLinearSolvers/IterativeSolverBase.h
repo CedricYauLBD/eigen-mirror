@@ -322,7 +322,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
    * documents instead; LeastSquaresConjugateGradient bounds the normal-equation residual |A'(Ax-b)|/|A'b|, and
    * LSMR bounds |A'(Ax-b)|/(|A| |Ax-b|).
    * The default value is the machine precision given by NumTraits<Scalar>::epsilon(), unless the solver documents
-   * another; with this default, IDRS and MINRES also report Success when the normwise backward error
+   * another; with this default, BiCGSTAB, IDRS and MINRES also report Success when the normwise backward error
    * \f$ \| b - A x \| / (\|A\| \|x\| + \|b\|) \f$ is at most \f$ 8 \sqrt{n}\, \epsilon \f$ for an n x n matrix, see
    * MINRES::tolerance().
    * A tolerance of 0 asks for iterating until the residual vanishes or maxIterations() is reached. The solvers stop
@@ -487,8 +487,8 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   /** \internal The number of columns of the matrix, or 0 while a matrix-free operator is not attached yet. */
   Index attachedCols() const { return m_matrixWrapper.hasMatrix() ? matrix().cols() : Index(0); }
 
-  /** \internal 8 sqrt(max(n, 1)) eps with n = attachedCols(): the normwise backward error up to which IDRS and MINRES
-   * report Success at their default tolerance, see infoAtDefaultOrSetTolerance(). */
+  /** \internal 8 sqrt(max(n, 1)) eps with n = attachedCols(): the normwise backward error up to which BiCGSTAB, IDRS
+   * and MINRES report Success at their default tolerance, see infoAtDefaultOrSetTolerance(). */
   RealScalar sizeScaledTolerance() const {
     return RealScalar(8) * numext::sqrt(RealScalar(numext::maxi(attachedCols(), Index(1)))) *
            NumTraits<RealScalar>::epsilon();
