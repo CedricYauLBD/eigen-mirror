@@ -103,18 +103,22 @@ written against one does not transfer to the other.
 Only a `SparseMatrix`, a `SparseVector` or an inner panel of one is an addend: the selectors end in `res = result`, which
 would rebind a `Ref`. The addend is fused or merged.
 
-- Fused, for `+=`, and for `-=` with signed floating-point or complex scalars: the accumulator sums each vector of `C`
-  after the product terms, so an entry is `p + c`, and `-=` negates each rhs value. Without FMA contraction that equals
-  the `c + p` and `c - p` of a sum through a temporary product bit for bit, except in the sign of a zero: the temporary
-  sum computes `c + 0` and `0 + p` where only one side holds the index, which turns `-0` into `+0`, and `-=` sums
-  `-x y` to `+0` where `c - p` gives `-0` for `c = -0`, `p = +0`. With contraction, the results can differ in any
-  term, since `C` adds to the entry count that picks the path of a vector, and so whether its terms are contracted.
-  Keep the addend after the terms when you change the order in which `sparse_accumulator` sums.
-- Merged, for the scaled and pruned forms and for `-=` with any other scalar: the kernel finishes, prunes and scales the
-  vector of the product, then merges `C` into it with `c + p`, `c + 0` and `0 + p` (`sparse_accumulator::appendThenAdd`),
-  the operations of the sum through a temporary product. So `C += alpha * (A * B)` is `c + alpha p`, not
-  `c + sum x (alpha y)`, which can overflow or underflow where `alpha p` does not and would put `alpha` on a different
-  operand for each storage order. The vectors of `C` must be sorted, as for that sum.
+- Fused, for `+=` with arithmetic scalars or `std::complex` of one, and for `-=` with signed floating-point scalars or
+  `std::complex` of one: the accumulator sums each vector of `C` after the product terms, so an entry is `p + c`, and
+  `-=` negates each rhs value. Without FMA contraction that equals the `c + p` and `c - p` of a sum through a temporary
+  product bit for bit, except in the sign of a zero: the temporary sum computes `c + 0` and `0 + p` where only one side
+  holds the index, which turns `-0` into `+0`, and `-=` sums `-x y` to `+0` where `c - p` gives `-0` for `c = -0`,
+  `p = +0`. With contraction, the results can differ in any term, since `C` adds to the entry count that picks the
+  path of a vector, and so whether its terms are contracted. Keep the addend after the terms when you change the order
+  in which `sparse_accumulator` sums. For any other scalar, `+` need not commute nor have 0 as its identity
+  (`sparse_sum_has_identity`), so `+=` merges. `functor_is_commutative` is not that condition: it also holds for a
+  custom type that declares `IsComplex`.
+- Merged, for the scaled and pruned forms and for `+=` and `-=` with any other scalar: the kernel finishes, prunes and
+  scales the vector of the product, then merges `C` into it with `c + p`, `c + 0` and `0 + p`
+  (`sparse_accumulator::appendThenAdd`), the operations of the sum through a temporary product. So
+  `C += alpha * (A * B)` is `c + alpha p`, not `c + sum x (alpha y)`, which can overflow or underflow where `alpha p`
+  does not and would put `alpha` on a different operand for each storage order. The vectors of `C` must be sorted, as
+  for that sum.
 
 A compressed `SparseMatrix` `C` with sorted vectors and at least `innerSize()` entries, whose values neither operand
 can read, first takes the product into its own values, vector by vector, while the vector of the product lies in the

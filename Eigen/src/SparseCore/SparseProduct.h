@@ -197,18 +197,27 @@ template <typename Lhs, typename Rhs>
 struct sparse_product_moves_negation : bool_constant<sparse_exactly_negatable<typename Lhs::Scalar>::value &&
                                                      sparse_exactly_negatable<typename Rhs::Scalar>::value> {};
 
-// dst += lhs * rhs and dst -= lhs * rhs. -= negates each rhs value where that is exact, and otherwise subtracts the
-// finished product, which needs the vectors of dst to have increasing indices, as dst - product does.
+// dst += lhs * rhs and dst -= lhs * rhs. The fused kernel sums p + c and keeps c or p where only one holds an index,
+// so += takes it only where + commutes and 0 is its identity (sparse_sum_has_identity), and otherwise adds the
+// finished product as c + p, c + 0 and 0 + p. -= negates each rhs value where that is exact, and otherwise subtracts
+// the finished product. Adding or subtracting the finished product needs the vectors of dst to have increasing
+// indices, as dst + product and dst - product do.
 template <typename Dst, typename Lhs, typename Rhs>
 struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
                               std::enable_if_t<sparse_product_takes_addend<Dst, Lhs, Rhs>::value>> {
   using Src = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void add(Dst& dst, const Src& src) {
-    sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_unscaled());
-  }
+  using Scalar = typename Dst::Scalar;
+  static void add(Dst& dst, const Src& src) { add(dst, src, sparse_sum_has_identity<Scalar>()); }
   static void sub(Dst& dst, const Src& src) { sub(dst, src, sparse_product_moves_negation<Lhs, Rhs>()); }
 
  private:
+  static void add(Dst& dst, const Src& src, std::true_type) {
+    sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_unscaled());
+  }
+  static void add(Dst& dst, const Src& src, std::false_type) {
+    sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_unscaled(),
+                          sparse_product_merged<sparse_product_unscaled, false>());
+  }
   static void sub(Dst& dst, const Src& src, std::true_type) {
     sparse_product_add_to(dst, src.lhs(), src.rhs(), sparse_product_negated());
   }

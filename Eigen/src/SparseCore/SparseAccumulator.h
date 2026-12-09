@@ -769,7 +769,7 @@ class sparse_accumulator {
     Scalar* values = m_data.valuePtr() + start;
     // The kept entries move up by n, so that the merge, which writes at most n entries more than it has read of them,
     // writes none it has yet to read.
-    std::copy_backward(indices, indices + kept, indices + kept + n);
+    if (n > 0) std::copy_backward(indices, indices + kept, indices + kept + n);
     for (Index k = kept; k-- > 0;) values[k + n] = merge.post(move_if_assignable(values[k]));
     Index r = n, w = 0, end = n + kept;
     auto take = [&]() {

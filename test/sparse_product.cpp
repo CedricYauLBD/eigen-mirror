@@ -1602,6 +1602,44 @@ void test_sparse_product_add_assign_pruned() {
   VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(expected.toDense()));
 }
 
+// A += whose sum outgrows the StorageIndex after taking some vectors in place gives the basic exception guarantee: dst
+// stays a valid matrix, each of its vectors holds either its old values or its sum, and none is added to twice. Column
+// 0 of the product lies in the pattern of c and is added in place; the full sum needs 144 entries, which a signed char
+// index cannot count. dst = dst + product goes through a temporary and leaves dst unchanged.
+template <typename = void>
+void test_sparse_product_add_assign_throw_guarantee() {
+#ifdef EIGEN_EXCEPTIONS
+  using Mat = SparseMatrix<double, ColMajor, signed char>;
+  const int n = 12;
+  Mat a(n, n), b(n, n), c(n, n);
+  for (int i = 0; i < n; ++i) a.insert(i, 0) = 1.0 + i;
+  for (int j = 0; j < n; ++j) b.insert(0, j) = 1.0;
+  for (int i = 0; i < n; ++i) c.insert(i, 0) = 100.0;
+  a.makeCompressed();
+  b.makeCompressed();
+  c.makeCompressed();
+  MatrixXd cd = c.toDense(), pd = a.toDense() * b.toDense();
+
+  auto throwsBadAlloc = [](const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::bad_alloc&) {
+      return true;
+    }
+    return false;
+  };
+  Mat sum = c;
+  VERIFY(throwsBadAlloc([&] { sum = sum + a * b; }));
+  VERIFY_IS_EQUAL(MatrixXd(sum.toDense()), cd);
+
+  VERIFY(throwsBadAlloc([&] { sum += a * b; }));
+  VERIFY_IS_EQUAL(sum.nonZeros(), Index(n));
+  VERIFY(sum.isCompressed());
+  MatrixXd sd = sum.toDense();
+  for (Index j = 0; j < n; ++j) VERIFY(sd.col(j) == cd.col(j) || sd.col(j) == MatrixXd(cd.col(j) + pd.col(j)));
+#endif
+}
+
 // Edges of the in-place sum. Its sums start at -0, so an entry of dst that is -0 stays -0 whether or not a term reaches
 // it, as in a fused sum out of place, which copies c where the product has no entry. (dst + product through a
 // temporary computes -0 + 0 = +0 there instead.) A dst with fewer entries than its inner size is summed out of place,
@@ -3077,6 +3115,90 @@ void test_sparse_product_add_assign_custom_scalar() {
   VERIFY_IS_EQUAL(mismatches, Index(0));
 }
 
+// A scalar whose sum does not commute: a + b = 100 a + b. dst += lhs * rhs must sum c + p, as dst + product does, and
+// not p + c, also for a custom type that declares IsComplex, for which functor_is_commutative holds.
+template <int IsComplex_>
+struct ordered_sum_scalar {
+  long v;
+  ordered_sum_scalar(long x = 0) : v(x) {}
+  ordered_sum_scalar<IsComplex_> operator+(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(100 * v + b.v);
+  }
+  ordered_sum_scalar<IsComplex_>& operator+=(const ordered_sum_scalar<IsComplex_>& b) { return *this = *this + b; }
+  ordered_sum_scalar<IsComplex_> operator-(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(100 * v - b.v);
+  }
+  ordered_sum_scalar<IsComplex_>& operator-=(const ordered_sum_scalar<IsComplex_>& b) { return *this = *this - b; }
+  ordered_sum_scalar<IsComplex_> operator-() const { return ordered_sum_scalar<IsComplex_>(-v); }
+  ordered_sum_scalar<IsComplex_> operator*(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(v * b.v);
+  }
+  bool operator==(const ordered_sum_scalar<IsComplex_>& b) const { return v == b.v; }
+  bool operator!=(const ordered_sum_scalar<IsComplex_>& b) const { return v != b.v; }
+};
+
+namespace Eigen {
+template <int IsComplex_>
+struct NumTraits<ordered_sum_scalar<IsComplex_>> : GenericNumTraits<ordered_sum_scalar<IsComplex_>> {
+  using Real = ordered_sum_scalar<0>;
+  using NonInteger = ordered_sum_scalar<IsComplex_>;
+  using Nested = NonInteger;
+  using Literal = NonInteger;
+  static constexpr int IsComplex = IsComplex_;
+  static constexpr int IsInteger = 0;
+  static constexpr int IsSigned = 1;
+  static constexpr int RequireInitialization = 1;
+  static constexpr int ReadCost = 1;
+  static constexpr int AddCost = 1;
+  static constexpr int MulCost = 1;
+};
+}  // namespace Eigen
+
+// dst += lhs * rhs and dst -= lhs * rhs give dst + product and dst - product entry by entry, for entries of dst
+// alone, of the product alone, and of both, out of place and in place.
+template <int IsComplex, int DstOrder>
+void test_sparse_product_add_assign_sum_order() {
+  using Scalar = ordered_sum_scalar<IsComplex>;
+  using SpMat = SparseMatrix<Scalar>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  SpMat a(2, 2), b(2, 2);
+  a.insert(0, 0) = Scalar(2);
+  a.insert(1, 0) = Scalar(5);
+  b.insert(0, 0) = Scalar(3);
+  // The product has entries (0, 0) and (1, 0); c has (0, 0) and (1, 1), and then also (1, 0).
+  Dst c(2, 2);
+  c.insert(0, 0) = Scalar(4);
+  c.insert(1, 1) = Scalar(7);
+  Index mismatches = 0;
+  auto check = [&mismatches](const Dst& result, const Dst& expected) {
+    for (Index j = 0; j < 2; ++j)
+      for (Index i = 0; i < 2; ++i) mismatches += !(result.coeff(i, j) == expected.coeff(i, j));
+  };
+  for (bool holdsProduct : {false, true}) {
+    if (holdsProduct) c.insert(1, 0) = Scalar(6);
+    c.makeCompressed();
+    Dst product(a * b);
+    Dst sum = c;
+    const Scalar* values = sum.valuePtr();
+    sum += a * b;
+    check(sum, Dst(c + product));
+    if (holdsProduct) VERIFY(sum.valuePtr() == values);
+    sum = c;
+    sum -= a * b;
+    check(sum, Dst(c - product));
+  }
+  VERIFY_IS_EQUAL(mismatches, Index(0));
+  // 4 + 2 * 3 = 406, where the product summed first gives 604.
+  Dst one(1, 1);
+  SpMat x(1, 1), y(1, 1);
+  one.insert(0, 0) = Scalar(4);
+  x.insert(0, 0) = Scalar(2);
+  y.insert(0, 0) = Scalar(3);
+  one.makeCompressed();
+  one += x * y;
+  VERIFY_IS_EQUAL(one.coeff(0, 0).v, 406L);
+}
+
 template <typename Scalar, typename StorageIndex, int LhsOrder, int RhsOrder, int ResOrder>
 void sparse_product_long_vectors(bool unsortedOperands) {
   using Entry = std::pair<Index, Index>;
@@ -3211,6 +3333,8 @@ void sparse_product_long_vectors(bool unsortedOperands) {
   };
   Scalar two = sparse_product_test_value(2, static_cast<Scalar*>(nullptr));
   Entries sumRef = combine(addend, [](const Scalar& p) { return p; });
+  // A scalar whose sum may not commute or lack 0 as its identity merges dst with the product, as a scaled one does.
+  if (!internal::sparse_sum_has_identity<Scalar>::value) sum.sortInnerIndices();
   sum += lhs * rhs;
   check(sumRef);
   sum -= lhs * rhs;
@@ -3504,6 +3628,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_7((test_sparse_product_add_assign<double, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_selection<>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_in_place_edges<>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_throw_guarantee<>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, ColMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_rounding<ColMajor>()));
@@ -3515,6 +3640,10 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<AnnoyingScalar, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<noncommutative_scalar::Quaternion, ColMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<noncommutative_scalar::Quaternion, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<0, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<0, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<1, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<1, RowMajor>()));
   }
   CALL_SUBTEST_3((sparse_product_long_vectors_all_orders<double, int>()));
   CALL_SUBTEST_4((sparse_product_long_vectors_all_orders<double, short>()));
