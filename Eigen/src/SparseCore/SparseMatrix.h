@@ -388,10 +388,10 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
    * \sa resize(Index,Index), data()
    */
   inline void setZero() {
+    // Never throws: resize() allocated m_outerSize + 1 entries under the same bound. It shows GCC that the byte counts
+    // below do not wrap, which -Wstringop-overflow otherwise reports.
+    internal::check_size_for_overflow<StorageIndex>(std::size_t(m_outerSize) + 1);
     m_data.clear();
-    // Never taken: the outer index array was allocated. It shows GCC that the byte counts below do not wrap, which
-    // -Wstringop-overflow otherwise reports.
-    if (m_outerSize >= NumTraits<Index>::highest() / Index(sizeof(StorageIndex))) internal::throw_std_bad_alloc();
     using std::fill_n;
     fill_n(m_outerIndex, m_outerSize + 1, StorageIndex(0));
     if (m_innerNonZeros) {
