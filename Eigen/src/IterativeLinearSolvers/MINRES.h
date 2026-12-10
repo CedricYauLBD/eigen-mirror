@@ -284,10 +284,9 @@ class MINRES : public IterativeSolverBase<MINRES<MatrixType_, UpLo_, Preconditio
    * Mary, A new approach to probabilistic rounding error analysis, SIAM J. Sci. Comput. 41(5), 2019), and the
    * recurrence for x adds to it. Relative to \f$ \|b\| \f$, the residual of the computed x therefore stagnates at a
    * level that grows with \f$ \|A\| \|x\| / \|b\| \f$, up to cond(A) for a generic b. With the default tolerance
-   * the iteration aims at \f$ \epsilon \f$ and stops at the first confirmation with b - A x that meets either bound
-   * (IDRS checks the backward error only after a failed confirmation, see IDRS::tolerance()), or else when the
-   * computed residual stagnates, at maxIterations(), or when the Krylov space is exhausted; whichever way it ends,
-   * Success means that b - A x meets one of the two bounds.
+   * the iteration aims at \f$ \epsilon \f$ and stops at the first confirmation with b - A x that meets either bound,
+   * or else when the computed residual stagnates, at maxIterations(), or when the Krylov space is exhausted;
+   * whichever way it ends, Success means that b - A x meets one of the two bounds.
    * A tolerance set by setTolerance() is never relaxed, so a tolerance below what the arithmetic can confirm ends in
    * NoConvergence with the best iterate and its residual in error().
    *

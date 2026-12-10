@@ -32,8 +32,6 @@ namespace internal {
                 \param angle small omega lead to faster convergence at the expense of numerical stability
                 \param replacement switches on a residual replacement strategy to increase accuracy of residual at the
    expense of more Mat*vec products
-                \param backward_error_tol If positive, a confirmation with b - A x that misses the tolerance, after the
-   first such confirmation, still ends the iteration when |b - A x| / (|A| |x| + |b|) <= backward_error_tol.
                 \return false in the case of numerical issue, for example a break down of IDRS.
 */
 template <typename Vector, typename RealScalar>
@@ -60,7 +58,7 @@ typename Vector::Scalar omega(const Vector& t, const Vector& s, RealScalar angle
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditioner& precond, Index& iter,
                    typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle,
-                   bool replacement, typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
+                   bool replacement) {
   using RealScalar = typename Dest::RealScalar;
   using Scalar = typename Dest::Scalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -85,16 +83,11 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
     relres = 0;
     return true;
   }
-  // from http://homepage.tudelft.nl/1w5b5/IDRS/manual.pdf
-  // A peak in the residual is considered dangerously high if‖ri‖/‖b‖> C(tol/epsilon).
-  // With epsilon the relative machine precision. The factor tol/epsilon corresponds
-  // to the size of a finite precision number that is so large that the absolute
-  // round-off error in this number, when propagated through the process, makes it
-  // impossible to achieve the required accuracy. The factor C accounts for the
-  // accumulation of round-off errors. This parameter has been set to 10^{-3}.
-  // mp is epsilon/C 10^3 * eps is very conservative, so normally no residual
-  // replacements will take place. It only happens if things go very wrong. Too many
-  // restarts may ruin the convergence.
+  // Residual replacement, from the manual of Algorithm 913 (van Gijzen and Sonneveld, ACM TOMS 38(1), 2011), example 9:
+  // a peak |r_i| / |b| > C tol / eps, C = 1e-3, is dangerously high, as its rounding errors of order eps |r_i|
+  // propagate into a final residual above tol |b|. After such a peak, r is replaced by b - A x once |r| < |b|. At
+  // tol = eps every |r_i| > C |b| is such a peak, so r is replaced in each cycle until |r| stays below C |b|; when
+  // |A| |x| > C |b| / eps, b - A x itself stays above C |b|, and the iteration runs to maxit. mp = eps / C.
   const RealScalar mp = RealScalar(1e3) * NumTraits<Scalar>::epsilon();
 
   // Compute initial residual
@@ -131,27 +124,14 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
     M.setIdentity();
   };
 
-  // r and x follow separate recurrences, and A U(:,k) = G(:,k) holds only up to the rounding error of the
-  // bi-orthogonalization, which grows with cond(A) and with the cancellation in G(:,k). The recurrence residual can
-  // then fall below the tolerance while b - A x does not. Accept convergence only when b - A x confirms it, and restart
-  // from the current iterate otherwise, unless no iteration is left. A restart counts as an iteration, which bounds
-  // their number by maxit. A residual that is not finite ends the iteration, and the caller reports NoConvergence.
-  // Stagnation exit: when |b - A x| cannot reach the threshold (a tolerance below the rounding error of b - A x), the
-  // confirmations fail again and again. A failed confirmation at least 5 iterations after |b - A x| last dropped to
-  // half of its reference value, without such a drop, ends the iteration instead of restarting until maxit.
-  // residualIsTrue is set when normr is the computed |b - A x| at the end of the iteration.
-  // backward_error_tol is checked only after a failed confirmation: r and x drift apart even on well-conditioned
-  // systems, and one restart from b - A x then reaches eps.
-  bool residualIsTrue = false;
-  RealScalar referenceNorm = NumTraits<RealScalar>::highest();
-  Index referenceIter = 0;
-  RealScalar opNorm(-1);
-  bool confirmationFailed = false;
+  // Algorithm 913 stops when the recurrence residual meets tol |b|. The recurrence drifts from b - A x through the
+  // rounding errors of its updates (Greenbaum, SIAM J. Matrix Anal. Appl. 18(3), 1997), here also those of the
+  // bi-orthogonalization, so b - A x decides: when it misses tol |b|, the process restarts once from x, as in example
+  // 10 of the algorithm's manual, and the next stop is final. relres reports the computed |b - A x| / |b|. A b - A x
+  // that is not finite ends the iteration.
+  bool restarted = false;
   const auto done = [&]() {
-    if (!(numext::isfinite)(normr)) {
-      return true;
-    }
-    if (normr > tolb) {
+    if ((numext::isfinite)(normr) && normr > tolb && iter < maxit) {
       return false;
     }
     if (smoothing) {
@@ -159,32 +139,23 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
     }
     r.noalias() = b - A * x;
     normr = r.stableNorm();
-    if (normr <= tolb || iter >= maxit ||
-        (confirmationFailed && internal::iterative_solver_backward_error_met(
-                                   RealScalar(normr / normb), backward_error_tol, A, b, r, normb, x, opNorm))) {
-      residualIsTrue = true;
+    if (restarted || iter >= maxit || !(numext::isfinite)(normr) || normr <= tolb) {
       return true;
     }
-    confirmationFailed = true;
-    if (normr <= RealScalar(0.5) * referenceNorm) {
-      referenceNorm = normr;
-      referenceIter = iter;
-    } else if (iter - referenceIter >= 5) {
-      residualIsTrue = true;
-      return true;
-    }
+    restarted = true;
+    restart();
+    om = Scalar(1);
+    trueres = false;
     if (smoothing) {
       r_s = r;
     }
-    restart();
-    ++iter;
     return false;
   };
 
   // Main iteration loop, build G-spaces:
   iter = 0;
 
-  while (!done() && iter < maxit) {
+  while (!done()) {
     // New right hand size for small system:
     VectorType f = (r.adjoint() * P).adjoint();
 
@@ -201,9 +172,9 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
       // Compute new U(:,k) and G(:,k), G(:,k) is in space G_j
       U.col(k) = U.rightCols(S - k) * c + om * v;
       G.col(k).noalias() = A * U.col(k);
+      const RealScalar normg = G.col(k).stableNorm();
 
       // Bi-Orthogonalise the new basis vectors:
-      const RealScalar normg = G.col(k).stableNorm();
       for (Index i = 0; i < k; ++i) {
         // alpha =  ( P(:,i)'*G(:,k) )/M(i,i);
         Scalar alpha = P.col(i).dot(G.col(k)) / M(i, i);
@@ -211,18 +182,18 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
         U.col(k) = U.col(k) - alpha * U.col(i);
       }
 
-      if (k > 0 && G.col(k).stableNorm() <= mp * normg) {
-        // G(:,k) was in the span of the earlier directions: the Krylov space is exhausted. What is left of G(:,k) is
-        // the rounding error of the loop above, for which A U(:,k) = G(:,k) no longer holds. Restart from the current
-        // iterate with the omega step below.
-        restart();
-        break;
-      }
-
       // New column of M = P'*G  (first k-1 entries are zero)
       // M(k:s,k) = (G(:,k)'*P(:,k:s))';
       M.block(k, k, S - k, 1) = (G.col(k).adjoint() * P.rightCols(S - k)).adjoint();
 
+      // A g_k that the bi-orthogonalization reduces to rounding error lay in the span of g_0, ..., g_{k-1}: the Krylov
+      // space is exhausted (a lucky breakdown), and A U(:,k) = G(:,k) no longer holds for what is left. The process
+      // continues from x with the omega step and a new G space. In float, the test also catches some genuine directions
+      // of a numerically low-dimensional Krylov space, which then cost a cycle, not accuracy.
+      if (k > 0 && G.col(k).stableNorm() <= mp * normg) {
+        restart();
+        break;
+      }
       if (M(k, k) == Scalar(0)) {
         return false;
       }
@@ -285,9 +256,11 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
       trueres = true;
     }
 
-    // Residual replacement?
+    // Residual replacement? Unlike the reference code, normr then follows the new r: a stale norm would let the loop
+    // go on from an exact r = 0, where M(0, 0) = 0.
     if (trueres && normr < normb) {
       r.noalias() = b - A * x;
+      normr = r.stableNorm();
       trueres = false;
     }
 
@@ -307,22 +280,17 @@ bool idrs_unscaled(const MatrixType& A, const Rhs& b, Dest& x, const Preconditio
   if (smoothing) {
     x = x_s;
   }
-  if (!residualIsTrue && (numext::isfinite)(normr)) {
-    // The loop ended at maxit with the recurrence residual: report the computed b - A x, which relres documents.
-    normr = (b - A * x).stableNorm();
-  }
   relres = normr / normb;
   return true;
 }
 
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool idrs(const MatrixType& A, const Rhs& b, Dest& x, const Preconditioner& precond, Index& iter,
-          typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle, bool replacement,
-          typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
+          typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle,
+          bool replacement) {
   // The products of omega() are of the order of the residual squared, see iterative_solver_on_scaled_problem().
   return iterative_solver_on_scaled_problem(b, x, [&](const auto& scaledRhs, auto& scaledGuess) {
-    return idrs_unscaled(A, scaledRhs, scaledGuess, precond, iter, relres, S, smoothing, angle, replacement,
-                         backward_error_tol);
+    return idrs_unscaled(A, scaledRhs, scaledGuess, precond, iter, relres, S, smoothing, angle, replacement);
   });
 }
 
@@ -403,7 +371,7 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
   Index m_S = 4;
   bool m_smoothing = false;
   RealScalar m_angle = RealScalar(0.7);
-  bool m_residual = false;
+  bool m_residual = true;
 
  public:
   /** Default constructor. */
@@ -426,13 +394,13 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
 
   /** \returns the tolerance set by setTolerance(), or by default NumTraits<Scalar>::epsilon().
    *
-   * IDRS reports Success only when \f$ \| b - A x \| / \| b \| \f$, computed from the returned x, meets the
-   * tolerance, or, with the default tolerance only, when b - A x confirms a normwise backward error
-   * \f$ \| b - A x \| / (\|A\| \|x\| + \|b\|) \f$ of at most \f$ 8 \sqrt{n}\, \epsilon \f$ for an n x n matrix. Its
-   * recurrences for r and x drift from b - A x, so convergence of the recurrence is confirmed with b - A x, and the
-   * iteration restarts from the current iterate when neither bound holds, at least once before it ends on the backward
-   * error. See MINRES::tolerance() for the rounding error of b - A x, when the iteration stops, and the meaning of a
-   * negative tolerance.
+   * As in Algorithm 913 (van Gijzen and Sonneveld, ACM TOMS 38(1), 2011), IDRS iterates until its recurrence residual
+   * meets the tolerance or maxIterations() is reached. The recurrence drifts from b - A x, so when b - A x misses the
+   * tolerance before maxIterations(), IDRS restarts once from x, as the manual of the algorithm recommends, and the
+   * next stop is final. It reports Success only when \f$ \| b - A x \| / \| b \| \f$, computed from the returned x,
+   * meets the tolerance, or, with the default tolerance only, when the normwise backward error
+   * \f$ \| b - A x \| / (\|A\| \|x\| + \|b\|) \f$ is at most \f$ 8 \sqrt{n}\, \epsilon \f$ for an n x n matrix.
+   * See MINRES::tolerance() for the rounding error of b - A x and the meaning of a negative tolerance.
    */
   RealScalar tolerance() const { return Base::toleranceOrEps(); }
 
@@ -448,7 +416,7 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
     m_error = tol;
 
     bool ret = internal::idrs(matrix(), b, x, Base::m_preconditioner, m_iterations, m_error, m_S, m_smoothing, m_angle,
-                              m_residual, Base::backwardErrorStopTolerance());
+                              m_residual);
 
     m_info = (!ret) ? NumericalIssue : Base::infoAtDefaultOrSetTolerance(m_error, matrix(), b, x);
   }
@@ -482,9 +450,12 @@ class IDRS : public IterativeSolverBase<IDRS<MatrixType_, Preconditioner_> > {
   results in such a compromise. */
   void setAngle(RealScalar angle) { m_angle = angle; }
 
-  /** The parameter replace is a logical that determines whether a
-  residual replacement strategy is employed to increase the accuracy of the
-  solution. */
+  /** Switches the residual replacement strategy of Algorithm 913 on and off. After a residual peak
+  |r| / |b| > 1e-3 tol / eps, whose rounding errors would keep b - A x above tol |b|, the recurrence residual is
+  replaced by b - A x once |r| < |b|, at the cost of one product with A per replacement. Default is on: at the default
+  tolerance eps, every residual above 1e-3 |b| is such a peak, and without replacement the recurrence residual often
+  meets the tolerance while b - A x does not (the manual's example 8). When |A| |x| > 1e-3 |b| / eps, b - A x itself
+  stays above that bound, so the residual is replaced in every cycle and the iteration runs to maxIterations(). */
   void setResidualUpdate(bool update) { m_residual = update; }
 };
 
