@@ -443,6 +443,55 @@ void check_additional_math() {
   check_subnormal_math_derivatives<Derivatives>();
 }
 
+static_assert(std::is_trivially_copy_constructible<AutoDiffScalar<Vector2d>>::value,
+              "AutoDiffScalar should be trivially copy constructible for fixed-size derivatives");
+static_assert(std::is_trivially_move_constructible<AutoDiffScalar<Vector2d>>::value,
+              "AutoDiffScalar should be trivially move constructible for fixed-size derivatives");
+static_assert(std::is_nothrow_move_constructible<AutoDiffScalar<VectorXd>>::value,
+              "AutoDiffScalar should be nothrow move constructible");
+static_assert(std::is_nothrow_move_assignable<AutoDiffScalar<VectorXd>>::value,
+              "AutoDiffScalar should be nothrow move assignable");
+// A fixed-size vector of them moves each coefficient, so it is nothrow movable too.
+static_assert(std::is_nothrow_move_assignable<Matrix<AutoDiffScalar<VectorXd>, 3, 1>>::value,
+              "a fixed-size Matrix of AutoDiffScalar<VectorXd> should be nothrow move assignable");
+static_assert(std::is_nothrow_move_constructible<Matrix<AutoDiffScalar<VectorXd>, 3, 1>>::value,
+              "a fixed-size Matrix of AutoDiffScalar<VectorXd> should be nothrow move constructible");
+static_assert(std::is_nothrow_move_assignable<Array<AutoDiffScalar<VectorXd>, 3, 1>>::value,
+              "a fixed-size Array of AutoDiffScalar<VectorXd> should be nothrow move assignable");
+// Nothrow movability follows the derivative type, including a fixed-size one of nested AutoDiffScalars.
+static_assert(std::is_nothrow_move_constructible<AutoDiffScalar<Matrix<AutoDiffScalar<VectorXd>, 2, 1>>>::value,
+              "a nested AutoDiffScalar should be nothrow move constructible");
+static_assert(std::is_nothrow_move_assignable<AutoDiffScalar<Matrix<AutoDiffScalar<VectorXd>, 2, 1>>>::value,
+              "a nested AutoDiffScalar should be nothrow move assignable");
+
+// Moving takes over dynamic derivatives.
+template <typename = void>
+void check_move_transfers_derivatives() {
+  using AD = AutoDiffScalar<VectorXd>;
+  const VectorXd derivatives = VectorXd::LinSpaced(8, 1.0, 8.0);
+  AD source(2.0, derivatives);
+  const double* storage = source.derivatives().data();
+  AD moved(std::move(source));
+  VERIFY(moved.derivatives().data() == storage);
+  AD assigned;
+  assigned = std::move(moved);
+  VERIFY(assigned.derivatives().data() == storage);
+  VERIFY_IS_EQUAL(assigned.value(), 2.0);
+  VERIFY_IS_EQUAL(assigned.derivatives(), derivatives);
+
+  // A fixed-size vector of them hands each coefficient's derivatives over too.
+  Matrix<AD, 3, 1> vector_source;
+  for (Index i = 0; i < 3; ++i) vector_source(i) = AD(double(i), derivatives);
+  const double* first = vector_source(0).derivatives().data();
+  Matrix<AD, 3, 1> vector_moved(std::move(vector_source));
+  VERIFY(vector_moved(0).derivatives().data() == first);
+  Matrix<AD, 3, 1> vector_assigned;
+  vector_assigned = std::move(vector_moved);
+  VERIFY(vector_assigned(0).derivatives().data() == first);
+  VERIFY_IS_EQUAL(vector_assigned(2).value(), 2.0);
+  VERIFY_IS_EQUAL(vector_assigned(2).derivatives(), derivatives);
+}
+
 EIGEN_DECLARE_TEST(autodiff_scalar) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_atan2<float>());
@@ -471,4 +520,5 @@ EIGEN_DECLARE_TEST(autodiff_scalar) {
     CALL_SUBTEST_11(check_additional_math<Vector2d>());
     CALL_SUBTEST_11(check_additional_math<VectorXd>());
   }
+  CALL_SUBTEST_12(check_move_transfers_derivatives<>());
 }

@@ -41,7 +41,7 @@ class JacobiRotation {
   using RealScalar = typename NumTraits<Scalar>::Real;
 
   /** Default constructor without any initialization. */
-  EIGEN_DEVICE_FUNC JacobiRotation() {}
+  EIGEN_DEVICE_FUNC JacobiRotation() = default;
 
   /** Construct a planar rotation from a cosine-sine pair (\a c, \c s). */
   EIGEN_DEVICE_FUNC JacobiRotation(const Scalar& c, const Scalar& s) : m_c(c), m_s(s) {}

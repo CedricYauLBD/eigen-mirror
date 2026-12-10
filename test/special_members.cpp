@@ -18,6 +18,27 @@ static_assert(std::is_trivially_destructible<Hyperplane<double, 3>>::value,
 static_assert(std::is_trivially_destructible<ParametrizedLine<double, 3>>::value,
               "ParametrizedLine should have a trivial destructor");
 
+static_assert(std::is_trivial<Rotation2D<double>>::value, "Rotation2D should be trivial");
+static_assert(std::is_trivial<UniformScaling<double>>::value, "UniformScaling should be trivial");
+static_assert(std::is_trivial<JacobiRotation<double>>::value, "JacobiRotation should be trivial");
+
+static_assert(std::is_trivially_copy_constructible<DiagonalMatrix<double, 3>>::value,
+              "DiagonalMatrix should be trivially copy constructible");
+static_assert(std::is_trivially_copy_constructible<SkewSymmetricMatrix3<double>>::value,
+              "SkewSymmetricMatrix3 should be trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<SkewSymmetricMatrix3<double>>::value,
+              "SkewSymmetricMatrix3 should be trivially move constructible");
+static_assert(std::is_trivially_move_constructible<Quaterniond>::value,
+              "Quaternion should be trivially move constructible");
+static_assert(std::is_trivially_copyable<HouseholderSequence<Matrix3d, Vector3d>>::value,
+              "HouseholderSequence should be trivially copyable");
+static_assert(std::is_trivially_copy_constructible<SparseMatrix<double>::InnerIterator>::value,
+              "SparseMatrix::InnerIterator should be trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<SparseMatrix<double>::InnerIterator>::value,
+              "SparseMatrix::InnerIterator should be trivially move constructible");
+static_assert(std::is_trivially_copy_constructible<SparseVector<double>::InnerIterator>::value,
+              "SparseVector::InnerIterator should be trivially copy constructible");
+
 static_assert(std::is_move_constructible<SimplicialLLT<SparseMatrix<double>>>::value,
               "SimplicialLLT should be move constructible");
 static_assert(std::is_move_constructible<ConjugateGradient<SparseMatrix<double>, Lower | Upper>>::value,
@@ -102,9 +123,34 @@ void test_move_initialized_iterative_solver() {
   VERIFY_IS_APPROX(actual, expected);
 }
 
+// A copy taken mid-iteration visits the same remaining entries as the original.
+template <typename SparseType>
+void test_copied_inner_iterator(const SparseType& sparse) {
+  typename SparseType::InnerIterator it(sparse, 0);
+  ++it;
+  typename SparseType::InnerIterator copy(it);
+  for (; it; ++it, ++copy) {
+    VERIFY(copy);
+    VERIFY_IS_EQUAL(copy.index(), it.index());
+    VERIFY_IS_EQUAL(copy.value(), it.value());
+  }
+  VERIFY(!copy);
+}
+
+template <typename = void>
+void test_copied_inner_iterators() {
+  SparseVector<double> vector(6);
+  vector.insert(0) = 1.0;
+  vector.insert(2) = 2.0;
+  vector.insert(5) = 3.0;
+  test_copied_inner_iterator(vector);
+  test_copied_inner_iterator(make_spd_matrix());
+}
+
 EIGEN_DECLARE_TEST(special_members) {
   CALL_SUBTEST_1(test_move_initialized_bdcsvd<>());
   CALL_SUBTEST_2(test_move_initialized_simplicial_llt<>());
   CALL_SUBTEST_3((test_move_initialized_iterative_solver<ConjugateGradient<SparseMatrix<double>, Lower | Upper>>()));
   CALL_SUBTEST_4((test_move_initialized_iterative_solver<BiCGSTAB<SparseMatrix<double>>>()));
+  CALL_SUBTEST_5(test_copied_inner_iterators<>());
 }

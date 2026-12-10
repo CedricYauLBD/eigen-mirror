@@ -38,13 +38,12 @@
     template <typename InputIterator>                                                           \
     list(InputIterator first, InputIterator last, const allocator_type& a = allocator_type())   \
         : list_base(first, last, a) {}                                                          \
-    list(const list& c) : list_base(c) {}                                                       \
+    list(const list&) = default;                                                                \
+    list(list&&) = default;                                                                     \
     explicit list(size_type num, const value_type& val = value_type()) : list_base(num, val) {} \
     list(iterator start_, iterator end_) : list_base(start_, end_) {}                           \
-    list& operator=(const list& x) {                                                            \
-      list_base::operator=(x);                                                                  \
-      return *this;                                                                             \
-    }                                                                                           \
+    list& operator=(const list&) = default;                                                     \
+    list& operator=(list&&) = default;                                                          \
   };                                                                                            \
   }
 
