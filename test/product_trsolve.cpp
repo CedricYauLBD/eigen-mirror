@@ -658,8 +658,11 @@ void trsolve_extreme_diagonal(Index n, const Scalar& phase) {
   }
 }
 
-// b / a(k, k) is about 0.95 max, while b (1 / a(k, k)) passes through 1.05 max without fused multiply-adds: no solver,
-// for one right-hand side or several, on either side, may overflow where the quotient does not.
+// No solver, for one right-hand side or several, on either side, may overflow where b / a(k, k) does not. For
+// a(k, k) = (0.75, -0.25) the quotient is about (0.95, 0.65) max, while b (1 / a(k, k)) passes through 1.05 max without
+// fused multiply-adds. For a(k, k) = (1, 10) and b = (max, max) the quotient is (11, -9) max / 101, but the real part
+// of b conj(a / norm1(a)) is max (1 + 10) / 11 = max before rounding: unless diagonal_divider halves it, rounding the
+// two products overflows it (in double).
 template <typename Real, int StorageOrder>
 void trsolve_complex_near_overflow() {
   using Scalar = std::complex<Real>;
@@ -667,9 +670,12 @@ void trsolve_complex_near_overflow() {
   using ColMajorRhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using RowMajorRhs = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
   const Real big = (std::numeric_limits<Real>::max)();
-  const Scalar d(Real(0.75), Real(-0.25));
-  const Scalar b(Real(0.875) * big, Real(0.25) * big);
-  const Scalar expected(Real(0.95) * big, Real(0.65) * big);
+  const Real big_over_101 = big / Real(101);
+  const Scalar cases[][3] = {
+      {Scalar(Real(0.75), Real(-0.25)), Scalar(Real(0.875) * big, Real(0.25) * big),
+       Scalar(Real(0.95) * big, Real(0.65) * big)},
+      {Scalar(Real(1), Real(10)), Scalar(big, big), Scalar(Real(11) * big_over_101, Real(-9) * big_over_101)}};
+  Scalar d, b, expected;
   // Puts b in row k of a zero x (column k on the right) and solves: that row (column) becomes x(k), the rest stays 0.
   const auto check = [&](const Tri& tri, bool upper, bool right, Index k, auto x) {
     if (right)
@@ -694,17 +700,22 @@ void trsolve_complex_near_overflow() {
       }
     }
   };
-  for (Index n : {1, 8, 9, 19, 70}) {
-    for (Index k : {Index(0), n / 2, n - 1}) {
-      Tri tri = Tri::Identity(n, n);
-      tri(k, k) = d;
-      for (bool upper : {false, true}) {
-        check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
-        for (Index m : {1, 3, 16}) {
-          check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
-          check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
-          check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
-          check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
+  for (const auto& c : cases) {
+    d = c[0];
+    b = c[1];
+    expected = c[2];
+    for (Index n : {1, 8, 9, 19, 70}) {
+      for (Index k : {Index(0), n / 2, n - 1}) {
+        Tri tri = Tri::Identity(n, n);
+        tri(k, k) = d;
+        for (bool upper : {false, true}) {
+          check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
+          for (Index m : {1, 3, 16}) {
+            check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
+            check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
+            check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
+            check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
+          }
         }
       }
     }
