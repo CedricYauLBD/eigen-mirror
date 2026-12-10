@@ -1293,6 +1293,21 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
       valueMap.setZero();
       internal::call_assignment_no_alias(valueMap, diag, assignFunc);
     } else {
+      // The first pass below updates entries in place before m_data grows by the missing entries that have no spare
+      // capacity, at most n of them. When that growth could exceed the range of StorageIndex, count it first, so that
+      // the throw comes before any change.
+      const Index room = internal::sparse_max_stored_entries<StorageIndex>() - m_data.size();
+      if (n > room) {
+        Index growth = 0;
+        for (Index j = 0; j < n; j++) {
+          Index begin = m_outerIndex[j];
+          Index end = isCompressed() ? m_outerIndex[j + 1] : begin + m_innerNonZeros[j];
+          Index dst = m_data.searchLowerIndex(begin, end, j);
+          if ((dst == end || m_data.index(dst) != StorageIndex(j)) && m_outerIndex[j + 1] == end) growth++;
+        }
+        if (growth > room) internal::throw_std_bad_alloc();
+      }
+
       internal::evaluator<DiagXpr> diaEval(diag);
 
       ei_declare_aligned_stack_constructed_variable(StorageIndex, tmp, n, 0);

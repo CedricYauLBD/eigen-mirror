@@ -2131,6 +2131,34 @@ void sparse_insert_narrow_inner_index() {
     }
   }
 
+  // x += diagonal adds the 99 diagonal entries missing from (0, 0) and k subdiagonal entries; a slot reserved in vector
+  // 50 takes one without growing the storage. 127 entries fit with k = 27, and k = 28 throws before (0, 0) or the slot
+  // changes.
+  for (int k = 27; k <= 28; ++k) {
+    for (int slot = 0; slot < 2; ++slot) {
+      Narrow x(100, 100);
+      std::vector<Triplet<double>> triplets{{0, 0, 1.0}};
+      for (int j = 0; j < k; ++j) triplets.emplace_back(j + 1, j, 1.0);
+      x.setFromTriplets(triplets.begin(), triplets.end());
+      if (slot) {
+        VectorXi room = VectorXi::Zero(100);
+        room(50) = 1;
+        x.reserve(room);
+      }
+      const MatrixXd before(x);
+      const auto add = [](Narrow& y) { y += VectorXd::Ones(100).asDiagonal(); };
+      if (k == 27) {
+        add(x);
+        VERIFY_IS_EQUAL(x.nonZeros(), 127);
+        VERIFY_IS_EQUAL(MatrixXd(x), before + MatrixXd::Identity(100, 100));
+      } else {
+        VERIFY(throws_bad_alloc([&] { add(x); }));
+        VERIFY_IS_EQUAL(x.nonZeros(), k + 1);
+        VERIFY_IS_EQUAL(MatrixXd(x), before);
+      }
+    }
+  }
+
   Narrow m(n, n);
   m.reserve(2);
   m.startVec(0);
