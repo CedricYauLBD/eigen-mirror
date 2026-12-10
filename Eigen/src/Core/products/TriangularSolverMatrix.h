@@ -23,15 +23,25 @@ namespace internal {
 // bound |1 / a| to [min, 1 / min]. Triangular solves multiply by such reciprocals and divide by other diagonal
 // coefficients, as LAPACK's xGETF2 does below min. The tests form neither norm1(a) = |Re a| + |Im a|, which overflows
 // near max, nor min - |Im a|, which is subnormal and flushes to 0 under FTZ. Scalars without IEEE 754 limits always
-// multiply: their numeric_limits::min() need not be the smallest normal number (mpq_class's is 0).
+// multiply: their numeric_limits::min() need not be the smallest normal number (mpq_class's is 0). Nor need they have
+// an order or abs (a finite field has neither), so their overload does not instantiate the test.
 template <typename Scalar>
-EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
+EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar&, false_type) {
+  return true;
+}
+
+template <typename Scalar>
+EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a, true_type) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  EIGEN_IF_CONSTEXPR (!numeric_limits_is_iec559<RealScalar>::value) return true;
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   const RealScalar re = numext::abs(numext::real(a));
   const RealScalar im = numext::abs(numext::imag(a));
   return (int((numext::maxi)(re, im) >= smallest) & int(re <= RealScalar(1) / smallest - im)) != 0;
+}
+
+template <typename Scalar>
+EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
+  return has_safe_reciprocal(a, bool_constant<numeric_limits_is_iec559<typename NumTraits<Scalar>::Real>::value>());
 }
 
 // Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal) through factors computed once:

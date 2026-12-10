@@ -956,6 +956,73 @@ void trsolve_safe_reciprocal_scalars() {
 #endif
 }
 
+// The integers modulo a prime: a field without ordering, abs or numeric_limits. Triangular solves need only the field
+// operations and equality, and are exact in it.
+struct trsolve_mod_prime {
+  static constexpr long long kPrime = 65521;
+  long long v = 0;
+  trsolve_mod_prime() = default;
+  trsolve_mod_prime(long long x) : v((x % kPrime + kPrime) % kPrime) {}
+  friend trsolve_mod_prime operator+(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v + b.v; }
+  friend trsolve_mod_prime operator-(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v - b.v; }
+  friend trsolve_mod_prime operator-(trsolve_mod_prime a) { return -a.v; }
+  friend trsolve_mod_prime operator*(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v * b.v; }
+  // a / b = a b^(p - 2) by Fermat's little theorem.
+  friend trsolve_mod_prime operator/(trsolve_mod_prime a, trsolve_mod_prime b) {
+    trsolve_mod_prime inverse = 1;
+    for (long long e = kPrime - 2; e > 0; e >>= 1, b = b * b) {
+      if (e & 1) inverse = inverse * b;
+    }
+    return a * inverse;
+  }
+  trsolve_mod_prime& operator+=(trsolve_mod_prime b) { return *this = *this + b; }
+  trsolve_mod_prime& operator-=(trsolve_mod_prime b) { return *this = *this - b; }
+  trsolve_mod_prime& operator*=(trsolve_mod_prime b) { return *this = *this * b; }
+  trsolve_mod_prime& operator/=(trsolve_mod_prime b) { return *this = *this / b; }
+  friend bool operator==(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v == b.v; }
+  friend bool operator!=(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v != b.v; }
+};
+
+namespace Eigen {
+template <>
+struct NumTraits<trsolve_mod_prime> : GenericNumTraits<trsolve_mod_prime> {};
+}  // namespace Eigen
+
+template <int StorageOrder>
+void trsolve_field_scalar(Index n) {
+  using F = trsolve_mod_prime;
+  using Tri = Matrix<F, Dynamic, Dynamic, StorageOrder>;
+  using Mat = Matrix<F, Dynamic, Dynamic>;
+  const auto random_matrix = [](Index rows, Index cols, int lowest) {
+    Mat a(rows, cols);
+    for (Index j = 0; j < cols; ++j)
+      for (Index i = 0; i < rows; ++i) a(i, j) = F(internal::random<int>(lowest, int(F::kPrime) - 1));
+    return a;
+  };
+  Tri t = random_matrix(n, n, 0);
+  t.diagonal() = random_matrix(n, 1, 1);  // invertible
+  const Tri lower = t.template triangularView<Lower>(), upper = t.template triangularView<Upper>();
+  for (Index cols : {1, 5}) {
+    const Mat b = random_matrix(n, cols, 0);
+    Mat x = b;
+    t.template triangularView<Lower>().solveInPlace(x);
+    VERIFY(((lower * x).array() == b.array()).all());
+    x = b;
+    t.template triangularView<Upper>().solveInPlace(x);
+    VERIFY(((upper * x).array() == b.array()).all());
+    x = b.transpose();
+    t.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+    VERIFY(((x * lower).array() == b.transpose().array()).all());
+    x = b.transpose();
+    t.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
+    VERIFY(((x * upper).array() == b.transpose().array()).all());
+  }
+  const Matrix<F, Dynamic, 1> b = random_matrix(n, 1, 0);
+  Matrix<F, Dynamic, 1> v = b;
+  t.template triangularView<Lower>().solveInPlace(v);
+  VERIFY(((lower * v).array() == b.array()).all());
+}
+
 EIGEN_DECLARE_TEST(product_trsolve) {
   for (int i = 0; i < g_repeat; i++) {
     // matrices
@@ -1040,4 +1107,7 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_complex_division_range<float, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_division_range<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_division_range<double, RowMajor>()));
+  // 70 spans several panels of both the vector and the matrix solver.
+  CALL_SUBTEST_22(trsolve_field_scalar<ColMajor>(70));
+  CALL_SUBTEST_22(trsolve_field_scalar<RowMajor>(70));
 }
