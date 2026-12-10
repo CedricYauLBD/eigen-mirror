@@ -1042,12 +1042,14 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment(Dst& dst, c
   call_assignment_no_alias(dst, src, func);
 }
 
-// Distinct fixed-size owning matrices have disjoint inline coefficient arrays.
+// Distinct fixed-size owning matrices have disjoint inline coefficient arrays. For small whole-packet results the
+// compiler can keep the temporary in registers and the address check can duplicate the product.
 template <
     typename Scalar, int N, int Options,
     std::enable_if_t<(N >= 2 && N <= 6 && (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value)),
                      int> = 0,
-    typename Mat = Matrix<Scalar, N, N, Options>,
+    int Width = unpacket_traits<typename find_best_packet<Scalar, N * N>::type>::size,
+    std::enable_if_t<(N * N % Width != 0 || N * N > 4 * Width), int> = 0, typename Mat = Matrix<Scalar, N, N, Options>,
     std::enable_if_t<std::is_same<Mat, typename plain_matrix_type<Product<Mat, Mat, DefaultProduct>>::type>::value,
                      int> = 0>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment(

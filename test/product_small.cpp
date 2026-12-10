@@ -10,6 +10,7 @@
 
 #include "product.h"
 #include <Eigen/LU>
+#include <cfloat>
 
 // regression test for bug 447
 template <int>
@@ -489,6 +490,19 @@ void small_plain_square_product() {
   dst = b;
   dst = a * dst;
   VERIFY_IS_EQUAL(dst, expected);
+#if defined(EIGEN_VECTORIZE_SSE) && !defined(EIGEN_VECTORIZE_FMA) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
+  // Without fused or extended-precision arithmetic, inexact sums expose the order of every coefficient's terms. The
+  // references are assigned because coefficient access sums a lazy product in another order than packet assignment.
+  const Mat x = Mat::Random();
+  const Mat y = Mat::Random();
+  const Mat xy = x.lazyProduct(y);
+  const Mat xx = x.lazyProduct(x);
+  dst.noalias() = x * y;
+  VERIFY(bitwise_equal(dst, xy));
+  dst = x;
+  dst = dst * dst;
+  VERIFY(bitwise_equal(dst, xx));
+#endif
 }
 
 EIGEN_DECLARE_TEST(product_small) {

@@ -15,6 +15,7 @@
 
 // IWYU pragma: private
 #include "./InternalHeaderCheck.h"
+#include <cfloat>
 
 // C4804: unsafe use of type 'bool' in operation. Unavoidable in generic code
 // instantiated with bool scalars (e.g. += and * on bool).
@@ -886,6 +887,34 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet fixed_product_packet(const Scalar* 
   return acc;
 }
 
+// Term k of the last Width/2 rows of columns j (low lanes) and j + 1 (high lanes). Scalar is the packet type because
+// redux_novec_linear_unroller returns Evaluator::Scalar; reduced by it, each lane adds the scalar tail's products in
+// the same order.
+template <typename Packet, int N>
+struct fixed_product_tail_pair_terms {
+  using Scalar = Packet;
+  using Real = typename unpacket_traits<Packet>::type;
+  static constexpr int Width = unpacket_traits<Packet>::size;
+  static constexpr int Tail = Width / 2;
+  const Real* lhs;
+  const Real* rhs;
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet coeff(Index k) const {
+    Real l[Width], r[Width];
+    for (int t = 0; t < Width; ++t) {
+      l[t] = lhs[k * N + t % Tail];
+      r[t] = rhs[k + t / Tail * N];
+    }
+    return pmul(ploadu<Packet>(l), ploadu<Packet>(r));
+  }
+};
+
+struct fixed_product_packet_sum {
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet operator()(const Packet& x, const Packet& y) const {
+    return padd(x, y);
+  }
+};
+
 // Use native packet/scalar multiplication for small plain products with an unfused, unrolled depth.
 // Keep the assignment traversal's packet width and the scalar reduction tree for leftover coefficients.
 // Assignment has already excluded destination aliasing; the two inputs may still be the same matrix.
@@ -929,6 +958,29 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void product_packet_assign(std::false_type
     c1 += second * rhsData[N + 1];
     pstoreu(dstData, c0);
     pstoreu(dstData + N, c1);
+    return;
+  }
+  // An x87 scalar tail may retain excess precision that packed float arithmetic would discard.
+  EIGEN_IF_CONSTEXPR (FLT_EVAL_METHOD == 0 && std::is_same<Scalar, float>::value && width == 4 && N == 6 &&
+                      packetEnd == 4) {
+    // Float 6x6: rows 4 and 5 of columns j and j + 1 share one packet reduction instead of four scalar ones.
+    for (int j = 0; j < N; j += 2) {
+      const Scalar* b = rhsData + j * N;
+      Scalar* c = dstData + j * N;
+      for (int i = 0; i < packetEnd; i += width) {
+        pstoreu(c + i, fixed_product_packet<Packet, Scalar, N>(a + i, b, std::make_integer_sequence<int, N - 1>()));
+        pstoreu(c + N + i,
+                fixed_product_packet<Packet, Scalar, N>(a + i, b + N, std::make_integer_sequence<int, N - 1>()));
+      }
+      using Terms = fixed_product_tail_pair_terms<Packet, N>;
+      Scalar tail[width];
+      pstoreu(tail, redux_novec_linear_unroller<fixed_product_packet_sum, Terms, 0, N>::run(
+                        {a + packetEnd, b}, fixed_product_packet_sum()));
+      for (int u = 0; u < Terms::Tail; ++u) {
+        c[packetEnd + u] = tail[u];
+        c[N + packetEnd + u] = tail[Terms::Tail + u];
+      }
+    }
     return;
   }
   for (int j = 0; j < N; ++j) {
