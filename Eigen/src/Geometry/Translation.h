@@ -52,7 +52,7 @@ class Translation {
 
  public:
   /** Default constructor without initialization. */
-  EIGEN_DEVICE_FUNC Translation() {}
+  EIGEN_DEVICE_FUNC Translation() = default;
   /**  */
   EIGEN_DEVICE_FUNC inline Translation(const Scalar& sx, const Scalar& sy) {
     eigen_assert(Dim == 2);

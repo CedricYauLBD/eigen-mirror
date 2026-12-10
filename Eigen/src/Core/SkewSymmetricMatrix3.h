@@ -270,7 +270,7 @@ class SkewSymmetricMatrix3 : public SkewSymmetricBase<SkewSymmetricMatrix3<Scala
   EIGEN_DEVICE_FUNC inline SkewSymmetricVectorType& vector() { return m_vector; }
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC inline SkewSymmetricMatrix3() {}
+  EIGEN_DEVICE_FUNC SkewSymmetricMatrix3() = default;
 
   /** Constructor from three scalars */
   EIGEN_DEVICE_FUNC inline SkewSymmetricMatrix3(const Scalar& x, const Scalar& y, const Scalar& z)
@@ -289,8 +289,8 @@ class SkewSymmetricMatrix3 : public SkewSymmetricBase<SkewSymmetricMatrix3<Scala
       : m_vector(other.vector()) {}
 
 #ifndef EIGEN_PARSED_BY_DOXYGEN
-  /** copy constructor. prevent a default copy constructor from hiding the other templated constructor */
-  EIGEN_DEVICE_FUNC inline SkewSymmetricMatrix3(const SkewSymmetricMatrix3& other) : m_vector(other.vector()) {}
+  /** Copy constructor. Declared because the user-provided copy assignment makes the implicit one deprecated. */
+  EIGEN_DEVICE_FUNC SkewSymmetricMatrix3(const SkewSymmetricMatrix3&) = default;
 #endif
 
   /** Copy operator. */

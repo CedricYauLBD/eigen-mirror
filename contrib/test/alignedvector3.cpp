@@ -128,6 +128,11 @@ void alignedvector3_normalize_padding() {
   VERIFY_IS_APPROX(v.norm(), Scalar(1));
 }
 
+static_assert(std::is_trivially_copy_constructible<AlignedVector3<float>>::value,
+              "AlignedVector3 should be trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<AlignedVector3<float>>::value,
+              "AlignedVector3 should be trivially move constructible");
+
 EIGEN_DECLARE_TEST(alignedvector3) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST(alignedvector3<float>());

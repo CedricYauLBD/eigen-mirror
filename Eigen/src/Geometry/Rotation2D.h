@@ -62,7 +62,7 @@ class Rotation2D : public RotationBase<Rotation2D<Scalar_>, 2> {
   EIGEN_DEVICE_FUNC explicit inline Rotation2D(const Scalar& a) : m_angle(a) {}
 
   /** Default constructor without initialization. The represented rotation is undefined. */
-  EIGEN_DEVICE_FUNC Rotation2D() {}
+  EIGEN_DEVICE_FUNC Rotation2D() = default;
 
   /** Construct a 2D rotation from a 2x2 rotation matrix \a mat.
    *
