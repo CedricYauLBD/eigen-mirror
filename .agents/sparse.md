@@ -129,6 +129,8 @@ An entry added in place is computed from `(sum of the terms in order)` and `c` a
 term reaches included, so without FMA contraction a result does not depend on how many vectors were added in place;
 keep the two paths summing in the same order. If the out-of-place part throws, `C` remains a valid matrix, but the
 vectors added in place keep their sums: the sum gives the basic exception guarantee, not the strong one of a temporary.
+For a scalar that is not arithmetic, whose `+` may throw, each vector's new values are computed into scratch and moved
+into `C` together, so a throw there also leaves every vector of `C` either old or summed.
 
 `C += (A * B).pruned(ref, eps)` and `-=` prune the product, not the sum: `C` keeps every entry, an index of the
 product alone stays only if `keep(p)`, and an index of both is `keep(p) ? c + p : c + 0`. The predicate therefore runs

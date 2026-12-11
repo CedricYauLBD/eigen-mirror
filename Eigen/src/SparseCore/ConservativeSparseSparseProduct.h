@@ -314,6 +314,7 @@ class sparse_in_place_sums {
   void addTo(Index q, Scalar& value, const Merge& merge) const {
     merge.addSum(value, m_sums[q]);
   }
+  void store(Scalar*, Index) const {}
 
  private:
   static Scalar identity(std::true_type) { return Scalar(0); }
@@ -336,15 +337,32 @@ class sparse_in_place_sums<Scalar, false> {
       m_added[q] = true;
     }
   }
+  // For a scalar that is not arithmetic, whose + may throw, the new values of a vector go into the sums, and store()
+  // moves them into dst once all are computed, so that a throw leaves the vector of dst as it was.
   template <typename Merge>
   void addTo(Index q, Scalar& value, const Merge& merge) const {
+    EIGEN_IF_CONSTEXPR (kStaged) {
+      Scalar result = value;
+      combine(q, result, merge);
+      m_sums[q] = std::move(result);
+    } else {
+      combine(q, value, merge);
+    }
+  }
+  void store(Scalar* values, Index n) const {
+    EIGEN_IF_CONSTEXPR (kStaged) std::move(m_sums, m_sums + n, values);
+  }
+
+ private:
+  static constexpr bool kStaged = !sparse_sum_has_identity<Scalar>::value;
+  template <typename Merge>
+  void combine(Index q, Scalar& value, const Merge& merge) const {
     if (m_added[q])
       merge.addSum(value, m_sums[q]);
     else
       merge.addNone(value);
   }
 
- private:
   Scalar* m_sums;
   bool* m_added;
 };
@@ -532,6 +550,7 @@ class sparse_product_addend {
         sums.addTo(p - begin, values[p], m_merge);
         position[inner[p]] = StorageIndex(-1);
       }
+      sums.store(values + begin, end - begin);
     }
     return outerSize;
   }

@@ -1602,10 +1602,55 @@ void test_sparse_product_add_assign_pruned() {
   VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(expected.toDense()));
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// A scalar whose + throws once countdown() additions have been made, when countdown() is positive.
+struct throwing_sum_scalar {
+  struct error {};
+  long v;
+  throwing_sum_scalar(long x = 0) : v(x) {}
+  static int& countdown() {
+    static int count = -1;
+    return count;
+  }
+  throwing_sum_scalar operator+(const throwing_sum_scalar& b) const {
+    if (countdown() > 0) {
+      --countdown();
+      if (countdown() == 0) throw error();
+    }
+    return throwing_sum_scalar(v + b.v);
+  }
+  throwing_sum_scalar& operator+=(const throwing_sum_scalar& b) { return *this = *this + b; }
+  throwing_sum_scalar operator-(const throwing_sum_scalar& b) const { return throwing_sum_scalar(v - b.v); }
+  throwing_sum_scalar& operator-=(const throwing_sum_scalar& b) { return *this = *this - b; }
+  throwing_sum_scalar operator-() const { return throwing_sum_scalar(-v); }
+  throwing_sum_scalar operator*(const throwing_sum_scalar& b) const { return throwing_sum_scalar(v * b.v); }
+  bool operator==(const throwing_sum_scalar& b) const { return v == b.v; }
+  bool operator!=(const throwing_sum_scalar& b) const { return v != b.v; }
+};
+
+namespace Eigen {
+template <>
+struct NumTraits<throwing_sum_scalar> : GenericNumTraits<throwing_sum_scalar> {
+  using Real = throwing_sum_scalar;
+  using NonInteger = throwing_sum_scalar;
+  using Nested = throwing_sum_scalar;
+  using Literal = throwing_sum_scalar;
+  static constexpr int IsComplex = 0;
+  static constexpr int IsInteger = 0;
+  static constexpr int IsSigned = 1;
+  static constexpr int RequireInitialization = 1;
+  static constexpr int ReadCost = 1;
+  static constexpr int AddCost = 1;
+  static constexpr int MulCost = 1;
+};
+}  // namespace Eigen
+#endif
+
 // A += whose sum outgrows the StorageIndex after taking some vectors in place gives the basic exception guarantee: dst
 // stays a valid matrix, each of its vectors holds either its old values or its sum, and none is added to twice. Column
 // 0 of the product lies in the pattern of c and is added in place; the full sum needs 144 entries, which a signed char
-// index cannot count. dst = dst + product goes through a temporary and leaves dst unchanged.
+// index cannot count. dst = dst + product goes through a temporary and leaves dst unchanged. A custom scalar whose +
+// throws partway through a vector added in place leaves that vector unchanged too.
 template <typename = void>
 void test_sparse_product_add_assign_throw_guarantee() {
 #ifdef EIGEN_EXCEPTIONS
@@ -1637,6 +1682,40 @@ void test_sparse_product_add_assign_throw_guarantee() {
   VERIFY(sum.isCompressed());
   MatrixXd sd = sum.toDense();
   for (Index j = 0; j < n; ++j) VERIFY(sd.col(j) == cd.col(j) || sd.col(j) == MatrixXd(cd.col(j) + pd.col(j)));
+
+  // The product's 3 terms take no addition; the merge c + p of a custom scalar then throws at the countdown-th entry of
+  // the column, which is added in place.
+  using T = throwing_sum_scalar;
+  SparseMatrix<T> ta(3, 1), tb(1, 1), tc(3, 1);
+  for (int i = 0; i < 3; ++i) {
+    ta.insert(i, 0) = T(i + 1);
+    tc.insert(i, 0) = T(10 * (i + 1));
+  }
+  tb.insert(0, 0) = T(1);
+  ta.makeCompressed();
+  tb.makeCompressed();
+  tc.makeCompressed();
+  for (int countdown : {1, 2, 3}) {
+    SparseMatrix<T> tsum = tc;
+    const T* values = tsum.valuePtr();
+    T::countdown() = countdown;
+    bool threw = false;
+    try {
+      tsum += ta * tb;
+    } catch (const throwing_sum_scalar::error&) {
+      threw = true;
+    }
+    T::countdown() = -1;
+    VERIFY(threw);
+    VERIFY(tsum.valuePtr() == values);
+    for (int i = 0; i < 3; ++i) VERIFY_IS_EQUAL(tsum.coeff(i, 0).v, long(10 * (i + 1)));
+  }
+  // Without a throw, the same update is in place.
+  SparseMatrix<T> tsum = tc;
+  const T* values = tsum.valuePtr();
+  tsum += ta * tb;
+  VERIFY(tsum.valuePtr() == values);
+  for (int i = 0; i < 3; ++i) VERIFY_IS_EQUAL(tsum.coeff(i, 0).v, long(11 * (i + 1)));
 #endif
 }
 
@@ -1684,6 +1763,27 @@ void test_sparse_product_add_assign_in_place_edges() {
   VERIFY_IS_EQUAL(tall.coeff(998, 0), 7.0);
   VERIFY_IS_EQUAL(tall.coeff(5, 1), 4.0);
 
+  // Fused -= sums -x y after the identity -0, so a product entry that cancels to +0 gives +0 + c = +0 at c = -0, where
+  // c - p through a temporary gives -0; an entry of c that no term reaches stays -0, as c - 0 does.
+  SparseMatrix<double> cancelA(2, 2), cancelB(2, 1), cancel(2, 1);
+  cancelA.insert(0, 0) = 1;
+  cancelA.insert(0, 1) = 1;
+  cancelB.insert(0, 0) = 1;
+  cancelB.insert(1, 0) = -1;
+  cancel.insert(0, 0) = -0.0;
+  cancel.insert(1, 0) = -0.0;
+  cancel.makeCompressed();
+  for (bool inPlace : {true, false}) {
+    SparseMatrix<double> sum = cancel;
+    if (!inPlace) sum.uncompress();
+    const double* values = sum.valuePtr();
+    sum -= cancelA * cancelB;
+    VERIFY(!inPlace || sum.valuePtr() == values);
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(2));
+    VERIFY(!std::signbit(sum.coeff(0, 0)) && sum.coeff(0, 0) == 0.0);
+    VERIFY(std::signbit(sum.coeff(1, 0)) && sum.coeff(1, 0) == 0.0);
+  }
+
   SparseMatrix<int> x(1, 1), y(1, 1), z(1, 1);
   x.insert(0, 0) = 1;
   y.insert(0, 0) = (std::numeric_limits<int>::min)();
@@ -1691,6 +1791,51 @@ void test_sparse_product_add_assign_in_place_edges() {
   z.makeCompressed();
   z -= x * y;
   VERIFY_IS_EQUAL(z.coeff(0, 0), (std::numeric_limits<int>::max)());
+}
+
+// bool, half and bfloat16 are arithmetic to sparse_sum_has_identity, so += takes the fused path, whose in-place sums
+// start at bool(0) or -0, and half and bfloat16 -= negates each rhs value. Each equals the sum through a temporary
+// product, in place and out of place.
+template <typename Dst>
+void sparse_product_sub_assign_narrow(const Dst&, const Dst&, const Dst&, std::false_type) {}
+template <typename Dst>
+void sparse_product_sub_assign_narrow(const Dst& a, const Dst& b, const Dst& c, std::true_type) {
+  Dst sum = c;
+  const typename Dst::Scalar* values = sum.valuePtr();
+  sum -= a * b;
+  VERIFY(c.nonZeros() < c.innerSize() || sum.valuePtr() == values);
+  VERIFY(sum.toDense() == Dst(c - Dst(a * b)).toDense());
+}
+template <typename Scalar>
+void test_sparse_product_add_assign_narrow() {
+  using Dst = SparseMatrix<Scalar>;
+  // The product: (0, 0) 1, (1, 0) 3, (2, 0) 2, (0, 2) 2, (2, 2) 4.
+  Dst a(3, 2), b(2, 3);
+  a.insert(0, 0) = Scalar(1);
+  a.insert(2, 0) = Scalar(2);
+  a.insert(1, 1) = Scalar(3);
+  b.insert(0, 0) = Scalar(1);
+  b.insert(1, 0) = Scalar(1);
+  b.insert(0, 2) = Scalar(1);
+  for (bool held : {false, true}) {
+    Dst c(3, 3);
+    c.insert(0, 1) = Scalar(1);
+    if (held) {
+      c.insert(0, 0) = Scalar(1);
+      c.insert(1, 0) = Scalar(1);
+      c.insert(2, 0) = Scalar(1);
+      c.insert(0, 2) = Scalar(1);
+      c.insert(2, 2) = Scalar(1);
+    }
+    c.makeCompressed();
+    Dst sum = c;
+    const Scalar* values = sum.valuePtr();
+    sum += a * b;
+    VERIFY(!held || sum.valuePtr() == values);
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(6));
+    VERIFY(sum.toDense() == Dst(c + Dst(a * b)).toDense());
+    sparse_product_sub_assign_narrow(a, b, c, internal::bool_constant<!std::is_same<Scalar, bool>::value>());
+  }
 }
 
 // The rounding of dst ?= lhs * rhs and dst ?= alpha * (lhs * rhs), with values whose sums depend on their order but
@@ -1783,7 +1928,8 @@ void test_sparse_product_add_assign_rounding() {
     run(1, none, false, true, 1, e, 0, 3, subtract);
   }
 
-  // alpha * (x * y) where alpha * y overflows or underflows, in place and out of place.
+  // alpha * (x * y) where alpha * y overflows or underflows, in place and out of place. A held c is an explicit 0, so
+  // that c + alpha p = 1e-100 differs from the c + x (alpha y) = 0 of scaling each rhs value.
   for (bool held : {false, true}) {
     for (double x : {1e-200, 1e300}) {
       double y = x < 1 ? 1e200 : 1e-200, alpha = y;
@@ -1791,7 +1937,7 @@ void test_sparse_product_add_assign_rounding() {
       lhs.insert(0, 0) = x;
       rhs.insert(0, 0) = y;
       Dst sum(1, 1);
-      if (held) sum.insert(0, 0) = 0.5;
+      if (held) sum.insert(0, 0) = 0.0;
       sum.makeCompressed();
       Dst expected = sum + alpha * Dst(lhs * rhs);
       sum += alpha * (lhs * rhs);
@@ -3629,6 +3775,9 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_7((test_sparse_product_add_assign_selection<>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_in_place_edges<>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_throw_guarantee<>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<bool>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<half>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<bfloat16>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, ColMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, RowMajor>()));
     CALL_SUBTEST_7((test_sparse_product_add_assign_rounding<ColMajor>()));
