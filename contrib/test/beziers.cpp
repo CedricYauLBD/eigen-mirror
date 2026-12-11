@@ -10,6 +10,7 @@
 
 #include "main.h"
 
+#include <Eigen/SVD>
 #include <contrib/Eigen/Beziers>
 // The Splines module defines similarly named fitting helpers: both modules must be usable together.
 #include <contrib/Eigen/Splines>
@@ -491,6 +492,57 @@ void check_lsq_fitting() {
   VERIFY((params == before).all());
 }
 
+// The structured Gauss-Newton step matches the dense least-squares step within the perturbation bound of the
+// least-squares problem, ||ds|| / ||s|| <= c eps (kappa + kappa^2 ||r|| / (||J_F|| ||s||)), which both satisfy.
+// \sa G. H. Golub and C. F. Van Loan, Matrix Computations (4th ed.), 2013, Theorem 5.3.1.
+template <typename BezierType>
+void check_lsq_step() {
+  using Scalar = typename BezierType::Scalar;
+  using ParameterVectorType = typename BezierType::ParameterVectorType;
+  using PointArrayType = Array<Scalar, BezierType::Dimension, Dynamic>;
+  using LsqFitting = BezierLsqFitting<BezierType>;
+  using VectorType = typename LsqFitting::VectorType;
+  using MatrixType = typename LsqFitting::MatrixType;
+  const auto checkStep = [](const PointArrayType& pts, Index degree) {
+    const Scalar c(32);
+    const Index n = pts.cols();
+    ParameterVectorType params;
+    BezierFitting<BezierType>::ChordLengths(pts, params);
+    VectorType r, step;
+    MatrixType J;
+    LsqFitting::ResidualAndJacobian(pts, degree, params, r, J);
+    const MatrixType JF = J.middleCols(1, n - 2);
+    const VectorType denseStep = -CompleteOrthogonalDecomposition<MatrixType>(JF).solve(r);
+    const bool structured = LsqFitting::GaussNewtonStep(pts, degree, params, step);
+    VERIFY_IS_EQUAL(step.size(), n - 2);
+    const VectorType sv = JacobiSVD<MatrixType>(JF).singularValues();
+    const Scalar kappa = sv(0) / sv(sv.size() - 1);
+    const Scalar s = denseStep.norm();
+    VERIFY((step - denseStep).norm() <=
+           c * NumTraits<Scalar>::epsilon() * (kappa + kappa * kappa * r.norm() / (sv(0) * s)) * s);
+    return structured;
+  };
+
+  const Index degree = internal::random<Index>(1, 5);
+  checkStep(PointArrayType::Random(BezierType::Dimension, degree + 2 + internal::random<Index>(0, 40)), degree);
+
+  // A noisy cubic must take the structured path (the dense fallback alone would also pass the bound). The first
+  // coordinate is t itself, so the curve speed never vanishes.
+  const Index n = 60;
+  typename BezierType::ControlPointVectorType ctrls = random_bezier<BezierType>(3).ctrls();
+  ctrls.row(0) = ParameterVectorType::LinSpaced(4, Scalar(0), Scalar(1));
+  ParameterVectorType exact;
+  PointArrayType noisy = sample_warped(BezierType(ctrls), n, exact);
+  for (Index i = 0; i < n; ++i)
+    noisy.col(i) += Scalar(0.01) * numext::sin(Scalar(7 * i)) * PointArrayType::Ones(BezierType::Dimension, 1);
+  VERIFY(checkStep(noisy, 3));
+
+  // A symmetric degree-1 fit has zero slope, so Delta = 0: the dense minimum-norm step must be returned.
+  PointArrayType flat = PointArrayType::Zero(BezierType::Dimension, 5);
+  flat.row(0) << Scalar(0), Scalar(1), Scalar(0), Scalar(1), Scalar(0);
+  VERIFY(!checkStep(flat, 1));
+}
+
 // Fewer than degree+1 distinct parameters make A(t) rank deficient; Fit must reinitialize them.
 template <typename BezierType>
 void check_lsq_repeated_parameters() {
@@ -631,6 +683,7 @@ void beziers_all() {
   CALL_SUBTEST(check_chord_lengths<BezierType>());
   CALL_SUBTEST(check_fitting<BezierType>());
   CALL_SUBTEST(check_lsq_jacobian<BezierType>());
+  CALL_SUBTEST(check_lsq_step<BezierType>());
   CALL_SUBTEST(check_lsq_fitting<BezierType>());
   CALL_SUBTEST(check_lsq_repeated_parameters<BezierType>());
   CALL_SUBTEST(check_lsq_parameter_order<BezierType>());
