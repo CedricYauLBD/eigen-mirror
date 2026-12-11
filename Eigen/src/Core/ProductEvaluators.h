@@ -15,7 +15,6 @@
 
 // IWYU pragma: private
 #include "./InternalHeaderCheck.h"
-#include <cfloat>
 
 // C4804: unsafe use of type 'bool' in operation. Unavoidable in generic code
 // instantiated with bool scalars (e.g. += and * on bool).

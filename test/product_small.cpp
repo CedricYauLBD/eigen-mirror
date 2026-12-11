@@ -8,6 +8,7 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+#define TEST_ENABLE_TEMPORARY_TRACKING
 #include "product.h"
 #include <Eigen/LU>
 #include <cfloat>
@@ -471,6 +472,11 @@ void product_verify_update(const Scalar &large_alpha) {
   }
 }
 
+template <typename Mat>
+EIGEN_DONT_INLINE void assign_square_product(Mat &dst, const Mat &lhs, const Mat &rhs) {
+  dst = lhs * rhs;
+}
+
 template <typename Scalar, int N>
 void small_plain_square_product() {
   using Mat = Matrix<Scalar, N, N>;
@@ -485,10 +491,10 @@ void small_plain_square_product() {
   dst = a * b;
   VERIFY_IS_EQUAL(dst, expected);
   dst = a;
-  dst = dst * b;
+  VERIFY_EVALUATION_COUNT(assign_square_product(dst, dst, b), 1);
   VERIFY_IS_EQUAL(dst, expected);
   dst = b;
-  dst = a * dst;
+  VERIFY_EVALUATION_COUNT(assign_square_product(dst, a, dst), 1);
   VERIFY_IS_EQUAL(dst, expected);
 #if defined(EIGEN_VECTORIZE_SSE) && !defined(EIGEN_VECTORIZE_FMA) && !defined(__FAST_MATH__) && FLT_EVAL_METHOD == 0
   // Without fused or extended-precision arithmetic, inexact sums expose the order of every coefficient's terms. The
@@ -500,7 +506,7 @@ void small_plain_square_product() {
   dst.noalias() = x * y;
   VERIFY(bitwise_equal(dst, xy));
   dst = x;
-  dst = dst * dst;
+  assign_square_product(dst, dst, dst);
   VERIFY(bitwise_equal(dst, xx));
 #endif
 }

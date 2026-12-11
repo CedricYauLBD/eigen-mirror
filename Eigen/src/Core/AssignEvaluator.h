@@ -1048,6 +1048,10 @@ template <
     typename Scalar, int N, int Options,
     std::enable_if_t<(N >= 2 && N <= 6 && (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value)),
                      int> = 0,
+#ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
+    // Retain the 3x3 shortcut on FMA targets; the temporary is faster for larger products.
+    std::enable_if_t<N == 3, int> = 0,
+#endif
     int Width = unpacket_traits<typename find_best_packet<Scalar, N * N>::type>::size,
     std::enable_if_t<(N * N % Width != 0 || N * N > 4 * Width), int> = 0, typename Mat = Matrix<Scalar, N, N, Options>,
     std::enable_if_t<std::is_same<Mat, typename plain_matrix_type<Product<Mat, Mat, DefaultProduct>>::type>::value,
