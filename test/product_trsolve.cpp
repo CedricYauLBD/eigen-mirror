@@ -731,22 +731,24 @@ void trsolve_complex_near_overflow() {
 }
 
 // (inf, 0) / (0.6, 0.8) = (inf, -inf) in packets and in scalar code alike: multiplying (inf, -inf) by the complex
-// number (s, 0) would give NaN through -inf * 0. On the right, the 17 rows of x fill whole packets and leave a tail
-// for every packet size from 2 to 16.
+// number (r, 0) would give NaN through -inf * 0. On the right, the 17 rows of x fill whole packets and leave a tail
+// for every packet size from 2 to 16. Dividing by (3, 4) takes diagonal_divider's other form (s <= 1).
 template <typename Real>
 void trsolve_complex_infinite_rhs() {
   using Scalar = std::complex<Real>;
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
   const Real inf = std::numeric_limits<Real>::infinity();
-  const Mat tri = Mat::Constant(1, 1, Scalar(Real(0.6), Real(0.8)));
-  for (bool right : {false, true}) {
-    Mat x = right ? Mat::Constant(17, 1, Scalar(inf, 0)) : Mat::Constant(1, 17, Scalar(inf, 0));
-    if (right)
-      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
-    else
-      tri.template triangularView<Lower>().solveInPlace(x);
-    for (Index j = 0; j < x.cols(); ++j) {
-      for (Index i = 0; i < x.rows(); ++i) VERIFY_IS_EQUAL(x(i, j), Scalar(inf, -inf));
+  for (const Scalar d : {Scalar(Real(0.6), Real(0.8)), Scalar(Real(3), Real(4))}) {
+    const Mat tri = Mat::Constant(1, 1, d);
+    for (bool right : {false, true}) {
+      Mat x = right ? Mat::Constant(17, 1, Scalar(inf, 0)) : Mat::Constant(1, 17, Scalar(inf, 0));
+      if (right)
+        tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+      else
+        tri.template triangularView<Lower>().solveInPlace(x);
+      for (Index j = 0; j < x.cols(); ++j) {
+        for (Index i = 0; i < x.rows(); ++i) VERIFY_IS_EQUAL(x(i, j), Scalar(inf, -inf));
+      }
     }
   }
 }
@@ -863,18 +865,23 @@ void trsolve_subnormal_diagonal_flush_to_zero() {
 }
 
 // 1 / (2 norm1(a)) is subnormal for norm1(a) in (1 / (2 min), 1 / min], which the reciprocal check accepts: flushed to
-// 0 as a result (x86 FTZ) or as an input (x86 DAZ), it makes a divider that returns NaN. The two diagonals have
-// norm1(a) = 1 / min and 3 / (4 min); the quotients (1, 0.5) and (1, 1) are normal. 1 / min is volatile, so that the
-// compiler cannot fold the divider under gradual underflow.
+// 0 as a result (x86 FTZ) or as an input (x86 DAZ), it makes a divider that returns NaN. The first two diagonals have
+// norm1(a) = 1 / min and 3 / (4 min); the quotients (1, 0.5) and (1, 1) are normal. The last two divide a right-hand
+// side equal to a, of about min: the products of x conj(a / norm1(a)) / 2 would flush to 0 although the quotient is 1.
+// min is volatile, so that the compiler cannot fold the divider under gradual underflow.
 template <typename Real, int StorageOrder>
 void trsolve_complex_quotient_flush_to_zero() {
   using Scalar = std::complex<Real>;
   forEachFlushToZeroMode([](FlushToZeroMode) {
-    volatile Real opaque = Real(1) / (std::numeric_limits<Real>::min)();
-    const Real top = opaque;
+    volatile Real opaque = (std::numeric_limits<Real>::min)();
+    const Real smallest = opaque;
+    const Real top = Real(1) / smallest;
+    const Scalar tiny(Real(4) * smallest, Real(3) * smallest);
     const Scalar cases[][3] = {{Scalar(top, Real(0)), Scalar(top, top / Real(2)), Scalar(Real(1), Real(0.5))},
                                {Scalar(top / Real(2), top / Real(4)), Scalar(top / Real(4), Real(3) * (top / Real(4))),
-                                Scalar(Real(1), Real(1))}};
+                                Scalar(Real(1), Real(1))},
+                               {Scalar(smallest, Real(0)), Scalar(smallest, Real(0)), Scalar(Real(1), Real(0))},
+                               {tiny, tiny, Scalar(Real(1), Real(0))}};
     for (const auto& c : cases) {
       VERIFY(internal::has_safe_reciprocal(c[0]));
       trsolve_check_diagonal_quotient<Scalar, StorageOrder>(c[0], c[1], c[2]);
@@ -883,8 +890,8 @@ void trsolve_complex_quotient_flush_to_zero() {
 }
 
 // b(k) / a(k, k) where rotating b(k) by conj(a) / norm1(a) rounds past max although the quotient is about 0.14 max, and
-// where a subnormal b(k) loses its digits in that rotation: the vector solver must stay finite in the one and keep the
-// absolute error within (1 + sqrt(2)) epsilon in the other.
+// where halving that rotation rounds a subnormal b(k) to 0 although the quotient is about epsilon: the solvers must
+// stay finite in the one and keep the quotient's digits in the other.
 template <typename Real, int StorageOrder>
 void trsolve_complex_division_range() {
   using Scalar = std::complex<Real>;
@@ -901,9 +908,10 @@ void trsolve_complex_division_range() {
   };
   // (big + i big) / (1 + 10 i) = big (11 - 9 i) / 101, and denorm_min / (min (1 + i)) = (eps / 2) (1 - i).
   const Scalar large(big / Real(101) * Real(11), -(big / Real(101) * Real(9)));
+  const Scalar small(eps / Real(2), -eps / Real(2));
   const Case cases[] = {{Scalar(Real(1), Real(10)), Scalar(big, big), large, Real(4) * eps * numext::abs(large)},
-                        {Scalar(smallest, smallest), Scalar((std::numeric_limits<Real>::denorm_min)(), Real(0)),
-                         Scalar(eps / Real(2), -eps / Real(2)), Real(2.5) * eps}};
+                        {Scalar(smallest, smallest), Scalar((std::numeric_limits<Real>::denorm_min)(), Real(0)), small,
+                         Real(4) * eps * numext::abs(small)}};
   for (int c = 0; c < (gradualUnderflow ? 2 : 1); ++c) {
     const Case& test = cases[c];
     for (Index n : {1, 9}) {

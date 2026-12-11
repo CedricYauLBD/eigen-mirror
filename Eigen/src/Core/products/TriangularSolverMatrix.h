@@ -64,12 +64,11 @@ struct diagonal_divider {
   }
 };
 
-// x / a = (x conj(b) / 2) (2 s) with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min), both
-// formed from 1 / norm1(a), which is at least min as norm1(a) <= 1 / min: 1 / (2 norm1(a)) is subnormal for
-// norm1(a) > 1 / (2 min), and 0 under flush-to-zero. As norm1(b) = 1, each component of x conj(b) / 2 is at most
-// max(|Re x|, |Im x|) / 2: the quotient overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) / 2 adds
-// at most denorm_min to each component, which 2 s magnifies to at most (1 + sqrt(2)) epsilon: the quotient of a
-// subnormal x can lose all its digits. Only the smaller component of b can underflow, at no cost in normwise accuracy.
+// x / a = (x d) r with d r = conj(b) s, b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min):
+// d = conj(b) / 2, r = 2 s for s <= 1 and d = conj(b) s / 2, r = 2 for s > 1, both from 1 / norm1(a) >= min, since
+// 1 / (2 norm1(a)) can be subnormal. Each term of x d is at most max(|Re x|, |Im x|) / 2 or |x / a| / 2: the quotient
+// overflows only if x / a does, unlike x (1 / a). As r <= 2, underflow in x d costs each component of the quotient at
+// most 2 denorm_min (4 min under flush-to-zero); in d only the smaller component can underflow, harmlessly.
 template <typename T>
 struct diagonal_divider<std::complex<T>> {
   std::complex<T> direction = std::complex<T>(0);
@@ -78,15 +77,18 @@ struct diagonal_divider<std::complex<T>> {
     const T inverseNorm = T(1) / numext::norm1(a);
     const T re = numext::real(a) * inverseNorm * T(0.5);
     const T im = numext::imag(a) * inverseNorm * T(0.5);
-    direction = std::complex<T>(re, -im);
-    scale = inverseNorm / (T(2) * (re * re + im * im));
+    const T twoS = inverseNorm / (T(2) * (re * re + im * im));
+    const bool fold = twoS > T(2);
+    const T factor = fold ? twoS * T(0.5) : T(1);
+    direction = std::complex<T>(re * factor, -im * factor);
+    scale = fold ? T(2) : twoS;
   }
   EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
     const std::complex<T> rotated = complex_multiply(x, direction);
     return std::complex<T>(numext::real(rotated) * scale, numext::imag(rotated) * scale);
   }
 
-  // Scales both components by s, as divide() does: multiplying by (s, 0) maps an infinite component to NaN (inf * 0).
+  // Scales both components by r, as divide() does: multiplying by (r, 0) maps an infinite component to NaN (inf * 0).
   template <typename Packet>
   struct packet_divider {
     // T when Packet is std::complex<T>: before C++17 EIGEN_IF_CONSTEXPR is a plain if, so trsmKernelR's packet branch
