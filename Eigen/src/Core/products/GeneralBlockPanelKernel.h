@@ -1725,6 +1725,127 @@ EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMap
     }
   }
 }
+// One depth step of gebp_unpacked_micro_panel for column J and the columns after it.
+template <int J, int MrPackets, int NrCols, bool Continue = (J < NrCols)>
+struct gebp_unpacked_rhs_cols;
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, false> {
+  template <typename GEBPTraits, typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const Scalar*, const Scalar*, Index_, LhsArray&, AccArray&) {}
+};
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, true> {
+  template <typename GEBPTraits, typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const Scalar* rhs, const Scalar* rhsHigh, Index_ rhsColStride,
+                                      LhsArray& A, AccArray& C) {
+    typename GEBPTraits::RhsPacket B;
+    traits.loadRhs(J < 4 ? rhs + J * rhsColStride : rhsHigh + (J - 4) * rhsColStride, B);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], B, C[J + 0 * NrCols], fix<0>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], B, C[J + 1 * NrCols], fix<0>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], B, C[J + 2 * NrCols], fix<0>);
+    gebp_unpacked_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, rhs, rhsHigh, rhsColStride, A, C);
+  }
+};
+
+// The register block of gebp_micro_panel_impl on operands read in place, with accumulators C[c + p * NrCols]:
+//   res[r + c * resStride] (+)= alpha * sum_k lhs[r + k * lhsStride] * rhs[k * rhsDepthStride + c * rhsColStride].
+// Packet p holds rows p * LhsProgress, the last one rows last <= (MrPackets - 1) * LhsProgress. Where that overlaps
+// its predecessor both compute the same value, and every packet of a result column is loaded before any is stored,
+// so a shared row is updated once. Columns c < firstCol are computed and not stored.
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename FullLhsPacket>
+EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Scalar* lhs, Index_ lhsStride, Index_ last,
+                                                   const Scalar* rhs, Index_ rhsDepthStride, Index_ rhsColStride,
+                                                   Scalar* res, Index_ resStride, Index_ depth, int firstCol,
+                                                   Scalar alpha, bool overwrite) {
+  using LhsPacketLocal = typename GEBPTraits::LhsPacket;
+  using ResPacketLocal = typename GEBPTraits::ResPacket;
+  using AccPacketLocal = typename GEBPTraits::AccPacket;
+  constexpr int LhsProg = GEBPTraits::LhsProgress;
+  constexpr bool use_double_accum = gebp_use_double_accum<AccPacketLocal, MrPackets, NrCols>::value;
+
+  // Sized as in gebp_micro_panel_impl, so that the dead branches of gebp_unpacked_rhs_cols index in bounds in C++14.
+#ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
+  constexpr int CSize = MrPackets * NrCols;
+  alignas(AccPacketLocal) AccPacketLocal D[use_double_accum ? NrCols : 1];
+  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+#else
+  constexpr int CSize = 3 * NrCols;
+  alignas(AccPacketLocal) AccPacketLocal D[CSize];
+  alignas(LhsPacketLocal) LhsPacketLocal A[3];
+#endif
+  alignas(AccPacketLocal) AccPacketLocal C[CSize];
+  EIGEN_GEBP_UNROLL_ACCUMULATORS
+  for (int n = 0; n < MrPackets * NrCols; ++n) traits.initAcc(C[n]);
+  EIGEN_IF_CONSTEXPR (use_double_accum) {
+    for (int n = 0; n < NrCols; ++n) traits.initAcc(D[n]);
+  }
+
+#define EIGEN_GEBP_UNPACKED_STEP(LHS, RHS, ACC)                                                                  \
+  do {                                                                                                           \
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(LHS, A[0]);                                      \
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned((LHS) + LhsProg, A[1]);                          \
+    traits.loadLhsUnaligned((LHS) + last, A[MrPackets - 1]);                                                     \
+    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, RHS, (RHS) + rhsHighOffset, rhsColStride, A, ACC); \
+    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                                            \
+    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, ACC);                          \
+    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(ACC);                       \
+  } while (false)
+
+  Index_ rhsHighOffset = 4 * rhsColStride;
+  Index_ k = 0;
+#if EIGEN_COMP_CLANG && EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_AVX512)
+  // clang steps through the 8 rhs columns of a depth step with a chain of adds, which is slower than the multiply-adds
+  // of a single packet. It cannot chain through an offset that it cannot relate to rhsColStride, and unrolled it would
+  // spill the offsets of the copies.
+  EIGEN_IF_CONSTEXPR (MrPackets == 1 && NrCols == 8) {
+    __asm__("" : "+r"(rhsHighOffset));
+#pragma clang loop unroll(disable)
+    for (; k < depth; ++k) {
+      EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
+      lhs += lhsStride;
+      rhs += rhsDepthStride;
+    }
+  }
+#endif
+  // Two sums per coefficient, over the even and the odd depth steps, where one would keep too few multiply-adds in
+  // flight (see gebp_use_double_accum).
+  EIGEN_IF_CONSTEXPR (use_double_accum) {
+    for (; k + 2 <= depth; k += 2) {
+      EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
+      EIGEN_GEBP_UNPACKED_STEP(lhs + lhsStride, rhs + rhsDepthStride, D);
+      lhs += 2 * lhsStride;
+      rhs += 2 * rhsDepthStride;
+    }
+  }
+  for (; k < depth; ++k) {
+    EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
+    lhs += lhsStride;
+    rhs += rhsDepthStride;
+  }
+#undef EIGEN_GEBP_UNPACKED_STEP
+  EIGEN_IF_CONSTEXPR (use_double_accum) {
+    EIGEN_GEBP_UNROLL_ACCUMULATORS
+    for (int n = 0; n < NrCols; ++n) C[n] = padd(C[n], D[n]);
+  }
+
+  const ResPacketLocal alphav = pset1<ResPacketLocal>(alpha);
+  EIGEN_GEBP_UNROLL_ACCUMULATORS
+  for (int j = 0; j < NrCols; ++j) {
+    if (j < firstCol) continue;
+    Scalar* r = res + j * resStride;
+    const Index_ row[3] = {MrPackets > 1 ? Index_(0) : last, MrPackets > 2 ? Index_(LhsProg) : last, last};
+    alignas(ResPacketLocal) ResPacketLocal R[3];
+    EIGEN_GEBP_UNROLL_ACCUMULATORS
+    for (int p = 0; p < MrPackets; ++p) {
+      R[p] = overwrite ? pset1<ResPacketLocal>(Scalar(0)) : ploadu<ResPacketLocal>(r + row[p]);
+      traits.acc(C[p * NrCols + j], alphav, R[p]);
+    }
+    EIGEN_GEBP_UNROLL_ACCUMULATORS
+    for (int p = 0; p < MrPackets; ++p) pstoreu(r + row[p], R[p]);
+  }
+}
 #undef EIGEN_GEBP_UNROLL_ACCUMULATORS
 #undef EIGEN_GEBP_NEON_GCC_WORKAROUNDS
 #undef EIGEN_GEBP_AVX_CLANG_PIN_ACCUMULATORS
@@ -2177,6 +2298,114 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
     }
   }
 }
+// C (+)= alpha * A * B on operands read in place, for products too small to repay packing them (gemm_unpacked_wins).
+// A is column-major; B has a depth stride and a column stride, so it can be either order. Rows are covered by groups
+// of at most mr / LhsProgress packets and columns by blocks of nr (the last one of 4, where nr is 8 and at most 4
+// columns remain), the last packet and the last block moved back to end at the last row and column. Half and quarter
+// packets cover rows < LhsProgress.
+template <typename Scalar, typename Index>
+struct gemm_unpacked_kernel {
+  using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketFull>;
+  using HalfTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketHalf>;
+  using QuarterTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketQuarter>;
+
+  static constexpr int kCols = Traits::nr;
+  static constexpr int kFull = Traits::LhsProgress;
+  static constexpr int kHalf = HalfTraits::LhsProgress;
+  static constexpr int kQuarter = QuarterTraits::LhsProgress;
+  static constexpr int kMaxPackets = plain_enum_min(3, int(Traits::mr) / int(Traits::LhsProgress));
+  // A lone packet cannot move up over a predecessor, so the row cover needs groups of two. The block's accumulators,
+  // its lhs packets and one rhs packet have to fit the registers, which rules out traits whose mr and nr describe
+  // something other than a register block (SME).
+  static constexpr bool kAvailable = Traits::Vectorizable && kMaxPackets >= 2 &&
+                                     kMaxPackets * kCols + kMaxPackets + 1 <= int(Traits::NumberOfRegisters);
+  static constexpr int kMinRows = kQuarter;
+  static constexpr int kMinCols = kCols;
+  static_assert(kHalf < kFull || kQuarter == kFull, "rows below a full packet need the half tier to reach the quarter");
+
+  struct Operands {
+    bool overwrite;
+    Index rows, cols, depth;
+    const Scalar* lhs;
+    Index lhsStride;
+    const Scalar* rhs;
+    Index rhsDepthStride, rhsColStride;
+    Scalar* res;
+    Index resStride;
+    Scalar alpha;
+  };
+
+  // Requires rows >= kMinRows, cols >= kMinCols and depth >= 1.
+  static EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(const Operands& op) {
+    eigen_internal_assert(op.rows >= kMinRows && op.cols >= kMinCols && op.depth >= 1);
+    if (op.rows >= kFull)
+      coverRows<Traits>(std::integral_constant<int, kMaxPackets>(), op);
+    else
+      runNarrow(bool_constant<(kHalf < kFull)>(), op);
+  }
+
+ private:
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::true_type, const Operands& op) {
+    if (op.rows >= kHalf)
+      coverRows<HalfTraits>(std::integral_constant<int, 2>(), op);
+    else
+      runQuarter(bool_constant<(kQuarter < kHalf)>(), op);
+  }
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::false_type, const Operands&) {}
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::true_type, const Operands& op) {
+    coverRows<QuarterTraits>(std::integral_constant<int, 2>(), op);
+  }
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::false_type, const Operands&) {}
+
+  // Every column block for the MrPackets packets of rows that start at row packet `first`.
+  template <typename GEBPTraits, int MrPackets>
+  static EIGEN_ALWAYS_INLINE void rowGroup(const Operands& op, Index first) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    GEBPTraits traits;
+    const Index row = first * size;
+    const Index last = numext::mini<Index>(op.rows - size - row, Index((MrPackets - 1) * size));
+    // The block of NrCols columns that starts at column `start`, stored from column `from` on.
+#define EIGEN_GEMM_UNPACKED_BLOCK(NrCols, start, from)                                                                 \
+  gebp_unpacked_micro_panel<MrPackets, NrCols, GEBPTraits, Scalar, Index, typename Traits::LhsPacket>(                 \
+      traits, op.lhs + row, op.lhsStride, last, op.rhs + (start) * op.rhsColStride, op.rhsDepthStride,                 \
+      op.rhsColStride, op.res + row + (start) * op.resStride, op.resStride, op.depth, int((from) - (start)), op.alpha, \
+      op.overwrite)
+    Index j = 0;
+    for (; j + kCols <= op.cols; j += kCols) EIGEN_GEMM_UNPACKED_BLOCK(kCols, j, j);
+    if (j == op.cols) return;
+    // A block of 8 has a half block for the remainders that fit one.
+    EIGEN_IF_CONSTEXPR (kCols == 8) {
+      if (op.cols - j <= 4) {
+        EIGEN_GEMM_UNPACKED_BLOCK(4, op.cols - 4, j);
+        return;
+      }
+    }
+    EIGEN_GEMM_UNPACKED_BLOCK(kCols, op.cols - kCols, j);
+#undef EIGEN_GEMM_UNPACKED_BLOCK
+  }
+
+  // ceil(rows / LhsProgress) packets in groups of three, ending in two groups of two rather than a group of one. A
+  // group of one remains only for rows == LhsProgress, so its `last` is 0.
+  template <typename GEBPTraits>
+  static EIGEN_ALWAYS_INLINE void coverRows(std::integral_constant<int, 3>, const Operands& op) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    const Index packets = (op.rows + size - 1) / size;
+    Index first = 0;
+    for (; packets - first > 4 || packets - first == 3; first += 3) rowGroup<GEBPTraits, 3>(op, first);
+    for (; packets - first >= 2; first += 2) rowGroup<GEBPTraits, 2>(op, first);
+    if (first < packets) rowGroup<GEBPTraits, 1>(op, first);
+  }
+  // In groups of two, after a leading group of one for an odd count.
+  template <typename GEBPTraits>
+  static EIGEN_ALWAYS_INLINE void coverRows(std::integral_constant<int, 2>, const Operands& op) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    const Index packets = (op.rows + size - 1) / size;
+    Index first = 0;
+    if (packets % 2 == 1) rowGroup<GEBPTraits, 1>(op, first++);
+    for (; first < packets; first += 2) rowGroup<GEBPTraits, 2>(op, first);
+  }
+};
+
 #ifdef EIGEN_GEBP_DISABLED_INSN_SCHEDULING
 #pragma GCC pop_options
 #undef EIGEN_GEBP_DISABLED_INSN_SCHEDULING
