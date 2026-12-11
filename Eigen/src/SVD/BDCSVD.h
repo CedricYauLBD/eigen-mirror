@@ -62,9 +62,11 @@ struct traits<BDCSVD<MatrixType_, Options> > : svd_traits<MatrixType_, Options> 
  * This class first reduces the input matrix to bi-diagonal form using class UpperBidiagonalization,
  * and then performs a divide-and-conquer diagonalization. Blocks of the bidiagonal matrix with fewer columns than
  * the switch size are diagonalized using class JacobiSVD. An input whose smaller dimension is below the switch size
- * goes to JacobiSVD directly, without bidiagonalization. Both switch sizes default to 9, except that a complex input
- * goes to JacobiSVD directly only below 5: JacobiSVD works in complex arithmetic throughout, while the
- * divide-and-conquer is real once the input is bidiagonal. With #PreconditionSquareMatrix an input goes to JacobiSVD
+ * goes to JacobiSVD directly, without bidiagonalization. Both switch sizes default to 9, with two exceptions. A complex
+ * input goes to JacobiSVD directly only below 5: JacobiSVD works in complex arithmetic throughout, while the
+ * divide-and-conquer is real once the input is bidiagonal. A \c float input goes to JacobiSVD directly below 13 when
+ * a SIMD packet holds 8 or more coefficients, as with AVX: the rotations of JacobiSVD vectorize, and the solver of the
+ * secular equation in the divide-and-conquer does not. With #PreconditionSquareMatrix an input goes to JacobiSVD
  * directly below 16, since that option asks for the relative accuracy of JacobiSVD on small singular values, which
  * the bidiagonalization does not preserve. setSwitchSize() sets both switch sizes.
  * For matrices below the switch size, it is thus preferable to directly use JacobiSVD. For larger ones, BDCSVD is
@@ -279,9 +281,13 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
   void allocate_small(Index rows, Index cols, unsigned int computationOptions);
   internal::bdcsvd_impl<RealScalar> m_impl;
   // An input with diagSize() below this goes to JacobiSVD without bidiagonalization. The size is smaller for a complex
-  // scalar: JacobiSVD stays in complex arithmetic, and the divide-and-conquer is real. PreconditionSquareMatrix keeps
-  // the size it was introduced with: it buys relative accuracy, not speed.
-  int m_directJacobiSize = (Options & int(PreconditionSquareMatrix)) ? 16 : NumTraits<Scalar>::IsComplex ? 5 : 9;
+  // scalar: JacobiSVD stays in complex arithmetic, and the divide-and-conquer is real. It is larger for float with
+  // packets of 8 or more coefficients: JacobiSVD's rotations vectorize, and the secular equation solver does not.
+  // PreconditionSquareMatrix keeps the size it was introduced with: it buys relative accuracy, not speed.
+  int m_directJacobiSize = (Options & int(PreconditionSquareMatrix))                                                ? 16
+                           : NumTraits<Scalar>::IsComplex                                                           ? 5
+                           : (internal::is_same<Scalar, float>::value && internal::packet_traits<float>::size >= 8) ? 13
+                                                                                                                    : 9;
   bool m_isTranspose = false;
   bool m_useQrDecomp = false;
   // Only PreconditionSquareMatrix is forwarded: BDCSVD's QR bits configure its own R-bidiagonalization, and smallSvd

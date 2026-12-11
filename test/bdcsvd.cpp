@@ -239,15 +239,15 @@ void bdcsvd_switch_size() {
   svd_check_full(bidiag, bidiag_svd);
 }
 
-// With the default switch sizes an input of smaller dimension n goes to JacobiSVD directly (n < 9, or n < 5 for a
-// complex scalar), to JacobiSVD once it is bidiagonal (n < 9), or through at least one division. Each of them must
-// decompose the input whichever dimension is the smaller one, with and without the R-bidiagonalization that an aspect
-// ratio of 4 starts.
+// With the default switch sizes an input of smaller dimension n goes to JacobiSVD directly (n < 9, n < 5 for a
+// complex scalar, or n < 13 for float with wide packets), to JacobiSVD once it is bidiagonal (n < 9), or through at
+// least one division. Each of them must decompose the input whichever dimension is the smaller one, with and without
+// the R-bidiagonalization that an aspect ratio of 4 starts.
 template <typename Scalar>
 void bdcsvd_default_switch_sizes() {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
-  for (const Index n : {3, 4, 5, 8, 9, 10, 17, 18}) {
+  for (const Index n : {3, 4, 5, 8, 9, 10, 12, 13, 17, 18}) {
     for (const Index m : {n, n + 1, 5 * n}) {
       for (const bool wide : {false, true}) {
         const Mat a = wide ? Mat::Random(n, m) : Mat::Random(m, n);
@@ -272,7 +272,7 @@ void bdcsvd_default_switch_sizes() {
   }
   // The bidiagonal entry point on both sides of its switch size.
   using RealVec = Matrix<RealScalar, Dynamic, 1>;
-  for (const Index n : {3, 4, 5, 8, 9, 10, 18}) {
+  for (const Index n : {3, 4, 5, 8, 9, 10, 12, 13, 18}) {
     const RealVec diagonal = RealVec::Random(n);
     const RealVec superdiagonal = RealVec::Random(n - 1);
     Mat b = Mat::Zero(n, n);
@@ -306,7 +306,7 @@ void bdcsvd_rank_at_default_switch_sizes() {
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
   using RealVec = Matrix<RealScalar, Dynamic, 1>;
   const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  for (const Index n : {4, 5, 8, 9, 10, 15, 18}) {
+  for (const Index n : {4, 5, 8, 9, 10, 12, 13, 15, 18}) {
     for (const Index aspect : {1, 3}) {
       for (int trial = 0; trial < 40; ++trial) {
         // Orthonormal columns times an r x n factor of condition number below 3: rank r.
