@@ -658,25 +658,19 @@ void trsolve_extreme_diagonal(Index n, const Scalar& phase) {
   }
 }
 
-// No solver, for one right-hand side or several, on either side, may overflow where b / a(k, k) does not. For
-// a(k, k) = (0.75, -0.25) the quotient is about (0.95, 0.65) max, while b (1 / a(k, k)) passes through 1.05 max without
-// fused multiply-adds. For a(k, k) = (1, 10) and b = (max, max) the quotient is (11, -9) max / 101, but the real part
-// of b conj(a / norm1(a)) is max (1 + 10) / 11 = max before rounding: unless diagonal_divider halves it, rounding the
-// two products overflows it (in double).
-template <typename Real, int StorageOrder>
-void trsolve_complex_near_overflow() {
-  using Scalar = std::complex<Real>;
+// Solves with d as the one non-unit diagonal coefficient, at three positions k, and b in row k of a zero x (column k on
+// the right): for a vector and for 1, 3 and 16 right-hand sides in both storage orders, on both sides. Row (column) k
+// must become expected = b / d to within 8 epsilon |expected|, and the rest stay 0. diagonal_divider rounds at most 6
+// times to form its factors and 3 times to apply them, 4.5 epsilon in all; the rest is for rounding in expected. The
+// bound is formed from expected / 2, as |expected| can exceed max.
+template <typename Scalar, int StorageOrder>
+void trsolve_check_diagonal_quotient(const Scalar& d, const Scalar& b, const Scalar& expected) {
+  using Real = typename NumTraits<Scalar>::Real;
+  const Real tolerance = Real(16) * NumTraits<Real>::epsilon() * numext::abs(expected * Real(0.5));
+  VERIFY((numext::isfinite)(tolerance));
   using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
   using ColMajorRhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using RowMajorRhs = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
-  const Real big = (std::numeric_limits<Real>::max)();
-  const Real big_over_101 = big / Real(101);
-  const Scalar cases[][3] = {
-      {Scalar(Real(0.75), Real(-0.25)), Scalar(Real(0.875) * big, Real(0.25) * big),
-       Scalar(Real(0.95) * big, Real(0.65) * big)},
-      {Scalar(Real(1), Real(10)), Scalar(big, big), Scalar(Real(11) * big_over_101, Real(-9) * big_over_101)}};
-  Scalar d, b, expected;
-  // Puts b in row k of a zero x (column k on the right) and solves: that row (column) becomes x(k), the rest stays 0.
   const auto check = [&](const Tri& tri, bool upper, bool right, Index k, auto x) {
     if (right)
       x.col(k).setConstant(b);
@@ -694,32 +688,46 @@ void trsolve_complex_near_overflow() {
     for (Index i = 0; i < x.rows(); ++i) {
       for (Index j = 0; j < x.cols(); ++j) {
         if ((right ? j : i) == k)
-          VERIFY_IS_APPROX(x(i, j), expected);
+          VERIFY(numext::abs(x(i, j) - expected) <= tolerance);
         else
           VERIFY_IS_EQUAL(x(i, j), Scalar(0));
       }
     }
   };
-  for (const auto& c : cases) {
-    d = c[0];
-    b = c[1];
-    expected = c[2];
-    for (Index n : {1, 8, 9, 19, 70}) {
-      for (Index k : {Index(0), n / 2, n - 1}) {
-        Tri tri = Tri::Identity(n, n);
-        tri(k, k) = d;
-        for (bool upper : {false, true}) {
-          check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
-          for (Index m : {1, 3, 16}) {
-            check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
-            check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
-            check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
-            check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
-          }
+  for (Index n : {1, 8, 9, 19, 70}) {
+    for (Index k : {Index(0), n / 2, n - 1}) {
+      Tri tri = Tri::Identity(n, n);
+      tri(k, k) = d;
+      for (bool upper : {false, true}) {
+        check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
+        for (Index m : {1, 3, 16}) {
+          check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
+          check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
+          check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
+          check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
         }
       }
     }
   }
+}
+
+// No solver, for one right-hand side or several, on either side, may overflow where b / a(k, k) does not. For
+// a(k, k) = (0.75, -0.25) the quotient is about (0.95, 0.65) max, while b (1 / a(k, k)) passes through 1.05 max without
+// fused multiply-adds. For a(k, k) = (1, 10) and b = (max, max) the quotient is (11, -9) max / 101, but the real part
+// of b conj(a / norm1(a)) is max (1 + 10) / 11 = max before rounding: unless diagonal_divider halves it, rounding the
+// two products overflows it (in double).
+template <typename Real, int StorageOrder>
+void trsolve_complex_near_overflow() {
+  using Scalar = std::complex<Real>;
+  const Real big = (std::numeric_limits<Real>::max)();
+  const Real big_over_20 = big / Real(20);
+  const Real big_over_101 = big / Real(101);
+  // The quotients are (19, 13) max / 20 and (11, -9) max / 101: a literal 0.95 is a double, too coarse for long double.
+  const Scalar cases[][3] = {
+      {Scalar(Real(0.75), Real(-0.25)), Scalar(Real(0.875) * big, Real(0.25) * big),
+       Scalar(Real(19) * big_over_20, Real(13) * big_over_20)},
+      {Scalar(Real(1), Real(10)), Scalar(big, big), Scalar(Real(11) * big_over_101, Real(-9) * big_over_101)}};
+  for (const auto& c : cases) trsolve_check_diagonal_quotient<Scalar, StorageOrder>(c[0], c[1], c[2]);
 }
 
 // (inf, 0) / (0.6, 0.8) = (inf, -inf) in packets and in scalar code alike: multiplying (inf, -inf) by the complex
@@ -852,6 +860,26 @@ void trsolve_subnormal_diagonal_flush_to_zero() {
       }
     }
   }
+}
+
+// 1 / (2 norm1(a)) is subnormal for norm1(a) in (1 / (2 min), 1 / min], which the reciprocal check accepts: flushed to
+// 0 as a result (x86 FTZ) or as an input (x86 DAZ), it makes a divider that returns NaN. The two diagonals have
+// norm1(a) = 1 / min and 3 / (4 min); the quotients (1, 0.5) and (1, 1) are normal. 1 / min is volatile, so that the
+// compiler cannot fold the divider under gradual underflow.
+template <typename Real, int StorageOrder>
+void trsolve_complex_quotient_flush_to_zero() {
+  using Scalar = std::complex<Real>;
+  forEachFlushToZeroMode([](FlushToZeroMode) {
+    volatile Real opaque = Real(1) / (std::numeric_limits<Real>::min)();
+    const Real top = opaque;
+    const Scalar cases[][3] = {{Scalar(top, Real(0)), Scalar(top, top / Real(2)), Scalar(Real(1), Real(0.5))},
+                               {Scalar(top / Real(2), top / Real(4)), Scalar(top / Real(4), Real(3) * (top / Real(4))),
+                                Scalar(Real(1), Real(1))}};
+    for (const auto& c : cases) {
+      VERIFY(internal::has_safe_reciprocal(c[0]));
+      trsolve_check_diagonal_quotient<Scalar, StorageOrder>(c[0], c[1], c[2]);
+    }
+  });
 }
 
 // b(k) / a(k, k) where rotating b(k) by conj(a) / norm1(a) rounds past max although the quotient is about 0.14 max, and
@@ -1107,6 +1135,9 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<float, ColMajor>()));
   CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_subnormal_diagonal_flush_to_zero<double, RowMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_quotient_flush_to_zero<float, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_quotient_flush_to_zero<double, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_quotient_flush_to_zero<double, RowMajor>()));
   CALL_SUBTEST_21(trsolve_register_panel_scalars());
   CALL_SUBTEST_21(trsolve_is_finite_values<float>());
   CALL_SUBTEST_21(trsolve_is_finite_values<double>());

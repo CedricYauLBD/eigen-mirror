@@ -65,20 +65,21 @@ struct diagonal_divider {
 };
 
 // x / a = (x conj(b) / 2) (2 s) with b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min), both
-// formed from 1 / (2 norm1(a)). As norm1(b) = 1, each component of x conj(b) / 2 is at most max(|Re x|, |Im x|) / 2:
-// the quotient overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) / 2 adds at most denorm_min to
-// each component, which 2 s magnifies to at most (1 + sqrt(2)) epsilon: the quotient of a subnormal x can lose all its
-// digits. Only the smaller component of b can underflow, at no cost in normwise accuracy.
+// formed from 1 / norm1(a), which is at least min as norm1(a) <= 1 / min: 1 / (2 norm1(a)) is subnormal for
+// norm1(a) > 1 / (2 min), and 0 under flush-to-zero. As norm1(b) = 1, each component of x conj(b) / 2 is at most
+// max(|Re x|, |Im x|) / 2: the quotient overflows only if x / a does, unlike x (1 / a). Underflow in x conj(b) / 2 adds
+// at most denorm_min to each component, which 2 s magnifies to at most (1 + sqrt(2)) epsilon: the quotient of a
+// subnormal x can lose all its digits. Only the smaller component of b can underflow, at no cost in normwise accuracy.
 template <typename T>
 struct diagonal_divider<std::complex<T>> {
   std::complex<T> direction = std::complex<T>(0);
   T scale = T(0);
   EIGEN_STRONG_INLINE void set(const std::complex<T>& a) {
-    const T halfInverseNorm = T(0.5) / numext::norm1(a);
-    const T re = numext::real(a) * halfInverseNorm;
-    const T im = numext::imag(a) * halfInverseNorm;
+    const T inverseNorm = T(1) / numext::norm1(a);
+    const T re = numext::real(a) * inverseNorm * T(0.5);
+    const T im = numext::imag(a) * inverseNorm * T(0.5);
     direction = std::complex<T>(re, -im);
-    scale = halfInverseNorm / (re * re + im * im);
+    scale = inverseNorm / (T(2) * (re * re + im * im));
   }
   EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
     const std::complex<T> rotated = complex_multiply(x, direction);
