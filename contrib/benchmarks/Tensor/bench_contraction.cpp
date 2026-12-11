@@ -123,6 +123,76 @@ static void BM_Contraction_RowMajor(benchmark::State& state) {
       benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
 }
 
+// --- The same product in indexed notation ---
+static void BM_IndexedContraction(benchmark::State& state) {
+  const int M = state.range(0);
+  const int N = state.range(1);
+  const int K = state.range(2);
+
+  Tensor<Scalar, 2> A(M, K);
+  Tensor<Scalar, 2> B(K, N);
+  Tensor<Scalar, 2> C(M, N);
+  A.setRandom();
+  B.setRandom();
+
+  TensorIndex<0> i;
+  TensorIndex<1> j;
+  TensorIndex<2> k;
+
+  for (auto _ : state) {
+    C(i, k) = A(i, j) * B(j, k);
+    benchmark::DoNotOptimize(C.data());
+    benchmark::ClobberMemory();
+  }
+  state.counters["GFLOPS"] =
+      benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
+}
+
+// --- Chains of n x n factors and a last factor of n x 8, so that contracting from the right is cheapest ---
+// form 0: indexed notation; 1: contract() left to right; 2: contract() from the right.
+static void BM_IndexedChain(benchmark::State& state) {
+  const int n = state.range(0);
+  const int factors = state.range(1);
+  const int form = state.range(2);
+
+  Tensor<Scalar, 2> A(n, n), B(n, n), C(n, n), D(n, 8), R(n, 8);
+  A.setRandom();
+  B.setRandom();
+  C.setRandom();
+  D.setRandom();
+
+  using ContractDims = Tensor<Scalar, 2>::DimensionPair;
+  Eigen::array<ContractDims, 1> inner = {ContractDims(1, 0)};
+  TensorIndex<0> i;
+  TensorIndex<1> j;
+  TensorIndex<2> k;
+  TensorIndex<3> l;
+  TensorIndex<4> m;
+
+  const auto run = [&](int f) {
+    if (factors == 3) {
+      if (f == 0) R(i, l) = A(i, j) * B(j, k) * D(k, l);
+      if (f == 1) R = A.contract(B, inner).contract(D, inner);
+      if (f == 2) R = A.contract(B.contract(D, inner), inner);
+    } else {
+      if (f == 0) R(i, m) = A(i, j) * B(j, k) * C(k, l) * D(l, m);
+      if (f == 1) R = A.contract(B, inner).contract(C, inner).contract(D, inner);
+      if (f == 2) R = A.contract(B.contract(C.contract(D, inner), inner), inner);
+    }
+  };
+  run(2);
+  const Tensor<Scalar, 2> expected = R;
+  run(form);
+  const Tensor<Scalar, 0> err = (R - expected).abs().maximum(), ref = expected.abs().maximum();
+  if (!(err() <= Scalar(1e-3) * ref())) return state.SkipWithError("result differs from contract()");
+
+  for (auto _ : state) {
+    run(form);
+    benchmark::DoNotOptimize(R.data());
+    benchmark::ClobberMemory();
+  }
+}
+
 // --- Scalar type and layout variants, on DefaultDevice (threads == 0) or ThreadPoolDevice ---
 // AutoDiffScalar requires initialization, so the contraction constructs its packed blocks and temporaries.
 template <typename T>
@@ -206,6 +276,8 @@ static void BM_ContractionTyped(benchmark::State& state) {
 
 BENCHMARK(BM_Contraction) CONTRACTION_SIZES;
 BENCHMARK(BM_Contraction_RowMajor) CONTRACTION_SIZES;
+BENCHMARK(BM_IndexedContraction) CONTRACTION_SIZES;
+BENCHMARK(BM_IndexedChain)->ArgsProduct({{16, 64, 256, 512}, {3, 4}, {0, 1, 2}});
 BENCHMARK(BM_Contraction_ThreadPool) CONTRACTION_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK(BM_BatchContraction) BATCH_SIZES;
 BENCHMARK_TEMPLATE(BM_ContractionTyped, float, ColMajor) TYPED_SIZES->UseRealTime();

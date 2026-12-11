@@ -206,6 +206,9 @@ class TensorRefBase : public TensorBase<Derived> {
     return coeff(indices);
   }
 
+  // Einstein notation
+  using TensorBase<Derived>::operator();
+
   template <std::size_t NumIndices>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar coeff(const array<Index, NumIndices>& indices) const {
     const Dimensions& dims = this->dimensions();

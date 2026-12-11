@@ -95,6 +95,7 @@
 #include "src/Tensor/TensorGlobalFunctions.h"
 
 #include "src/Tensor/TensorIO.h"
+#include "src/Tensor/TensorIndexed.h"
 
 #include "src/Tensor/TensorBase.h"
 #include "src/Tensor/TensorBlock.h"

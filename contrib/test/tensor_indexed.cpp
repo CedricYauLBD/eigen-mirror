@@ -1,0 +1,1062 @@
+// This file is part of Eigen, a lightweight C++ template library
+// for linear algebra.
+//
+// Copyright (C) 2015-2019 Godeffroy Valet <godeffroy.valet@m4x.org>
+//
+// This Source Code Form is subject to the terms of the Mozilla
+// Public License v. 2.0. If a copy of the MPL was not distributed
+// with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
+
+#define EIGEN_RUNTIME_NO_MALLOC
+#include "main.h"
+
+#include <Eigen/Tensor>
+
+using Eigen::Sizes;
+using Eigen::TensorFixedSize;
+using namespace Eigen::tensor_indices;
+
+template <int DataLayout>
+static void test_indexed_expression() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<3, 1, 4, 2>, DataLayout> result;
+    result(i, j, k, l) = mat1.shuffle(std::array<int, 4>{{1, 3, 2, 0}})(i, j, k, l);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 4, DataLayout> mat1(2, 3, 4, 1);
+    mat1.setRandom();
+
+    Tensor<float, 4, DataLayout> result(3, 1, 4, 2);
+    result(i, j, k, l) = mat1.shuffle(std::array<int, 4>{{1, 3, 2, 0}})(i, j, k, l);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_shuffling() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<3, 1, 4, 2>, DataLayout> result;
+    result(i, j, k, l) = mat1(l, i, k, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 4, DataLayout> mat1(2, 3, 4, 1);
+    mat1.setRandom();
+
+    Tensor<float, 4, DataLayout> result(3, 1, 4, 2);
+    result(i, j, k, l) = mat1(l, i, k, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_shuffling_map() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<3, 1, 4, 2>, DataLayout> result;
+    TensorMap<decltype(result)> map(result.data(), result.dimensions());
+    map(i, j, k, l) = mat1(l, i, k, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 4, DataLayout> mat1(2, 3, 4, 1);
+    mat1.setRandom();
+
+    Tensor<float, 4, DataLayout> result(3, 1, 4, 2);
+    TensorMap<decltype(result)> map(result.data(), result.dimensions());
+    map(i, j, k, l) = mat1(l, i, k, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ll, ii, kk, jj));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_slicing() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<3, 4>, DataLayout> result;
+    result(i, j) = mat1(1, i, j, 0);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(1, ii, jj, 0));
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 4, DataLayout> mat1(2, 3, 4, 1);
+    mat1.setRandom();
+
+    Tensor<float, 2, DataLayout> result(3, 4);
+    result(i, j) = mat1(1, i, j, 0);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(1, ii, jj, 0));
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_slicing2() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<3, 4, 5>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<5>, DataLayout> result;
+    result(i) = mat1(0, 2, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      VERIFY_IS_APPROX(result(ii), mat1(0, 2, ii));
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 3, DataLayout> mat1(3, 4, 5);
+    Tensor<float, 3, DataLayout> mat2(3, 4, 5);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 1, DataLayout> result(5);
+    result(i) = mat1(0, 2, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      VERIFY_IS_APPROX(result(ii), mat1(0, 2, ii));
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_addition() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+    result(i, j) = mat1(i, j) + mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+    result(i, j) = mat1(i, j);
+    result(i, j) += mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> result;
+    result(i, j) = mat1(i, j) + mat2(j, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(jj, ii));
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(2, 3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+    result(i, j) = mat1(i, j) + mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(2, 3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+    result(i, j) = mat1(i, j);
+    result(i, j) += mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 2);
+    Tensor<float, 2, DataLayout> mat2(2, 2);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 2);
+    result(i, j) = mat1(i, j) + mat2(j, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) + mat2(jj, ii));
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_substraction() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+    result(i, j) = mat1(i, j) - mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+    result(i, j) = mat1(i, j);
+    result(i, j) -= mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> result;
+    result(i, j) = mat1(i, j) - mat2(j, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(jj, ii));
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(2, 3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+    result(i, j) = mat1(i, j) - mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(2, 3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+    result(i, j) = mat1(i, j);
+    result(i, j) -= mat2(i, j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(ii, jj));
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 2);
+    Tensor<float, 2, DataLayout> mat2(2, 2);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 2);
+    result(i, j) = mat1(i, j) - mat2(j, i);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) - mat2(jj, ii));
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_tensor_product() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<3, 3>, DataLayout> result;
+    result(i, j) = mat1(i) * mat2(j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii) * mat2(jj));
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<4, 1>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 4, 1, 3>, DataLayout> result;
+    result(i, j, k, l) = mat1(i, l) * mat2(j, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ii, ll) * mat2(jj, kk));
+          }
+        }
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 1, DataLayout> mat1(3);
+    Tensor<float, 1, DataLayout> mat2(3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(3, 3);
+    result(i, j) = mat1(i) * mat2(j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii) * mat2(jj));
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(4, 1);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 4, DataLayout> result(2, 4, 1, 3);
+    result(i, j, k, l) = mat1(i, l) * mat2(j, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat1(ii, ll) * mat2(jj, kk));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_contraction() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<4, 3, 5>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<3>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<4, 5>, DataLayout> result;
+    result(i, k) = mat1(i, j, k) * mat2(j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int kk = 0; kk < result.dimension(1); ++kk) {
+        float tmp = 0;
+        for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+          tmp += mat1(ii, jj, kk) * mat2(jj);
+        }
+        VERIFY_IS_APPROX(result(ii, kk), tmp);
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<3, 4>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 4>, DataLayout> result;
+    result(i, k) = mat1(i, j) * mat2(j, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int kk = 0; kk < result.dimension(1); ++kk) {
+        float tmp = 0;
+        for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+          tmp += mat1(ii, jj) * mat2(jj, kk);
+        }
+        VERIFY_IS_APPROX(result(ii, kk), tmp);
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<float, Sizes<4, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<3, 4>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    float result;
+    result = mat1(i, j) * mat2(j, i);
+
+    float tmp = 0;
+    for (int ii = 0; ii < mat1.dimension(0); ++ii) {
+      for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+        tmp += mat1(ii, jj) * mat2(jj, ii);
+      }
+    }
+    VERIFY_IS_APPROX(result, tmp);
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 3, DataLayout> mat1(4, 3, 5);
+    Tensor<float, 1, DataLayout> mat2(3);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(4, 5);
+    result(i, k) = mat1(i, j, k) * mat2(j);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int kk = 0; kk < result.dimension(1); ++kk) {
+        float tmp = 0;
+        for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+          tmp += mat1(ii, jj, kk) * mat2(jj);
+        }
+        VERIFY_IS_APPROX(result(ii, kk), tmp);
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(3, 4);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 4);
+    result(i, k) = mat1(i, j) * mat2(j, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int kk = 0; kk < result.dimension(1); ++kk) {
+        float tmp = 0;
+        for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+          tmp += mat1(ii, jj) * mat2(jj, kk);
+        }
+        VERIFY_IS_APPROX(result(ii, kk), tmp);
+      }
+    }
+  }
+
+  {
+    Tensor<float, 2, DataLayout> mat1(4, 3);
+    Tensor<float, 2, DataLayout> mat2(3, 4);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    float result;
+    result = mat1(i, j) * mat2(j, i);
+
+    float tmp = 0;
+    for (int ii = 0; ii < mat1.dimension(0); ++ii) {
+      for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+        tmp += mat1(ii, jj) * mat2(jj, ii);
+      }
+    }
+    VERIFY_IS_APPROX(result, tmp);
+  }
+}
+
+template <int DataLayout>
+static void test_combo() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    TensorFixedSize<float, Sizes<4, 3>, DataLayout> mat2;
+    TensorFixedSize<float, Sizes<4, 2>, DataLayout> mat3;
+    TensorFixedSize<float, Sizes<2, 4>, DataLayout> mat4;
+    mat1.setRandom();
+    mat2.setRandom();
+    mat3.setRandom();
+    mat4.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 2>, DataLayout> result;
+    result(i, l) = (mat1(i, j) * mat2(k, j) + mat4(i, k)) * mat3(k, l);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int ll = 0; ll < result.dimension(1); ++ll) {
+        float coeff = 0;
+        for (int kk = 0; kk < mat2.dimension(0); ++kk) {
+          float tmp = 0;
+          for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+            tmp += mat1(ii, jj) * mat2(kk, jj);
+          }
+          coeff += (tmp + mat4(ii, kk)) * mat3(kk, ll);
+        }
+        VERIFY_IS_APPROX(result(ii, ll), coeff);
+      }
+    }
+  }
+
+  {
+    TensorFixedSize<double, Sizes<2, 2>, DataLayout> mat1;
+    TensorFixedSize<double, Sizes<2, 2>, DataLayout> mat2;
+    mat1.setRandom();
+    mat2.setRandom();
+
+    TensorFixedSize<double, Sizes<2, 2, 2, 2>, DataLayout> result;
+    result(i, j, k, l) = mat2(i, j) * mat1(k, l) + mat2(j, l) * mat1(i, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat2(ii, jj) * mat1(kk, ll) + mat2(jj, ll) * mat1(ii, kk));
+          }
+        }
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    Tensor<float, 2, DataLayout> mat2(4, 3);
+    Tensor<float, 2, DataLayout> mat3(4, 2);
+    Tensor<float, 2, DataLayout> mat4(2, 4);
+    mat1.setRandom();
+    mat2.setRandom();
+    mat3.setRandom();
+    mat4.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 2);
+    result(i, l) = (mat1(i, j) * mat2(k, j) + mat4(i, k)) * mat3(k, l);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int ll = 0; ll < result.dimension(1); ++ll) {
+        float coeff = 0;
+        for (int kk = 0; kk < mat2.dimension(0); ++kk) {
+          float tmp = 0;
+          for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+            tmp += mat1(ii, jj) * mat2(kk, jj);
+          }
+          coeff += (tmp + mat4(ii, kk)) * mat3(kk, ll);
+        }
+        VERIFY_IS_APPROX(result(ii, ll), coeff);
+      }
+    }
+  }
+
+  {
+    Tensor<double, 2, DataLayout> mat1(2, 2);
+    Tensor<double, 2, DataLayout> mat2(2, 2);
+    mat1.setRandom();
+    mat2.setRandom();
+
+    Tensor<double, 4, DataLayout> result(2, 2, 2, 2);
+    result(i, j, k, l) = mat2(i, j) * mat1(k, l) + mat2(j, l) * mat1(i, k);
+
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        for (int kk = 0; kk < result.dimension(2); ++kk) {
+          for (int ll = 0; ll < result.dimension(3); ++ll) {
+            VERIFY_IS_APPROX(result(ii, jj, kk, ll), mat2(ii, jj) * mat1(kk, ll) + mat2(jj, ll) * mat1(ii, kk));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_multiply_scalar() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+
+    result(i, j) = 3. * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), float(3.) * mat1(ii, jj));
+      }
+    }
+
+    result(i, j) = mat1(i, j) * mat1(0, 1);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) * mat1(0, 1));
+      }
+    }
+
+    result(i, j) = mat1(0, 1) * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(0, 1) * mat1(ii, jj));
+      }
+    }
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    mat1.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+
+    result(i, j) = 3. * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), float(3.) * mat1(ii, jj));
+      }
+    }
+
+    result(i, j) = mat1(i, j) * mat1(0, 1);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj) * mat1(0, 1));
+      }
+    }
+
+    result(i, j) = mat1(0, 1) * mat1(i, j);
+    for (int ii = 0; ii < result.dimension(0); ++ii) {
+      for (int jj = 0; jj < result.dimension(1); ++jj) {
+        VERIFY_IS_APPROX(result(ii, jj), mat1(0, 1) * mat1(ii, jj));
+      }
+    }
+  }
+}
+
+template <int DataLayout>
+static void test_assign_scalar() {
+  // fixed size
+  {
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> mat1;
+    mat1.setRandom();
+
+    TensorFixedSize<float, Sizes<2, 3>, DataLayout> result;
+    result(i, j) = mat1(i, j);
+    result(1, i) = 3.;
+
+    for (int ii = 0; ii < mat1.dimension(0); ++ii) {
+      for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+        if (ii == 1) {
+          VERIFY_IS_APPROX(result(ii, jj), float(3.));
+        } else {
+          VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj));
+        }
+      }
+    }
+
+    float value = result(1, 0);
+    VERIFY_IS_APPROX(value, float(3.));
+  }
+
+  // dynamic size
+  {
+    Tensor<float, 2, DataLayout> mat1(2, 3);
+    mat1.setRandom();
+
+    Tensor<float, 2, DataLayout> result(2, 3);
+    result(i, j) = mat1(i, j);
+    result(1, i) = 3.;
+
+    for (int ii = 0; ii < mat1.dimension(0); ++ii) {
+      for (int jj = 0; jj < mat1.dimension(1); ++jj) {
+        if (ii == 1) {
+          VERIFY_IS_APPROX(result(ii, jj), float(3.));
+        } else {
+          VERIFY_IS_APPROX(result(ii, jj), mat1(ii, jj));
+        }
+      }
+    }
+
+    float value = result(1, 0);
+    VERIFY_IS_APPROX(value, float(3.));
+  }
+}
+
+template <typename T, typename... Dims>
+static T random_tensor(Dims... dims) {
+  T t(dims...);
+  t.setRandom();
+  return t;
+}
+
+template <typename Lhs, typename Rhs, typename... Pairs>
+static auto contract(const Lhs& lhs, const Rhs& rhs, Pairs... pairs) {
+  return lhs.contract(rhs, std::array<IndexPair<int>, sizeof...(Pairs)>{{pairs...}});
+}
+
+template <typename Scalar, int Rank, int DataLayout, typename Expected>
+static void verify_indexed(const Tensor<Scalar, Rank, DataLayout>& actual, const Expected& expected_expr) {
+  using Vector = Matrix<Scalar, Dynamic, 1>;
+  const Tensor<Scalar, Rank, DataLayout> expected = expected_expr;
+  VERIFY_IS_EQUAL(actual.dimensions(), expected.dimensions());
+  VERIFY_IS_APPROX(Map<const Vector>(actual.data(), actual.size()),
+                   Map<const Vector>(expected.data(), expected.size()));
+}
+
+template <typename Scalar, typename Expected>
+static void verify_indexed(const Scalar& actual, const Expected& expected_expr) {
+  const Tensor<Scalar, 0, internal::traits<Expected>::Layout> expected = expected_expr;
+  VERIFY_IS_APPROX(actual, expected());
+}
+
+// Each * is one contract() over the indices its two operands share, left to right, and = shuffles the result into the
+// destination's index order; the references spell out those contractions and shuffles.
+template <typename Scalar, int DataLayout>
+static void test_products() {
+  using Tensor1 = Tensor<Scalar, 1, DataLayout>;
+  using Tensor2 = Tensor<Scalar, 2, DataLayout>;
+  using Tensor3 = Tensor<Scalar, 3, DataLayout>;
+  using Tensor4 = Tensor<Scalar, 4, DataLayout>;
+  using P = IndexPair<int>;
+  using Order2 = std::array<int, 2>;
+  using Order3 = std::array<int, 3>;
+  const Tensor1 v = random_tensor<Tensor1>(6), v2 = random_tensor<Tensor1>(6), v4 = random_tensor<Tensor1>(4);
+  const Tensor2 a = random_tensor<Tensor2>(3, 4), at = random_tensor<Tensor2>(4, 3), b = random_tensor<Tensor2>(4, 5),
+                bt = random_tensor<Tensor2>(5, 4), c = random_tensor<Tensor2>(5, 2), ct = random_tensor<Tensor2>(2, 3),
+                d = random_tensor<Tensor2>(6, 2), dj = random_tensor<Tensor2>(4, 2), e = random_tensor<Tensor2>(3, 2);
+  const Tensor3 t = random_tensor<Tensor3>(3, 4, 5), p = random_tensor<Tensor3>(5, 3, 4),
+                u = random_tensor<Tensor3>(5, 6, 4), s = random_tensor<Tensor3>(2, 3, 7),
+                b3 = random_tensor<Tensor3>(4, 3, 5);
+  const Tensor4 q = random_tensor<Tensor4>(2, 3, 4, 5);
+
+  // Two factors: the summed index at each position, permuted destinations, mixed ranks and outer products.
+  Tensor1 r3(3);
+  Tensor2 r35(3, 5), r53(5, 3), r63(6, 3);
+  Tensor3 r643(6, 4, 3), r365(3, 6, 5);
+  r35(i, k) = a(i, j) * b(j, k);
+  verify_indexed(r35, contract(a, b, P(1, 0)));
+  r53(k, i) = a(i, j) * b(j, k);
+  verify_indexed(r53, contract(a, b, P(1, 0)).shuffle(Order2{{1, 0}}));
+  r35(i, k) = at(j, i) * b(j, k);
+  verify_indexed(r35, contract(at, b, P(0, 0)));
+  r35(i, k) = a(i, j) * bt(k, j);
+  verify_indexed(r35, contract(a, bt, P(1, 1)));
+  r53(k, i) = at(j, i) * bt(k, j);
+  verify_indexed(r53, contract(at, bt, P(0, 1)).shuffle(Order2{{1, 0}}));
+  r63(m, i) = t(i, j, k) * u(k, m, j);
+  verify_indexed(r63, contract(t, u, P(1, 2), P(2, 0)).shuffle(Order2{{1, 0}}));
+  r365(i, m, k) = a(i, j) * u(k, m, j);
+  verify_indexed(r365, contract(a, u, P(1, 2)).shuffle(Order3{{0, 2, 1}}));
+  r3(i) = a(i, j) * v4(j);
+  verify_indexed(r3, contract(a, v4, P(1, 0)));
+  r643(m, j, i) = a(i, j) * v(m);
+  verify_indexed(r643, contract(a, v).shuffle(Order3{{2, 1, 0}}));
+  const Scalar dot = v(m) * v2(m);
+  verify_indexed(dot, contract(v, v2, P(0, 0)));
+  const Scalar full = t(i, j, k) * p(k, i, j);
+  verify_indexed(full, contract(t, p, P(0, 1), P(1, 2), P(2, 0)));
+
+  // Three to five factors.
+  const Tensor2 abc = contract(contract(a, b, P(1, 0)), c, P(1, 0));
+  Tensor2 r32(3, 2), r23(2, 3);
+  r32(i, l) = a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, abc);
+  r32(i, l) = c(k, l) * a(i, j) * b(j, k);
+  verify_indexed(r32, abc);
+  r23(l, i) = (a(i, j) * b(j, k)) * c(k, l);
+  verify_indexed(r23, abc.shuffle(Order2{{1, 0}}));
+  Tensor3 r762(7, 6, 2), r262(2, 6, 2);
+  r762(n, m, l) = t(i, j, k) * u(k, m, j) * s(l, i, n);
+  verify_indexed(r762, contract(contract(t, u, P(1, 2), P(2, 0)), s, P(0, 1)).shuffle(Order3{{2, 0, 1}}));
+  r63(m, i) = a(i, j) * b(j, k) * c(k, l) * d(m, l);
+  verify_indexed(r63, contract(abc, d, P(1, 1)).shuffle(Order2{{1, 0}}));
+  r262(n, m, l) = q(l, i, j, k) * a(i, j) * c(k, n) * v(m);
+  verify_indexed(r262, contract(contract(contract(q, a, P(1, 0), P(2, 1)), c, P(1, 0)), v).shuffle(Order3{{1, 2, 0}}));
+  r3(i) = a(i, j) * b(j, k) * c(k, l) * d(m, l) * v(m);
+  verify_indexed(r3, contract(contract(abc, d, P(1, 1)), v, P(1, 0)));
+  const Scalar trace = a(i, j) * b(j, k) * c(k, l) * ct(l, i);
+  verify_indexed(trace, contract(abc, ct, P(0, 1), P(1, 0)));
+
+  // j is summed by the first product only: dj(j,l) then multiplies the result as an outer product.
+  Tensor4 r3542(3, 5, 4, 2);
+  r3542(i, k, j, l) = a(i, j) * b(j, k) * dj(j, l);
+  verify_indexed(r3542, contract(contract(a, b, P(1, 0)), dj));
+  // With parentheses, b(j,k) * dj(j,l) sums j first; a(i,j) then multiplies it as an outer product.
+  Tensor4 r3442(3, 4, 5, 2);
+  r3442(i, j, k, l) = a(i, j) * (b(j, k) * dj(j, l));
+  verify_indexed(r3442, contract(a, contract(b, dj, P(0, 0))));
+
+  // Scalars, sums, expression and chipped factors.
+  r32(i, l) = Scalar(2) * a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, Scalar(2) * abc);
+  r32(i, l) = a(i, j) * b(j, k) * c(k, l) * Scalar(2);
+  verify_indexed(r32, Scalar(2) * abc);
+  r32(i, l) = Scalar(2) * (a(i, j) * (b(j, k) * c(k, l)));
+  verify_indexed(r32, Scalar(2) * abc);
+  r32(i, l) = a(i, j) * b(j, k) * c(k, l) + e(i, l);
+  verify_indexed(r32, abc + e);
+  r32(i, l) = e(i, l) - a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, e - abc);
+  r32(i, l) = e(i, l);
+  r32(i, l) += a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, e + abc);
+  r32(i, l) -= a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, e);
+  r32(i, l) = (a + a)(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r32, Scalar(2) * abc);
+  r32(i, l) = a(i, j) * b3(j, 1, k) * c(k, l);
+  verify_indexed(r32, contract(contract(a, b3.chip(1, 1), P(1, 0)), c, P(1, 0)));
+
+  // The destination is an operand, or overlaps one in memory.
+  Tensor2 s0 = random_tensor<Tensor2>(6, 6);
+  const Tensor2 s1 = random_tensor<Tensor2>(6, 6), s2 = random_tensor<Tensor2>(6, 6);
+  Tensor2 expected = contract(contract(s0, s1, P(1, 0)), s2, P(1, 0));
+  s0(i, l) = s0(i, j) * s1(j, k) * s2(k, l);
+  verify_indexed(s0, expected);
+  expected = contract(s0, s1, P(1, 0));
+  s0(i, k) = s0(i, j) * s1(j, k);
+  verify_indexed(s0, expected);
+  Scalar buffer[54];
+  TensorMap<Tensor2> lhs(buffer, 6, 6), dest(buffer + 18, 6, 6);
+  lhs.setRandom();
+  expected = contract(lhs, s1, P(1, 0));
+  dest(i, k) = lhs(i, j) * s1(j, k);
+  verify_indexed(Tensor2(dest), expected);
+
+  // Bound in the same order and apart in memory: written into the destination without a temporary.
+  internal::set_is_malloc_allowed(false);
+  r3(i) = a(i, j) * v4(j);
+  internal::set_is_malloc_allowed(true);
+  verify_indexed(r3, contract(a, v4, P(1, 0)));
+
+  // Every factor above is const; so are a transposed and a chipped source.
+  Tensor2 r43(4, 3);
+  Tensor1 row(4);
+  r43(j, i) = a(i, j);
+  verify_indexed(r43, a.shuffle(Order2{{1, 0}}));
+  row(j) = a(1, j);
+  verify_indexed(row, a.chip(1, 0));
+
+  Tensor2 r34(3, 4), a2 = a;
+  const auto bound = a2(i, j);
+  r34(i, j) = bound;
+  verify_indexed(r34, a);
+}
+
+// The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
+// is (A0 (A1 A2)) ((A3 A4) A5).
+template <int DataLayout>
+static void test_bracketing() {
+  const auto all = [](int, int, int) { return true; };
+  const std::array<Index, 7> p = {{30, 35, 15, 5, 10, 20, 25}};
+  const auto split = internal::indexed_bracketing<6>(all, [&p](int l, int s, int r) { return p[l] * p[s] * p[r]; });
+  VERIFY_IS_EQUAL(split[0][6], 3);
+  VERIFY_IS_EQUAL(split[0][3], 1);
+  VERIFY_IS_EQUAL(split[3][6], 5);
+  // Ties give left to right.
+  const auto ties = internal::indexed_bracketing<4>(all, [](int, int, int) { return Index(1); });
+  VERIFY_IS_EQUAL(ties[0][4], 3);
+  VERIFY_IS_EQUAL(ties[0][3], 2);
+
+  // x(i,j) * (y(j,k) * z(k,l)): n^2 m + n^2 m multiply-adds against n^3 + n^2 m from the left.
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 x = random_tensor<Tensor2>(16, 16), y = random_tensor<Tensor2>(16, 16),
+                z = random_tensor<Tensor2>(16, 2);
+  const auto product = x(i, j) * y(j, k) * z(k, l);
+  using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
+  VERIFY(Chain::bracketable());
+  VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
+  const auto plan = [](const auto& expr) {
+    return internal::indexed_chain<std::decay_t<decltype(expr.factors())>>::plan(expr.factors());
+  };
+  VERIFY_IS_EQUAL(plan(2.f * product)[0][3], 1);
+  VERIFY_IS_EQUAL(plan(product * 2.f)[0][3], 1);
+  // j in three factors: contracted left to right, as written.
+  VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::bracketable());
+
+  // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
+  constexpr Index top = NumTraits<Index>::highest();
+  const auto huge = internal::indexed_bracketing<3>(
+      all, [](int l, int s, int r) { return (l == 0 && s == 1 && r == 3) || (l == 1 && s == 2) ? top : Index(1); });
+  VERIFY_IS_EQUAL(huge[0][3], 2);
+  using Map1 = TensorMap<Tensor<float, 1, DataLayout>>;
+  using Map2 = TensorMap<Tensor<float, 2, DataLayout>>;
+  const Index e = 10000;
+  const Map1 v0(nullptr, e), v1(nullptr, e), v2(nullptr, e), v3(nullptr, e), v4(nullptr, e), v5(nullptr, e);
+  const Map2 m0(nullptr, e, e), m1(nullptr, e, e), m2(nullptr, e, e);
+  const auto outer = v0(i) * v1(j) * v2(k) * v3(l) * v4(m) * v5(n) * m0(i, j) * m1(k, l) * m2(m, n);
+  const auto outer_split = internal::indexed_chain<std::decay_t<decltype(outer.factors())>>::plan(outer.factors());
+  VERIFY(outer_split[0][9] > 0 && outer_split[0][9] < 9);
+}
+
+EIGEN_DECLARE_TEST(tensor_indexed) {
+  CALL_SUBTEST_1(test_indexed_expression<ColMajor>());
+  CALL_SUBTEST_1(test_indexed_expression<RowMajor>());
+  CALL_SUBTEST_2(test_shuffling<ColMajor>());
+  CALL_SUBTEST_2(test_shuffling<RowMajor>());
+  CALL_SUBTEST_3(test_shuffling_map<ColMajor>());
+  CALL_SUBTEST_3(test_shuffling_map<RowMajor>());
+  CALL_SUBTEST_4(test_slicing<ColMajor>());
+  CALL_SUBTEST_4(test_slicing<RowMajor>());
+  CALL_SUBTEST_5(test_slicing2<ColMajor>());
+  CALL_SUBTEST_5(test_slicing2<RowMajor>());
+  CALL_SUBTEST_6(test_addition<ColMajor>());
+  CALL_SUBTEST_6(test_addition<RowMajor>());
+  CALL_SUBTEST_7(test_substraction<ColMajor>());
+  CALL_SUBTEST_7(test_substraction<RowMajor>());
+  CALL_SUBTEST_8(test_tensor_product<ColMajor>());
+  CALL_SUBTEST_8(test_tensor_product<RowMajor>());
+  CALL_SUBTEST_9(test_contraction<ColMajor>());
+  CALL_SUBTEST_9(test_contraction<RowMajor>());
+  CALL_SUBTEST_10(test_combo<ColMajor>());
+  CALL_SUBTEST_10(test_combo<RowMajor>());
+  CALL_SUBTEST_11(test_multiply_scalar<ColMajor>());
+  CALL_SUBTEST_11(test_multiply_scalar<RowMajor>());
+  CALL_SUBTEST_12(test_assign_scalar<ColMajor>());
+  CALL_SUBTEST_12(test_assign_scalar<RowMajor>());
+  CALL_SUBTEST_13((test_products<float, ColMajor>()));
+  CALL_SUBTEST_13((test_products<float, RowMajor>()));
+  CALL_SUBTEST_14((test_products<double, ColMajor>()));
+  CALL_SUBTEST_14((test_products<std::complex<float>, RowMajor>()));
+  CALL_SUBTEST_15(test_bracketing<ColMajor>());
+  CALL_SUBTEST_15(test_bracketing<RowMajor>());
+}
