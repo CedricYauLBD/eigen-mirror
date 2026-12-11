@@ -32,9 +32,11 @@ namespace Eigen {
  * fixed, and the parameters are kept monotone between them, so that the points are traversed in order: each trial
  * step is projected onto that ordered set (projected Gauss-Newton).
  *
- * The Jacobian is dense, \f$ dn \times n \f$ for \f$ n \f$ points of dimension \f$ d \f$. Each Gauss-Newton iteration
- * forms and factorizes it in \f$ O(d\,n^3) \f$ time and \f$ O(d\,n^2) \f$ memory, so the method suits moderate
- * numbers of points.
+ * The Gauss-Newton step is computed without forming the \f$ dn \times n \f$ Jacobian (see GaussNewtonStep()): for
+ * \f$ n \f$ points of dimension \f$ d \f$ and \f$ m = p+1 \f$ control points, an iteration takes
+ * \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ time and \f$ O(n\,d\,m) \f$ memory. In degenerate cases (rank-deficient basis matrix,
+ * zero curve speed at a parameter) it falls back to the dense Jacobian, \f$ O(d\,n^3) \f$ time and
+ * \f$ O(d\,n^2) \f$ memory.
  *
  * \sa C. F. Borges and T. A. Pastva, Total least squares fitting of Bezier and B-spline curves to ordered data,
  *     Computer Aided Geometric Design 19(4), 2002.
@@ -101,7 +103,33 @@ struct BezierLsqFitting {
   static void ResidualAndJacobian(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
                                   VectorType& residual, MatrixType& jacobian);
 
+  /**
+   * \brief Computes the Gauss-Newton step on the interior parameters,
+   * \f$ s = \arg\min_s \| J_F\, s + r \| \f$ with \f$ J_F \f$ the interior columns of the Jacobian.
+   *
+   * With \f$ A P = Q_1 R \f$, \f$ c_j = A^+ x_j \f$, \f$ r_j = x_j - A c_j \f$ and \f$ D_j = \mathrm{diag}(A' c_j) \f$,
+   * each coordinate block of the Jacobian is \f$ -D_j + Q_1 (Q_1^T D_j - E\,\mathrm{diag}(r_j)) \f$ with
+   * \f$ E = R^{-T} (A' P)^T \f$, and \f$ Q_1^T r_j = 0 \f$. Hence \f$ J_F^T J_F = \Delta + U S U^T \f$ with
+   * \f$ \Delta = \sum_j D_j^2 \f$ diagonal and \f$ U \f$ of rank at most \f$ 2dm \f$. The Woodbury identity solves these
+   * normal equations, and iterative refinement with residuals formed from \f$ J_F \f$ itself brings the step to the
+   * accuracy of a dense least-squares solve, in \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ overall. When \f$ A \f$ is rank
+   * deficient, \f$ \Delta \f$ is singular or the refinement does not converge, the step is computed from the dense
+   * Jacobian instead (minimum-norm least-squares solution).
+   *
+   * \param[in] pts The n >= 3 data points, one per column.
+   * \param[in] degree The degree of the fitted curve.
+   * \param[in] params One parameter per point.
+   * \param[out] step The n-2 increments of params(1), ..., params(n-2).
+   * \returns Whether the structured solve was used, rather than the dense Jacobian.
+   */
+  template <typename PointArrayType>
+  static bool GaussNewtonStep(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
+                              VectorType& step);
+
  private:
+  template <typename PointArrayType>
+  static bool DenseGaussNewtonStep(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
+                                   VectorType& step);
   // Returns whether params takes at least count distinct values, in O(n * count).
   static bool HasDistinctParameters(const ParameterVectorType& params, Index count);
   // Euclidean projection of the interior parameters onto the set monotone from params(0) to params(n-1).
@@ -194,6 +222,107 @@ void BezierLsqFitting<BezierType>::ResidualAndJacobian(const PointArrayType& pts
 
 template <typename BezierType>
 template <typename PointArrayType>
+bool BezierLsqFitting<BezierType>::DenseGaussNewtonStep(const PointArrayType& pts, Index degree,
+                                                        const ParameterVectorType& params, VectorType& step) {
+  VectorType residual;
+  MatrixType jacobian;
+  ResidualAndJacobian(pts, degree, params, residual, jacobian);
+  const CompleteOrthogonalDecomposition<MatrixType> cod(jacobian.middleCols(1, params.size() - 2));
+  step = -cod.solve(residual);
+  return false;
+}
+
+// With K_j = Q1^T D_j and G_j = E diag(r_j), rotating each block by [Q1 Q2]:
+//   ||J s + r||^2 = sum_j ||r_j - D_j s||^2 + ||G_j s||^2 - ||K_j s||^2,
+// so J_F^T J_F = Delta + U S U^T, U = [G_1^T .. G_d^T  K_1^T .. K_d^T], S = diag(+I_dm, -I_dm), and
+// J_F^T (-r) = b = sum_j D_j r_j. With W = Delta^{-1/2} U, y = Delta^{-1/2} b (Woodbury, S^{-1} = S):
+//   s = Delta^{-1/2} (y - W (S + W^T W)^{-1} W^T y).
+// \sa G. H. Golub and V. Pereyra, The differentiation of pseudo-inverses and nonlinear least squares problems whose
+//     variables separate, SIAM J. Numer. Anal. 10(2), 1973.
+template <typename BezierType>
+template <typename PointArrayType>
+bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, Index degree,
+                                                   const ParameterVectorType& params, VectorType& step) {
+  const Index n = pts.cols();
+  const Index dim = pts.rows();
+  const Index m = degree + 1;
+  const Index nf = n - 2;
+  eigen_assert(params.size() == n && n >= 3);
+
+  const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
+  const ColPivHouseholderQR<MatrixType> qr(A);
+  if (qr.rank() < m) return DenseGaussNewtonStep(pts, degree, params, step);
+
+  MatrixType dA(n, m);
+  for (Index i = 0; i < n; ++i) dA.row(i) = BezierType::BasisFunctionDerivatives(params(i), degree).matrix();
+
+  const MatrixType Xt = pts.matrix().transpose();
+  const MatrixType ctrls = qr.solve(Xt);
+  const MatrixType res = Xt - A * ctrls;  // column j is r_j
+  const MatrixType dX = dA * ctrls;       // column j is the derivative of the j-th coordinate of the fitted curve
+  const MatrixType Q1 = qr.householderQ() * MatrixType::Identity(n, m);
+  const MatrixType dAP = dA * qr.colsPermutation();
+  const MatrixType E =
+      qr.matrixR().topLeftCorner(m, m).template triangularView<Upper>().transpose().solve(dAP.transpose());
+
+  // Delta_i = ||C'(t_i)||^2 must be safely invertible, relative to the squared magnitude of the data as well.
+  const VectorType delta = dX.middleRows(1, nf).rowwise().squaredNorm();
+  const Scalar dataScale = Xt.cwiseAbs().maxCoeff();
+  const Scalar deltaScale = numext::maxi(delta.maxCoeff(), dataScale * dataScale);
+  if (!(delta.minCoeff() > NumTraits<Scalar>::epsilon() * deltaScale))
+    return DenseGaussNewtonStep(pts, degree, params, step);
+  // Products with J_F and J_F^T in O(n d m); J s is computed as the dense Jacobian would be, without squaring.
+  //   J_j s = -D_j s + Q1 (Q1^T D_j s - E R_j s),   J_j^T v_j = -D_j v_j + D_j Q1 Q1^T v_j - R_j E^T Q1^T v_j.
+  const auto jacobianTimes = [&](const VectorType& s) -> MatrixType {
+    VectorType sPadded = VectorType::Zero(n);
+    sPadded.segment(1, nf) = s;
+    const MatrixType DS = sPadded.asDiagonal() * dX;
+    const MatrixType RS = sPadded.asDiagonal() * res;
+    return Q1 * (Q1.transpose() * DS - E * RS) - DS;
+  };
+  const auto jacobianTransposeTimes = [&](const MatrixType& V) -> VectorType {
+    const MatrixType T = Q1.transpose() * V;
+    const MatrixType Y = dX.cwiseProduct(Q1 * T - V) - res.cwiseProduct(E.transpose() * T);
+    return Y.middleRows(1, nf).rowwise().sum();
+  };
+  const VectorType b = -jacobianTransposeTimes(res);
+
+  MatrixType U(nf, 2 * dim * m);
+  for (Index j = 0; j < dim; ++j) {
+    U.middleCols(j * m, m).noalias() = res.col(j).segment(1, nf).asDiagonal() * E.middleCols(1, nf).transpose();
+    U.middleCols((dim + j) * m, m).noalias() = dX.col(j).segment(1, nf).asDiagonal() * Q1.middleRows(1, nf);
+  }
+
+  const VectorType invSqrtDelta = delta.cwiseSqrt().cwiseInverse();
+  const MatrixType W = invSqrtDelta.asDiagonal() * U;
+  MatrixType core = W.transpose() * W;
+  core.diagonal().head(dim * m).array() += Scalar(1);
+  core.diagonal().tail(dim * m).array() -= Scalar(1);
+  const PartialPivLU<MatrixType> lu(core);
+  const auto solveNormal = [&](const VectorType& rhs) -> VectorType {
+    const VectorType y = invSqrtDelta.cwiseProduct(rhs);
+    return invSqrtDelta.cwiseProduct(y - W * lu.solve(W.transpose() * y));
+  };
+  // The Woodbury solve forms Delta - sum_j K_j^T K_j, which cancels when J_F^T J_F << Delta in some direction. It is
+  // used as the preconditioner of iterative refinement on the least-squares problem, s += M^{-1} J_F^T (-(J_F s + r)),
+  // whose residual is formed with J_F itself (corrected semi-normal equations).
+  // \sa A. Bjorck, Numerical Methods for Least Squares Problems, SIAM, 1996, Section 2.5.
+  // Refine to working accuracy; a last correction above sqrt(eps) means the preconditioner is not a contraction.
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  step = solveNormal(b);
+  Scalar lastCorrection = NumTraits<Scalar>::infinity();
+  for (int it = 0; it < 4 && !(lastCorrection <= Scalar(4) * eps * step.norm()); ++it) {
+    const VectorType correction = solveNormal(-jacobianTransposeTimes(jacobianTimes(step) + res));
+    step += correction;
+    lastCorrection = correction.norm();
+  }
+  if (!(lastCorrection <= numext::sqrt(eps) * step.norm()) || !step.allFinite())
+    return DenseGaussNewtonStep(pts, degree, params, step);
+  return true;
+}
+
+template <typename BezierType>
+template <typename PointArrayType>
 BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index degree, ParameterVectorType& params,
                                              Index maxIterations, const Scalar& tolerance) {
   const Index n = pts.cols();
@@ -219,18 +348,15 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
     const Scalar scale = X.abs().maxCoeff();
     if (scale > Scalar(0) && (numext::isfinite)(scale)) X /= scale;
 
-    VectorType residual;
-    MatrixType jacobian;
+    VectorType step;
     ParameterVectorType trial;
     // The objective is always evaluated with SquaredResidual so that accepted steps are guaranteed to decrease it.
     Scalar f = SquaredResidual(X, degree, params);
     for (Index iter = 0; iter < maxIterations; ++iter) {
       if (f <= (std::numeric_limits<Scalar>::min)()) break;
-      ResidualAndJacobian(X, degree, params, residual, jacobian);
 
       // Gauss-Newton step on the interior parameters (the end parameters are kept fixed).
-      const CompleteOrthogonalDecomposition<MatrixType> cod(jacobian.middleCols(1, numFree));
-      const VectorType step = -cod.solve(residual);
+      GaussNewtonStep(X, degree, params, step);
       if (!step.allFinite()) break;
 
       // Backtracking line search on the squared residual.
