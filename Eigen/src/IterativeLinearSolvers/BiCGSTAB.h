@@ -29,12 +29,15 @@ namespace internal {
  * \param tol_error On input the tolerance error, on output the computed relative residual |b - A x| / |b|.
  * \param backward_error_tol If positive, a confirmation with b - A x that misses the tolerance still ends the
  *                           iteration when |b - A x| / (|A| |x| + |b|) <= backward_error_tol.
+ * \param op_norm If given, set to the lower bound on |A| that the backward-error test computed, or to a negative
+ *                value if it computed none.
  * \return false in the case of numerical issue, for example a break down of BiCGSTAB.
  */
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond, Index& iters,
                        typename Dest::RealScalar& tol_error,
-                       typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
+                       typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
+                       typename Dest::RealScalar* op_norm = nullptr) {
   using RealScalar = typename Dest::RealScalar;
   using Scalar = typename Dest::Scalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -47,6 +50,7 @@ bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Pre
   RealScalar r0_norm = r0.stableNorm();
   RealScalar r_norm = r0_norm;
   RealScalar rhs_norm = rhs.stableNorm();
+  if (op_norm) *op_norm = RealScalar(-1);
   if (rhs_norm == 0) {
     x.setZero();
     iters = 0;
@@ -157,17 +161,19 @@ bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Pre
   if (!residualIsTrue) r_norm = (rhs - mat * x).stableNorm();
   tol_error = r_norm / rhs_norm;
   iters = i;
+  if (op_norm) *op_norm = opNorm;
   return true;
 }
 
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 bool bicgstab(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond, Index& iters,
               typename Dest::RealScalar& tol_error,
-              typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
+              typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
+              typename Dest::RealScalar* op_norm = nullptr) {
   // The inner products and squared norms are of the order of the residual squared, see
   // iterative_solver_on_scaled_problem(). The backward error does not depend on the scaling.
-  return iterative_solver_on_scaled_problem(rhs, x, [&](const auto& scaledRhs, auto& scaledGuess) {
-    return bicgstab_unscaled(mat, scaledRhs, scaledGuess, precond, iters, tol_error, backward_error_tol);
+  return iterative_solver_on_scaled_problem(mat, rhs, x, tol_error, [&](const auto& scaledRhs, auto& scaledGuess) {
+    return bicgstab_unscaled(mat, scaledRhs, scaledGuess, precond, iters, tol_error, backward_error_tol, op_norm);
   });
 }
 
@@ -274,10 +280,11 @@ class BiCGSTAB : public IterativeSolverBase<BiCGSTAB<MatrixType_, Preconditioner
     const RealScalar tol = tolerance();
     m_error = tol;
 
+    RealScalar opNorm(-1);
     bool ret = internal::bicgstab(matrix(), b, x, Base::m_preconditioner, m_iterations, m_error,
-                                  Base::backwardErrorStopTolerance());
+                                  Base::backwardErrorStopTolerance(), &opNorm);
 
-    m_info = (!ret) ? NumericalIssue : Base::infoAtDefaultOrSetTolerance(m_error, matrix(), b, x);
+    m_info = (!ret) ? NumericalIssue : Base::infoAtDefaultOrSetTolerance(m_error, matrix(), b, x, opNorm);
   }
 };
 

@@ -289,7 +289,7 @@ bool idrs(const MatrixType& A, const Rhs& b, Dest& x, const Preconditioner& prec
           typename Dest::RealScalar& relres, Index S, bool smoothing, typename Dest::RealScalar angle,
           bool replacement) {
   // The products of omega() are of the order of the residual squared, see iterative_solver_on_scaled_problem().
-  return iterative_solver_on_scaled_problem(b, x, [&](const auto& scaledRhs, auto& scaledGuess) {
+  return iterative_solver_on_scaled_problem(A, b, x, relres, [&](const auto& scaledRhs, auto& scaledGuess) {
     return idrs_unscaled(A, scaledRhs, scaledGuess, precond, iter, relres, S, smoothing, angle, replacement);
   });
 }

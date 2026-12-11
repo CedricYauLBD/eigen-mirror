@@ -192,9 +192,59 @@ void test_bicgstab_set_tolerance() {
     VERIFY_LE(numext::abs(solver.error() - res), tol / 100);
     if (solver.info() != Success) continue;
     ++successes;
+    VERIFY_LE(solver.error(), tol);
     VERIFY_LE(res, 2 * tol);
   }
   VERIFY_GE(successes, 95);
+}
+
+// |r| <= tol (|A| |x| + |b|), given |r| / |b|, at the extremes:
+// - A = diag(1e160, 1e-160), x = (0, 1e160), b = (1, 1): |A| |x| = 1e320 overflows, the bound 1e305 does not.
+// - A = 1e-150 I, b = (1e-120, 0), x = (1e200, 0): |x| / |b| overflows, and the bound 1e35 is below |r| = 1e50.
+// - A = 1.25, b = 5 denorm_min, x = 4 denorm_min: |r| = denorm_min / 4 rounds to 0 but misses the bound.
+template <typename = void>
+void test_backward_error_bound_extremes() {
+  const double tol = 1e-15, inf = std::numeric_limits<double>::infinity();
+  Matrix2d A = Matrix2d::Zero();
+  A(0, 0) = 1e160;
+  A(1, 1) = 1e-160;
+  Vector2d b(1, 1), x(0, 1e160);
+  Vector2d r = b - A * x;
+  double opNorm = -1;
+  VERIFY(internal::iterative_solver_backward_error_met(r.norm() / b.norm(), tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY_IS_EQUAL(opNorm, 1e160);
+  VERIFY(internal::iterative_solver_backward_error_met(1e304, tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY(!internal::iterative_solver_backward_error_met(1e306, tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY(!internal::iterative_solver_backward_error_met(inf, tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY(!internal::iterative_solver_backward_error_met(0.5, tol, A, b, r, inf, x, opNorm));
+  x(1) = inf;
+  VERIFY(!internal::iterative_solver_backward_error_met(0.5, tol, A, b, r, b.norm(), x, opNorm));
+
+  A = 1e-150 * Matrix2d::Identity();
+  b << 1e-120, 0;
+  x << 1e200, 0;
+  r = b - A * x;
+  opNorm = -1;
+  VERIFY(!internal::iterative_solver_backward_error_met(r.norm() / b.norm(), tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY(internal::iterative_solver_backward_error_met(1e154, tol, A, b, r, b.norm(), x, opNorm));
+
+  const double quantum = std::numeric_limits<double>::denorm_min();
+  b << 5 * quantum, 0;
+  if (b(0) / quantum == 5.0) {  // subnormals are not flushed to 0
+    A = 1.25 * Matrix2d::Identity();
+    x << 4 * quantum, 0;
+    opNorm = 1.25;
+    VERIFY_IS_EQUAL(b.stableNorm(), 5 * quantum);
+    VERIFY(internal::iterative_solver_backward_error_met(0.0, tol, A, b, r, b.stableNorm(), x, opNorm));
+    VERIFY(!internal::iterative_solver_backward_error_met(0.05, tol, A, b, r, b.stableNorm(), x, opNorm));
+  }
+
+  // Without overflow: |A| = 4, |x| = 2.5, |b| = 5, so the bound on |r| / |b| is 3 tol.
+  b << 3, 4;
+  x << 1.5, 2;
+  opNorm = 4;
+  VERIFY(internal::iterative_solver_backward_error_met(2.99 * tol, tol, A, b, r, b.norm(), x, opNorm));
+  VERIFY(!internal::iterative_solver_backward_error_met(3.01 * tol, tol, A, b, r, b.norm(), x, opNorm));
 }
 
 // See check_sparse_small_rhs: the solvers returned NoConvergence or an inaccurate x for small |b|.
@@ -218,5 +268,8 @@ EIGEN_DECLARE_TEST(bicgstab) {
   CALL_SUBTEST_6(test_bicgstab_default_tolerance<>());
   CALL_SUBTEST_6(test_bicgstab_set_tolerance<>());
   CALL_SUBTEST_3(test_bicgstab_small_rhs<>());
+  CALL_SUBTEST_6(test_backward_error_bound_extremes<>());
+  CALL_SUBTEST_6((check_unrepresentable_solution<BiCGSTAB<Matrix<double, 1, 1>, IdentityPreconditioner>>()));
+  CALL_SUBTEST_6((check_unrepresentable_solution<BiCGSTAB<Matrix<float, 1, 1>, IdentityPreconditioner>>()));
   CALL_SUBTEST_6((check_matrix_free_accessors<BiCGSTAB<MatrixFreeOperator, IdentityPreconditioner>>()));
 }

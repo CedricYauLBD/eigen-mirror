@@ -30,17 +30,21 @@ namespace internal {
  * \param tol_error On input the tolerance error, on output the computed relative residual |b - A x| / |b|.
  * \param backward_error_tol If positive, a confirmation with b - A x that misses the tolerance still ends the
  *                           iteration when |b - A x| / (|A| |x| + |b|) <= backward_error_tol.
+ * \param op_norm If given, set to the lower bound on |A| that the backward-error test computed, or to a negative
+ *                value if it computed none.
  */
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
 EIGEN_DONT_INLINE void minres(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond,
                               Index& iters, typename Dest::RealScalar& tol_error,
-                              typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0)) {
+                              typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
+                              typename Dest::RealScalar* op_norm = nullptr) {
   using RealScalar = typename Dest::RealScalar;
   using Scalar = typename Dest::Scalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
 
   // Check for zero rhs
   const RealScalar rhsNorm(rhs.stableNorm());
+  if (op_norm) *op_norm = RealScalar(-1);
   if (rhsNorm == 0) {
     x.setZero();
     iters = 0;
@@ -173,6 +177,7 @@ EIGEN_DONT_INLINE void minres(const MatrixType& mat, const Rhs& rhs, Dest& x, co
     residualNorm = (rhs - mat * x).stableNorm();
   }
   tol_error = residualNorm / rhsNorm;
+  if (op_norm) *op_norm = opNorm;
 }
 
 }  // namespace internal
@@ -317,9 +322,10 @@ class MINRES : public IterativeSolverBase<MINRES<MatrixType_, UpLo_, Preconditio
     m_error = tol;
     RowMajorWrapper row_mat(matrix());
     SelfAdjointWrapper selfadjoint_mat(row_mat);
+    RealScalar opNorm(-1);
     internal::minres(selfadjoint_mat, b, x, Base::m_preconditioner, m_iterations, m_error,
-                     Base::backwardErrorStopTolerance());
-    m_info = Base::infoAtDefaultOrSetTolerance(m_error, selfadjoint_mat, b, x);
+                     Base::backwardErrorStopTolerance(), &opNorm);
+    m_info = Base::infoAtDefaultOrSetTolerance(m_error, selfadjoint_mat, b, x, opNorm);
   }
 
  protected:
