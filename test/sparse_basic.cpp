@@ -2169,7 +2169,8 @@ void sparse_insert_narrow_inner_index() {
 }
 
 // setFromTriplets(), setFromSortedTriplets() and insertFromTriplets() with an inner coordinate beyond the range of
-// StorageIndex throw before the matrix changes. An outer coordinate beyond it is not stored and does not throw.
+// StorageIndex, or with more entries than it, throw before the matrix changes. An outer coordinate beyond it is not
+// stored and does not throw, and neither do duplicate triplets that outnumber it.
 template <int Options>
 void sparse_triplets_narrow_inner_index() {
 #ifdef EIGEN_EXCEPTIONS
@@ -2204,17 +2205,56 @@ void sparse_triplets_narrow_inner_index() {
     }
   }
 
-  // An entry count beyond the range asserts, or throws std::bad_alloc without assertions, and leaves an empty, usable
-  // matrix, not partial counts in the outer index.
-  Narrow m(16, 16);
+  // Only the entries left after combining duplicates must fit: 200 unsorted triplets on 3 coordinates assemble as they
+  // do with int indices, where one pass counts them. The subtraction checks the order of combination.
+  using Wide = SparseMatrix<double, Options, int>;
+  std::vector<Triplet<double>> duplicates;
+  for (int k = 0; k < 200; ++k) duplicates.push_back(triplet(k % 3 == 2 ? 9 : 1, k % 3 == 1 ? 5 : 2, 1.0 + k));
+  const auto subtract = [](double a, double b) { return a - b; };
+  for (int method = 0; method < 3; ++method) {
+    Narrow m(16, 16);
+    Wide reference(16, 16);
+    insert_by_outer(m, 1, 2) = -1.0;
+    insert_by_outer(reference, 1, 2) = -1.0;
+    if (method == 0) {
+      m.setFromTriplets(duplicates.begin(), duplicates.end());
+      reference.setFromTriplets(duplicates.begin(), duplicates.end());
+    } else if (method == 1) {
+      m.setFromTriplets(duplicates.begin(), duplicates.end(), subtract);
+      reference.setFromTriplets(duplicates.begin(), duplicates.end(), subtract);
+    } else {
+      m.insertFromTriplets(duplicates.begin(), duplicates.end(), subtract);
+      reference.insertFromTriplets(duplicates.begin(), duplicates.end(), subtract);
+    }
+    VERIFY(m.isCompressed());
+    VERIFY_IS_EQUAL(m.nonZeros(), 3);
+    VERIFY_IS_EQUAL(MatrixXd(m), MatrixXd(reference));
+  }
+
+  // More entries than the range assert, or throw std::bad_alloc without assertions, before the matrix changes. The
+  // list has no length to read, so its entries are counted in a pass of their own; 100 of them fit.
   std::vector<Triplet<double>> sorted;
   for (int j = 0; j < 16; ++j)
     for (int i = 0; i < 16; ++i) sorted.push_back(triplet(j, i, 1.0));
-  VERIFY_RAISES_ASSERT(m.setFromSortedTriplets(sorted.begin(), sorted.end()));
-  VERIFY_IS_EQUAL(m.nonZeros(), 0);
-  VERIFY_IS_EQUAL(m.coeff(0, 0), 0.0);
-  m.coeffRef(0, 0) = 1.0;
-  VERIFY_IS_EQUAL(m.nonZeros(), 1);
+  const std::vector<Triplet<double>> reversed(sorted.rbegin(), sorted.rend());
+  const std::list<Triplet<double>> listed(sorted.begin(), sorted.end());
+  for (int method = 0; method < 3; ++method) {
+    Narrow m(16, 16);
+    insert_by_outer(m, 1, 2) = -1.0;
+    if (method == 0) {
+      VERIFY_RAISES_ASSERT(m.setFromSortedTriplets(sorted.begin(), sorted.end()));
+    } else if (method == 1) {
+      VERIFY_RAISES_ASSERT(m.setFromSortedTriplets(listed.begin(), listed.end()));
+    } else {
+      VERIFY_RAISES_ASSERT(m.setFromTriplets(reversed.begin(), reversed.end()));
+    }
+    VERIFY_IS_EQUAL(m.nonZeros(), 1);
+    VERIFY_IS_EQUAL(entry(m), -1.0);
+  }
+  Narrow m(16, 16);
+  m.setFromSortedTriplets(listed.begin(), std::next(listed.begin(), 100));
+  VERIFY_IS_EQUAL(m.nonZeros(), 100);
+  VERIFY_IS_EQUAL(MatrixXd(m).sum(), 100.0);
 #endif
 }
 

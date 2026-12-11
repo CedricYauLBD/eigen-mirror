@@ -1427,7 +1427,8 @@ template <typename InputIterator, typename SparseMatrixType, typename DupFunctor
 void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
                               DupFunctor dup_func);
 
-// A generated triplet range need only support advancing; reserve when its length is available without a traversal.
+// A generated triplet range need only support advancing: the length of the range when it is available without a
+// traversal, else 0.
 template <typename Iterator>
 auto sparse_triplet_reserve_size(const Iterator& begin, const Iterator& end, int)
     -> decltype(static_cast<std::size_t>(end - begin)) {
@@ -1436,6 +1437,43 @@ auto sparse_triplet_reserve_size(const Iterator& begin, const Iterator& end, int
 template <typename Iterator>
 std::size_t sparse_triplet_reserve_size(const Iterator&, const Iterator&, long) {
   return 0;
+}
+
+// Sorted triplets leave one entry per run of equal coordinates. Asserts, and throws std::bad_alloc, when StorageIndex
+// cannot count the entries. Runs before mat changes, and traverses the triplets only when their number is unknown or
+// exceeds that range.
+template <typename InputIterator, typename SparseMatrixType>
+void check_sorted_triplet_entry_count(const InputIterator& begin, const InputIterator& end, const SparseMatrixType&) {
+  const Index maxSize = sparse_max_stored_entries<typename SparseMatrixType::StorageIndex>();
+  const std::size_t numTriplets = sparse_triplet_reserve_size(begin, end, 0);
+  if (numTriplets != 0 && numTriplets <= static_cast<std::size_t>(maxSize)) return;
+  Index nonZeros = 0, previous_row = -1, previous_col = -1;
+  for (InputIterator it(begin); it != end; ++it) {
+    const Index row = it->row(), col = it->col();
+    if (row == previous_row && col == previous_col) continue;
+    eigen_assert(nonZeros < maxSize &&
+                 "non-zero count exceeds the range of StorageIndex (use a wider one, e.g. int64_t) or of Index");
+    if (nonZeros >= maxSize) throw_std_bad_alloc();
+    ++nonZeros;
+    previous_row = row;
+    previous_col = col;
+  }
+}
+
+// Assembles mat from a stably sorted copy of the triplets, which stores neither an outer coordinate nor the number of
+// triplets as StorageIndex.
+template <typename InputIterator, typename SparseMatrixType, typename DupFunctor>
+void set_from_triplets_by_sorting(const InputIterator& begin, const InputIterator& end, SparseMatrixType& mat,
+                                  DupFunctor dup_func) {
+  using WideTriplet = Triplet<typename SparseMatrixType::Scalar, Index>;
+  std::vector<WideTriplet> ordered;
+  ordered.reserve(sparse_triplet_reserve_size(begin, end, 0));
+  for (auto it = begin; it != end; ++it) ordered.emplace_back(it->row(), it->col(), it->value());
+  std::stable_sort(ordered.begin(), ordered.end(), [](const WideTriplet& a, const WideTriplet& b) {
+    return SparseMatrixType::IsRowMajor ? std::make_pair(a.row(), a.col()) < std::make_pair(b.row(), b.col())
+                                        : std::make_pair(a.col(), a.row()) < std::make_pair(b.col(), b.row());
+  });
+  set_from_triplets_sorted(ordered.begin(), ordered.end(), mat, dup_func);
 }
 
 template <typename InputIterator, typename SparseMatrixType, typename DupFunctor>
@@ -1458,17 +1496,10 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
   // A) construct the 'mat' in its native storage order and sort in-place (less memory); or,
   // B) construct the transposed matrix and use an implicit sort upon assignment to `mat` (less time).
   // This routine uses B) for faster execution time.
-  // The transposed intermediate stores the original outer coordinates as StorageIndex.
+  // The transposed intermediate stores the original outer coordinates and one entry per triplet as StorageIndex.
+  // Where either may not fit, sort instead: then only the entries left after combining duplicates must fit.
   if (mat.outerSize() - 1 > sparse_max_stored_entries<StorageIndex>()) {
-    using WideTriplet = Triplet<Scalar, Index>;
-    std::vector<WideTriplet> ordered;
-    ordered.reserve(sparse_triplet_reserve_size(begin, end, 0));
-    for (auto it = begin; it != end; ++it) ordered.emplace_back(it->row(), it->col(), it->value());
-    std::stable_sort(ordered.begin(), ordered.end(), [](const WideTriplet& a, const WideTriplet& b) {
-      return SparseMatrixType::IsRowMajor ? std::make_pair(a.row(), a.col()) < std::make_pair(b.row(), b.col())
-                                          : std::make_pair(a.col(), a.row()) < std::make_pair(b.col(), b.row());
-    });
-    set_from_triplets_sorted(ordered.begin(), ordered.end(), mat, dup_func);
+    set_from_triplets_by_sorting(begin, end, mat, dup_func);
     return;
   }
 
@@ -1483,9 +1514,10 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
   for (InputIterator it(begin); it != end; ++it) {
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
     StorageIndex j = convert_index<StorageIndex>(IsRowMajor ? it->col() : it->row());
-    eigen_assert(nonZeros < maxSize &&
-                 "non-zero count exceeds the range of StorageIndex (use a wider one, e.g. int64_t) or of Index");
-    if (nonZeros >= maxSize) internal::throw_std_bad_alloc();
+    if (nonZeros >= maxSize) {
+      set_from_triplets_by_sorting(begin, end, mat, dup_func);
+      return;
+    }
     ++outer[j + 1];
     nonZeros++;
   }
@@ -1532,6 +1564,7 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
   }
 
   check_triplet_inner_indices(begin, end, mat);
+  check_sorted_triplet_entry_count(begin, end, mat);
 
   constexpr StorageIndex kEmptyIndexValue(-1);
   // deallocate inner nonzeros if present and zero outerIndexPtr
@@ -1540,7 +1573,6 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
   Index previous_j = kEmptyIndexValue;
   StorageIndex previous_i = kEmptyIndexValue;
   // scan triplets to determine allocation size before constructing matrix
-  const Index maxSize = sparse_max_stored_entries<StorageIndex>();
   Index nonZeros = 0;
   for (InputIterator it(begin); it != end; ++it) {
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
@@ -1550,13 +1582,6 @@ void set_from_triplets_sorted(const InputIterator& begin, const InputIterator& e
     // identify duplicates by examining previous location
     bool duplicate = (previous_j == j) && (previous_i == i);
     if (!duplicate) {
-      if (nonZeros >= maxSize) {
-        // The outer indices hold partial counts: restore an empty matrix first.
-        mat.resize(mat.rows(), mat.cols());
-        eigen_assert(false &&
-                     "non-zero count exceeds the range of StorageIndex (use a wider one, e.g. int64_t) or of Index");
-        internal::throw_std_bad_alloc();
-      }
       nonZeros++;
       mat.outerIndexPtr()[j + 1]++;
       previous_j = j;
@@ -1766,7 +1791,7 @@ class sparse_transposed_copy_source<Src, true> {
   * The input list of triplets does not have to be sorted, and may contain duplicated elements.
   * In any case, the result is a \b sorted and \b compressed sparse matrix where the duplicates have been summed up.
   * For n input triplets, assembly normally takes O(n) time. If the largest possible outer index
-  * does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
+  * or n does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
   * and O(n) additional memory.
   * The initial contents of \c *this are destroyed.
   * The matrix \c *this must be properly resized beforehand using the SparseMatrix(Index,Index) constructor,
@@ -1795,8 +1820,9 @@ class sparse_transposed_copy_source<Src, true> {
     // m is ready to go!
   * \endcode
   *
-  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate exceeds the range of \c StorageIndex. An
-  * outer coordinate is not stored and may exceed it.
+  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate or the number of entries left after
+  * combining duplicates exceeds the range of \c StorageIndex. An outer coordinate is not stored and may exceed it, and
+  * so may the number of triplets.
   *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
@@ -1864,7 +1890,7 @@ void SparseMatrix<Scalar, Options_, StorageIndex_>::setFromSortedTriplets(const 
   * The input list of triplets does not have to be sorted, and may contain duplicated elements.
   * In any case, the result is a \b sorted and \b compressed sparse matrix where the duplicates have been summed up.
   * For n input triplets, assembly normally takes O(n) time. If the largest possible outer index
-  * does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
+  * or n does not fit in StorageIndex, the triplets are copied and stably sorted, taking O(n log n) time
   * and O(n) additional memory.
   * The initial contents of \c *this are preserved (except for the summation of duplicate elements).
   * The matrix \c *this must be properly sized beforehand. The sizes are not extracted from the triplet list.
@@ -1893,8 +1919,9 @@ void SparseMatrix<Scalar, Options_, StorageIndex_>::setFromSortedTriplets(const 
     // m is ready to go!
   * \endcode
   *
-  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate exceeds the range of \c StorageIndex. An
-  * outer coordinate is not stored and may exceed it.
+  * \throws std::bad_alloc, before the matrix changes, if an inner coordinate or the number of entries left after
+  * combining duplicates exceeds the range of \c StorageIndex. An outer coordinate is not stored and may exceed it, and
+  * so may the number of triplets.
   *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
