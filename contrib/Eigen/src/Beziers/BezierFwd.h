@@ -28,10 +28,11 @@ struct BezierTraits;
  */
 template <typename Scalar_, int Dim_, int Degree_>
 struct BezierTraits<Bezier<Scalar_, Dim_, Degree_> > {
-  using Scalar = Scalar_; /*!< The curve's scalar type. */
-  enum { Dimension = Dim_ /*!< The curve's dimension. */ };
-  enum { Degree = Degree_ /*!< The curve's degree, or Dynamic. */ };
-  enum { OrderAtCompileTime = Degree_ == Dynamic ? Dynamic : Degree_ + 1 /*!< Number of control points. */ };
+  using Scalar = Scalar_;                /*!< The curve's scalar type. */
+  static constexpr int Dimension = Dim_; /*!< The curve's dimension. */
+  static constexpr int Degree = Degree_; /*!< The curve's degree, or Dynamic. */
+  static constexpr int OrderAtCompileTime =
+      Degree_ == Dynamic ? Dynamic : Degree_ + 1; /*!< Number of control points. */
 
   /** \brief The point type the curve is representing. */
   using PointType = Array<Scalar, Dimension, 1>;
@@ -52,6 +53,16 @@ struct BezierTraits<Bezier<Scalar_, Dim_, Degree_> > {
    * derivatives). */
   using BasisDerivativeType = Array<Scalar, Dynamic, OrderAtCompileTime>;
 };
+
+// Redundant out-of-class definitions are required pre-C++17 but deprecated since.
+#if EIGEN_COMP_CXXVER < 17
+template <typename Scalar_, int Dim_, int Degree_>
+constexpr int BezierTraits<Bezier<Scalar_, Dim_, Degree_> >::Dimension;
+template <typename Scalar_, int Dim_, int Degree_>
+constexpr int BezierTraits<Bezier<Scalar_, Dim_, Degree_> >::Degree;
+template <typename Scalar_, int Dim_, int Degree_>
+constexpr int BezierTraits<Bezier<Scalar_, Dim_, Degree_> >::OrderAtCompileTime;
+#endif
 
 /** \brief 2D float Bezier curve with dynamic degree.
  * \ingroup Beziers_Module */

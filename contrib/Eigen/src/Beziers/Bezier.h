@@ -64,9 +64,9 @@ void bernstein_basis(const Scalar& u, Index degree, DenseBase<Derived>& N) {
 template <typename Scalar_, int Dim_, int Degree_>
 class Bezier {
  public:
-  using Scalar = Scalar_; /*!< The curve's scalar type. */
-  enum { Dimension = Dim_ /*!< The curve's dimension. */ };
-  enum { Degree = Degree_ /*!< The curve's degree, or Dynamic. */ };
+  using Scalar = Scalar_;                /*!< The curve's scalar type. */
+  static constexpr int Dimension = Dim_; /*!< The curve's dimension. */
+  static constexpr int Degree = Degree_; /*!< The curve's degree, or Dynamic. */
 
   using Traits = BezierTraits<Bezier>;
   using PointType = typename Traits::PointType;
@@ -169,6 +169,14 @@ class Bezier {
   /*! Control points, one per column. */
   ControlPointVectorType m_ctrls = ControlPointVectorType::Zero(Dimension, Degree == Dynamic ? 1 : Degree + 1);
 };
+
+// Redundant out-of-class definitions are required pre-C++17 but deprecated since.
+#if EIGEN_COMP_CXXVER < 17
+template <typename Scalar_, int Dim_, int Degree_>
+constexpr int Bezier<Scalar_, Dim_, Degree_>::Dimension;
+template <typename Scalar_, int Dim_, int Degree_>
+constexpr int Bezier<Scalar_, Dim_, Degree_>::Degree;
+#endif
 
 template <typename Scalar_, int Dim_, int Degree_>
 auto Bezier<Scalar_, Dim_, Degree_>::BasisFunctions(Scalar u, Index degree) -> BasisVectorType {
