@@ -40,40 +40,6 @@ struct concat<type_list<as...>, type_list<bs...>> {
   using type = type_list<as..., bs...>;
 };
 
-template <typename... p>
-struct mconcat;
-template <typename a>
-struct mconcat<a> {
-  using type = a;
-};
-template <typename a, typename b>
-struct mconcat<a, b> : concat<a, b> {};
-template <typename a, typename b, typename... cs>
-struct mconcat<a, b, cs...> : concat<a, typename mconcat<b, cs...>::type> {};
-
-/* list manipulation: extract slices */
-
-template <int n, typename x>
-struct take;
-
-template <int n, typename a, typename... as>
-struct take<n, type_list<a, as...>> : concat<type_list<a>, typename take<n - 1, type_list<as...>>::type> {};
-
-template <int n>
-struct take<n, type_list<>> {
-  using type = type_list<>;
-};
-
-template <typename a, typename... as>
-struct take<0, type_list<a, as...>> {
-  using type = type_list<>;
-};
-
-template <>
-struct take<0, type_list<>> {
-  using type = type_list<>;
-};
-
 template <int n, typename a>
 struct skip;
 
@@ -95,9 +61,6 @@ struct skip<0, type_list<>> {
   using type = type_list<>;
 };
 
-template <int start, int count, typename a>
-struct slice : take<count, typename skip<start, a>::type> {};
-
 /* list manipulation: retrieve single element from list */
 
 template <int n, typename x>
@@ -117,22 +80,7 @@ struct get<0, std::integer_sequence<T, a, as...>> {
   constexpr static T value = a;
 };
 
-/* equality checking, flagged version */
-
-template <typename a, typename b>
-struct is_same_gf : std::is_same<a, b> {
-  constexpr static int global_flags = 0;
-};
-
 /* apply_op to list */
-
-template <template <typename, typename> class op, typename additional_param, typename a>
-struct apply_op_from_left;
-
-template <template <typename, typename> class op, typename additional_param, typename... values>
-struct apply_op_from_left<op, additional_param, type_list<values...>> {
-  using type = type_list<typename op<additional_param, values>::type...>;
-};
 
 template <template <typename, typename> class op, typename additional_param, typename a>
 struct apply_op_from_right;
@@ -140,26 +88,6 @@ struct apply_op_from_right;
 template <template <typename, typename> class op, typename additional_param, typename... values>
 struct apply_op_from_right<op, additional_param, type_list<values...>> {
   using type = type_list<typename op<values, additional_param>::type...>;
-};
-
-/* see if an element is in a list */
-
-template <template <typename, typename> class test, typename check_against, typename h_list,
-          bool last_check_positive = false>
-struct contained_in_list;
-
-template <template <typename, typename> class test, typename check_against, typename h_list>
-struct contained_in_list<test, check_against, h_list, true> {
-  constexpr static bool value = true;
-};
-
-template <template <typename, typename> class test, typename check_against, typename a, typename... as>
-struct contained_in_list<test, check_against, type_list<a, as...>, false>
-    : contained_in_list<test, check_against, type_list<as...>, test<check_against, a>::value> {};
-
-template <template <typename, typename> class test, typename check_against, typename... empty>
-struct contained_in_list<test, check_against, type_list<empty...>, false> {
-  constexpr static bool value = false;
 };
 
 /* see if an element is in a list and check for global flags */
