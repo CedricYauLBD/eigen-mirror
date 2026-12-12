@@ -1517,6 +1517,11 @@ void set_from_triplets(const InputIterator& begin, const InputIterator& end, Spa
     eigen_assert(it->row() >= 0 && it->row() < mat.rows() && it->col() >= 0 && it->col() < mat.cols());
     StorageIndex j = convert_index<StorageIndex>(IsRowMajor ? it->col() : it->row());
     if (nonZeros >= maxSize) {
+      // More triplets than StorageIndex can count: sort a copy, which counts an entry once. More than Index can count
+      // are refused at the first one beyond its range, since that copy alone would hold 2^31 triplets or more.
+      const bool exceedsIndex = maxSize == NumTraits<Index>::highest();
+      eigen_assert(!exceedsIndex && "the number of triplets exceeds the range of Index");
+      if (exceedsIndex) throw_std_bad_alloc();
       set_from_triplets_by_sorting(begin, end, mat, dup_func);
       return;
     }
@@ -1824,7 +1829,7 @@ class sparse_transposed_copy_source<Src, true> {
   *
   * \throws std::bad_alloc, before the matrix changes, if an inner coordinate or the number of entries left after
   * combining duplicates exceeds the range of \c StorageIndex. An outer coordinate is not stored and may exceed it, and
-  * so may the number of triplets.
+  * so may the number of triplets while it fits \c Index.
   *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
@@ -1923,7 +1928,7 @@ void SparseMatrix<Scalar, Options_, StorageIndex_>::setFromSortedTriplets(const 
   *
   * \throws std::bad_alloc, before the matrix changes, if an inner coordinate or the number of entries left after
   * combining duplicates exceeds the range of \c StorageIndex. An outer coordinate is not stored and may exceed it, and
-  * so may the number of triplets.
+  * so may the number of triplets while it fits \c Index.
   *
   * \warning The list of triplets is read multiple times (at least twice). Therefore, it is not recommended to define
   * an abstract iterator over a complex data-structure that would be expensive to evaluate. The triplets should rather
