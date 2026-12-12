@@ -41,10 +41,10 @@ namespace Eigen {
 template <typename Derived>
 class MapBase<Derived, ReadOnlyAccessors>
     : public internal::dense_xpr_base<Derived>::type,
-      private internal::variable_if_dynamic_pair<Index, internal::traits<Derived>::RowsAtCompileTime,
-                                                 internal::traits<Derived>::ColsAtCompileTime> {
-  using Dims = internal::variable_if_dynamic_pair<Index, internal::traits<Derived>::RowsAtCompileTime,
-                                                  internal::traits<Derived>::ColsAtCompileTime>;
+      private internal::variable_if_dynamic_array<Index, 0, internal::traits<Derived>::RowsAtCompileTime,
+                                                  internal::traits<Derived>::ColsAtCompileTime> {
+  using Dims = internal::variable_if_dynamic_array<Index, 0, internal::traits<Derived>::RowsAtCompileTime,
+                                                   internal::traits<Derived>::ColsAtCompileTime>;
 
  public:
   using Base = typename internal::dense_xpr_base<Derived>::type;
@@ -90,9 +90,9 @@ class MapBase<Derived, ReadOnlyAccessors>
   using CoeffReturnType = typename Base::CoeffReturnType;
 
   /** \copydoc DenseBase::rows() */
-  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return Dims::pairFirst(); }
+  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return Dims::template held<0>(); }
   /** \copydoc DenseBase::cols() */
-  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return Dims::pairSecond(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return Dims::template held<1>(); }
 
   /** Returns a pointer to the first coefficient of the matrix or vector.
    *

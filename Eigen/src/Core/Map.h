@@ -95,11 +95,11 @@ struct traits<Map<PlainObjectType, MapOptions, StrideType> > : public traits<Pla
  */
 template <typename PlainObjectType, int MapOptions, typename StrideType>
 class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
-            private internal::variable_if_dynamic_pair<Index, StrideType::OuterStrideAtCompileTime,
-                                                       StrideType::InnerStrideAtCompileTime, 1> {
+            private internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
+                                                        StrideType::InnerStrideAtCompileTime> {
   // Tag 1: distinct from MapBase's dimensions.
-  using StrideStorage = internal::variable_if_dynamic_pair<Index, StrideType::OuterStrideAtCompileTime,
-                                                           StrideType::InnerStrideAtCompileTime, 1>;
+  using StrideStorage = internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
+                                                            StrideType::InnerStrideAtCompileTime>;
 
  public:
   using Base = MapBase<Map>;
@@ -107,16 +107,16 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
 
   using PointerType = typename Base::PointerType;
   using PointerArgType = PointerType;
-  EIGEN_DEVICE_FUNC constexpr inline PointerType cast_to_pointer_type(PointerArgType ptr) const { return ptr; }
+  EIGEN_DEVICE_FUNC static constexpr inline PointerType cast_to_pointer_type(PointerArgType ptr) { return ptr; }
 
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const {
-    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::pairSecond();
+    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::template held<1>();
     return StrideType::InnerStrideAtCompileTime == 0 ? 1 : Index(StrideType::InnerStrideAtCompileTime);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
     EIGEN_IF_CONSTEXPR (Base::OuterStrideAtCompileTime != Dynamic) return Base::OuterStrideAtCompileTime;
-    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::pairFirst()
+    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::template held<0>()
            : IsVectorAtCompileTime                   ? (this->size() * innerStride())
            : int(Flags) & RowMajorBit                ? (this->cols() * innerStride())
                                                      : (this->rows() * innerStride());

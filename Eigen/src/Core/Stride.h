@@ -53,10 +53,10 @@ namespace Eigen {
  * \sa class InnerStride, class OuterStride, \ref TopicStorageOrders
  */
 template <int OuterStrideAtCompileTime_, int InnerStrideAtCompileTime_>
-class Stride
-    : private internal::variable_if_dynamic_pair<Eigen::Index, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_> {
+class Stride : private internal::variable_if_dynamic_array<Eigen::Index, 0, OuterStrideAtCompileTime_,
+                                                           InnerStrideAtCompileTime_> {
   using Storage =
-      internal::variable_if_dynamic_pair<Eigen::Index, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>;
+      internal::variable_if_dynamic_array<Eigen::Index, 0, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>;
 
  public:
   using Index = Eigen::Index;  ///< \deprecated since Eigen 3.3
@@ -75,15 +75,15 @@ class Stride
 
   /** Copy assignment operator */
   EIGEN_DEVICE_FUNC constexpr Stride& operator=(const Stride& other) {
-    Storage::setPairFirst(other.outer());
-    Storage::setPairSecond(other.inner());
+    Storage::template setHeld<0>(other.outer());
+    Storage::template setHeld<1>(other.inner());
     return *this;
   }
 
   /** \returns the outer stride */
-  EIGEN_DEVICE_FUNC constexpr Index outer() const { return Storage::pairFirst(); }
+  EIGEN_DEVICE_FUNC constexpr Index outer() const { return Storage::template held<0>(); }
   /** \returns the inner stride */
-  EIGEN_DEVICE_FUNC constexpr Index inner() const { return Storage::pairSecond(); }
+  EIGEN_DEVICE_FUNC constexpr Index inner() const { return Storage::template held<1>(); }
 };
 
 /** \brief Convenience specialization of Stride to specify only an inner stride

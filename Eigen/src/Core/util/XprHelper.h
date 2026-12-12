@@ -199,107 +199,118 @@ class variable_if_dynamicindex<T, DynamicIndex> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T value) { m_value = value; }
 };
 
-/** \internal One value, fixed at compile time or Dynamic, as with variable_if_dynamic, to be inherited as
- * variable_if_dynamic_pair is. Unlike variable_if_dynamic it has no conversion operator, which would make the class
- * inheriting it convertible to T in overload resolution, and its accessor is not named value(), which DenseBase has.
+/** \internal The compile-time properties of a list of values, each fixed at compile time or Dynamic. */
+template <int... Values>
+struct dynamic_value_list {
+  static_assert(sizeof...(Values) > 0, "a list of no values");
+  static constexpr int size = sizeof...(Values);
+  // The trailing 0 keeps the array nonempty.
+  EIGEN_DEVICE_FUNC static constexpr int value(int i) {
+    const int values[] = {Values..., 0};
+    return values[i];
+  }
+  // The number of Dynamic values among the first n.
+  EIGEN_DEVICE_FUNC static constexpr int dynamicBefore(int n) {
+    int count = 0;
+    for (int i = 0; i < n; ++i) count += value(i) == Dynamic ? 1 : 0;
+    return count;
+  }
+  // The position of the k-th Dynamic value.
+  EIGEN_DEVICE_FUNC static constexpr int positionOfDynamic(int k) {
+    int i = 0;
+    for (int seen = 0; value(i) != Dynamic || seen++ != k; ++i) {
+    }
+    return i;
+  }
+};
+
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T nth_argument(int, T first) {
+  return first;
+}
+template <typename T, typename... Ts>
+EIGEN_DEVICE_FUNC constexpr T nth_argument(int n, T first, Ts... rest) {
+  return n == 0 ? first : nth_argument<T>(n - 1, rest...);
+}
+
+/** \internal Values, each fixed at compile time or Dynamic, as with variable_if_dynamic, read with held<Pos>().
+ * Only the Dynamic values are stored, in an array. A data member of empty class type still occupies at least one byte,
+ * so a class that holds compile-time values without paying for them inherits this instead. Distinct Tags tell apart
+ * several such bases of one class with the same Values, which must not share a type. Unlike variable_if_dynamic it has
+ * no conversion operator, which would make the class inheriting it convertible to T in overload resolution. Names of
+ * private bases still take part in member lookup on the inheriting class, so the accessors have names that expression
+ * classes and their plugins do not use.
  */
-template <typename T, int Value, int Tag = 0>
-class variable_if_dynamic_single {
+template <typename T, int Tag, int DynamicCount, int... Values>
+class variable_if_dynamic_array_impl {
+  using List = dynamic_value_list<Values...>;
+  T m_heldValues[DynamicCount];
+
+  template <int... Ks, typename... Ts>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_array_impl(std::integer_sequence<int, Ks...>,
+                                                                                 Ts... values) noexcept
+      : m_heldValues{nth_argument<T>(List::positionOfDynamic(Ks), values...)...} {
+#ifndef EIGEN_NO_DEBUG
+    const T all[] = {values...};
+    for (int i = 0; i < List::size; ++i) eigen_plain_assert(List::value(i) == Dynamic || all[i] == T(List::value(i)));
+#endif
+  }
+
  public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_single(T v) noexcept {
+  template <typename... Args>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_array_impl(Args... values) noexcept
+      : variable_if_dynamic_array_impl(std::make_integer_sequence<int, DynamicCount>(), T(values)...) {
+    static_assert(sizeof...(Args) == List::size, "one argument per value");
+  }
+
+  template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return T(List::value(Pos));
+  }
+  template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return m_heldValues[List::dynamicBefore(Pos)];
+  }
+  template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_plain_assert(v == T(Value));
+    eigen_assert(v == T(List::value(Pos)));
   }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T singleValue() { return T(Value); }
+  template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) {
+    m_heldValues[List::dynamicBefore(Pos)] = v;
+  }
 };
 
-template <typename T, int Tag>
-class variable_if_dynamic_single<T, Dynamic, Tag> {
-  T m_value;
+template <typename T, int Tag, int... Values>
+class variable_if_dynamic_array_impl<T, Tag, 0, Values...> {
+  using List = dynamic_value_list<Values...>;
 
  public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_single(T v) noexcept : m_value(v) {}
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T singleValue() const { return m_value; }
-};
-
-/** \internal Two values, each fixed at compile time or Dynamic, as with variable_if_dynamic. Only the Dynamic
- * values are stored. A data member of empty class type still occupies at least one byte, so a class that holds
- * compile-time values without paying for them inherits this instead. Distinct Tags tell apart several such bases of
- * one class, which must not share a type. Names of private bases still take part in member lookup on the inheriting
- * class, so the accessors have names that expression classes and their plugins do not use.
- */
-template <typename T, int First, int Second, int Tag = 0, bool FirstIsDynamic = First == Dynamic,
-          bool SecondIsDynamic = Second == Dynamic>
-class variable_if_dynamic_pair {
- public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept {
-    EIGEN_ONLY_USED_FOR_DEBUG(first);
-    EIGEN_ONLY_USED_FOR_DEBUG(second);
-    eigen_plain_assert(first == T(First) && second == T(Second));
+  template <typename... Args>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_array_impl(Args... values) noexcept {
+    static_assert(sizeof...(Args) == List::size, "one argument per value");
+    const T all[] = {T(values)...};
+    EIGEN_ONLY_USED_FOR_DEBUG(all);
+#ifndef EIGEN_NO_DEBUG
+    for (int i = 0; i < List::size; ++i) eigen_plain_assert(all[i] == T(List::value(i)));
+#endif
   }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairFirst() { return T(First); }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairSecond() { return T(Second); }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) const {
+
+  template <int Pos>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return T(List::value(Pos));
+  }
+  template <int Pos>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(First));
-  }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) const {
-    EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(Second));
+    eigen_assert(v == T(List::value(Pos)));
   }
 };
 
-template <typename T, int First, int Second, int Tag>
-class variable_if_dynamic_pair<T, First, Second, Tag, true, false> {
-  T m_first;
-
- public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
-      : m_first(first) {
-    EIGEN_ONLY_USED_FOR_DEBUG(second);
-    eigen_plain_assert(second == T(Second));
-  }
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairFirst() const { return m_first; }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairSecond() { return T(Second); }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) { m_first = v; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) const {
-    EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(Second));
-  }
-};
-
-template <typename T, int First, int Second, int Tag>
-class variable_if_dynamic_pair<T, First, Second, Tag, false, true> {
-  T m_second;
-
- public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
-      : m_second(second) {
-    EIGEN_ONLY_USED_FOR_DEBUG(first);
-    eigen_plain_assert(first == T(First));
-  }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairFirst() { return T(First); }
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairSecond() const { return m_second; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) const {
-    EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(First));
-  }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) { m_second = v; }
-};
-
-template <typename T, int First, int Second, int Tag>
-class variable_if_dynamic_pair<T, First, Second, Tag, true, true> {
-  T m_first;
-  T m_second;
-
- public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
-      : m_first(first), m_second(second) {}
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairFirst() const { return m_first; }
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairSecond() const { return m_second; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) { m_first = v; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) { m_second = v; }
-};
+template <typename T, int Tag, int... Values>
+using variable_if_dynamic_array =
+    variable_if_dynamic_array_impl<T, Tag, dynamic_value_list<Values...>::dynamicBefore(sizeof...(Values)), Values...>;
 
 /** \internal Holds a copy of a functor, read through func(), at the least storage the functor allows:
  * - A functor that is empty, trivially default constructible and trivially copyable holds no state, so none is stored

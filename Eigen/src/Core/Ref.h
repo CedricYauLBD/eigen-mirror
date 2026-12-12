@@ -60,26 +60,27 @@ struct traits<RefBase<Derived> > : public traits<Derived> {};
 template <typename Derived>
 class RefBase
     : public MapBase<Derived>,
-      private internal::variable_if_dynamic_pair<Index, internal::traits<Derived>::StrideType::OuterStrideAtCompileTime,
-                                                 internal::traits<Derived>::StrideType::InnerStrideAtCompileTime, 1> {
+      private internal::variable_if_dynamic_array<Index, 1,
+                                                  internal::traits<Derived>::StrideType::OuterStrideAtCompileTime,
+                                                  internal::traits<Derived>::StrideType::InnerStrideAtCompileTime> {
   using PlainObjectType = typename internal::traits<Derived>::PlainObjectType;
   using StrideType = typename internal::traits<Derived>::StrideType;
   // Tag 1: distinct from MapBase's dimensions.
-  using StrideStorage = internal::variable_if_dynamic_pair<Index, StrideType::OuterStrideAtCompileTime,
-                                                           StrideType::InnerStrideAtCompileTime, 1>;
+  using StrideStorage = internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
+                                                            StrideType::InnerStrideAtCompileTime>;
 
  public:
   using Base = MapBase<Derived>;
   EIGEN_DENSE_PUBLIC_INTERFACE(RefBase)
 
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const {
-    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::pairSecond();
+    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::template held<1>();
     return StrideType::InnerStrideAtCompileTime == 0 ? 1 : Index(StrideType::InnerStrideAtCompileTime);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
     EIGEN_IF_CONSTEXPR (Base::OuterStrideAtCompileTime != Dynamic) return Base::OuterStrideAtCompileTime;
-    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::pairFirst()
+    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::template held<0>()
            : IsVectorAtCompileTime                   ? this->size() * innerStride()
            : int(Flags) & RowMajorBit                ? this->cols() * innerStride()
                                                      : this->rows() * innerStride();
@@ -195,8 +196,8 @@ class RefBase
     }
 
     internal::construct_at<Base>(this, expr.data(), rows, cols);
-    StrideStorage::setPairFirst((StrideType::OuterStrideAtCompileTime == 0) ? 0 : outer_stride);
-    StrideStorage::setPairSecond((StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
+    StrideStorage::template setHeld<0>((StrideType::OuterStrideAtCompileTime == 0) ? 0 : outer_stride);
+    StrideStorage::template setHeld<1>((StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
     return true;
   }
 };
