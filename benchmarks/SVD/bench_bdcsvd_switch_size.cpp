@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <complex>
-#include <cstdlib>
 #include <vector>
 
 #ifndef SCALAR
@@ -60,7 +59,8 @@ static void BM_BDCSVDSwitchSize(benchmark::State& state) {
   }
 
   constexpr int kBatchSize = 4;
-  std::srand(12345);
+  // Seeds the generator behind Random() whichever one is configured; std::srand() does not reach the PCG one.
+  Eigen::setRandomSeed(12345);
   std::vector<Matrix> inputs;
   std::vector<RealVector> diagonals, superdiagonals;
   Eigen::BDCSVD<Matrix, Options> solver(rows, cols);
