@@ -301,6 +301,8 @@ bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, In
   core.diagonal().head(dim * m).array() += Scalar(1);
   core.diagonal().tail(dim * m).array() -= Scalar(1);
   const PartialPivLU<MatrixType> lu(core);
+  if (!(lu.rcond() > Scalar(numext::maxi(n, core.rows())) * NumTraits<Scalar>::epsilon()))
+    return DenseGaussNewtonStep(pts, degree, params, step);
   const auto solveNormal = [&](const VectorType& rhs) -> VectorType {
     const VectorType y = invSqrtDelta.cwiseProduct(rhs);
     return invSqrtDelta.cwiseProduct(y - W * lu.solve(W.transpose() * y));
@@ -343,7 +345,7 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
 
   // With n == degree+1 distinct parameters the curve interpolates the points: nothing to optimize.
   const Index numFree = n - 2;
-  if (numFree > 0 && n > degree + 1) {
+  if (degree >= 1 && numFree > 0 && n > degree + 1) {
     // r(t) = P^perp(t) x is linear in x, so x / s with s = max |x_ij| has the same minimizer and keeps the squared
     // residual clear of underflow and overflow. The final linear fit below uses the original points.
     Array<Scalar, BezierType::Dimension, Dynamic> X = pts.array();
