@@ -2274,9 +2274,10 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 }
 // C (+)= alpha * A * B on operands read in place, for products too small to repay packing them (gemm_unpacked_wins).
 // A is column-major; B has a depth stride and a column stride, so it can be either order. Rows are covered by groups
-// of at most mr / LhsProgress packets and columns by blocks of nr (the last one of 4, where nr is 8 and at most 4
-// columns remain), the last packet and the last block moved back to end at the last row and column. Half and quarter
-// packets cover rows < LhsProgress.
+// of at most mr / LhsProgress packets. Column blocks normally span nr columns. A single packet can span eight
+// columns even when nr is four, and a tail of at most four columns uses a four-column block when nr is eight.
+// The last packet and block move back to end at the last row and column. Half and quarter packets cover rows <
+// LhsProgress.
 template <typename Scalar, typename Index>
 struct gemm_unpacked_kernel {
   using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketFull>;
@@ -2345,6 +2346,11 @@ struct gemm_unpacked_kernel {
       op.rhsColStride, op.res + row + (start) * op.resStride, op.resStride, op.depth, int((from) - (start)), op.alpha, \
       op.overwrite)
     Index j = 0;
+    // With one packet, eight independent sums hide FMA latency without changing the order of each sum.
+    // Keep the four-column block for the tail.
+    EIGEN_IF_CONSTEXPR (MrPackets == 1 && kCols == 4 && Traits::NumberOfRegisters >= 10) {
+      for (; j + 8 <= op.cols; j += 8) EIGEN_GEMM_UNPACKED_BLOCK(8, j, j);
+    }
     for (; j + kCols <= op.cols; j += kCols) EIGEN_GEMM_UNPACKED_BLOCK(kCols, j, j);
     if (j == op.cols) return;
     // A block of 8 has a half block for the remainders that fit one.
