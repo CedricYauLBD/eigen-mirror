@@ -146,10 +146,13 @@ sources must not reference. A grid that seems to need `Apply()` can be written b
    time; concurrent benchmarks invalidate both measurements.
 2. Keep the machine, CPU affinity, power/governor policy, thermal state, compiler, flags, ISA, and dependencies as
    constant as practical. Disclose anything that could not be controlled.
-3. Use multiple repetitions, for example `--benchmark_repetitions=10`. Retain the raw results. Compare medians plus a
-   dispersion measure such as MAD, IQR, or standard deviation; do not select the best run.
-4. For before/after binaries, alternate separate invocations (`A, B, A, B`) to expose thermal or background-load
-   drift. Use the same benchmark filter and arguments for each pair.
+3. Use multiple repetitions. For CPU microbenchmarks, start the trial with ten repetitions of at least 10 ms each
+   (`--benchmark_repetitions=10 --benchmark_min_time=0.01s` in Google Benchmark). If timings vary widely within an
+   invocation, try longer repetitions before choosing m from the trial CV in [Paired Comparisons](#paired-comparisons).
+   Retain the raw results. Compare medians plus a dispersion measure such as MAD, IQR, or standard deviation.
+   Do not select the best run.
+4. Alternate which binary runs first in each pair (`A, B` then `B, A`) to expose thermal or background-load drift.
+   Use the same benchmark filter and arguments for each pair.
 5. Decide each before/after case by the rule in [Paired Comparisons](#paired-comparisons). Do not call a difference a
    win or a regression unless that rule gives the verdict.
 
