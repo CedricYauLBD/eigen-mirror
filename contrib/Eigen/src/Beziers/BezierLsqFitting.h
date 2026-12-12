@@ -110,9 +110,9 @@ struct BezierLsqFitting {
    * With \f$ A P = Q_1 R \f$, \f$ c_j = A^+ x_j \f$, \f$ r_j = x_j - A c_j \f$ and \f$ D_j = \mathrm{diag}(A' c_j) \f$,
    * each coordinate block of the Jacobian is \f$ -D_j + Q_1 (Q_1^T D_j - E\,\mathrm{diag}(r_j)) \f$ with
    * \f$ E = R^{-T} (A' P)^T \f$, and \f$ Q_1^T r_j = 0 \f$. Hence \f$ J_F^T J_F = \Delta + U S U^T \f$ with
-   * \f$ \Delta = \sum_j D_j^2 \f$ diagonal and \f$ U \f$ of rank at most \f$ 2dm \f$. The Woodbury identity solves these
-   * normal equations, and iterative refinement with residuals formed from \f$ J_F \f$ itself brings the step to the
-   * accuracy of a dense least-squares solve, in \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ overall. When \f$ A \f$ is rank
+   * \f$ \Delta = \sum_j D_j^2 \f$ diagonal and \f$ U \f$ of rank at most \f$ 2dm \f$. The Woodbury identity solves
+   * these normal equations, and iterative refinement with residuals formed from \f$ J_F \f$ itself brings the step to
+   * the accuracy of a dense least-squares solve, in \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ overall. When \f$ A \f$ is rank
    * deficient, \f$ \Delta \f$ is singular or the refinement does not converge, the step is computed from the dense
    * Jacobian instead (minimum-norm least-squares solution).
    *
