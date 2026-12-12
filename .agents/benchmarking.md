@@ -182,11 +182,12 @@ is a parameter of the rule: the largest slowdown that may go undetected.
 4. Take the median of the repetitions as the time t of a run. Choose m such that cv/√m ≤ δ/7, where cv is the `_cv`
    aggregate of a trial run: m ≥ (7 · cv/δ)². For δ = 3.5%, `--benchmark_repetitions=10` is enough for cv ≤ 1.5%.
    More repetitions do not replace pairs, because they do not sample the variation between invocations.
-5. For each case, compute one S per pair and sort them: S(1) ≤ … ≤ S(n). The interval is [L, U] = [S(1), S(n)] for
-   n = 6, and [S(2), S(n−1)] for n = 9 or 12.
+5. For each case, sort the pair speedups in ascending order, S(1) ≤ … ≤ S(n). Use [L, U] = [S(1), S(6)] for
+   n = 6 and [S(2), S(8)] for n = 9.
 6. Read the verdict of the case from the table below.
-7. Measure an inconclusive case once more, with 12 new pairs, and judge it by the new pairs alone. Report a case that
-   stays inconclusive as inconclusive.
+7. If the first verdict is inconclusive, measure 24 fresh pairs once, alternating which binary runs first.
+   Use only those 24 speedups for the median and the interval [S(6), S(19)] after sorting.
+   If the verdict remains inconclusive, report it as inconclusive.
 
 | Interval | Verdict |
 |---|---|
@@ -196,15 +197,17 @@ is a parameter of the rule: the largest slowdown that may go undetected.
 | L < 1 − δ ≤ U | Inconclusive |
 | U < 1 − δ | Regression |
 
-[L, U] is a distribution-free confidence interval for the median θ of S. For n independent pairs and any continuous
-noise distribution,
+[L, U] is a distribution-free confidence interval for the median θ of S. For independent pairs from the same
+continuous distribution, the coverage of each round is
 
     P(S(k) ≤ θ ≤ S(n+1−k)) = 1 − 2 · P(Bin(n, ½) ≤ k − 1),
 
-which is 96.9% for n = 6, k = 1 and 96.1% for n = 9, k = 2. Five pairs reach only 93.8%. A case whose true speedup is
-1 − δ therefore passes with probability at most 2.5%. The second measurement keeps that bound, since
-2⁻⁶ + P(Bin(12, ½) ≤ 1) = 1.6% + 0.3%. With n = 9 or 12 the interval ignores the most extreme pair on each side, so
-one stray run does not decide the verdict.
+which is 96.9% for (n, k) = (6, 1), 96.1% for (9, 2) and 99.34% for (24, 6). Five pairs reach only 93.8%.
+
+At θ = 1 − δ, the probability that L ≥ 1 − δ in the first round is p = 1/64 for six pairs or 10/512 for nine.
+Only an inconclusive first round triggers the retry, with probability 1 − 2p. Across both rounds the probability
+of ruling out a regression at the margin is p + (1 − 2p) · P(Bin(24, ½) ≤ 5). This is 1.88% or 2.27% respectively,
+below the 2.5% limit per case.
 
 - Do not drop a pair because it looks like an outlier. A choice made after seeing the data lets real regressions pass.
 - Do not add pairs until the verdict changes. Stopping at the first good result also lets real regressions pass.
