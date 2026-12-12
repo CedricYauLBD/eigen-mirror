@@ -475,6 +475,33 @@ void check_lsq_near_coalescent() {
   VERIFY(curve_squared_residual(bezier, params, pts) <= linear);
 }
 
+// Shifting the data far from the origin must not change the fit beyond the rounding of the shifted data,
+// delta = shift * eps relative to the extent. Without centering, the parameters moved by up to 0.05 (more than 50 delta
+// in a third of the cases); with it, by at most 9e-6 (4 delta) over 2000 cases, and the residual by at most 9e-5.
+void check_lsq_far_from_origin() {
+  using ParameterVectorType = Bezier2d::ParameterVectorType;
+  const Index n = 30;
+  const double shift = 1e10;
+  const double delta = shift * NumTraits<double>::epsilon();
+  Array<double, 2, Dynamic> pts(2, n);
+  for (Index i = 0; i < n; ++i) {
+    const double angle = EIGEN_PI * double(i) / double(n - 1);
+    pts.col(i) << std::cos(angle), std::sin(angle);
+  }
+  pts += 0.05 * Array<double, 2, Dynamic>::Random(2, n);
+  const Array<double, 2, Dynamic> shifted = pts + shift;
+
+  ParameterVectorType chord, params, shiftedParams;
+  BezierFitting<Bezier2d>::ChordLengths(pts, chord);
+  params = chord;
+  shiftedParams = chord;
+  const Bezier2d bezier = BezierLsqFitting<Bezier2d>::Fit(pts, 3, params);
+  const Bezier2d shiftedBezier = BezierLsqFitting<Bezier2d>::Fit(shifted, 3, shiftedParams);
+  VERIFY((shiftedParams - params).abs().maxCoeff() <= 50 * delta);
+  const double residual = curve_squared_residual(bezier, params, pts);
+  VERIFY(curve_squared_residual(shiftedBezier, shiftedParams, shifted) <= (1 + 500 * delta) * residual);
+}
+
 template <typename BezierType>
 void check_lsq_fitting() {
   using Scalar = typename BezierType::Scalar;
@@ -732,6 +759,7 @@ EIGEN_DECLARE_TEST(beziers) {
   CALL_SUBTEST(eval_reference_curves());
   CALL_SUBTEST(check_lsq_recovery());
   CALL_SUBTEST(check_lsq_near_coalescent());
+  for (int i = 0; i < 10; ++i) CALL_SUBTEST(check_lsq_far_from_origin());
   CALL_SUBTEST(check_lsq_fitting_data2d());
   CALL_SUBTEST((check_aligned_new<Bezier<float, 2, 3> >()));
   CALL_SUBTEST((check_aligned_new<Bezier<double, 2, 3> >()));
