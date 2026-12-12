@@ -341,9 +341,10 @@ EIGEN_STRONG_INLINE void gemm_run_overwrite(Index rows, Index cols, Index depth,
                                 resIncr, resStride, alpha, blocking, info);
 }
 
-// Whether small float and double products may run gemm_unpacked_kernel. Defaults to 1 on x86-64 with GCC or clang.
+// Whether small float and double products may run gemm_unpacked_kernel.
 #ifndef EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS
-#if EIGEN_ARCH_x86_64 && (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
+#if (EIGEN_ARCH_x86_64 || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))) && \
+    (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
 #define EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS 1
 #else
 #define EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS 0
@@ -361,8 +362,9 @@ struct gemm_has_unpacked_kernel<Scalar, Scalar, Index, true>
 
 // Whether the product runs on the unpacked kernel, which needs operands that the cache holds and the prefetcher
 // follows without the copy that packing makes. Either each of A, B and C spans at most the L1 data cache, the gaps its
-// strides leave included, so that no stride makes its columns evict one another. Or each is contiguous, with columns
-// (rows, for a row-major rhs) of at most 1 KB, and takes at most a quarter of L2 and at most 128 KB.
+// strides leave included, so that no stride makes its columns evict one another. Outside AArch64 NEON we also admit
+// contiguous operands with columns (rows for a row-major rhs) of at most 1 KB, each operand occupying at most
+// a quarter of L2 and at most 128 KB.
 template <typename Scalar, typename Index>
 EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth, Index lhsStride, Index rhsDepthStride,
                                             Index rhsColStride, Index resStride) {
@@ -372,12 +374,11 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
   // is the same for every Index.
   using Size = std::int64_t;
   constexpr Size kMaxSize = Size(1) << 30;
-  constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
 #ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
   // The cache model of evaluateProductBlockingSizesHeuristic, so that test-sized products still pack and block.
-  const std::ptrdiff_t l1Bytes = 9 * 1024, l2Bytes = 32 * 1024;
+  const std::ptrdiff_t l1Bytes = 9 * 1024;
 #else
-  const std::ptrdiff_t l1Bytes = l1CacheSize(), l2Bytes = l2CacheSize();
+  const std::ptrdiff_t l1Bytes = l1CacheSize();
 #endif
   const Size l1 = numext::mini<Size>(Size(l1Bytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
   // (outer - 1) * stride + inner <= l1. A single column has no stride to bound.
@@ -387,6 +388,16 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
   if (spans(depth, lhsStride, rows) && spans(cols, resStride, rows) && spans(cols, rhsColStride, 1) &&
       spans(depth, rhsDepthStride, (Size(cols) - 1) * Size(rhsColStride) + 1))
     return true;
+#if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
+  // On Cortex-A76 packing pays again for dense products beyond L1.
+  return false;
+#else
+  constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
+#ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
+  const std::ptrdiff_t l2Bytes = 32 * 1024;
+#else
+  const std::ptrdiff_t l2Bytes = l2CacheSize();
+#endif
   const std::ptrdiff_t denseBytes = numext::mini<std::ptrdiff_t>(l2Bytes / 4, 128 * 1024);
   const Size most = numext::mini<Size>(Size(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
   auto dense = [&](Size outer, Size stride, Size inner) {
@@ -395,6 +406,7 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
   return dense(depth, lhsStride, rows) && dense(cols, resStride, rows) &&
          (rhsDepthStride == 1 ? dense(cols, rhsColStride, depth)
                               : rhsColStride == 1 && dense(depth, rhsDepthStride, cols));
+#endif
 }
 // Runs the product on the unpacked kernel where that wins, and returns whether it did. The false overload keeps the
 // kernel out of every other instantiation.

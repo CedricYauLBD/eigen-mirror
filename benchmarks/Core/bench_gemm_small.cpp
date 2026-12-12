@@ -107,5 +107,6 @@ BENCHMARK(BM_EigenGemmSmallShape)
     ->ArgsProduct({{16, 32}, {16, 32}, {256, 1024}, {0, 4096}})
     ->ArgsProduct({{256, 1024}, {16, 32}, {16, 32}, {0, 4096}})
     ->ArgsProduct({{16, 32}, {256, 1024}, {16, 32}, {0, 4096}})
-    // Rows of a single packet, which leave a block of four columns four multiply-adds in flight.
-    ->ArgsProduct({{4, 8}, {32}, {32, 256}, {0}});
+    // Single packets and both sides of an eight-column block boundary.
+    ->ArgsProduct({{2, 4, 8, 16}, {32}, {32, 128, 256}, {0}})
+    ->ArgsProduct({{4, 8, 16}, {7, 8, 9, 13, 15, 17}, {64}, {0}});

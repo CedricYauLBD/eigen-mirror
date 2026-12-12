@@ -1755,10 +1755,10 @@ struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, true> {
 // Every accumulator is one sum over the depth, in order, so a coefficient has the same bits whatever the rows and
 // columns of the product around it. The second accumulator of gebp_micro_panel_impl's 1-packet block would end that.
 template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename FullLhsPacket>
-EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Scalar* lhs, Index_ lhsStride, Index_ last,
-                                                   const Scalar* rhs, Index_ rhsDepthStride, Index_ rhsColStride,
-                                                   Scalar* res, Index_ resStride, Index_ depth, int firstCol,
-                                                   Scalar alpha, bool overwrite) {
+EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Scalar* lhsBase, Index_ lhsStride,
+                                                   Index_ last, const Scalar* rhsBase, Index_ rhsDepthStride,
+                                                   Index_ rhsColStride, Scalar* res, Index_ resStride, Index_ depth,
+                                                   int firstCol, Scalar alpha, bool overwrite) {
   using LhsPacketLocal = typename GEBPTraits::LhsPacket;
   using ResPacketLocal = typename GEBPTraits::ResPacket;
   using AccPacketLocal = typename GEBPTraits::AccPacket;
@@ -1776,33 +1776,22 @@ EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Sca
   EIGEN_GEBP_UNROLL_ACCUMULATORS
   for (int n = 0; n < MrPackets * NrCols; ++n) traits.initAcc(C[n]);
 
-#define EIGEN_GEBP_UNPACKED_STEP                                                                             \
-  do {                                                                                                       \
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs, A[0]);                                  \
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned(lhs + LhsProg, A[1]);                        \
-    traits.loadLhsUnaligned(lhs + last, A[MrPackets - 1]);                                                   \
-    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, rhs, rhs + rhsHighOffset, rhsColStride, A, C); \
-    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                                        \
-    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, C);                        \
-    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(C);                     \
-    lhs += lhsStride;                                                                                        \
-    rhs += rhsDepthStride;                                                                                   \
-  } while (false)
-
-  Index_ rhsHighOffset = 4 * rhsColStride;
-  Index_ k = 0;
-#if EIGEN_COMP_CLANG && EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_AVX512)
-  // clang steps through the 8 rhs columns of a depth step with a chain of adds, which is slower than the multiply-adds
-  // of a single packet. It cannot chain through an offset that it cannot relate to rhsColStride, and unrolled it would
-  // spill the offsets of the copies.
-  EIGEN_IF_CONSTEXPR (MrPackets == 1 && NrCols == 8) {
-    __asm__("" : "+r"(rhsHighOffset));
-#pragma clang loop unroll(disable)
-    for (; k < depth; ++k) EIGEN_GEBP_UNPACKED_STEP;
-  }
+  Index_ rhsHighOffset = NrCols > 4 ? 4 * rhsColStride : 0;
+#if EIGEN_COMP_CLANG && (EIGEN_ARCH_x86_64 || EIGEN_ARCH_ARM64)
+  // Break clang's chain of dependent address updates into two groups of four columns.
+  EIGEN_IF_CONSTEXPR (NrCols == 8) __asm__("" : "+r"(rhsHighOffset));
 #endif
-  for (; k < depth; ++k) EIGEN_GEBP_UNPACKED_STEP;
-#undef EIGEN_GEBP_UNPACKED_STEP
+  for (Index_ k = 0; k < depth; ++k) {
+    const Scalar* lhs = lhsBase + k * lhsStride;
+    const Scalar* rhs = rhsBase + k * rhsDepthStride;
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs, A[0]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned(lhs + LhsProg, A[1]);
+    traits.loadLhsUnaligned(lhs + last, A[MrPackets - 1]);
+    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, rhs, rhs + rhsHighOffset, rhsColStride, A, C);
+    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);
+    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, C);
+    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(C);
+  }
 
   const ResPacketLocal alphav = pset1<ResPacketLocal>(alpha);
   EIGEN_GEBP_UNROLL_ACCUMULATORS
@@ -2275,9 +2264,8 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 // C (+)= alpha * A * B on operands read in place, for products too small to repay packing them (gemm_unpacked_wins).
 // A is column-major; B has a depth stride and a column stride, so it can be either order. Rows are covered by groups
 // of at most mr / LhsProgress packets. Column blocks normally span nr columns. A single packet can span eight
-// columns even when nr is four, and a tail of at most four columns uses a four-column block when nr is eight.
-// The last packet and block move back to end at the last row and column. Half and quarter packets cover rows <
-// LhsProgress.
+// columns even when nr is four. One or two four-column blocks cover the tail of an eight-column loop.
+// The last packet and block move back to end at the last row and column. Narrow packets cover rows < LhsProgress.
 template <typename Scalar, typename Index>
 struct gemm_unpacked_kernel {
   using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketFull>;
@@ -2345,22 +2333,19 @@ struct gemm_unpacked_kernel {
       traits, op.lhs + row, op.lhsStride, last, op.rhs + (start) * op.rhsColStride, op.rhsDepthStride,                 \
       op.rhsColStride, op.res + row + (start) * op.resStride, op.resStride, op.depth, int((from) - (start)), op.alpha, \
       op.overwrite)
+#ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
+    // Eight independent sums cover FMA latency with a single packet of rows.
+    constexpr int width = MrPackets == 1 && kCols == 4 && Traits::NumberOfRegisters >= 10 ? 8 : kCols;
+#else
+    constexpr int width = kCols;
+#endif
+    constexpr int tail = kCols == 8 ? 4 : kCols;
     Index j = 0;
-    // With one packet, eight independent sums hide FMA latency without changing the order of each sum.
-    // Keep the four-column block for the tail.
-    EIGEN_IF_CONSTEXPR (MrPackets == 1 && kCols == 4 && Traits::NumberOfRegisters >= 10) {
-      for (; j + 8 <= op.cols; j += 8) EIGEN_GEMM_UNPACKED_BLOCK(8, j, j);
+    for (; j + width <= op.cols; j += width) EIGEN_GEMM_UNPACKED_BLOCK(width, j, j);
+    for (; j < op.cols; j += tail) {
+      const Index start = numext::mini<Index>(j, op.cols - tail);
+      EIGEN_GEMM_UNPACKED_BLOCK(tail, start, j);
     }
-    for (; j + kCols <= op.cols; j += kCols) EIGEN_GEMM_UNPACKED_BLOCK(kCols, j, j);
-    if (j == op.cols) return;
-    // A block of 8 has a half block for the remainders that fit one.
-    EIGEN_IF_CONSTEXPR (kCols == 8) {
-      if (op.cols - j <= 4) {
-        EIGEN_GEMM_UNPACKED_BLOCK(4, op.cols - 4, j);
-        return;
-      }
-    }
-    EIGEN_GEMM_UNPACKED_BLOCK(kCols, op.cols - kCols, j);
 #undef EIGEN_GEMM_UNPACKED_BLOCK
   }
 

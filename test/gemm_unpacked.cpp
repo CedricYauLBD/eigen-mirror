@@ -236,6 +236,11 @@ void size_gate(std::true_type) {
   // most 1 KB that take at most a quarter of L2 and at most 128 KB. With this host's caches, and with an L2 on each
   // side of four times 128 KB.
   internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
+#if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
+  constexpr bool allow_dense = false;
+#else
+  constexpr bool allow_dense = true;
+#endif
   for (int model = 0; model < 3; ++model) {
     if (model == 1) setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
     if (model == 2) setCpuCacheSizes(48 * 1024, 2048 * 1024, l3);
@@ -257,16 +262,16 @@ void size_gate(std::true_type) {
               // A stride past a single column, or a single row of the rhs, leaves no gap.
               const bool contiguous_operands = gap == 0 || (gap == 1 && depth == 1) || (gap == 3 && rhs_outer == 1);
               const bool expected =
-                  in_l1 || (contiguous_operands && double(rows) * sz <= 1024 && double(rhs_inner) * sz <= 1024 &&
-                            double(rows) * double(depth) * sz <= most && double(rows) * double(cols) * sz <= most &&
-                            double(cols) * double(depth) * sz <= most);
+                  in_l1 || (allow_dense && contiguous_operands && double(rows) * sz <= 1024 &&
+                            double(rhs_inner) * sz <= 1024 && double(rows) * double(depth) * sz <= most &&
+                            double(rows) * double(cols) * sz <= most && double(cols) * double(depth) * sz <= most);
               VERIFY_IS_EQUAL(wins(rows, cols, depth, lhs_stride, rhs_row_major ? rhs_stride : Index(1),
                                    rhs_row_major ? Index(1) : rhs_stride, res_stride),
                               expected);
               if (!in_l1) ++(expected ? admitted : refused);
             }
     VERIFY(refused > 0);
-    VERIFY(admitted > 0 || most <= l1_bytes);
+    VERIFY(allow_dense ? (admitted > 0 || most <= l1_bytes) : admitted == 0);
   }
   internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
   // Sizes and strides whose products overflow Index.
@@ -408,6 +413,11 @@ void entry_points_reach_kernel(std::true_type) {
                                                         op.rhsColStride, op.resStride)));
     Res from_kernel = c0;
     op.res = from_kernel.data();
+    // With a single depth step, the unused strides need not be valid pointer offsets.
+    if (op.depth == 1) {
+      op.lhsStride = NumTraits<Index>::highest();
+      if (!rhs_col_major) op.rhsDepthStride = NumTraits<Index>::highest();
+    }
     Kernel::run(op);
     Res c = c0;
     c.noalias() += Scalar(-0.75) * a * b;
@@ -457,7 +467,8 @@ EIGEN_DECLARE_TEST(gemm_unpacked) {
                 (EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS && internal::gemm_unpacked_kernel<float, Index>::kAvailable)));
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<double, double, Index>::value ==
                 (EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS && internal::gemm_unpacked_kernel<double, Index>::kAvailable)));
-#if EIGEN_ARCH_x86_64 && (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && defined(EIGEN_VECTORIZE_SSE2)
+#if ((EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_SSE2)) || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))) && \
+    (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<float, float, Index>::value));
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<double, double, Index>::value));
 #endif
