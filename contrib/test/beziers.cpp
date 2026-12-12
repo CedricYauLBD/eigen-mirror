@@ -449,6 +449,23 @@ void check_lsq_recovery() {
   }
 }
 
+// From chord lengths, the line search used to accept t = (0, 0, 1 - 7.8e-16, 1): three distinct values, but a
+// numerically rank-deficient basis matrix, from which the middle control point came out as (11.11, -6.4e13).
+void check_lsq_near_coalescent() {
+  using ParameterVectorType = Bezier2d::ParameterVectorType;
+  Array<double, 2, 4> pts;
+  pts << 10., 10., 11., 11., 10., 10.1, 9.9, 10.;
+  ParameterVectorType params;
+  BezierFitting<Bezier2d>::ChordLengths(pts, params);
+  const double initial = BezierLsqFitting<Bezier2d>::SquaredResidual(pts, 2, params);
+  const Bezier2d bezier = BezierLsqFitting<Bezier2d>::Fit(pts, 2, params);
+  VERIFY(bezier.ctrls().allFinite());
+  VERIFY(((bezier.ctrls() - 10.5).abs() <= 1.).all());
+  double final_residual = 0.;
+  for (Index i = 0; i < pts.cols(); ++i) final_residual += (bezier(params(i)) - pts.col(i)).matrix().squaredNorm();
+  VERIFY(final_residual <= initial);
+}
+
 template <typename BezierType>
 void check_lsq_fitting() {
   using Scalar = typename BezierType::Scalar;
@@ -698,6 +715,7 @@ void beziers_all() {
 EIGEN_DECLARE_TEST(beziers) {
   CALL_SUBTEST(eval_reference_curves());
   CALL_SUBTEST(check_lsq_recovery());
+  CALL_SUBTEST(check_lsq_near_coalescent());
   CALL_SUBTEST(check_lsq_fitting_data2d());
   CALL_SUBTEST((check_aligned_new<Bezier<float, 2, 3> >()));
   CALL_SUBTEST((check_aligned_new<Bezier<double, 2, 3> >()));
