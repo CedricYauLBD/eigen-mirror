@@ -350,9 +350,9 @@ void dare_scipy_real_cases() {
   }
 }
 
-// Balancing leaves this pencil unchanged, but X is of order 1 / ||B||^2, so the state scaling has to be matched to the
-// solution. Over GCC and Clang builds with and without AVX2 and FMA, the relative residual is below 1 with the
-// matched scaling and at least 3e2 without it.
+// Balancing leaves this pencil unchanged, but ||X|| is of order 1 / ||B||^2, so the state scaling has to be matched to
+// the solution. -X solves the problem with -Q and -R. Over GCC and Clang builds with and without AVX2 and FMA, the
+// relative residual is about 1, against at least 190 without the matching.
 template <typename MatrixType>
 void dare_scaling_matched_to_solution() {
   const bool isSingle = std::is_same<typename MatrixType::RealScalar, float>::value;
@@ -362,6 +362,7 @@ void dare_scaling_matched_to_solution() {
   B *= std::ldexp(1.0, isSingle ? -7 : -14);
   const MatrixXd Id = MatrixXd::Identity(2, 2);
   check_real_dare_relative<MatrixType>(A, B, Id, Id, 30 * A.rows());
+  check_real_dare_relative<MatrixType>(A, B, -Id, -Id, 30 * A.rows());
 }
 
 // The generalized test cases of scipy.linalg.solve_discrete_are.

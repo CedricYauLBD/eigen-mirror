@@ -241,10 +241,10 @@ inline int riccati_half_round_even(int d) {
  * compute(..., false) never balances.
  *
  * A rounding error \f$ \delta \f$ in the scaled pencil can cost \f$ d_i^2 \delta \f$ in the residual, where \f$ d_i \f$
- * scales state \f$ i \f$, while a \f$ d_i \f$ far below \f$ \sqrt{X_{ii}} \f$ leaves the scaled solution large. If some
- * \f$ d_i \f$ is more than a factor 4 away from \f$ \sqrt{X_{ii}} \f$ rounded to a power of two, the solver therefore
- * solves the pencil once more with these powers of two as state scaling, and returns the solution with the smaller
- * relative residual.
+ * scales state \f$ i \f$, while a \f$ d_i \f$ far below \f$ \sqrt{|X_{ii}|} \f$ leaves the scaled solution large. If
+ * the residual is above rounding level and some \f$ d_i \f$ is more than a factor 4 away from
+ * \f$ 2^{\mathrm{round}(\log_2 \sqrt{|X_{ii}|})} \f$, the solver therefore solves the pencil once more with these
+ * powers of two as state scaling, and returns the solution with the smaller relative residual.
  *
  * The algorithm follows SciPy's \c scipy.linalg.solve_discrete_are, with these differences: the generalized equation
  * combines the stable subspace with the balanced \f$ E \f$ (SciPy uses the original one, which is wrong when
@@ -442,6 +442,9 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>& DiscreteAlgebraicRiccatiSolver<Matr
   DynamicMatrix X;
   RealVector balancing;
   m_info = solvePencil(A, B, Q, R, E, S, balance, rcondThreshold, X, balancing);
+  const RealScalar inf = NumTraits<RealScalar>::infinity();
+  BackwardErrorRatios ratios{inf, inf, inf};
+  if (balance && m_info == Success) ratios = backwardErrorRatios(A, B, Q, R, E, S, X, balancing);
   if (balancing.size() > 0) {
     // Balancing is essential for some badly scaled problems (e.g. DAREX 13 and 14), but costs accuracy for others,
     // notably when B is small. The unbalanced pencil is solved as well if the balanced solve fails or looks
@@ -452,28 +455,28 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>& DiscreteAlgebraicRiccatiSolver<Matr
     // this kept the more accurate solution in 40000 random problems like those of dare_random() whenever the
     // difference exceeded a factor 2, and triggered the second solve only for problems with B scaled by 10^-1 or
     // less. If balancing left the pencil unchanged, there is nothing to fall back to.
-    const RealScalar inf = NumTraits<RealScalar>::infinity();
-    const BackwardErrorRatios ratios =
-        m_info == Success ? backwardErrorRatios(A, B, Q, R, E, S, X, balancing) : BackwardErrorRatios{inf, inf, inf};
     if (!(ratios.original <= RealScalar(10) && ratios.balanced <= RealScalar(100))) {
       DynamicMatrix Xu;
       RealVector none;
-      if (solvePencil(A, B, Q, R, E, S, false, rcondThreshold, Xu, none) == Success &&
-          (m_info != Success || backwardErrorRatios(A, B, Q, R, E, S, Xu, balancing).original < ratios.original)) {
-        X.swap(Xu);
-        balancing.resize(0);
-        m_info = Success;
+      if (solvePencil(A, B, Q, R, E, S, false, rcondThreshold, Xu, none) == Success) {
+        const BackwardErrorRatios ratiosU = backwardErrorRatios(A, B, Q, R, E, S, Xu, balancing);
+        if (m_info != Success || ratiosU.original < ratios.original) {
+          X.swap(Xu);
+          ratios = ratiosU;
+          balancing.resize(0);
+          m_info = Success;
+        }
       }
     }
   }
+  // The third ratio decides here, since kappa hides the gain: the first solution of DAREX 14 has rho <= 2e-5, but
+  // rho_0 = 7 to 2.3e3, against rho_0 <= 4 with the matched scaling. Below 2 there is little left to gain.
   RealVector matched;
-  if (balance && m_info == Success && matchScalingToSolution(X, balancing, matched)) {
-    // Compared without kappa, which hides the gain: the first solution of DAREX 14 has rho <= 2e-5, but
-    // rho_0 = 7 to 2.3e3, against rho_0 <= 4 with the matched scaling.
+  if (balance && m_info == Success && !(ratios.withoutKappa <= RealScalar(2)) &&
+      matchScalingToSolution(X, balancing, matched)) {
     DynamicMatrix Xm;
     if (solvePencil(A, B, Q, R, E, S, true, rcondThreshold, Xm, balancing, &matched) == Success &&
-        backwardErrorRatios(A, B, Q, R, E, S, Xm, balancing).withoutKappa <
-            backwardErrorRatios(A, B, Q, R, E, S, X, balancing).withoutKappa)
+        backwardErrorRatios(A, B, Q, R, E, S, Xm, balancing).withoutKappa < ratios.withoutKappa)
       X.swap(Xm);
   }
   if (m_info == Success) m_X = X;
@@ -534,10 +537,11 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>::backwardErrorRatios(const DynamicMa
 }
 
 /** \internal
- * Computes the state scaling \p matched with \f$ d_i = 2^{\mathrm{round}(\log_2 \sqrt{X_{ii}})} \f$, for which the
- * scaled solution \f$ D^{-1} X D^{-1} \f$ has diagonal entries in [1/2, 2]. \p balancing is the scaling \p X was
- * computed with (empty for none). It is kept where \f$ X_{ii} / d_i^2 \f$ is not above the rounding error \f$ m
- * \varepsilon \max_j X_{jj} / d_j^2 \f$ of the scaled solution, e.g. for states that do not enter the cost.
+ * Computes the state scaling \p matched with \f$ d_i = 2^{\mathrm{round}(\log_2 \sqrt{|X_{ii}|})} \f$, for which the
+ * diagonal entries of the scaled solution \f$ D^{-1} X D^{-1} \f$ have absolute values in [1/2, 2]. \p balancing is the
+ * scaling \p X was computed with (empty for none). It is kept where \f$ |X_{ii}| / d_i^2 \f$ is not above the rounding
+ * error \f$ m \varepsilon \max_j |X_{jj}| / d_j^2 \f$ of the scaled solution, e.g. for states that do not enter the
+ * cost.
  *
  * \returns whether some \f$ d_i \f$ changes by more than a factor 4.
  */
@@ -547,12 +551,13 @@ bool DiscreteAlgebraicRiccatiSolver<MatrixType_>::matchScalingToSolution(const D
                                                                          RealVector& matched) {
   const Index m = X.rows();
   matched = balancing.size() > 0 ? balancing : RealVector::Ones(m);
-  const RealVector scaledDiagonal = X.diagonal().real().cwiseQuotient(matched.cwiseAbs2());
+  // |X_ii| / d_i^2, without forming d_i^2, which can overflow.
+  const RealVector scaledDiagonal = X.diagonal().real().cwiseAbs().cwiseQuotient(matched).cwiseQuotient(matched);
   const RealScalar noise = RealScalar(m) * NumTraits<RealScalar>::epsilon() * scaledDiagonal.maxCoeff();
   bool changed = false;
   for (Index i = 0; i < m; ++i) {
     if (!(scaledDiagonal(i) > noise)) continue;
-    const int e = static_cast<int>(numext::rint(numext::log2(numext::real(X(i, i))) / RealScalar(2)));
+    const int e = static_cast<int>(numext::rint(numext::log2(numext::abs(numext::real(X(i, i)))) / RealScalar(2)));
     const RealScalar d = numext::ldexp(RealScalar(1), e);
     changed = changed || d > RealScalar(4) * matched(i) || matched(i) > RealScalar(4) * d;
     matched(i) = d;
