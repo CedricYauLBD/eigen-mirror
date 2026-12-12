@@ -127,9 +127,9 @@ run time. However, these assertions do cost time and can thus be turned off.
    128 KB. The cache sizes are those that \c l1CacheSize() and \c l2CacheSize() return. The left factor of a
    column-major result has to be column-major, and the right factor of a row-major result row-major. The result needs
    at least a 128-bit packet of rows and 4 columns (8 with AVX-512), rows and columns exchanged for a row-major one.
-   A product that runs on several threads always packs. The two kernels sum in different orders, so the last bits of
-   a result can depend on which one ran. Define the macro to the same value in every translation unit. Default is 1
-   on x86-64 with GCC or clang, and 0 elsewhere.
+   A product that runs on several threads always packs. The packed kernel sums some rows of a product in another
+   order, so the last bits of a result can depend on which one ran. Define the macro to the same value in every
+   translation unit. Default is 1 on x86-64 with GCC or clang, and 0 elsewhere.
  - \b \c EIGEN_SME_FIXED_SIZE_GEMM_TO_COEFFBASED_THRESHOLD - the same compile-time bound for the scalar types the ARM
    SME GEMM kernel handles (\c float, \c std::complex<float>, and with FEAT_SME_F64F64 \c double and
    \c std::complex<double>). Default is 61, measured on Apple M4 Pro; other scalar types use

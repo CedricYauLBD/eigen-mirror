@@ -1752,6 +1752,8 @@ struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, true> {
 // Packet p holds rows p * LhsProgress, the last one rows last <= (MrPackets - 1) * LhsProgress. Where that overlaps
 // its predecessor both compute the same value, and every packet of a result column is loaded before any is stored,
 // so a shared row is updated once. Columns c < firstCol are computed and not stored.
+// Every accumulator is one sum over the depth, in order, so a coefficient has the same bits whatever the rows and
+// columns of the product around it. The second accumulator of gebp_micro_panel_impl's 1-packet block would end that.
 template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename FullLhsPacket>
 EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Scalar* lhs, Index_ lhsStride, Index_ last,
                                                    const Scalar* rhs, Index_ rhsDepthStride, Index_ rhsColStride,
@@ -1761,34 +1763,30 @@ EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Sca
   using ResPacketLocal = typename GEBPTraits::ResPacket;
   using AccPacketLocal = typename GEBPTraits::AccPacket;
   constexpr int LhsProg = GEBPTraits::LhsProgress;
-  constexpr bool use_double_accum = gebp_use_double_accum<AccPacketLocal, MrPackets, NrCols>::value;
 
   // Sized as in gebp_micro_panel_impl, so that the dead branches of gebp_unpacked_rhs_cols index in bounds in C++14.
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
   constexpr int CSize = MrPackets * NrCols;
-  alignas(AccPacketLocal) AccPacketLocal D[use_double_accum ? NrCols : 1];
   alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
 #else
   constexpr int CSize = 3 * NrCols;
-  alignas(AccPacketLocal) AccPacketLocal D[CSize];
   alignas(LhsPacketLocal) LhsPacketLocal A[3];
 #endif
   alignas(AccPacketLocal) AccPacketLocal C[CSize];
   EIGEN_GEBP_UNROLL_ACCUMULATORS
   for (int n = 0; n < MrPackets * NrCols; ++n) traits.initAcc(C[n]);
-  EIGEN_IF_CONSTEXPR (use_double_accum) {
-    for (int n = 0; n < NrCols; ++n) traits.initAcc(D[n]);
-  }
 
-#define EIGEN_GEBP_UNPACKED_STEP(LHS, RHS, ACC)                                                                  \
-  do {                                                                                                           \
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(LHS, A[0]);                                      \
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned((LHS) + LhsProg, A[1]);                          \
-    traits.loadLhsUnaligned((LHS) + last, A[MrPackets - 1]);                                                     \
-    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, RHS, (RHS) + rhsHighOffset, rhsColStride, A, ACC); \
-    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                                            \
-    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, ACC);                          \
-    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(ACC);                       \
+#define EIGEN_GEBP_UNPACKED_STEP                                                                             \
+  do {                                                                                                       \
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs, A[0]);                                  \
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned(lhs + LhsProg, A[1]);                        \
+    traits.loadLhsUnaligned(lhs + last, A[MrPackets - 1]);                                                   \
+    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, rhs, rhs + rhsHighOffset, rhsColStride, A, C); \
+    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);                                        \
+    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, C);                        \
+    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(C);                     \
+    lhs += lhsStride;                                                                                        \
+    rhs += rhsDepthStride;                                                                                   \
   } while (false)
 
   Index_ rhsHighOffset = 4 * rhsColStride;
@@ -1800,33 +1798,11 @@ EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Sca
   EIGEN_IF_CONSTEXPR (MrPackets == 1 && NrCols == 8) {
     __asm__("" : "+r"(rhsHighOffset));
 #pragma clang loop unroll(disable)
-    for (; k < depth; ++k) {
-      EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
-      lhs += lhsStride;
-      rhs += rhsDepthStride;
-    }
+    for (; k < depth; ++k) EIGEN_GEBP_UNPACKED_STEP;
   }
 #endif
-  // Two sums per coefficient, over the even and the odd depth steps, where one would keep too few multiply-adds in
-  // flight (see gebp_use_double_accum).
-  EIGEN_IF_CONSTEXPR (use_double_accum) {
-    for (; k + 2 <= depth; k += 2) {
-      EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
-      EIGEN_GEBP_UNPACKED_STEP(lhs + lhsStride, rhs + rhsDepthStride, D);
-      lhs += 2 * lhsStride;
-      rhs += 2 * rhsDepthStride;
-    }
-  }
-  for (; k < depth; ++k) {
-    EIGEN_GEBP_UNPACKED_STEP(lhs, rhs, C);
-    lhs += lhsStride;
-    rhs += rhsDepthStride;
-  }
+  for (; k < depth; ++k) EIGEN_GEBP_UNPACKED_STEP;
 #undef EIGEN_GEBP_UNPACKED_STEP
-  EIGEN_IF_CONSTEXPR (use_double_accum) {
-    EIGEN_GEBP_UNROLL_ACCUMULATORS
-    for (int n = 0; n < NrCols; ++n) C[n] = padd(C[n], D[n]);
-  }
 
   const ResPacketLocal alphav = pset1<ResPacketLocal>(alpha);
   EIGEN_GEBP_UNROLL_ACCUMULATORS

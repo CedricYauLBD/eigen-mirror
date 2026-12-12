@@ -106,4 +106,6 @@ BENCHMARK(BM_EigenGemmSmallRowMajorRhs) SMALL_GEMM_SIZES;
 BENCHMARK(BM_EigenGemmSmallShape)
     ->ArgsProduct({{16, 32}, {16, 32}, {256, 1024}, {0, 4096}})
     ->ArgsProduct({{256, 1024}, {16, 32}, {16, 32}, {0, 4096}})
-    ->ArgsProduct({{16, 32}, {256, 1024}, {16, 32}, {0, 4096}});
+    ->ArgsProduct({{16, 32}, {256, 1024}, {16, 32}, {0, 4096}})
+    // Rows of a single packet, which leave a block of four columns four multiply-adds in flight.
+    ->ArgsProduct({{4, 8}, {32}, {32, 256}, {0}});

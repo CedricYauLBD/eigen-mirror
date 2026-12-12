@@ -368,27 +368,29 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
                                             Index rhsColStride, Index resStride) {
   using Kernel = gemm_unpacked_kernel<Scalar, Index>;
   if (rows < Kernel::kMinRows || cols < Kernel::kMinCols) return false;
-  // The product of two sizes at most kMaxSize does not overflow.
-  constexpr Index kMaxSize = Index(1) << (4 * sizeof(Index) - 2);
-  constexpr Index kMaxInner = Index(1024 / sizeof(Scalar));
+  // Spans are formed in 64 bits, where the product of two sizes at most kMaxSize does not overflow, so that the rule
+  // is the same for every Index.
+  using Size = std::int64_t;
+  constexpr Size kMaxSize = Size(1) << 30;
+  constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
 #ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
   // The cache model of evaluateProductBlockingSizesHeuristic, so that test-sized products still pack and block.
   const std::ptrdiff_t l1Bytes = 9 * 1024, l2Bytes = 32 * 1024;
 #else
   const std::ptrdiff_t l1Bytes = l1CacheSize(), l2Bytes = l2CacheSize();
 #endif
-  const Index l1 = numext::mini<Index>(Index(l1Bytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
-  // (outer - 1) * stride + inner <= l1
-  auto spans = [&](Index outer, Index stride, Index inner) {
-    return outer <= l1 && stride <= l1 && inner <= l1 && (outer - 1) * stride + inner <= l1;
+  const Size l1 = numext::mini<Size>(Size(l1Bytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
+  // (outer - 1) * stride + inner <= l1. A single column has no stride to bound.
+  auto spans = [&](Size outer, Size stride, Size inner) {
+    return outer <= l1 && inner <= l1 && (outer == 1 || stride <= l1) && (outer - 1) * stride + inner <= l1;
   };
   if (spans(depth, lhsStride, rows) && spans(cols, resStride, rows) && spans(cols, rhsColStride, 1) &&
-      spans(depth, rhsDepthStride, (cols - 1) * rhsColStride + 1))
+      spans(depth, rhsDepthStride, (Size(cols) - 1) * Size(rhsColStride) + 1))
     return true;
   const std::ptrdiff_t denseBytes = numext::mini<std::ptrdiff_t>(l2Bytes / 4, 128 * 1024);
-  const Index most = numext::mini<Index>(Index(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
-  auto dense = [&](Index outer, Index stride, Index inner) {
-    return stride == inner && inner <= kMaxInner && outer <= most && outer * inner <= most;
+  const Size most = numext::mini<Size>(Size(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
+  auto dense = [&](Size outer, Size stride, Size inner) {
+    return (outer == 1 || stride == inner) && inner <= kMaxInner && outer <= most && outer * inner <= most;
   };
   return dense(depth, lhsStride, rows) && dense(cols, resStride, rows) &&
          (rhsDepthStride == 1 ? dense(cols, rhsColStride, depth)

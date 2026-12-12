@@ -59,6 +59,42 @@ void kernel_shapes(std::true_type) {
 template <typename Scalar, int RhsOrder>
 void kernel_shapes(std::false_type) {}
 
+// A coefficient of the result has the same bits whatever the rows and columns of the product it is computed in: each
+// one is the same sum over the depth, whichever packet group, column block and packet width holds it.
+template <typename Scalar, int RhsOrder>
+void kernel_rounding_ignores_shape(std::true_type) {
+  using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
+  using Lhs = Matrix<Scalar, Dynamic, Dynamic>;
+  using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
+  const Index rows = 7 * Kernel::kFull + 1, cols = 3 * Kernel::kCols + 3, k = 19;
+  const Lhs a = Lhs::Random(rows, k);
+  const Rhs b = Rhs::Random(k, cols);
+  const Lhs c0 = Lhs::Random(rows, cols);
+  // The m x n product whose first coefficient is (row, col) of the whole one.
+  auto run = [&](Index row, Index col, Index m, Index n, Lhs& c) {
+    Kernel::run({/*overwrite=*/false, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/&a.coeffRef(row, 0),
+                 /*lhsStride=*/a.outerStride(), /*rhs=*/&b.coeffRef(0, col),
+                 /*rhsDepthStride=*/RhsOrder == ColMajor ? Index(1) : b.outerStride(),
+                 /*rhsColStride=*/RhsOrder == ColMajor ? b.outerStride() : Index(1), /*res=*/&c.coeffRef(row, col),
+                 /*resStride=*/c.outerStride(), /*alpha=*/Scalar(-0.75)});
+  };
+  Lhs whole = c0;
+  run(0, 0, rows, cols, whole);
+  for (Index m : row_counts<Scalar>()) {
+    for (Index n : {Index(Kernel::kMinCols), Index(Kernel::kCols + 1), Index(2 * Kernel::kCols + 3), cols}) {
+      for (Index row : {Index(0), (rows - m) / 2, rows - m}) {
+        for (Index col : {Index(0), cols - n}) {
+          Lhs part = c0;
+          run(row, col, m, n, part);
+          VERIFY(bitwise_equal(part.block(row, col, m, n), whole.block(row, col, m, n)));
+        }
+      }
+    }
+  }
+}
+template <typename Scalar, int RhsOrder>
+void kernel_rounding_ignores_shape(std::false_type) {}
+
 // Overwriting computes what accumulating into a zeroed result does, bit for bit. A non-finite row of A, column of B or
 // coefficient of C reaches the coefficients of C it enters and no other, also where two packets share the row and
 // where two column blocks share the column.
@@ -131,6 +167,10 @@ template <typename Scalar>
 void size_gate(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
   const Index min_rows = Kernel::kMinRows, min_cols = Kernel::kMinCols;
+  // A fixed cache model for the cases stated in coefficients, which are then the same on every host.
+  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
+  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
+  setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
   const Index bound = Index(l1CacheSize() / std::ptrdiff_t(sizeof(Scalar)));
   const Index huge = NumTraits<Index>::highest();
   auto wins = [](Index rows, Index cols, Index depth, Index lhs_stride, Index rhs_depth_stride, Index rhs_col_stride,
@@ -164,11 +204,38 @@ void size_gate(std::true_type) {
   VERIFY(!wins(min_rows, n + 1, 8, min_rows, 1, stride, min_rows));
   VERIFY(wins(min_rows, 8, n, min_rows, stride, 1, min_rows));
   VERIFY(!wins(min_rows, 8, n + 1, min_rows, stride, 1, min_rows));
+  // A single column of the lhs, and a single row of a row-major rhs, leave no gap whatever their stride.
+  VERIFY(wins(16, min_cols, 1, bound + 1, 1, 1, 16));
+  VERIFY(wins(16, min_cols, 1, 16, bound + 1, 1, 16));
+  VERIFY(wins(min_rows, min_cols, 1, huge, 1, 1, min_rows));
+  VERIFY(wins(min_rows, min_cols, 1, min_rows, huge, 1, min_rows));
+  // A narrower index type: the same answers at sizes it holds, and no overflow at its largest.
+  auto narrow = [](int rows, int cols, int depth, int lhs_stride, int rhs_depth_stride, int rhs_col_stride,
+                   int res_stride) {
+    return internal::gemm_unpacked_wins<Scalar, int>(rows, cols, depth, lhs_stride, rhs_depth_stride, rhs_col_stride,
+                                                     res_stride);
+  };
+  const int top = NumTraits<int>::highest(), few_rows = int(min_rows), few_cols = int(min_cols);
+  VERIFY(narrow(few_rows, few_cols, 1, few_rows, 1, 1, few_rows));
+  VERIFY(!narrow(few_rows - 1, few_cols, 1, few_rows, 1, 1, few_rows));
+  n = largest(16);
+  VERIFY(narrow(16, few_cols, int(n), int(stride), 1, int(n), 16));
+  VERIFY(!narrow(16, few_cols, int(n) + 1, int(stride), 1, int(n) + 1, 16));
+  VERIFY(!narrow(top, few_cols, 1, top, 1, 1, top));
+  VERIFY(!narrow(few_rows, top, 1, few_rows, 1, 1, few_rows));
+  VERIFY(!narrow(few_rows, few_cols, top, few_rows, 1, top, few_rows));
+  VERIFY(!narrow(few_rows, few_cols, 2, top, top, top, top));
+  VERIFY(!narrow(top, top, top, top, top, top, top));
+  // An L1 of 2^20 coefficients: a span of 1023 * 2^10 + 16 fits, and 2^17 - 1 strides of 2^17, which each fit, make a
+  // span that `int` does not hold.
+  setCpuCacheSizes((std::ptrdiff_t(1) << 20) * std::ptrdiff_t(sizeof(Scalar)), std::ptrdiff_t(1) << 24, l3);
+  VERIFY(narrow(16, few_cols, 1024, 1024, 1, 1024, 16));
+  VERIFY(!narrow(16, few_cols, 1025, 1024, 1, 1025, 16));
+  VERIFY(!narrow(16, few_cols, 1 << 17, 1 << 17, 1, 1 << 17, 16));
   // Past L1, against the rule restated in bytes: contiguous operands with columns (rows, for a row-major rhs) of at
   // most 1 KB that take at most a quarter of L2 and at most 128 KB. With this host's caches, and with an L2 on each
   // side of four times 128 KB.
-  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
-  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
+  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
   for (int model = 0; model < 3; ++model) {
     if (model == 1) setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
     if (model == 2) setCpuCacheSizes(48 * 1024, 2048 * 1024, l3);
@@ -187,8 +254,10 @@ void size_gate(std::true_type) {
               const bool in_l1 = (double(depth - 1) * double(lhs_stride) + double(rows)) * sz <= l1_bytes &&
                                  (double(cols - 1) * double(res_stride) + double(rows)) * sz <= l1_bytes &&
                                  (double(rhs_outer - 1) * double(rhs_stride) + double(rhs_inner)) * sz <= l1_bytes;
+              // A stride past a single column, or a single row of the rhs, leaves no gap.
+              const bool contiguous_operands = gap == 0 || (gap == 1 && depth == 1) || (gap == 3 && rhs_outer == 1);
               const bool expected =
-                  in_l1 || (gap == 0 && double(rows) * sz <= 1024 && double(rhs_inner) * sz <= 1024 &&
+                  in_l1 || (contiguous_operands && double(rows) * sz <= 1024 && double(rhs_inner) * sz <= 1024 &&
                             double(rows) * double(depth) * sz <= most && double(rows) * double(cols) * sz <= most &&
                             double(cols) * double(depth) * sz <= most);
               VERIFY_IS_EQUAL(wins(rows, cols, depth, lhs_stride, rhs_row_major ? rhs_stride : Index(1),
@@ -211,23 +280,6 @@ void size_gate(std::true_type) {
   VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, huge, min_rows));
   VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, 2, huge));
   VERIFY(!wins(huge, huge, huge, huge, huge, huge, huge));
-  // A narrower index type: the same answers at sizes it holds, and no overflow at its largest.
-  auto narrow = [](int rows, int cols, int depth, int lhs_stride, int rhs_depth_stride, int rhs_col_stride,
-                   int res_stride) {
-    return internal::gemm_unpacked_wins<Scalar, int>(rows, cols, depth, lhs_stride, rhs_depth_stride, rhs_col_stride,
-                                                     res_stride);
-  };
-  const int top = NumTraits<int>::highest(), rows = int(min_rows), cols = int(min_cols);
-  VERIFY(narrow(rows, cols, 1, rows, 1, 1, rows));
-  VERIFY(!narrow(rows - 1, cols, 1, rows, 1, 1, rows));
-  VERIFY_IS_EQUAL(narrow(16, cols, int(n), int(stride), 1, int(n), 16), wins(16, min_cols, n, stride, 1, n, 16));
-  VERIFY_IS_EQUAL(narrow(16, cols, int(n) + 1, int(stride), 1, int(n) + 1, 16),
-                  wins(16, min_cols, n + 1, stride, 1, n + 1, 16));
-  VERIFY(!narrow(top, cols, 1, top, 1, 1, top));
-  VERIFY(!narrow(rows, top, 1, rows, 1, 1, rows));
-  VERIFY(!narrow(rows, cols, top, rows, 1, top, rows));
-  VERIFY(!narrow(rows, cols, 2, top, top, top, top));
-  VERIFY(!narrow(top, top, top, top, top, top, top));
   // Caches of unknown size admit nothing.
   setCpuCacheSizes(0, 0, 0);
   VERIFY(!contiguous(min_rows, min_cols, 1));
@@ -253,6 +305,7 @@ void product_entry_points() {
                                               {9, 13, 6},
                                               {17, 8, 31},
                                               {33, 5, 12},
+                                              {17, 24, 1},
                                               {25, 27, 23},
                                               {41, 37, 43},
                                               {4, 61, 9},
@@ -324,8 +377,12 @@ void entry_points_reach_kernel(std::true_type) {
   setNbThreads(1);
   // A row-major result swaps rows and cols, so both are at least the kernel's column count.
   const Index full = numext::maxi<Index>(Kernel::kFull, Kernel::kCols), block = Kernel::kCols;
-  const std::array<Index, 3> shapes[] = {
-      {17, 24, 31}, {33, 21, 12}, {full, 2 * block + 3, 9}, {2 * full + 1, block, 40}, {5 * full - 1, block + 1, 7}};
+  const std::array<Index, 3> shapes[] = {{17, 24, 31},
+                                         {33, 21, 12},
+                                         {17, 24, 1},
+                                         {full, 2 * block + 3, 9},
+                                         {2 * full + 1, block, 40},
+                                         {5 * full - 1, block + 1, 7}};
   for (const auto& shape : shapes) {
     const Index m = shape[0], n = shape[1], k = shape[2];
     VERIFY(m + n + k >= EIGEN_GEMM_TO_COEFFBASED_THRESHOLD);
@@ -366,6 +423,8 @@ void unpacked_kernel() {
   using Available = internal::bool_constant<internal::gemm_unpacked_kernel<Scalar, Index>::kAvailable>;
   kernel_shapes<Scalar, ColMajor>(Available());
   kernel_shapes<Scalar, RowMajor>(Available());
+  kernel_rounding_ignores_shape<Scalar, ColMajor>(Available());
+  kernel_rounding_ignores_shape<Scalar, RowMajor>(Available());
   kernel_overwrite_and_nonfinite<Scalar>(Available());
   size_gate<Scalar>(Available());
 }
