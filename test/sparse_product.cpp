@@ -3072,9 +3072,30 @@ void test_selfadjoint_view_product_nesting() {
   VERIFY_IS_APPROX(sparseRes.toDense(), refS * refLo);
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// Applies a compound assignment of a product to a Dst that holds entries at (0, 0) and (10, 1). With throws, it must
+// throw std::bad_alloc and leave dst as it was; otherwise dst must change by the dense term.
+template <typename Dst, typename Apply>
+void verify_sparse_compound_assignment(bool throws, const MatrixXd& term, Apply apply) {
+  Dst dst(term.rows(), term.cols());
+  dst.insert(0, 0) = -1.0;
+  dst.insert(10, 1) = 7.0;
+  dst.makeCompressed();
+  const MatrixXd start(dst);
+  VERIFY_IS_EQUAL(throws_bad_alloc([&] { apply(dst); }), throws);
+  if (throws) {
+    VERIFY_IS_EQUAL(dst.nonZeros(), 2);
+    VERIFY_IS_EQUAL(MatrixXd(dst), start);
+  } else {
+    VERIFY_IS_EQUAL(MatrixXd(dst), MatrixXd(start + term));
+  }
+}
+#endif
+
 // A product into signed char indices with 300 rows. An entry in row 200 is an inner index of a column-major result,
 // which throws std::bad_alloc, plain or pruned, and leaves the destination as it was; an outer index of a row-major
-// one. An lhs entry in row 200 that no term reads is never stored.
+// one. An lhs entry in row 200 that no term reads is never stored. The same holds where the destination is the addend
+// of the product: +=, -=, with a scalar factor, and pruned.
 template <int LhsOrder, int RhsOrder, int ResOrder>
 void sparse_product_narrow_result() {
 #ifdef EIGEN_EXCEPTIONS
@@ -3089,7 +3110,18 @@ void sparse_product_narrow_result() {
   b.makeCompressed();
   verify_sparse_assignment<Narrow>(false, a * b, MatrixXd(a) * MatrixXd(b));
   verify_sparse_assignment<Narrow>(false, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
-  a.coeffRef(200, 1) = 2.0;
+  // Every value is a small integer, so the sums below are exact.
+  for (int stored = 0; stored < 2; ++stored) {
+    if (stored) a.coeffRef(200, 1) = 2.0;
+    const bool throws = stored && ResOrder == ColMajor;
+    const MatrixXd product = MatrixXd(a) * MatrixXd(b);
+    verify_sparse_compound_assignment<Narrow>(throws, product, [&](Narrow& c) { c += a * b; });
+    verify_sparse_compound_assignment<Narrow>(throws, -product, [&](Narrow& c) { c -= a * b; });
+    verify_sparse_compound_assignment<Narrow>(throws, 2.0 * product, [&](Narrow& c) { c += 2.0 * (a * b); });
+    verify_sparse_compound_assignment<Narrow>(throws, -2.0 * product, [&](Narrow& c) { c -= (a * b) * 2.0; });
+    verify_sparse_compound_assignment<Narrow>(throws, product, [&](Narrow& c) { c += (a * b).pruned(); });
+    verify_sparse_compound_assignment<Narrow>(throws, -product, [&](Narrow& c) { c -= (a * b).pruned(); });
+  }
   verify_sparse_assignment<Narrow>(ResOrder == ColMajor, a * b, MatrixXd(a) * MatrixXd(b));
   verify_sparse_assignment<Narrow>(ResOrder == ColMajor, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
 #endif
