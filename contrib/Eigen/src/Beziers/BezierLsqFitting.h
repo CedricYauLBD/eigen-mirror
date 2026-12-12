@@ -38,6 +38,11 @@ namespace Eigen {
  * zero curve speed at a parameter) it falls back to the dense Jacobian, \f$ O(d\,n^3) \f$ time and
  * \f$ O(d\,n^2) \f$ memory.
  *
+ * The objective is not regularized: its minimizers can cluster the parameters, and on noisy or scattered data the
+ * fitted curve can then leave the bounding box of the points by far. The linear fit of BezierFitting at chord-length
+ * parameters does not optimize them and stays closer to the data; prefer it when such excursions matter more than the
+ * residual.
+ *
  * \sa C. F. Borges and T. A. Pastva, Total least squares fitting of Bezier and B-spline curves to ordered data,
  *     Computer Aided Geometric Design 19(4), 2002.
  *
@@ -369,10 +374,13 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
   const Index numFree = n - 2;
   if (degree >= 1 && numFree > 0 && n > degree + 1) {
     // r(t) = P^perp(t) x is linear in x, so x / s with s = max |x_ij| has the same minimizer and keeps the squared
-    // residual clear of underflow and overflow. The final linear fit below uses the original points.
+    // residual clear of underflow and overflow. The Bernstein basis sums to 1, so P^perp(t) 1 = 0 and subtracting the
+    // centroid c leaves r(t) unchanged too, while it removes the cancellation of |c| >> |x - c| in A(t)^+ x. Scaling
+    // first keeps the sum in the mean finite. The final linear fit below uses the original points.
     Array<Scalar, BezierType::Dimension, Dynamic> X = pts.array();
     const Scalar scale = X.abs().maxCoeff();
     if (scale > Scalar(0) && (numext::isfinite)(scale)) X /= scale;
+    X.colwise() -= X.rowwise().mean().eval();
 
     VectorType step;
     ParameterVectorType trial;
