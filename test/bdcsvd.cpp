@@ -38,13 +38,13 @@ void bdcsvd_method() {
   VERIFY_RAISES_ASSERT(m.bdcSvd().matrixV());
 }
 
-// compare the Singular values returned with Jacobi and Bdc
+// compare the Singular values returned with Jacobi and Bdc. algoswap = 0 keeps the default switch sizes.
 template <typename MatrixType>
-void compare_bdc_jacobi(const MatrixType& a = MatrixType(), int algoswap = 16, bool random = true) {
+void compare_bdc_jacobi(const MatrixType& a = MatrixType(), int algoswap = 0, bool random = true) {
   MatrixType m = random ? MatrixType::Random(a.rows(), a.cols()) : a;
 
   BDCSVD<MatrixType> bdc_svd(m.rows(), m.cols());
-  bdc_svd.setSwitchSize(algoswap);
+  if (algoswap != 0) bdc_svd.setSwitchSize(algoswap);
   bdc_svd.compute(m);
 
   JacobiSVD<MatrixType> jacobi_svd(m);
@@ -250,7 +250,8 @@ void bdcsvd_small_input_full_unitary(Index rows, Index cols) {
   const RealScalar bound = RealScalar(16 * (std::max)(rows, cols)) * NumTraits<RealScalar>::epsilon();
   const auto verify = [&](const BDCSVD<MatrixType, Options>& svd, const MatrixType& a) {
     VERIFY_IS_EQUAL(svd.info(), Success);
-    const Mat u = svd.matrixU(), v = svd.matrixV();
+    const auto& u = svd.matrixU();
+    const auto& v = svd.matrixV();
     VERIFY_IS_EQUAL(u.cols(), rows > cols ? rows : n);
     VERIFY_IS_EQUAL(v.cols(), cols > rows ? cols : n);
     VERIFY((a - u.leftCols(n) * svd.singularValues().asDiagonal() * v.leftCols(n).adjoint()).norm() <=
@@ -296,14 +297,15 @@ void bdcsvd_small_input_full_unitary(Index rows, Index cols) {
 }
 
 // With the default switch sizes an input of smaller dimension n goes to JacobiSVD directly (n < 9, n < 5 for a
-// complex scalar, or n < 13 for float with wide packets), to JacobiSVD once it is bidiagonal (n < 9), or through at
-// least one division. Each of them must decompose the input whichever dimension is the smaller one, with and without
-// the R-bidiagonalization that an aspect ratio of 4 starts.
+// complex scalar and n < 4 for std::complex<double>, or n < 13 for float with wide packets and n < 11 without U and
+// V), to JacobiSVD once it is bidiagonal (n < 9), or through at least one division. Each of them must decompose the
+// input whichever dimension is the smaller one, with and without the R-bidiagonalization that an aspect ratio of 4
+// starts.
 template <typename Scalar>
 void bdcsvd_default_switch_sizes() {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
-  for (const Index n : {3, 4, 5, 8, 9, 10, 12, 13, 17, 18}) {
+  for (const Index n : {3, 4, 5, 8, 9, 10, 11, 12, 13, 17, 18}) {
     for (const Index m : {n, n + 1, 5 * n}) {
       for (const bool wide : {false, true}) {
         const Mat a = wide ? Mat::Random(n, m) : Mat::Random(m, n);
@@ -328,7 +330,7 @@ void bdcsvd_default_switch_sizes() {
   }
   // The bidiagonal entry point on both sides of its switch size.
   using RealVec = Matrix<RealScalar, Dynamic, 1>;
-  for (const Index n : {3, 4, 5, 8, 9, 10, 12, 13, 18}) {
+  for (const Index n : {3, 4, 5, 8, 9, 10, 11, 12, 13, 18}) {
     const RealVec diagonal = RealVec::Random(n);
     const RealVec superdiagonal = RealVec::Random(n - 1);
     Mat b = Mat::Zero(n, n);
@@ -343,6 +345,10 @@ void bdcsvd_default_switch_sizes() {
     const Mat identity = Mat::Identity(n, n);
     VERIFY((svd.matrixU().adjoint() * svd.matrixU() - identity).norm() <= bound);
     VERIFY((svd.matrixV().adjoint() * svd.matrixV() - identity).norm() <= bound);
+    BDCSVD<Mat> valuesOnly;
+    valuesOnly.compute(diagonal, superdiagonal);
+    VERIFY_IS_EQUAL(valuesOnly.info(), Success);
+    VERIFY((valuesOnly.singularValues() - svd.singularValues()).norm() <= bound * b.norm());
   }
   // A fixed number of rows below 3 always goes to JacobiSVD, whatever the number of columns.
   const Matrix<Scalar, 2, Dynamic> twoRows = Matrix<Scalar, 2, Dynamic>::Random(2, 40);
@@ -362,7 +368,7 @@ void bdcsvd_rank_at_default_switch_sizes() {
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
   using RealVec = Matrix<RealScalar, Dynamic, 1>;
   const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  for (const Index n : {4, 5, 8, 9, 10, 12, 13, 15, 18}) {
+  for (const Index n : {3, 4, 5, 8, 9, 10, 12, 13, 15, 18}) {
     for (const Index aspect : {1, 3}) {
       for (int trial = 0; trial < 40; ++trial) {
         // Orthonormal columns times an r x n factor of condition number below 3: rank r.
@@ -1042,6 +1048,8 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_6((bdcsvd_mixed_option_enum_regression<>()));
 
   CALL_SUBTEST_7((bdcsvd_thin_full_options<Matrix2cd>()));
+  // The one fixed size whose every input is bidiagonalized and then handed to JacobiSVD without a division.
+  CALL_SUBTEST_7((bdcsvd_thin_full_options<Matrix4cd>()));
   CALL_SUBTEST_9((bdcsvd_thin_full_options<Matrix2d>()));
 
   for (int i = 0; i < g_repeat; i++) {
