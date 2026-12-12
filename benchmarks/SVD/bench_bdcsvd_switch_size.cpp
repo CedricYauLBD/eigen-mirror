@@ -8,6 +8,7 @@
 //   -1  JacobiSVD on the input, no bidiagonalization
 //    d  bidiagonalization, then d levels of division and JacobiSVD on the 2^d leaves
 // `aspect` a > 0 is an (a n) x n input, -a an n x (a n) input, and 0 the n x n bidiagonal entry point.
+// At 64:1 the unitary of the long dimension dominates.
 
 #include <benchmark/benchmark.h>
 #include <Eigen/SVD>
@@ -136,6 +137,7 @@ static void BM_BDCSVDSwitchSize(benchmark::State& state) {
       ->ArgsProduct({{8, 12, 16, 24, 32, 48, 64}, {2, 8, -8}, {2}})                                                   \
       ->ArgsProduct({{16, 24, 32, 48, 64}, {2, 8, -8}, {3}})                                                          \
       ->ArgsProduct({{32, 48, 64}, {2, 8, -8}, {4}})                                                                  \
+      ->ArgsProduct({{4, 8}, {64, -64}, {-2, -1}})                                                                    \
       ->ArgsProduct({{3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48, 64}, {0}, {-1}})                                 \
       ->ArgsProduct({{4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48, 64, 128, 256}, {0}, {1}})                           \
       ->ArgsProduct({{8, 10, 12, 14, 16, 20, 24, 32, 48, 64, 128, 256}, {0}, {2}})                                    \
