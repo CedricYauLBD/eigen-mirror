@@ -336,10 +336,10 @@ void dare_scipy_real_cases() {
     Q(3, 3) = 1;
     R << 0.25;
     // ||X|| = 3e7, so the relative residual is checked instead of SciPy's absolute tolerance (1.5e-6). Over GCC and
-    // Clang builds with and without AVX2 and FMA, it is 7 to 47 in real and 40 to 2.3e3 in complex arithmetic, where
-    // ComplexQZ is less accurate than LAPACK's ZGGES on this pencil. The unbalanced pencil gives 2.3e6 to 1.5e7, so the
-    // bounds also catch a fallback to it.
-    check_real_dare_relative<MatrixType>(A, B, Q, R, NumTraits<typename MatrixType::Scalar>::IsComplex ? 2e4 : 500);
+    // Clang builds with and without AVX2 and FMA, it is at most 3.7 with the state scaling matched to the solution, in
+    // real and complex arithmetic. The first balanced solve gives 7 to 47 in real and 39 to 2.3e3 in complex
+    // arithmetic, the unbalanced pencil 2.3e6 to 1.5e7.
+    check_real_dare_relative<MatrixType>(A, B, Q, R, 30 * A.rows());
   }
   {  // DAREX 15
     const Index n = 100;
@@ -348,6 +348,20 @@ void dare_scipy_real_cases() {
     B(n - 1, 0) = 1;
     check_real_dare<MatrixType>(A, B, MatrixXd::Identity(n, n), MatrixXd::Identity(1, 1), 1.5e-10);
   }
+}
+
+// Balancing leaves this pencil unchanged, but X is of order 1 / ||B||^2, so the state scaling has to be matched to the
+// solution. Over GCC and Clang builds with and without AVX2 and FMA, the relative residual is below 1 with the
+// matched scaling and at least 3e2 without it.
+template <typename MatrixType>
+void dare_scaling_matched_to_solution() {
+  const bool isSingle = std::is_same<typename MatrixType::RealScalar, float>::value;
+  MatrixXd A(2, 2), B(2, 2);
+  A << 2, 2, -2, -0.5;
+  B << -2, 2, 0, 1;
+  B *= std::ldexp(1.0, isSingle ? -7 : -14);
+  const MatrixXd Id = MatrixXd::Identity(2, 2);
+  check_real_dare_relative<MatrixType>(A, B, Id, Id, 30 * A.rows());
 }
 
 // The generalized test cases of scipy.linalg.solve_discrete_are.
@@ -771,6 +785,7 @@ void generalized_schur_rejected_swap() {
 
 EIGEN_DECLARE_TEST(riccati) {
   CALL_SUBTEST_1(dare_scipy_real_cases<MatrixXd>());
+  CALL_SUBTEST_1(dare_scaling_matched_to_solution<MatrixXd>());
   CALL_SUBTEST_1(dare_generalized_scipy_cases<MatrixXd>());
   CALL_SUBTEST_1(dare_generalized_balanced());
   CALL_SUBTEST_1(dare_invalid_input());
@@ -785,6 +800,9 @@ EIGEN_DECLARE_TEST(riccati) {
   CALL_SUBTEST_4(dare_complex_qz_2x2_block());
   CALL_SUBTEST_7(dare_scipy_complex_cases());
   CALL_SUBTEST_7(dare_scipy_real_cases<MatrixXcd>());
+  CALL_SUBTEST_7(dare_scaling_matched_to_solution<MatrixXcd>());
+  CALL_SUBTEST_11(dare_scaling_matched_to_solution<MatrixXf>());
+  CALL_SUBTEST_8(dare_scaling_matched_to_solution<MatrixXcf>());
   CALL_SUBTEST_7(dare_generalized_scipy_cases<MatrixXcd>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_2(dare_random<MatrixXd>(20, 6));

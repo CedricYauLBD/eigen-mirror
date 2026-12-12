@@ -240,10 +240,16 @@ inline int riccati_half_round_even(int d) {
  * computation fails, the unbalanced pencil is solved as well and the more accurate solution is returned.
  * compute(..., false) never balances.
  *
+ * A rounding error \f$ \delta \f$ in the scaled pencil can cost \f$ d_i^2 \delta \f$ in the residual, where \f$ d_i \f$
+ * scales state \f$ i \f$, while a \f$ d_i \f$ far below \f$ \sqrt{X_{ii}} \f$ leaves the scaled solution large. If some
+ * \f$ d_i \f$ is more than a factor 4 away from \f$ \sqrt{X_{ii}} \f$ rounded to a power of two, the solver therefore
+ * solves the pencil once more with these powers of two as state scaling, and returns the solution with the smaller
+ * relative residual.
+ *
  * The algorithm follows SciPy's \c scipy.linalg.solve_discrete_are, with these differences: the generalized equation
  * combines the stable subspace with the balanced \f$ E \f$ (SciPy uses the original one, which is wrong when
- * balancing scales the pencil), the unbalanced pencil serves as a fallback (see above), and the number of stable
- * eigenvalues is checked.
+ * balancing scales the pencil), the unbalanced pencil serves as a fallback and the state scaling is matched to
+ * the solution (see above), and the number of stable eigenvalues is checked.
  *
  * Example: a discrete-time LQR controller for a sampled double integrator.
  * \include DiscreteAlgebraicRiccatiSolver.cpp
@@ -380,12 +386,16 @@ class DiscreteAlgebraicRiccatiSolver {
 
   static ComputationInfo solvePencil(const DynamicMatrix& A, const DynamicMatrix& B, const DynamicMatrix& Q,
                                      const DynamicMatrix& R, const DynamicMatrix* E, const DynamicMatrix* S,
-                                     bool balance, RealScalar rcondThreshold, DynamicMatrix& X, RealVector& balancing);
+                                     bool balance, RealScalar rcondThreshold, DynamicMatrix& X, RealVector& balancing,
+                                     const RealVector* stateScaling = nullptr);
+
+  static bool matchScalingToSolution(const DynamicMatrix& X, const RealVector& balancing, RealVector& matched);
 
   // Backward error ratios of a solution on the original and on the balanced equation, see backwardErrorRatios().
   struct BackwardErrorRatios {
     RealScalar original;
     RealScalar balanced;
+    RealScalar withoutKappa;
   };
 
   static BackwardErrorRatios backwardErrorRatios(const DynamicMatrix& A, const DynamicMatrix& B, const DynamicMatrix& Q,
@@ -444,16 +454,27 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>& DiscreteAlgebraicRiccatiSolver<Matr
     // less. If balancing left the pencil unchanged, there is nothing to fall back to.
     const RealScalar inf = NumTraits<RealScalar>::infinity();
     const BackwardErrorRatios ratios =
-        m_info == Success ? backwardErrorRatios(A, B, Q, R, E, S, X, balancing) : BackwardErrorRatios{inf, inf};
+        m_info == Success ? backwardErrorRatios(A, B, Q, R, E, S, X, balancing) : BackwardErrorRatios{inf, inf, inf};
     if (!(ratios.original <= RealScalar(10) && ratios.balanced <= RealScalar(100))) {
       DynamicMatrix Xu;
       RealVector none;
       if (solvePencil(A, B, Q, R, E, S, false, rcondThreshold, Xu, none) == Success &&
           (m_info != Success || backwardErrorRatios(A, B, Q, R, E, S, Xu, balancing).original < ratios.original)) {
         X.swap(Xu);
+        balancing.resize(0);
         m_info = Success;
       }
     }
+  }
+  RealVector matched;
+  if (balance && m_info == Success && matchScalingToSolution(X, balancing, matched)) {
+    // Compared without kappa, which hides the gain: the first solution of DAREX 14 has rho <= 2e-5, but
+    // rho_0 = 7 to 2.3e3, against rho_0 <= 4 with the matched scaling.
+    DynamicMatrix Xm;
+    if (solvePencil(A, B, Q, R, E, S, true, rcondThreshold, Xm, balancing, &matched) == Success &&
+        backwardErrorRatios(A, B, Q, R, E, S, Xm, balancing).withoutKappa <
+            backwardErrorRatios(A, B, Q, R, E, S, X, balancing).withoutKappa)
+      X.swap(Xm);
   }
   if (m_info == Success) m_X = X;
   return *this;
@@ -473,7 +494,9 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>& DiscreteAlgebraicRiccatiSolver<Matr
  * \f$ \kappa \f$ accounts for the residual that a large solution leaves even when computed accurately: for random
  * problems with B scaled by \f$ 10^{-k} \f$, the residual without \f$ \kappa \f$ grows in proportion to
  * \f$ \|X\|_F / \|Q\|_F \f$, for SciPy (LAPACK) as for this solver. When \f$ X \f$ is large only because the problem
- * is badly scaled, \f$ \kappa \f$ also hides poor solutions, which \f$ \rho_b \f$ exposes. Non-finite ratios are
+ * is badly scaled, \f$ \kappa \f$ also hides poor solutions, which \f$ \rho_b \f$ exposes. The third ratio,
+ * \f[ \rho_0 = \frac{\|\mathrm{res}\|_F}{\varepsilon\,(\|A^*XA\|_F + \|E^*XE\|_F + \|Q\|_F + \|G\|_F)}, \f]
+ * does not depend on \f$ D \f$, so it can compare solutions computed with different scalings. Non-finite ratios are
  * reported as infinity.
  */
 template <typename MatrixType_>
@@ -494,12 +517,13 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>::backwardErrorRatios(const DynamicMa
     G = AXBS * (R + B.adjoint() * X * B).partialPivLu().solve(AXBS.adjoint());
   }
   DynamicMatrix res = AXA - EXE - G + Q;
-  if (numext::is_exactly_zero(res.norm())) return BackwardErrorRatios{RealScalar(0), RealScalar(0)};
+  if (numext::is_exactly_zero(res.norm())) return BackwardErrorRatios{RealScalar(0), RealScalar(0), RealScalar(0)};
 
   BackwardErrorRatios ratios;
   const RealScalar normQ = Q.norm(), normEXE = EXE.norm();
   const RealScalar kappa = (normQ > RealScalar(0) && normEXE > normQ) ? normEXE / normQ : RealScalar(1);
   ratios.original = finite(res.norm() / (RealScalar(A.rows()) * eps * (AXA.norm() + normEXE + normQ) * kappa));
+  ratios.withoutKappa = finite(res.norm() / (eps * (AXA.norm() + normEXE + normQ + G.norm())));
   DynamicMatrix Qb = Q;
   if (balancing.size() > 0) {
     const RealVector inv = balancing.cwiseInverse();
@@ -510,15 +534,43 @@ DiscreteAlgebraicRiccatiSolver<MatrixType_>::backwardErrorRatios(const DynamicMa
 }
 
 /** \internal
+ * Computes the state scaling \p matched with \f$ d_i = 2^{\mathrm{round}(\log_2 \sqrt{X_{ii}})} \f$, for which the
+ * scaled solution \f$ D^{-1} X D^{-1} \f$ has diagonal entries in [1/2, 2]. \p balancing is the scaling \p X was
+ * computed with (empty for none). It is kept where \f$ X_{ii} / d_i^2 \f$ is not above the rounding error \f$ m
+ * \varepsilon \max_j X_{jj} / d_j^2 \f$ of the scaled solution, e.g. for states that do not enter the cost.
+ *
+ * \returns whether some \f$ d_i \f$ changes by more than a factor 4.
+ */
+template <typename MatrixType_>
+bool DiscreteAlgebraicRiccatiSolver<MatrixType_>::matchScalingToSolution(const DynamicMatrix& X,
+                                                                         const RealVector& balancing,
+                                                                         RealVector& matched) {
+  const Index m = X.rows();
+  matched = balancing.size() > 0 ? balancing : RealVector::Ones(m);
+  const RealVector scaledDiagonal = X.diagonal().real().cwiseQuotient(matched.cwiseAbs2());
+  const RealScalar noise = RealScalar(m) * NumTraits<RealScalar>::epsilon() * scaledDiagonal.maxCoeff();
+  bool changed = false;
+  for (Index i = 0; i < m; ++i) {
+    if (!(scaledDiagonal(i) > noise)) continue;
+    const int e = static_cast<int>(numext::rint(numext::log2(numext::real(X(i, i))) / RealScalar(2)));
+    const RealScalar d = numext::ldexp(RealScalar(1), e);
+    changed = changed || d > RealScalar(4) * matched(i) || matched(i) > RealScalar(4) * d;
+    matched(i) = d;
+  }
+  return changed;
+}
+
+/** \internal
  * Solves the equation through the extended symplectic pencil, balanced if \p balance is true; on success, \p X holds
- * the selfadjoint solution.
+ * the selfadjoint solution. If given, \p stateScaling replaces the state part of the balancing.
  */
 template <typename MatrixType_>
 ComputationInfo DiscreteAlgebraicRiccatiSolver<MatrixType_>::solvePencil(const DynamicMatrix& A, const DynamicMatrix& B,
                                                                          const DynamicMatrix& Q, const DynamicMatrix& R,
                                                                          const DynamicMatrix* E, const DynamicMatrix* S,
                                                                          bool balance, RealScalar rcondThreshold,
-                                                                         DynamicMatrix& X, RealVector& balancing) {
+                                                                         DynamicMatrix& X, RealVector& balancing,
+                                                                         const RealVector* stateScaling) {
   const Index m = B.rows();
   const Index n = B.cols();
 
@@ -556,13 +608,17 @@ ComputationInfo DiscreteAlgebraicRiccatiSolver<MatrixType_>::solvePencil(const D
     M.diagonal().setZero();
     VectorXi exponents;
     internal::riccati_balance_exponents(M, exponents);
-    if (!(exponents.array() == 0).all()) {
+    if (stateScaling != nullptr || !(exponents.array() == 0).all()) {
       balanced = true;
       scaling.resize(p);
       for (Index i = 0; i < m; ++i) {
         const int d = internal::riccati_half_round_even(exponents(m + i) - exponents(i));
         scaling(i) = numext::ldexp(RealScalar(1), d);
         scaling(m + i) = numext::ldexp(RealScalar(1), -d);
+      }
+      if (stateScaling != nullptr) {
+        scaling.head(m) = *stateScaling;
+        scaling.segment(m, m) = stateScaling->cwiseInverse();
       }
       // As in SciPy, the R block is scaled by D_R = diag(2^e), the inverse of the xGEBAL scaling D^-1 M D. The
       // xGEBAL-consistent 2^-e loses accuracy: the DAREX 13 and 14 residuals grow from 7.7e-7 and 1.3e-7 to 1.6e-5
