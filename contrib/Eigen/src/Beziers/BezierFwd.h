@@ -53,13 +53,17 @@ struct BezierTraits<Bezier<Scalar_, Dim_, Degree_> > {
   using BasisDerivativeType = Array<Scalar, Dynamic, OrderAtCompileTime>;
 };
 
-/** \ingroup Beziers_Module \brief 2D float Bezier curve with dynamic degree. */
+/** \brief 2D float Bezier curve with dynamic degree.
+ * \ingroup Beziers_Module */
 using Bezier2f = Bezier<float, 2>;
-/** \ingroup Beziers_Module \brief 2D double Bezier curve with dynamic degree. */
+/** \brief 2D double Bezier curve with dynamic degree.
+ * \ingroup Beziers_Module */
 using Bezier2d = Bezier<double, 2>;
-/** \ingroup Beziers_Module \brief 3D float Bezier curve with dynamic degree. */
+/** \brief 3D float Bezier curve with dynamic degree.
+ * \ingroup Beziers_Module */
 using Bezier3f = Bezier<float, 3>;
-/** \ingroup Beziers_Module \brief 3D double Bezier curve with dynamic degree. */
+/** \brief 3D double Bezier curve with dynamic degree.
+ * \ingroup Beziers_Module */
 using Bezier3d = Bezier<double, 3>;
 
 }  // namespace Eigen
