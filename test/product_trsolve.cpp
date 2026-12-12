@@ -1068,6 +1068,9 @@ void trsolve_field_scalar(Index n) {
   Matrix<F, Dynamic, 1> v = b;
   t.template triangularView<Lower>().solveInPlace(v);
   VERIFY(((lower * v).array() == b.array()).all());
+  v = b;
+  t.template triangularView<Upper>().solveInPlace(v);
+  VERIFY(((upper * v).array() == b.array()).all());
 }
 
 EIGEN_DECLARE_TEST(product_trsolve) {
