@@ -515,11 +515,15 @@ void check_lsq_step() {
     const VectorType denseStep = -CompleteOrthogonalDecomposition<MatrixType>(JF).solve(r);
     const bool structured = LsqFitting::GaussNewtonStep(pts, degree, params, step);
     VERIFY_IS_EQUAL(step.size(), n - 2);
-    const VectorType sv = JacobiSVD<MatrixType>(JF).singularValues();
-    const Scalar kappa = sv(0) / sv(sv.size() - 1);
-    const Scalar s = denseStep.norm();
-    VERIFY((step - denseStep).norm() <=
-           c * NumTraits<Scalar>::epsilon() * (kappa + kappa * kappa * r.norm() / (sv(0) * s)) * s);
+    if (!structured) {
+      VERIFY_IS_EQUAL(step, denseStep);
+    } else {
+      const VectorType sv = JacobiSVD<MatrixType>(JF).singularValues();
+      const Scalar kappa = sv(0) / sv(sv.size() - 1);
+      const Scalar s = denseStep.norm();
+      VERIFY((step - denseStep).norm() <=
+             c * NumTraits<Scalar>::epsilon() * (kappa * s + kappa * kappa * r.norm() / sv(0)));
+    }
     return structured;
   };
 
