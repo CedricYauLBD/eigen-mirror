@@ -449,21 +449,30 @@ void check_lsq_recovery() {
   }
 }
 
+// sum_i ||C(t_i) - x_i||^2, evaluated on the returned curve rather than through the basis matrix of the parameters.
+template <typename BezierType, typename PointArrayType>
+typename BezierType::Scalar curve_squared_residual(const BezierType& bezier,
+                                                   const typename BezierType::ParameterVectorType& params,
+                                                   const PointArrayType& pts) {
+  typename BezierType::Scalar sum(0);
+  for (Index i = 0; i < pts.cols(); ++i) sum += (bezier(params(i)) - pts.col(i)).matrix().squaredNorm();
+  return sum;
+}
+
 // From chord lengths, the line search used to accept t = (0, 0, 1 - 7.8e-16, 1): three distinct values, but a
 // numerically rank-deficient basis matrix, from which the middle control point came out as (11.11, -6.4e13).
 void check_lsq_near_coalescent() {
   using ParameterVectorType = Bezier2d::ParameterVectorType;
   Array<double, 2, 4> pts;
   pts << 10., 10., 11., 11., 10., 10.1, 9.9, 10.;
-  ParameterVectorType params;
-  BezierFitting<Bezier2d>::ChordLengths(pts, params);
-  const double initial = BezierLsqFitting<Bezier2d>::SquaredResidual(pts, 2, params);
+  ParameterVectorType chord, params;
+  BezierFitting<Bezier2d>::ChordLengths(pts, chord);
+  const double linear = curve_squared_residual(BezierFitting<Bezier2d>::Fit(pts, 2, chord), chord, pts);
+  params = chord;
   const Bezier2d bezier = BezierLsqFitting<Bezier2d>::Fit(pts, 2, params);
   VERIFY(bezier.ctrls().allFinite());
   VERIFY(((bezier.ctrls() - 10.5).abs() <= 1.).all());
-  double final_residual = 0.;
-  for (Index i = 0; i < pts.cols(); ++i) final_residual += (bezier(params(i)) - pts.col(i)).matrix().squaredNorm();
-  VERIFY(final_residual <= initial);
+  VERIFY(curve_squared_residual(bezier, params, pts) <= linear);
 }
 
 template <typename BezierType>
@@ -487,12 +496,19 @@ void check_lsq_fitting() {
   const PointArrayType pts = sample_warped(ref, n, exact);
 
   BezierFitting<BezierType>::ChordLengths(pts, params);
+  const ParameterVectorType chord = params;
   const Scalar initial = LsqFitting::SquaredResidual(pts, degree, params);
   const BezierType bezier = LsqFitting::Fit(pts, degree, params);
   const Scalar final_residual = LsqFitting::SquaredResidual(pts, degree, params);
 
   VERIFY_IS_EQUAL(bezier.degree(), degree);
   VERIFY(final_residual <= initial);
+  // SquaredResidual cannot see control points blown up by a near rank-deficient basis matrix; the returned curve
+  // must fit at least as well as the linear fit at chord lengths. Each C(t_i) carries a rounding error of order
+  // eps ||x_i||, hence the absolute slack on the sum of squares.
+  const Scalar linear = curve_squared_residual(BezierFitting<BezierType>::Fit(pts, degree, chord), chord, pts);
+  VERIFY(curve_squared_residual(bezier, params, pts) <=
+         linear + Scalar(4 * n) * NumTraits<Scalar>::epsilon() * pts.matrix().squaredNorm());
   VERIFY_IS_EQUAL(params(0), Scalar(0));
   VERIFY_IS_EQUAL(params(n - 1), Scalar(1));
   VERIFY((params >= Scalar(0)).all() && (params <= Scalar(1)).all());
