@@ -859,6 +859,9 @@ class JacobiSVD : public SVDBase<JacobiSVD<MatrixType_, Options_>> {
   friend struct internal::svd_precondition_2x2_block_to_be_real;
   template <typename MatrixType__, int Options__, int QRPreconditioner_, int Case_, bool DoAnything_>
   friend struct internal::qr_preconditioner_impl;
+  // BDCSVD lends the JacobiSVD that takes its small inputs the storage of a full unitary.
+  template <typename, int>
+  friend class BDCSVD;
 
   internal::qr_preconditioner_impl<MatrixType, Options, QRPreconditioner, internal::PreconditionIfMoreColsThanRows>
       m_qr_precond_morecols;

@@ -275,6 +275,37 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
   template <typename HouseholderU, typename HouseholderV, typename NaiveU, typename NaiveV>
   void copyUV(const HouseholderU& householderU, const HouseholderV& householderV, const NaiveU& naiveU,
               const NaiveV& naivev);
+  template <typename Derived>
+  BDCSVD& compute_with_small_svd(const MatrixBase<Derived>& matrix);
+
+  // smallSvd stores its own U and V, which this object then copies. A full unitary of the longer dimension dwarfs the
+  // input, 3500 x 3500 for a 4 x 3500 one with ComputeFullV, so smallSvd computes that one in this object's storage,
+  // lent to it for the call. Two matrices of one dynamic type swap buffers; any other pair cannot share storage.
+  template <typename T>
+  static void swapStorage(T& a, T& b) {
+    a.swap(b);
+  }
+  template <typename T, typename Other>
+  static void swapStorage(T&, Other&) {}
+  using SmallSvdType = JacobiSVD<MatrixX, (Options & int(PreconditionSquareMatrix))>;
+  bool lendsU() const {
+    return internal::is_same<MatrixUType, typename SmallSvdType::MatrixUType>::value && rows() > cols() &&
+           this->m_computeFullU;
+  }
+  bool lendsV() const {
+    return internal::is_same<MatrixVType, typename SmallSvdType::MatrixVType>::value && cols() > rows() &&
+           this->m_computeFullV;
+  }
+  // Swaps the lent unitary into smallSvd, and back out on destruction, including when the call in between throws.
+  struct SmallSvdLoan {
+    explicit SmallSvdLoan(BDCSVD& svd) : m_svd(svd) { m_svd.swapLentUnitaryWithSmallSvd(); }
+    ~SmallSvdLoan() { m_svd.swapLentUnitaryWithSmallSvd(); }
+    BDCSVD& m_svd;
+  };
+  void swapLentUnitaryWithSmallSvd() {
+    if (lendsU()) swapStorage(m_matrixU, smallSvd.m_matrixU);
+    if (lendsV()) swapStorage(m_matrixV, smallSvd.m_matrixV);
+  }
 
  protected:
   void allocate(Index rows, Index cols, unsigned int computationOptions);
@@ -292,7 +323,7 @@ class BDCSVD : public SVDBase<BDCSVD<MatrixType_, Options_> > {
   bool m_useQrDecomp = false;
   // Only PreconditionSquareMatrix is forwarded: BDCSVD's QR bits configure its own R-bidiagonalization, and smallSvd
   // needs its QR preconditioner to reduce non-square inputs. The unitaries are requested at runtime in allocate().
-  JacobiSVD<MatrixX, (Options & int(PreconditionSquareMatrix))> smallSvd;
+  SmallSvdType smallSvd;
   HouseholderQR<MatrixX> qrDecomp;
   internal::UpperBidiagonalization<MatrixX> bid;
   MatrixX copyWorkspace;
@@ -322,8 +353,11 @@ void BDCSVD<MatrixType, Options>::allocate(Index rows, Index cols, unsigned int 
   if (Base::allocate(rows, cols, computationOptions)) return;
 
   // An empty matrix has no bidiagonal to divide: JacobiSVD handles it whatever the switch size.
-  if (diagSize() < m_directJacobiSize || diagSize() == 0)
+  if (diagSize() < m_directJacobiSize || diagSize() == 0) {
+    // smallSvd finds the lent unitary sized, and allocates none of its own.
+    SmallSvdLoan loan(*this);
     smallSvd.allocate(rows, cols, internal::get_computation_options(Options | computationOptions));
+  }
 
   m_isTranspose = (cols > rows);
 
@@ -355,7 +389,11 @@ template <typename MatrixType, int Options>
 void BDCSVD<MatrixType, Options>::allocate_small(Index rows, Index cols, unsigned int computationOptions) {
   if (Base::allocate(rows, cols, computationOptions)) return;
 
-  smallSvd.allocate(rows, cols, internal::get_computation_options(Options | computationOptions));
+  {
+    SmallSvdLoan loan(*this);
+    smallSvd.allocate(rows, cols, internal::get_computation_options(Options | computationOptions));
+  }
+  if (lendsU() || lendsV()) copyWorkspace.resize(rows, cols);
   m_isTranspose = (cols > rows);
   m_isAllocated = true;
 }
@@ -379,16 +417,30 @@ template <typename Derived>
 EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_impl(
     const MatrixBase<Derived>& matrix, unsigned int computationOptions, internal::true_type) {
   allocate_small(matrix.rows(), matrix.cols(), computationOptions);
+  return compute_with_small_svd(matrix);
+}
 
-  smallSvd.compute(matrix);
+template <typename MatrixType, int Options>
+template <typename Derived>
+BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd(const MatrixBase<Derived>& matrix) {
+  const bool lendU = lendsU(), lendV = lendsV();
+  if (lendU || lendV) {
+    // The input can be an expression of the lent unitary, so it is copied before the swap. The copy has as many
+    // coefficients as the workspace that allocate() sized, and does not reallocate it.
+    copyWorkspace = matrix;
+    SmallSvdLoan loan(*this);
+    smallSvd.compute(copyWorkspace);
+  } else {
+    smallSvd.compute(matrix);
+  }
   m_isInitialized = true;
   m_info = smallSvd.info();
   // JacobiSVD zeroes the values and the count for an invalid input, which must not leave stale ones here.
   m_singularValues = smallSvd.singularValues();
   m_nonzeroSingularValues = smallSvd.nonzeroSingularValues();
   if (m_info == Success || m_info == NoConvergence) {
-    if (computeU()) m_matrixU = smallSvd.matrixU();
-    if (computeV()) m_matrixV = smallSvd.matrixV();
+    if (computeU() && !lendU) m_matrixU = smallSvd.matrixU();
+    if (computeV() && !lendV) m_matrixV = smallSvd.matrixV();
   }
   return *this;
 }
@@ -402,18 +454,7 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
   const RealScalar considerZero = (std::numeric_limits<RealScalar>::min)();
 
   //**** step -1 - If the problem is too small or empty, directly falls back to JacobiSVD and return
-  if (diagSize() < m_directJacobiSize || diagSize() == 0) {
-    smallSvd.compute(matrix);
-    m_isInitialized = true;
-    m_info = smallSvd.info();
-    m_singularValues = smallSvd.singularValues();
-    m_nonzeroSingularValues = smallSvd.nonzeroSingularValues();
-    if (m_info == Success || m_info == NoConvergence) {
-      if (computeU()) m_matrixU = smallSvd.matrixU();
-      if (computeV()) m_matrixV = smallSvd.matrixV();
-    }
-    return *this;
-  }
+  if (diagSize() < m_directJacobiSize || diagSize() == 0) return compute_with_small_svd(matrix);
 
   //**** step 0 - Copy the input matrix and apply scaling to reduce over/under-flows
   // A SIMD unit that flushes subnormal inputs reads an all-subnormal matrix as zero; recover its maximum from the

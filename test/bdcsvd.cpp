@@ -239,6 +239,62 @@ void bdcsvd_switch_size() {
   svd_check_full(bidiag, bidiag_svd);
 }
 
+// An input below the switch size goes to JacobiSVD, which computes a full unitary of the longer dimension in the
+// storage of the BDCSVD object. The input of the second compute() is an expression of that unitary.
+template <typename MatrixType, int Options>
+void bdcsvd_small_input_full_unitary(Index rows, Index cols) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index n = (std::min)(rows, cols);
+  const RealScalar bound = RealScalar(16 * (std::max)(rows, cols)) * NumTraits<RealScalar>::epsilon();
+  const auto verify = [&](const BDCSVD<MatrixType, Options>& svd, const MatrixType& a) {
+    VERIFY_IS_EQUAL(svd.info(), Success);
+    const Mat u = svd.matrixU(), v = svd.matrixV();
+    VERIFY_IS_EQUAL(u.cols(), rows > cols ? rows : n);
+    VERIFY_IS_EQUAL(v.cols(), cols > rows ? cols : n);
+    VERIFY((a - u.leftCols(n) * svd.singularValues().asDiagonal() * v.leftCols(n).adjoint()).norm() <=
+           bound * a.norm());
+    VERIFY((u.adjoint() * u - Mat::Identity(u.cols(), u.cols())).norm() <= bound);
+    VERIFY((v.adjoint() * v - Mat::Identity(v.cols(), v.cols())).norm() <= bound);
+  };
+  const MatrixType a = MatrixType::Random(rows, cols);
+  BDCSVD<MatrixType, Options> svd(rows, cols);
+  // Preallocated, compute() does not allocate. JacobiSVD does for an input with a fixed number of rows.
+  const bool preallocates = MatrixType::RowsAtCompileTime == Dynamic;
+  if (preallocates) internal::set_is_malloc_allowed(false);
+  svd.compute(a);
+  internal::set_is_malloc_allowed(true);
+  verify(svd, a);
+
+  // A product holds the unitary by reference, and is evaluated inside compute().
+  MatrixType b;
+  if (rows > cols) {
+    const Mat mix = Mat::Random(rows, cols);
+    b = svd.matrixU() * mix;
+    svd.compute(svd.matrixU() * mix);
+  } else {
+    const Mat mix = Mat::Random(rows, cols);
+    b = mix * svd.matrixV().adjoint();
+    svd.compute(mix * svd.matrixV().adjoint());
+  }
+  verify(svd, b);
+
+  // An invalid input, then the divide-and-conquer path and back: both paths use the same workspace.
+  MatrixType invalid = a;
+  invalid(0, 0) = std::numeric_limits<RealScalar>::quiet_NaN();
+  svd.compute(invalid);
+  VERIFY_IS_EQUAL(svd.info(), InvalidInput);
+  svd.compute(a);
+  verify(svd, a);
+  svd.setSwitchSize(3);
+  svd.compute(a);
+  verify(svd, a);
+  svd.setSwitchSize(16);
+  svd.compute(a);
+  verify(svd, a);
+}
+
 // With the default switch sizes an input of smaller dimension n goes to JacobiSVD directly (n < 9, n < 5 for a
 // complex scalar, or n < 13 for float with wide packets), to JacobiSVD once it is bidiagonal (n < 9), or through at
 // least one division. Each of them must decompose the input whichever dimension is the smaller one, with and without
@@ -1119,6 +1175,16 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   // member, so it fails in BDCSVD::allocate().
   CALL_SUBTEST_65((svd_allocation_failure<MatrixXd, ComputeFullU | ComputeFullV>(40, 20, 60, 30)));
   CALL_SUBTEST_65((svd_allocation_failure<MatrixXd, ComputeFullU>(20, 20, 20, 40)));
+  // 30 x 4 -> 40 x 4 fails where SVDBase::allocate() resizes the U that the next compute() lends to JacobiSVD.
+  CALL_SUBTEST_65((svd_allocation_failure<MatrixXd, ComputeFullU>(30, 4, 40, 4)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXd, ComputeFullU | ComputeThinV>(40, 4)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXd, ComputeThinU | ComputeFullV>(4, 40)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(40, 4)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(4, 40)));
+  // A fixed number of rows below 3, which has its own allocate(), and a row-major U, which is not lent.
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<Matrix<double, 2, Dynamic>, ComputeThinU | ComputeFullV>(2, 40)));
+  CALL_SUBTEST_65((
+      bdcsvd_small_input_full_unitary<Matrix<double, Dynamic, Dynamic, RowMajor>, ComputeFullU | ComputeThinV>(40, 4)));
   CALL_SUBTEST_65((bdcsvd_allocation_size_overflow<>()));
   CALL_SUBTEST_65((bdcsvd_output_size_overflow<>()));
 }
