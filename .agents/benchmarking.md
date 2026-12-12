@@ -224,6 +224,27 @@ below the 2.5% limit per case.
 - Report δ, n, m, and the number of cases with each verdict. For every case that is not "no regression", report L, the
   median of S, and U.
 
+### Automating Paired Comparisons
+
+For two Google Benchmark binaries, [`benchmarks/paired.py`](../benchmarks/paired.py) runs the rule above with
+Python 3 and its standard library. Choose a quiet host and set CPU affinity before starting the runner.
+Give each comparison a new output directory.
+
+```bash
+python3 benchmarks/paired.py run before/Core/bench_vecadd after/Core/bench_vecadd results --filter '^BM_VecAdd/'
+python3 benchmarks/paired.py report results
+```
+
+The defaults are `--pairs 6 --margin 0.035 --min-time 0.01` (seconds per repetition). Use `--pairs 9` for occasional
+slow runs. The runner takes the larger CV from two ten-repetition trials and fixes m for each case, with a minimum
+of ten. To limit the cost, pass `--max-repetitions 100`, for example. If any case needs more, the runner stops
+after the trials. Try a longer `--min-time` on a quieter host.
+
+The runner uses CPU time except for `/real_time` and `/manual_time` cases. It measures small regressions again with
+the initial pair count and shows both verdicts separately. Review any disagreement before reporting a result.
+The output directory holds the commands, raw JSON, settings, per-case results and `report.md`. The `report`
+command regenerates the Markdown from the settings and raw JSON without running either binary.
+
 ### Code Placement
 
 A before/after difference can come from where the hot loop lands in memory. An edit to the function that holds the
