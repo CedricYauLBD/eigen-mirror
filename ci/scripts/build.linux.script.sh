@@ -232,20 +232,37 @@ if [[ ${EIGEN_CI_BUILD_TARGET} ]]; then
   target="--target ${EIGEN_CI_BUILD_TARGET}"
 fi
 
-# Builds (particularly gcc) sometimes get killed, potentially when running
-# out of resources.  In that case, keep trying to build the remaining
-# targets (k0), then retry with reduced parallelism to minimize resource use.
 # EIGEN_CI_BUILD_JOBS can be set to limit parallelism for memory-hungry
-# compilers (e.g. NVHPC).  When unset, leave -j off so ninja picks its
-# own default (NPROC + 2).  njobs is still needed for batch-size sizing.
+# compilers (e.g. NVHPC).  When unset, start at ninja's own default
+# (NPROC + 2).  njobs is still needed for batch-size sizing.
 njobs=${EIGEN_CI_BUILD_JOBS:-${NPROC}}
-jobs=""
-if [[ -n "${EIGEN_CI_BUILD_JOBS}" ]]; then
-  jobs="-j${EIGEN_CI_BUILD_JOBS}"
-fi
+start_jobs=${EIGEN_CI_BUILD_JOBS:-$((NPROC + 2))}
 
-# Fallback parallelism for retry builds after a failure (default: 2).
+# Parallelism of the cache-bypassing last retry (default: 2).
 fallback_jobs="-j${EIGEN_CI_FALLBACK_JOBS:-2}"
+
+# Compilers get killed or run out of heap when too many large tests compile at
+# once.  -k0 builds everything else; each retry rebuilds only what is left,
+# with half the jobs, and only while memory is what failed.  Usage:
+# halving_build <command...>, where the command takes the job count as its
+# last argument.
+memory_failure_pattern='Killed|signal 9|[Cc]annot allocate memory|virtual memory exhausted|out of memory|out of heap space|C1002|C1060|C1076|C3859|LNK1102'
+halving_build() {
+  local j=${start_jobs} rc=1 log
+  log=$(mktemp)
+  while (( j > 0 )); do
+    "$@" "${j}" 2>&1 | tee "${log}"
+    rc=${PIPESTATUS[0]}
+    (( rc == 0 )) && break
+    grep -qE "${memory_failure_pattern}" "${log}" || break
+    j=$((j / 2))
+    (( j > 0 )) && echo "The compiler ran out of memory; retrying with -j${j}."
+  done
+  rm -f "${log}"
+  return "${rc}"
+}
+ninja_batch() { ninja -k0 "-j${*: -1}" "${@:1:$#-1}"; }
+cmake_target() { cmake --build . ${target} -- -k0 "-j$1"; }
 
 # Last retry: rebuild without reading the compiler cache those of the given
 # targets (`all` when none is given) that both earlier attempts left
@@ -406,8 +423,7 @@ if [[ -n "${deps}" ]]; then
     while IFS= read -r batch; do
       batch_num=$((batch_num + 1))
       echo "=== Batch ${batch_num} ==="
-      ninja -k0 ${jobs} ${batch} || ninja -k0 ${fallback_jobs} ${batch} \
-        || recache_build ${batch} || build_failed=true
+      halving_build ninja_batch ${batch} || recache_build ${batch} || build_failed=true
     done < <(echo "$shuffled_deps" | xargs -n "${batch_size}")
     if [[ "$build_failed" == "true" ]]; then
       echo "Some batches failed."
@@ -423,8 +439,7 @@ fi
 
 if [[ "$shuffled" != "true" ]]; then
   build_failed=false
-  cmake --build . ${target} -- -k0 ${jobs} || cmake --build . ${target} -- -k0 ${fallback_jobs} \
-    || recache_build ${EIGEN_CI_BUILD_TARGET} || build_failed=true
+  halving_build cmake_target || recache_build ${EIGEN_CI_BUILD_TARGET} || build_failed=true
   if [[ "$build_failed" == "true" ]]; then
     show_ccache_stats
     cd ${rootdir}
