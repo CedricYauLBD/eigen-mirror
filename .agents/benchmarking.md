@@ -167,18 +167,18 @@ as well as improvements. Keep numerical accuracy results separate from performan
 Use this rule to decide whether a change made a benchmark case faster or slower. "Within noise" is not a verdict: a
 noisy enough measurement contains a speedup of 1 for any change. A case is one benchmark with one set of arguments on
 one machine. Its speedup is S = t(baseline) / t(candidate), so S < 1 means that the candidate is slower. The margin δ
-is the largest slowdown that may go undetected.
+is a parameter of the rule: the largest slowdown that may go undetected.
 
-1. Fix δ, the number of pairs n, and the number of repetitions m before you measure. Use δ = 3% unless the merge
-   request states another margin. Use n = 6. When the machine sometimes produces a run that is much slower than the
-   rest, use n = 9.
+1. Fix δ, the number of pairs n, and the number of repetitions m before you measure. Take δ from the task or from the
+   merge request under review. When neither states a margin, use δ = 3.5%. Use n = 6. When the machine sometimes
+   produces a run that is much slower than the rest, use n = 9.
 2. Measure n pairs. A pair is one invocation of the baseline binary and one of the candidate binary, back to back.
    Alternate which binary runs first.
 3. Measure the baseline again in every pair. Do not compare against stored times. A stored baseline saw another state
    of the machine, and that difference is a bias that more candidate runs do not remove.
 4. Take the median of the repetitions as the time t of a run. Choose m such that cv/√m ≤ δ/7, where cv is the `_cv`
-   aggregate of a trial run. At δ = 3%, `--benchmark_repetitions=10` is enough for cv ≤ 1.3%. More repetitions do not
-   replace pairs, because they do not sample the variation between invocations.
+   aggregate of a trial run: m ≥ (7 · cv/δ)². For δ = 3.5%, `--benchmark_repetitions=10` is enough for cv ≤ 1.5%.
+   More repetitions do not replace pairs, because they do not sample the variation between invocations.
 5. For each case, compute one S per pair and sort them: S(1) ≤ … ≤ S(n). The interval is [L, U] = [S(1), S(n)] for
    n = 6, and [S(2), S(n−1)] for n = 9 or 12.
 6. Read the verdict of the case from the table below.
@@ -209,8 +209,8 @@ one stray run does not decide the verdict.
   "different or not" finds no difference even when there is one.
 - Do not decide from a mean over cases, such as a geometric mean of the speedups. It hides the cases that got slower.
 - When most cases are inconclusive, the noise is too large for the margin. An unchanged case passes 95% of the time
-  only while sd(log S) ≤ 0.4 δ for n = 6, or 0.5 δ for n = 9. Make the machine quieter or use n = 9. Raise m only when
-  cv/√m exceeds δ/7.
+  only while sd(log S) ≤ 0.4 δ for n = 6, or 0.5 δ for n = 9. For δ = 3.5% these limits are 1.4% and 1.75%. Make the
+  machine quieter or use n = 9. Raise m only when cv/√m exceeds δ/7.
 - When a benchmark has many cases, expect about one unchanged case in 50 to read "small regression" by chance. Measure
   such a case once more before you report it.
 - A verdict says that the two binaries differ, not why. Check a "faster" or "regression" verdict against
