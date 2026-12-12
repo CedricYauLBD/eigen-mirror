@@ -45,7 +45,7 @@ template <typename T>
 struct evaluator_traits;
 
 template <typename T>
-struct evaluator;
+struct EIGEN_EMPTY_BASES evaluator;
 
 }  // end namespace internal
 

@@ -70,17 +70,17 @@ template <typename T, typename Arg1Kind = typename evaluator_traits<typename T::
           typename Arg1Scalar = typename traits<typename T::Arg1>::Scalar,
           typename Arg2Scalar = typename traits<typename T::Arg2>::Scalar,
           typename Arg3Scalar = typename traits<typename T::Arg3>::Scalar>
-struct ternary_evaluator;
+struct EIGEN_EMPTY_BASES ternary_evaluator;
 
 template <typename T, typename LhsKind = typename evaluator_traits<typename T::Lhs>::Kind,
           typename RhsKind = typename evaluator_traits<typename T::Rhs>::Kind,
           typename LhsScalar = typename traits<typename T::Lhs>::Scalar,
           typename RhsScalar = typename traits<typename T::Rhs>::Scalar>
-struct binary_evaluator;
+struct EIGEN_EMPTY_BASES binary_evaluator;
 
 template <typename T, typename Kind = typename evaluator_traits<typename T::NestedExpression>::Kind,
           typename Scalar = typename T::Scalar>
-struct unary_evaluator;
+struct EIGEN_EMPTY_BASES unary_evaluator;
 
 // evaluator_traits<T> contains traits for evaluator<T>
 
@@ -439,7 +439,12 @@ struct nullary_wrapper<Scalar, NullaryOp, false, false, false> {};
 
 template <typename NullaryOp, typename PlainObjectType>
 struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
-    : evaluator_base<CwiseNullaryOp<NullaryOp, PlainObjectType>> {
+    : evaluator_base<CwiseNullaryOp<NullaryOp, PlainObjectType>>,
+      private functor_holder<NullaryOp, evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>> {
+ private:
+  using FunctorHolder = functor_holder<NullaryOp, evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>>;
+
+ public:
   using XprType = CwiseNullaryOp<NullaryOp, PlainObjectType>;
   using PlainObjectTypeCleaned = remove_all_t<PlainObjectType>;
 
@@ -453,7 +458,7 @@ struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
     Alignment = AlignedMax
   };
 
-  EIGEN_DEVICE_FUNC constexpr explicit evaluator(const XprType& n) : m_functor(n.functor()), m_wrapper() {
+  EIGEN_DEVICE_FUNC constexpr explicit evaluator(const XprType& n) : FunctorHolder(n.functor()) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
@@ -461,22 +466,22 @@ struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
 
   template <typename IndexType>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(IndexType row, IndexType col) const {
-    return m_wrapper(m_functor, row, col);
+    return Wrapper()(this->func(), row, col);
   }
 
   template <typename IndexType>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(IndexType index) const {
-    return m_wrapper(m_functor, index);
+    return Wrapper()(this->func(), index);
   }
 
   template <int LoadMode, typename PacketType, typename IndexType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(IndexType row, IndexType col) const {
-    return m_wrapper.template packetOp<PacketType>(m_functor, row, col);
+    return Wrapper().template packetOp<PacketType>(this->func(), row, col);
   }
 
   template <int LoadMode, typename PacketType, typename IndexType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(IndexType index) const {
-    return m_wrapper.template packetOp<PacketType>(m_functor, index);
+    return Wrapper().template packetOp<PacketType>(this->func(), index);
   }
 
   template <int LoadMode, typename PacketType, typename IndexType>
@@ -491,9 +496,8 @@ struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
     return packet<LoadMode, PacketType, IndexType>(index);
   }
 
- protected:
-  const NullaryOp m_functor;
-  const nullary_wrapper<CoeffReturnType, NullaryOp> m_wrapper;
+ private:
+  using Wrapper = nullary_wrapper<CoeffReturnType, NullaryOp>;
 };
 
 // -------------------- CwiseUnaryOp --------------------
@@ -546,12 +550,9 @@ struct unary_evaluator<CwiseUnaryOp<UnaryOp, ArgType>, IndexBased> : evaluator_b
   }
 
  protected:
-  // this helper permits to completely eliminate the functor if it is empty
-  struct Data {
+  struct Data : functor_holder<UnaryOp, Data> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : op(xpr.functor()), argImpl(xpr.nestedExpression()) {}
-    EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const UnaryOp& func() const { return op; }
-    UnaryOp op;
+        : functor_holder<UnaryOp, Data>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
     evaluator<ArgType> argImpl;
   };
 
@@ -561,7 +562,16 @@ struct unary_evaluator<CwiseUnaryOp<UnaryOp, ArgType>, IndexBased> : evaluator_b
 // ----------------------- Casting ---------------------
 
 template <typename SrcType, typename DstType, typename ArgType>
-struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, IndexBased> {
+struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, IndexBased>
+    : private variable_if_dynamic_pair<
+          Index, traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::RowsAtCompileTime,
+          traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::ColsAtCompileTime> {
+ private:
+  using Dims =
+      variable_if_dynamic_pair<Index, traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::RowsAtCompileTime,
+                               traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::ColsAtCompileTime>;
+
+ public:
   using CastOp = core_cast_op<SrcType, DstType>;
   using XprType = CwiseUnaryOp<CastOp, ArgType>;
 
@@ -580,7 +590,7 @@ struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, In
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit unary_evaluator(const XprType& xpr)
-      : m_argImpl(xpr.nestedExpression()), m_rows(xpr.rows()), m_cols(xpr.cols()) {
+      : Dims(xpr.rows(), xpr.cols()), m_argImpl(xpr.nestedExpression()) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(functor_traits<CastOp>::Cost);
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
@@ -889,14 +899,12 @@ struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, In
                                                packets.packet[6], packets.packet[7]);
   }
 
-  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index rows() const { return m_rows; }
-  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index cols() const { return m_cols; }
-  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index size() const { return m_rows * m_cols; }
+  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index rows() const { return Dims::pairFirst(); }
+  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index cols() const { return Dims::pairSecond(); }
+  constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index size() const { return rows() * cols(); }
 
  protected:
   const evaluator<ArgType> m_argImpl;
-  const variable_if_dynamic<Index, XprType::RowsAtCompileTime> m_rows;
-  const variable_if_dynamic<Index, XprType::ColsAtCompileTime> m_cols;
 };
 
 // -------------------- CwiseTernaryOp --------------------
@@ -981,12 +989,12 @@ struct ternary_evaluator<CwiseTernaryOp<TernaryOp, Arg1, Arg2, Arg3>, IndexBased
   }
 
  protected:
-  // this helper permits to completely eliminate the functor if it is empty
-  struct Data {
+  struct Data : functor_holder<TernaryOp, Data> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : op(xpr.functor()), arg1Impl(xpr.arg1()), arg2Impl(xpr.arg2()), arg3Impl(xpr.arg3()) {}
-    EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const TernaryOp& func() const { return op; }
-    TernaryOp op;
+        : functor_holder<TernaryOp, Data>(xpr.functor()),
+          arg1Impl(xpr.arg1()),
+          arg2Impl(xpr.arg2()),
+          arg3Impl(xpr.arg3()) {}
     evaluator<Arg1> arg1Impl;
     evaluator<Arg2> arg2Impl;
     evaluator<Arg3> arg3Impl;
@@ -1169,12 +1177,9 @@ struct binary_evaluator<CwiseBinaryOp<BinaryOp, Lhs, Rhs>, IndexBased, IndexBase
   }
 
  protected:
-  // this helper permits to completely eliminate the functor if it is empty
-  struct Data {
+  struct Data : functor_holder<BinaryOp, Data> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : op(xpr.functor()), lhsImpl(xpr.lhs()), rhsImpl(xpr.rhs()) {}
-    EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const BinaryOp& func() const { return op; }
-    BinaryOp op;
+        : functor_holder<BinaryOp, Data>(xpr.functor()), lhsImpl(xpr.lhs()), rhsImpl(xpr.rhs()) {}
     evaluator<Lhs> lhsImpl;
     evaluator<Rhs> rhsImpl;
   };
@@ -1222,12 +1227,9 @@ struct unary_evaluator<CwiseUnaryView<UnaryOp, ArgType, StrideType>, IndexBased>
   }
 
  protected:
-  // this helper permits to completely eliminate the functor if it is empty
-  struct Data {
+  struct Data : functor_holder<UnaryOp, Data> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : op(xpr.functor()), argImpl(xpr.nestedExpression()) {}
-    EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const UnaryOp& func() const { return op; }
-    UnaryOp op;
+        : functor_holder<UnaryOp, Data>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
     evaluator<ArgType> argImpl;
   };
 
@@ -1241,14 +1243,22 @@ template <typename XprType, int Component,
                                        inner_stride_at_compile_time<typename XprType::NestedExpression>::value == 1 &&
                                        (std::is_same<typename XprType::Scalar, float>::value ||
                                         std::is_same<typename XprType::Scalar, double>::value)>
-struct complex_component_evaluator : unary_evaluator<XprType> {
+struct EIGEN_EMPTY_BASES complex_component_evaluator : unary_evaluator<XprType> {
   using Base = unary_evaluator<XprType>;
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
       : Base(xpr) {}
 };
 
 template <typename XprType, int Component>
-struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<XprType> {
+struct complex_component_evaluator<XprType, Component, true>
+    : unary_evaluator<XprType>,
+      private variable_if_dynamic_single<Index,
+                                         outer_stride_at_compile_time<typename XprType::NestedExpression>::value> {
+ private:
+  using OuterStrideHolder =
+      variable_if_dynamic_single<Index, outer_stride_at_compile_time<typename XprType::NestedExpression>::value>;
+
+ public:
   using Base = unary_evaluator<XprType>;
   using Scalar = typename XprType::Scalar;
   // Not named ArgType: MSVC 19.29 resolves the derived evaluator specializations' ArgType template
@@ -1266,8 +1276,8 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
       : Base(xpr),
-        m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())),
-        m_outerStride(xpr.nestedExpression().outerStride()) {}
+        OuterStrideHolder(xpr.nestedExpression().outerStride()),
+        m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())) {}
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
@@ -1276,7 +1286,8 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
-    const Index index = XprType::IsRowMajor ? row * m_outerStride.value() + col : col * m_outerStride.value() + row;
+    const Index index =
+        XprType::IsRowMajor ? row * OuterStrideHolder::singleValue() + col : col * OuterStrideHolder::singleValue() + row;
     return packet<LoadMode, PacketType>(index);
   }
 
@@ -1297,7 +1308,6 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
 
  private:
   const Scalar* m_data;
-  const variable_if_dynamic<Index, outer_stride_at_compile_time<NestedXpr>::value> m_outerStride;
 };
 
 template <typename Real, typename ArgType>
@@ -1338,10 +1348,16 @@ struct evaluator<const CwiseUnaryView<scalar_imag_ref_op<std::complex<Real>>, Ar
 // FIXME: consider using Derived::PlainObject for PlainObjectType.
 // but that might complicate template specialization
 template <typename Derived, typename PlainObjectType>
-struct mapbase_evaluator;
+struct EIGEN_EMPTY_BASES mapbase_evaluator;
 
 template <typename Derived, typename PlainObjectType>
-struct mapbase_evaluator : evaluator_base<Derived> {
+struct mapbase_evaluator
+    : evaluator_base<Derived>,
+      private variable_if_dynamic_pair<Index, Derived::InnerStrideAtCompileTime, Derived::OuterStrideAtCompileTime> {
+ private:
+  using Strides = variable_if_dynamic_pair<Index, Derived::InnerStrideAtCompileTime, Derived::OuterStrideAtCompileTime>;
+
+ public:
   using XprType = Derived;
   using PointerType = typename XprType::PointerType;
   using Scalar = typename XprType::Scalar;
@@ -1354,9 +1370,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit mapbase_evaluator(const XprType& map)
-      : m_data(const_cast<PointerType>(map.data())),
-        m_innerStride(map.innerStride()),
-        m_outerStride(map.outerStride()) {
+      : Strides(map.innerStride(), map.outerStride()), m_data(const_cast<PointerType>(map.data())) {
     EIGEN_STATIC_ASSERT(check_implication((evaluator<Derived>::Flags & PacketAccessBit) != 0,
                                           inner_stride_at_compile_time<Derived>::value == 1),
                         PACKET_ACCESS_REQUIRES_TO_HAVE_INNER_STRIDE_FIXED_TO_1);
@@ -1368,7 +1382,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE CoeffReturnType coeff(Index index) const {
-    return m_data[index * m_innerStride.value()];
+    return m_data[index * Strides::pairFirst()];
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index row, Index col) {
@@ -1376,7 +1390,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index index) {
-    return m_data[index * m_innerStride.value()];
+    return m_data[index * Strides::pairFirst()];
   }
 
   template <int LoadMode, typename PacketType>
@@ -1387,7 +1401,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
-    return ploadt<PacketType, LoadMode>(m_data + index * m_innerStride.value());
+    return ploadt<PacketType, LoadMode>(m_data + index * Strides::pairFirst());
   }
 
   template <int StoreMode, typename PacketType>
@@ -1398,7 +1412,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
 
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacket(Index index, const PacketType& x) {
-    pstoret<Scalar, PacketType, StoreMode>(m_data + index * m_innerStride.value(), x);
+    pstoret<Scalar, PacketType, StoreMode>(m_data + index * Strides::pairFirst(), x);
   }
 
   template <int LoadMode, typename PacketType>
@@ -1409,7 +1423,7 @@ struct mapbase_evaluator : evaluator_base<Derived> {
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
-    return ploadtSegment<PacketType, LoadMode>(m_data + index * m_innerStride.value(), begin, count);
+    return ploadtSegment<PacketType, LoadMode>(m_data + index * Strides::pairFirst(), begin, count);
   }
 
   template <int StoreMode, typename PacketType>
@@ -1422,20 +1436,18 @@ struct mapbase_evaluator : evaluator_base<Derived> {
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacketSegment(Index index, const PacketType& x, Index begin,
                                                                 Index count) {
-    pstoretSegment<Scalar, PacketType, StoreMode>(m_data + index * m_innerStride.value(), x, begin, count);
+    pstoretSegment<Scalar, PacketType, StoreMode>(m_data + index * Strides::pairFirst(), x, begin, count);
   }
 
  protected:
   EIGEN_DEVICE_FUNC constexpr Index rowStride() const noexcept {
-    return XprType::IsRowMajor ? m_outerStride.value() : m_innerStride.value();
+    return XprType::IsRowMajor ? Strides::pairSecond() : Strides::pairFirst();
   }
   EIGEN_DEVICE_FUNC constexpr Index colStride() const noexcept {
-    return XprType::IsRowMajor ? m_innerStride.value() : m_outerStride.value();
+    return XprType::IsRowMajor ? Strides::pairFirst() : Strides::pairSecond();
   }
 
   PointerType m_data;
-  const variable_if_dynamic<Index, XprType::InnerStrideAtCompileTime> m_innerStride;
-  const variable_if_dynamic<Index, XprType::OuterStrideAtCompileTime> m_outerStride;
 };
 
 template <typename PlainObjectType, int MapOptions, typename StrideType>
@@ -1562,32 +1574,48 @@ struct block_evaluator<ArgType, BlockRows, BlockCols, InnerPanel, /*HasDirectAcc
       : unary_evaluator<XprType>(block) {}
 };
 
+// Whether a block evaluator forwards linear indices to the nested evaluator, offset by the block's start.
+template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
+struct block_forward_linear_access
+    : bool_constant<(InnerPanel ||
+                     int(Block<ArgType, BlockRows, BlockCols, InnerPanel>::IsRowMajor) == int(ArgType::IsRowMajor)) &&
+                    (evaluator<ArgType>::Flags & LinearAccessBit) != 0> {};
+
 template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
 struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBased>
-    : evaluator_base<Block<ArgType, BlockRows, BlockCols, InnerPanel>> {
+    : evaluator_base<Block<ArgType, BlockRows, BlockCols, InnerPanel>>,
+      private variable_if_dynamic_pair<Index, (ArgType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
+                                       (ArgType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic>,
+      private variable_if_dynamic_single<
+          Index, block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value ? Dynamic : 0> {
+ private:
+  using StartOffsets =
+      variable_if_dynamic_pair<Index, (ArgType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
+                               (ArgType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic>;
+  using LinearOffset = variable_if_dynamic_single<
+      Index, block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value ? Dynamic : 0>;
+
+ public:
   using XprType = Block<ArgType, BlockRows, BlockCols, InnerPanel>;
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit unary_evaluator(const XprType& block)
-      : m_argImpl(block.nestedExpression()),
-        m_startRow(block.startRow()),
-        m_startCol(block.startCol()),
-        m_linear_offset(ForwardLinearAccess
-                            ? (ArgType::IsRowMajor
-                                   ? block.startRow() * block.nestedExpression().cols() + block.startCol()
-                                   : block.startCol() * block.nestedExpression().rows() + block.startRow())
-                            : 0) {}
+      : StartOffsets(block.startRow(), block.startCol()),
+        LinearOffset(ForwardLinearAccess
+                         ? (ArgType::IsRowMajor ? block.startRow() * block.nestedExpression().cols() + block.startCol()
+                                                : block.startCol() * block.nestedExpression().rows() + block.startRow())
+                         : 0),
+        m_argImpl(block.nestedExpression()) {}
 
   using Scalar = typename XprType::Scalar;
   using CoeffReturnType = typename XprType::CoeffReturnType;
 
   enum {
     RowsAtCompileTime = XprType::RowsAtCompileTime,
-    ForwardLinearAccess = (InnerPanel || int(XprType::IsRowMajor) == int(ArgType::IsRowMajor)) &&
-                          bool(evaluator<ArgType>::Flags & LinearAccessBit)
+    ForwardLinearAccess = block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index row, Index col) const {
-    return m_argImpl.coeff(m_startRow.value() + row, m_startCol.value() + col);
+    return m_argImpl.coeff(StartOffsets::pairFirst() + row, StartOffsets::pairSecond() + col);
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
@@ -1595,7 +1623,7 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index row, Index col) {
-    return m_argImpl.coeffRef(m_startRow.value() + row, m_startCol.value() + col);
+    return m_argImpl.coeffRef(StartOffsets::pairFirst() + row, StartOffsets::pairSecond() + col);
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index index) {
@@ -1604,26 +1632,27 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
-    return m_argImpl.template packet<LoadMode, PacketType>(m_startRow.value() + row, m_startCol.value() + col);
+    return m_argImpl.template packet<LoadMode, PacketType>(StartOffsets::pairFirst() + row, StartOffsets::pairSecond() + col);
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
     EIGEN_IF_CONSTEXPR (ForwardLinearAccess)
-      return m_argImpl.template packet<LoadMode, PacketType>(m_linear_offset.value() + index);
+      return m_argImpl.template packet<LoadMode, PacketType>(LinearOffset::singleValue() + index);
     else
       return packet<LoadMode, PacketType>(RowsAtCompileTime == 1 ? 0 : index, RowsAtCompileTime == 1 ? index : 0);
   }
 
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacket(Index row, Index col, const PacketType& x) {
-    return m_argImpl.template writePacket<StoreMode, PacketType>(m_startRow.value() + row, m_startCol.value() + col, x);
+    return m_argImpl.template writePacket<StoreMode, PacketType>(StartOffsets::pairFirst() + row,
+                                                                 StartOffsets::pairSecond() + col, x);
   }
 
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacket(Index index, const PacketType& x) {
     EIGEN_IF_CONSTEXPR (ForwardLinearAccess)
-      return m_argImpl.template writePacket<StoreMode, PacketType>(m_linear_offset.value() + index, x);
+      return m_argImpl.template writePacket<StoreMode, PacketType>(LinearOffset::singleValue() + index, x);
     else
       return writePacket<StoreMode, PacketType>(RowsAtCompileTime == 1 ? 0 : index, RowsAtCompileTime == 1 ? index : 0,
                                                 x);
@@ -1631,14 +1660,14 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index row, Index col, Index begin, Index count) const {
-    return m_argImpl.template packetSegment<LoadMode, PacketType>(m_startRow.value() + row, m_startCol.value() + col,
-                                                                  begin, count);
+    return m_argImpl.template packetSegment<LoadMode, PacketType>(StartOffsets::pairFirst() + row,
+                                                                  StartOffsets::pairSecond() + col, begin, count);
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
     EIGEN_IF_CONSTEXPR (ForwardLinearAccess)
-      return m_argImpl.template packetSegment<LoadMode, PacketType>(m_linear_offset.value() + index, begin, count);
+      return m_argImpl.template packetSegment<LoadMode, PacketType>(LinearOffset::singleValue() + index, begin, count);
     else
       return packetSegment<LoadMode, PacketType>(RowsAtCompileTime == 1 ? 0 : index, RowsAtCompileTime == 1 ? index : 0,
                                                  begin, count);
@@ -1647,16 +1676,15 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacketSegment(Index row, Index col, const PacketType& x, Index begin,
                                                                 Index count) {
-    return m_argImpl.template writePacketSegment<StoreMode, PacketType>(m_startRow.value() + row,
-                                                                        m_startCol.value() + col, x, begin, count);
+    return m_argImpl.template writePacketSegment<StoreMode, PacketType>(StartOffsets::pairFirst() + row,
+                                                                        StartOffsets::pairSecond() + col, x, begin, count);
   }
 
   template <int StoreMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacketSegment(Index index, const PacketType& x, Index begin,
                                                                 Index count) {
     EIGEN_IF_CONSTEXPR (ForwardLinearAccess)
-      return m_argImpl.template writePacketSegment<StoreMode, PacketType>(m_linear_offset.value() + index, x, begin,
-                                                                          count);
+      return m_argImpl.template writePacketSegment<StoreMode, PacketType>(LinearOffset::singleValue() + index, x, begin, count);
     else
       return writePacketSegment<StoreMode, PacketType>(RowsAtCompileTime == 1 ? 0 : index,
                                                        RowsAtCompileTime == 1 ? index : 0, x, begin, count);
@@ -1665,7 +1693,7 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
  protected:
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType
   linear_coeff_impl(Index index, std::true_type /* ForwardLinearAccess */) const {
-    return m_argImpl.coeff(m_linear_offset.value() + index);
+    return m_argImpl.coeff(LinearOffset::singleValue() + index);
   }
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType
   linear_coeff_impl(Index index, std::false_type /* not ForwardLinearAccess */) const {
@@ -1674,7 +1702,7 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& linear_coeffRef_impl(
       Index index, std::true_type /* ForwardLinearAccess */) {
-    return m_argImpl.coeffRef(m_linear_offset.value() + index);
+    return m_argImpl.coeffRef(LinearOffset::singleValue() + index);
   }
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& linear_coeffRef_impl(
       Index index, std::false_type /* not ForwardLinearAccess */) {
@@ -1682,9 +1710,6 @@ struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBa
   }
 
   evaluator<ArgType> m_argImpl;
-  const variable_if_dynamic<Index, (ArgType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic> m_startRow;
-  const variable_if_dynamic<Index, (ArgType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic> m_startCol;
-  const variable_if_dynamic<Index, ForwardLinearAccess ? Dynamic : 0> m_linear_offset;
 };
 
 // TODO: This evaluator does not actually use the child evaluator;
@@ -1709,7 +1734,12 @@ struct block_evaluator<ArgType, BlockRows, BlockCols, InnerPanel, /* HasDirectAc
 
 template <typename ArgType, int RowFactor, int ColFactor>
 struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
-    : evaluator_base<Replicate<ArgType, RowFactor, ColFactor>> {
+    : evaluator_base<Replicate<ArgType, RowFactor, ColFactor>>,
+      private variable_if_dynamic_pair<Index, ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime> {
+ private:
+  using Dims = variable_if_dynamic_pair<Index, ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime>;
+
+ public:
   using XprType = Replicate<ArgType, RowFactor, ColFactor>;
   using CoeffReturnType = typename XprType::CoeffReturnType;
   enum { Factor = (RowFactor == Dynamic || ColFactor == Dynamic) ? Dynamic : RowFactor * ColFactor };
@@ -1734,15 +1764,14 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit unary_evaluator(const XprType& replicate)
-      : m_arg(replicate.nestedExpression()),
-        m_argImpl(m_arg),
-        m_rows(replicate.nestedExpression().rows()),
-        m_cols(replicate.nestedExpression().cols()) {}
+      : Dims(replicate.nestedExpression().rows(), replicate.nestedExpression().cols()),
+        m_arg(replicate.nestedExpression()),
+        m_argImpl(m_arg) {}
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index row, Index col) const {
     // try to avoid using modulo; this is a pure optimization strategy
-    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % m_rows.value();
-    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % m_cols.value();
+    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % Dims::pairFirst();
+    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % Dims::pairSecond();
 
     return m_argImpl.coeff(actual_row, actual_col);
   }
@@ -1750,16 +1779,16 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
     // try to avoid using modulo; this is a pure optimization strategy
     const Index actual_index = traits<XprType>::RowsAtCompileTime == 1
-                                   ? (ColFactor == 1 ? index : index % m_cols.value())
-                                   : (RowFactor == 1 ? index : index % m_rows.value());
+                                   ? (ColFactor == 1 ? index : index % Dims::pairSecond())
+                                   : (RowFactor == 1 ? index : index % Dims::pairFirst());
 
     return m_argImpl.coeff(actual_index);
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
-    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % m_rows.value();
-    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % m_cols.value();
+    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % Dims::pairFirst();
+    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % Dims::pairSecond();
 
     return m_argImpl.template packet<LoadMode, PacketType>(actual_row, actual_col);
   }
@@ -1767,16 +1796,16 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
     const Index actual_index = traits<XprType>::RowsAtCompileTime == 1
-                                   ? (ColFactor == 1 ? index : index % m_cols.value())
-                                   : (RowFactor == 1 ? index : index % m_rows.value());
+                                   ? (ColFactor == 1 ? index : index % Dims::pairSecond())
+                                   : (RowFactor == 1 ? index : index % Dims::pairFirst());
 
     return m_argImpl.template packet<LoadMode, PacketType>(actual_index);
   }
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index row, Index col, Index begin, Index count) const {
-    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % m_rows.value();
-    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % m_cols.value();
+    const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0 : RowFactor == 1 ? row : row % Dims::pairFirst();
+    const Index actual_col = traits<XprType>::ColsAtCompileTime == 1 ? 0 : ColFactor == 1 ? col : col % Dims::pairSecond();
 
     return m_argImpl.template packetSegment<LoadMode, PacketType>(actual_row, actual_col, begin, count);
   }
@@ -1784,8 +1813,8 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
     const Index actual_index = traits<XprType>::RowsAtCompileTime == 1
-                                   ? (ColFactor == 1 ? index : index % m_cols.value())
-                                   : (RowFactor == 1 ? index : index % m_rows.value());
+                                   ? (ColFactor == 1 ? index : index % Dims::pairSecond())
+                                   : (RowFactor == 1 ? index : index % Dims::pairFirst());
 
     return m_argImpl.template packetSegment<LoadMode, PacketType>(actual_index, begin, count);
   }
@@ -1793,8 +1822,6 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
  protected:
   ArgTypeNested m_arg;
   evaluator<ArgTypeNestedCleaned> m_argImpl;
-  const variable_if_dynamic<Index, ArgType::RowsAtCompileTime> m_rows;
-  const variable_if_dynamic<Index, ArgType::ColsAtCompileTime> m_cols;
 };
 
 // -------------------- MatrixWrapper and ArrayWrapper --------------------
@@ -1899,7 +1926,18 @@ template <typename PacketType, bool ReversePacket>
 struct reverse_packet_cond;
 
 template <typename ArgType, int Direction>
-struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<ArgType, Direction>> {
+struct unary_evaluator<Reverse<ArgType, Direction>>
+    : evaluator_base<Reverse<ArgType, Direction>>,
+      private variable_if_dynamic_pair<
+          Index, (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
+          (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime : 1> {
+ private:
+  // Only the reversed dimensions are needed; the other is 1 so that coeff(index) works for vectors.
+  using Dims = variable_if_dynamic_pair<
+      Index, (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
+      (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime : 1>;
+
+ public:
   using XprType = Reverse<ArgType, Direction>;
   using Scalar = typename XprType::Scalar;
   using CoeffReturnType = typename XprType::CoeffReturnType;
@@ -1929,24 +1967,23 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit unary_evaluator(const XprType& reverse)
-      : m_argImpl(reverse.nestedExpression()),
-        m_rows(ReverseRow ? reverse.nestedExpression().rows() : 1),
-        m_cols(ReverseCol ? reverse.nestedExpression().cols() : 1) {}
+      : Dims(ReverseRow ? reverse.nestedExpression().rows() : 1, ReverseCol ? reverse.nestedExpression().cols() : 1),
+        m_argImpl(reverse.nestedExpression()) {}
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index row, Index col) const {
-    return m_argImpl.coeff(ReverseRow ? m_rows.value() - row - 1 : row, ReverseCol ? m_cols.value() - col - 1 : col);
+    return m_argImpl.coeff(ReverseRow ? Dims::pairFirst() - row - 1 : row, ReverseCol ? Dims::pairSecond() - col - 1 : col);
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
-    return m_argImpl.coeff(m_rows.value() * m_cols.value() - index - 1);
+    return m_argImpl.coeff(Dims::pairFirst() * Dims::pairSecond() - index - 1);
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index row, Index col) {
-    return m_argImpl.coeffRef(ReverseRow ? m_rows.value() - row - 1 : row, ReverseCol ? m_cols.value() - col - 1 : col);
+    return m_argImpl.coeffRef(ReverseRow ? Dims::pairFirst() - row - 1 : row, ReverseCol ? Dims::pairSecond() - col - 1 : col);
   }
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar& coeffRef(Index index) {
-    return m_argImpl.coeffRef(m_rows.value() * m_cols.value() - index - 1);
+    return m_argImpl.coeffRef(Dims::pairFirst() * Dims::pairSecond() - index - 1);
   }
 
   template <int LoadMode, typename PacketType>
@@ -1956,8 +1993,8 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
     static constexpr int OffsetCol = ReverseCol && IsRowMajor ? PacketSize : 1;
     using reverse_packet = reverse_packet_cond<PacketType, ReversePacket>;
 
-    Index actualRow = ReverseRow ? m_rows.value() - row - OffsetRow : row;
-    Index actualCol = ReverseCol ? m_cols.value() - col - OffsetCol : col;
+    Index actualRow = ReverseRow ? Dims::pairFirst() - row - OffsetRow : row;
+    Index actualCol = ReverseCol ? Dims::pairSecond() - col - OffsetCol : col;
 
     return reverse_packet::run(m_argImpl.template packet<LoadMode, PacketType>(actualRow, actualCol));
   }
@@ -1966,7 +2003,7 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
     static constexpr int PacketSize = unpacket_traits<PacketType>::size;
 
-    Index actualIndex = m_rows.value() * m_cols.value() - index - PacketSize;
+    Index actualIndex = Dims::pairFirst() * Dims::pairSecond() - index - PacketSize;
 
     return preverse(m_argImpl.template packet<LoadMode, PacketType>(actualIndex));
   }
@@ -1978,8 +2015,8 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
     static constexpr int OffsetCol = ReverseCol && IsRowMajor ? PacketSize : 1;
     using reverse_packet = reverse_packet_cond<PacketType, ReversePacket>;
 
-    Index actualRow = ReverseRow ? m_rows.value() - row - OffsetRow : row;
-    Index actualCol = ReverseCol ? m_cols.value() - col - OffsetCol : col;
+    Index actualRow = ReverseRow ? Dims::pairFirst() - row - OffsetRow : row;
+    Index actualCol = ReverseCol ? Dims::pairSecond() - col - OffsetCol : col;
 
     m_argImpl.template writePacket<LoadMode>(actualRow, actualCol, reverse_packet::run(x));
   }
@@ -1988,7 +2025,7 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void writePacket(Index index, const PacketType& x) {
     static constexpr int PacketSize = unpacket_traits<PacketType>::size;
 
-    Index actualIndex = m_rows.value() * m_cols.value() - index - PacketSize;
+    Index actualIndex = Dims::pairFirst() * Dims::pairSecond() - index - PacketSize;
 
     m_argImpl.template writePacket<LoadMode>(actualIndex, preverse(x));
   }
@@ -2000,8 +2037,8 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
     static constexpr int OffsetCol = ReverseCol && IsRowMajor ? PacketSize : 1;
     using reverse_packet = reverse_packet_cond<PacketType, ReversePacket>;
 
-    Index actualRow = ReverseRow ? m_rows.value() - row - OffsetRow : row;
-    Index actualCol = ReverseCol ? m_cols.value() - col - OffsetCol : col;
+    Index actualRow = ReverseRow ? Dims::pairFirst() - row - OffsetRow : row;
+    Index actualCol = ReverseCol ? Dims::pairSecond() - col - OffsetCol : col;
     Index actualBegin = ReversePacket ? (PacketSize - count - begin) : begin;
 
     return reverse_packet::run(
@@ -2012,7 +2049,7 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
     static constexpr int PacketSize = unpacket_traits<PacketType>::size;
 
-    Index actualIndex = m_rows.value() * m_cols.value() - index - PacketSize;
+    Index actualIndex = Dims::pairFirst() * Dims::pairSecond() - index - PacketSize;
     Index actualBegin = PacketSize - count - begin;
 
     return preverse(m_argImpl.template packetSegment<LoadMode, PacketType>(actualIndex, actualBegin, count));
@@ -2026,8 +2063,8 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
     static constexpr int OffsetCol = ReverseCol && IsRowMajor ? PacketSize : 1;
     using reverse_packet = reverse_packet_cond<PacketType, ReversePacket>;
 
-    Index actualRow = ReverseRow ? m_rows.value() - row - OffsetRow : row;
-    Index actualCol = ReverseCol ? m_cols.value() - col - OffsetCol : col;
+    Index actualRow = ReverseRow ? Dims::pairFirst() - row - OffsetRow : row;
+    Index actualCol = ReverseCol ? Dims::pairSecond() - col - OffsetCol : col;
     Index actualBegin = ReversePacket ? (PacketSize - count - begin) : begin;
 
     m_argImpl.template writePacketSegment<LoadMode>(actualRow, actualCol, reverse_packet::run(x), actualBegin, count);
@@ -2038,7 +2075,7 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
                                                                 Index count) {
     static constexpr int PacketSize = unpacket_traits<PacketType>::size;
 
-    Index actualIndex = m_rows.value() * m_cols.value() - index - PacketSize;
+    Index actualIndex = Dims::pairFirst() * Dims::pairSecond() - index - PacketSize;
     Index actualBegin = PacketSize - count - begin;
 
     m_argImpl.template writePacketSegment<LoadMode>(actualIndex, preverse(x), actualBegin, count);
@@ -2046,17 +2083,17 @@ struct unary_evaluator<Reverse<ArgType, Direction>> : evaluator_base<Reverse<Arg
 
  protected:
   evaluator<ArgType> m_argImpl;
-
-  // If we do not reverse rows, then we do not need to know the number of rows; same for columns
-  // Nonetheless, in this case it is important to set to 1 such that the coeff(index) method works fine for vectors.
-  const variable_if_dynamic<Index, ReverseRow ? ArgType::RowsAtCompileTime : 1> m_rows;
-  const variable_if_dynamic<Index, ReverseCol ? ArgType::ColsAtCompileTime : 1> m_cols;
 };
 
 // -------------------- Diagonal --------------------
 
 template <typename ArgType, int DiagIndex>
-struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType, DiagIndex>> {
+struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType, DiagIndex>>,
+                                                 private variable_if_dynamicindex<Index, DiagIndex> {
+ private:
+  using DiagonalIndex = variable_if_dynamicindex<Index, DiagIndex>;
+
+ public:
   using XprType = Diagonal<ArgType, DiagIndex>;
 
   enum {
@@ -2069,7 +2106,7 @@ struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit evaluator(const XprType& diagonal)
-      : m_argImpl(diagonal.nestedExpression()), m_index(diagonal.index()) {}
+      : DiagonalIndex(diagonal.index()), m_argImpl(diagonal.nestedExpression()) {}
 
   using Scalar = typename XprType::Scalar;
   using CoeffReturnType = typename XprType::CoeffReturnType;
@@ -2092,11 +2129,14 @@ struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType
 
  protected:
   evaluator<ArgType> m_argImpl;
-  const variable_if_dynamicindex<Index, XprType::DiagIndex> m_index;
 
  private:
-  EIGEN_DEVICE_FUNC constexpr Index rowOffset() const { return m_index.value() > 0 ? 0 : -m_index.value(); }
-  EIGEN_DEVICE_FUNC constexpr Index colOffset() const { return m_index.value() > 0 ? m_index.value() : 0; }
+  EIGEN_DEVICE_FUNC constexpr Index rowOffset() const {
+    return DiagonalIndex::value() > 0 ? 0 : -DiagonalIndex::value();
+  }
+  EIGEN_DEVICE_FUNC constexpr Index colOffset() const {
+    return DiagonalIndex::value() > 0 ? DiagonalIndex::value() : 0;
+  }
 };
 
 // -------------------- vector_evaluator --------------------

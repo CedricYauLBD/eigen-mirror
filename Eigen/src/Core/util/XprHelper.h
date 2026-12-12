@@ -199,6 +199,29 @@ class variable_if_dynamicindex<T, DynamicIndex> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T value) { m_value = value; }
 };
 
+/** \internal One value, fixed at compile time or Dynamic, as with variable_if_dynamic, to be inherited as
+ * variable_if_dynamic_pair is. Unlike variable_if_dynamic it has no conversion operator, which would make the class
+ * inheriting it convertible to T in overload resolution, and its accessor is not named value(), which DenseBase has.
+ */
+template <typename T, int Value, int Tag = 0>
+class variable_if_dynamic_single {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_single(T v) noexcept {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_plain_assert(v == T(Value));
+  }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T singleValue() { return T(Value); }
+};
+
+template <typename T, int Tag>
+class variable_if_dynamic_single<T, Dynamic, Tag> {
+  T m_value;
+
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_single(T v) noexcept : m_value(v) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T singleValue() const { return m_value; }
+};
+
 /** \internal Two values, each fixed at compile time or Dynamic, as with variable_if_dynamic. Only the Dynamic
  * values are stored. A data member of empty class type still occupies at least one byte, so a class that holds
  * compile-time values without paying for them inherits this instead. Distinct Tags tell apart several such bases of
@@ -276,6 +299,45 @@ class variable_if_dynamic_pair<T, First, Second, Tag, true, true> {
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairSecond() const { return m_second; }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) { m_first = v; }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) { m_second = v; }
+};
+
+/** \internal Holds a copy of a functor, read through func(), at the least storage the functor allows:
+ * - A functor that is empty, trivially default constructible and trivially copyable holds no state, so none is stored
+ *   and func() returns a value-initialized const one. Calls then differ from calls on a stored copy only for a functor
+ *   whose operator() is ref-qualified or depends on the functor's address. Tag, the owning class, makes holders of
+ *   different owners distinct types, so that nested owners do not hold equal empty subobjects, which may not share an
+ *   address.
+ * - Any other empty, non-final functor is held as a base class.
+ * - A final or non-class functor is held as a member.
+ */
+template <typename Functor, typename Tag,
+          int Kind =
+              !std::is_empty<Functor>::value ? 0
+              : std::is_trivially_default_constructible<Functor>::value && std::is_trivially_copyable<Functor>::value
+                  ? 2
+              : !std::is_final<Functor>::value ? 1
+                                               : 0>
+class functor_holder {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor& func) : m_func(func) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor& func() const { return m_func; }
+
+ private:
+  Functor m_func;
+};
+
+template <typename Functor, typename Tag>
+class functor_holder<Functor, Tag, 1> : private Functor {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor& func) : Functor(func) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor& func() const { return *this; }
+};
+
+template <typename Functor, typename Tag>
+class functor_holder<Functor, Tag, 2> {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor&) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor func() const { return Functor(); }
 };
 
 template <typename T>
