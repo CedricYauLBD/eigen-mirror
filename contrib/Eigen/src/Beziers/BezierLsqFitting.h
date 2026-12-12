@@ -130,6 +130,11 @@ struct BezierLsqFitting {
   template <typename PointArrayType>
   static bool DenseGaussNewtonStep(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
                                    VectorType& step);
+  // Returns false when A(params) is numerically rank deficient; otherwise sets residual to
+  // SquaredResidual(pts, degree, params) from the same factorization.
+  template <typename PointArrayType>
+  static bool ConditionedSquaredResidual(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
+                                         Scalar& residual);
   // Returns whether params takes at least count distinct values, in O(n * count).
   static bool HasDistinctParameters(const ParameterVectorType& params, Index count);
   // Euclidean projection of the interior parameters onto the set monotone from params(0) to params(n-1).
@@ -191,6 +196,23 @@ typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::Squa
   const Index r = qr.nonzeroPivots();
   X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
   return X.bottomRows(X.rows() - r).squaredNorm();
+}
+
+// Full rank means every pivot of A P = Q R has |r_kk| > sqrt(eps) |r_11|. The control points R^{-1} Q^T x amplify the
+// data by up to 1 / |r_kk|, while the residual barely depends on such a pivot.
+template <typename BezierType>
+template <typename PointArrayType>
+bool BezierLsqFitting<BezierType>::ConditionedSquaredResidual(const PointArrayType& pts, Index degree,
+                                                              const ParameterVectorType& params, Scalar& residual) {
+  const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
+  ColPivHouseholderQR<MatrixType> qr(A);
+  qr.setThreshold(numext::sqrt(NumTraits<Scalar>::epsilon()));
+  const Index r = numext::mini(A.rows(), A.cols());
+  if (qr.rank() < r) return false;
+  MatrixType X = pts.matrix().transpose();
+  X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
+  residual = X.bottomRows(X.rows() - r).squaredNorm();
+  return true;
 }
 
 template <typename BezierType>
@@ -374,8 +396,9 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
         // P(t + alpha s) == t means s is in the normal cone of the convex ordered set at t, hence so is beta s for
         // every beta > 0: no smaller alpha can move t, nor decrease f.
         if ((trial == params).all()) break;
-        fTrial = SquaredResidual(X, degree, trial);
-        if (fTrial < f) {
+        // A trial whose basis matrix is numerically rank deficient is rejected: distinct but near-coalescent
+        // parameters would otherwise let the final linear fit blow up its control points.
+        if (ConditionedSquaredResidual(X, degree, trial, fTrial) && fTrial < f) {
           accepted = true;
           break;
         }
