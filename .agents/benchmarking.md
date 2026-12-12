@@ -150,8 +150,8 @@ sources must not reference. A grid that seems to need `Apply()` can be written b
    dispersion measure such as MAD, IQR, or standard deviation; do not select the best run.
 4. For before/after binaries, alternate separate invocations (`A, B, A, B`) to expose thermal or background-load
    drift. Use the same benchmark filter and arguments for each pair.
-5. Re-run suspicious or noisy cases. Treat changes smaller than the observed run-to-run variation as inconclusive,
-   not as wins or regressions.
+5. Decide each before/after case by the rule in [Paired Comparisons](#paired-comparisons). Do not call a difference a
+   win or a regression unless that rule gives the verdict.
 
 When you cannot make the machine quiet enough to resolve the effect, use deterministic counters, which stay honest on a
 noisy machine: Callgrind instruction counts or allocation counts (e.g. `-Wl,--wrap=malloc`). Confirm that both
@@ -161,6 +161,62 @@ performance claim; an unqualified ratio from a loaded host is not.
 
 Never infer a general speedup from one convenient size or one warm run. State the tested domain. Include regressions
 as well as improvements. Keep numerical accuracy results separate from performance measurements.
+
+### Paired Comparisons
+
+Use this rule to decide whether a change made a benchmark case faster or slower. "Within noise" is not a verdict: a
+noisy enough measurement contains a speedup of 1 for any change. A case is one benchmark with one set of arguments on
+one machine. Its speedup is S = t(baseline) / t(candidate), so S < 1 means that the candidate is slower. The margin δ
+is the largest slowdown that may go undetected.
+
+1. Fix δ, the number of pairs n, and the number of repetitions m before you measure. Use δ = 3% unless the merge
+   request states another margin. Use n = 6. When the machine sometimes produces a run that is much slower than the
+   rest, use n = 9.
+2. Measure n pairs. A pair is one invocation of the baseline binary and one of the candidate binary, back to back.
+   Alternate which binary runs first.
+3. Measure the baseline again in every pair. Do not compare against stored times. A stored baseline saw another state
+   of the machine, and that difference is a bias that more candidate runs do not remove.
+4. Take the median of the repetitions as the time t of a run. Choose m such that cv/√m ≤ δ/7, where cv is the `_cv`
+   aggregate of a trial run. At δ = 3%, `--benchmark_repetitions=10` is enough for cv ≤ 1.3%. More repetitions do not
+   replace pairs, because they do not sample the variation between invocations.
+5. For each case, compute one S per pair and sort them: S(1) ≤ … ≤ S(n). The interval is [L, U] = [S(1), S(n)] for
+   n = 6, and [S(2), S(n−1)] for n = 9 or 12.
+6. Read the verdict of the case from the table below.
+7. Measure an inconclusive case once more, with 12 new pairs, and judge it by the new pairs alone. Report a case that
+   stays inconclusive as inconclusive.
+
+| Interval | Verdict |
+|---|---|
+| L > 1 | Faster. Report the median of S with [L, U] |
+| 1 − δ ≤ L ≤ 1 ≤ U | No regression: none is visible, and one larger than δ is ruled out |
+| 1 − δ ≤ L and U < 1 | Small regression, below δ. Report it; the reviewer decides |
+| L < 1 − δ ≤ U | Inconclusive |
+| U < 1 − δ | Regression |
+
+[L, U] is a distribution-free confidence interval for the median θ of S. For n independent pairs and any continuous
+noise distribution,
+
+    P(S(k) ≤ θ ≤ S(n+1−k)) = 1 − 2 · P(Bin(n, ½) ≤ k − 1),
+
+which is 96.9% for n = 6, k = 1 and 96.1% for n = 9, k = 2. Five pairs reach only 93.8%. A case whose true speedup is
+1 − δ therefore passes with probability at most 2.5%. The second measurement keeps that bound, since
+2⁻⁶ + P(Bin(12, ½) ≤ 1) = 1.6% + 0.3%. With n = 9 or 12 the interval ignores the most extreme pair on each side, so
+one stray run does not decide the verdict.
+
+- Do not drop a pair because it looks like an outlier. A choice made after seeing the data lets real regressions pass.
+- Do not add pairs until the verdict changes. Stopping at the first good result also lets real regressions pass.
+- Do not use the U test of Google Benchmark's `compare.py` to show that nothing got slower. With few runs, a test of
+  "different or not" finds no difference even when there is one.
+- Do not decide from a mean over cases, such as a geometric mean of the speedups. It hides the cases that got slower.
+- When most cases are inconclusive, the noise is too large for the margin. An unchanged case passes 95% of the time
+  only while sd(log S) ≤ 0.4 δ for n = 6, or 0.5 δ for n = 9. Make the machine quieter or use n = 9. Raise m only when
+  cv/√m exceeds δ/7.
+- When a benchmark has many cases, expect about one unchanged case in 50 to read "small regression" by chance. Measure
+  such a case once more before you report it.
+- A verdict says that the two binaries differ, not why. Check a "faster" or "regression" verdict against
+  [Code Placement](#code-placement).
+- Report δ, n, m, and the number of cases with each verdict. For every case that is not "no regression", report L, the
+  median of S, and U.
 
 ### Code Placement
 
