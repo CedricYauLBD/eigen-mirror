@@ -43,7 +43,7 @@ class ParametrizedLine {
   using VectorType = Matrix<Scalar, AmbientDimAtCompileTime, 1, Options>;
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC inline ParametrizedLine() {}
+  EIGEN_DEVICE_FUNC ParametrizedLine() = default;
 
   template <int OtherOptions>
   EIGEN_DEVICE_FUNC ParametrizedLine(const ParametrizedLine<Scalar, AmbientDimAtCompileTime, OtherOptions>& other)
