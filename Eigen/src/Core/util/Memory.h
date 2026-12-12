@@ -1662,29 +1662,6 @@ inline void queryCacheSizes(std::ptrdiff_t& l1, std::ptrdiff_t& l2, std::ptrdiff
 }
 
 /** \internal
- * Queries and returns the cache sizes in Bytes of the L1, L2, and L3 data caches respectively */
-inline void queryCacheSizes(std::ptrdiff_t& l1, std::ptrdiff_t& l2, std::ptrdiff_t& l3) {
-  std::ptrdiff_t l3_per_cpu;
-  queryCacheSizes(l1, l2, l3, l3_per_cpu);
-}
-
-/** \internal
- * \returns the size in Bytes of the L1 data cache */
-inline std::ptrdiff_t queryL1CacheSize() {
-  std::ptrdiff_t l1(-1), l2, l3;
-  queryCacheSizes(l1, l2, l3);
-  return l1;
-}
-
-/** \internal
- * \returns the size in Bytes of the L2 or L3 cache if this later is present */
-inline std::ptrdiff_t queryTopLevelCacheSize() {
-  std::ptrdiff_t l1, l2(-1), l3(-1);
-  queryCacheSizes(l1, l2, l3);
-  return (std::max)(l2, l3);
-}
-
-/** \internal
  * This wraps C++20's std::construct_at, using placement new instead if it is not available.
  */
 
