@@ -30,7 +30,7 @@ struct band_diagonal_scale;
 template <>
 struct band_diagonal_scale<OnTheRight> {
   template <typename Dst, typename Diagonal, typename Scales>
-  static void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
+  static constexpr void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
     dst = d.cwiseProduct(scales);
   }
 };
@@ -38,7 +38,7 @@ struct band_diagonal_scale<OnTheRight> {
 template <>
 struct band_diagonal_scale<OnTheLeft> {
   template <typename Dst, typename Diagonal, typename Scales>
-  static void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
+  static constexpr void run(Dst&& dst, const Diagonal& d, const Scales& scales) {
     dst = scales.cwiseProduct(d);
   }
 };
@@ -105,27 +105,27 @@ class BandMatrixBase : public EigenBase<Derived> {
   using Base::rows;
 
   /** \returns the number of super diagonals */
-  inline Index supers() const { return derived().supers(); }
+  constexpr Index supers() const { return derived().supers(); }
 
   /** \returns the number of sub diagonals */
-  inline Index subs() const { return derived().subs(); }
+  constexpr Index subs() const { return derived().subs(); }
 
   /** \returns an expression of the underlying coefficient matrix */
-  inline const CoefficientsType& coeffs() const { return derived().coeffs(); }
+  constexpr const CoefficientsType& coeffs() const { return derived().coeffs(); }
 
   /** \returns an expression of the underlying coefficient matrix */
-  inline CoefficientsType& coeffs() { return derived().coeffs(); }
+  constexpr CoefficientsType& coeffs() { return derived().coeffs(); }
 
   /** \returns the number of super diagonals of the matrix itself, the mirrored ones of a self-adjoint matrix
    * included */
-  Index fullSupers() const { return IsSelfAdjoint ? numext::maxi(supers(), subs()) : supers(); }
+  constexpr Index fullSupers() const { return IsSelfAdjoint ? numext::maxi(supers(), subs()) : supers(); }
 
   /** \returns the number of sub diagonals of the matrix itself, the mirrored ones of a self-adjoint matrix
    * included */
-  Index fullSubs() const { return IsSelfAdjoint ? numext::maxi(supers(), subs()) : subs(); }
+  constexpr Index fullSubs() const { return IsSelfAdjoint ? numext::maxi(supers(), subs()) : subs(); }
 
   /** \returns the coefficient at (\a row, \a col), which is zero outside of the band */
-  Scalar coeff(Index row, Index col) const {
+  constexpr Scalar coeff(Index row, Index col) const {
     eigen_assert(row >= 0 && row < rows() && col >= 0 && col < cols());
     const Index k = col - row;
     if (k >= -subs() && k <= supers()) return coeffs().coeff(supers() - k, col);
@@ -136,7 +136,7 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns a vector expression of the \a i -th column,
    * only the meaningful part is returned.
    * \warning the internal storage must be column major. */
-  inline Block<CoefficientsType, Dynamic, 1> col(Index i) {
+  constexpr Block<CoefficientsType, Dynamic, 1> col(Index i) {
     EIGEN_STATIC_ASSERT((int(Options) & int(RowMajor)) == 0, THIS_METHOD_IS_ONLY_FOR_COLUMN_MAJOR_MATRICES);
     Index start = 0;
     Index len = coeffs().rows();
@@ -149,12 +149,12 @@ class BandMatrixBase : public EigenBase<Derived> {
   }
 
   /** \returns a vector expression of the main diagonal */
-  inline Block<CoefficientsType, 1, SizeAtCompileTime> diagonal() {
+  constexpr Block<CoefficientsType, 1, SizeAtCompileTime> diagonal() {
     return Block<CoefficientsType, 1, SizeAtCompileTime>(coeffs(), supers(), 0, 1, (std::min)(rows(), cols()));
   }
 
   /** \returns a vector expression of the main diagonal (const version) */
-  inline const Block<const CoefficientsType, 1, SizeAtCompileTime> diagonal() const {
+  constexpr const Block<const CoefficientsType, 1, SizeAtCompileTime> diagonal() const {
     return Block<const CoefficientsType, 1, SizeAtCompileTime>(coeffs(), supers(), 0, 1, (std::min)(rows(), cols()));
   }
 
@@ -179,7 +179,7 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns a vector expression of the \a N -th sub or super diagonal; for a self-adjoint matrix that stores
    * only the opposite diagonal, the conjugate of that one */
   template <int N>
-  inline typename DiagonalIntReturnType<N>::Type diagonal() {
+  constexpr typename DiagonalIntReturnType<N>::Type diagonal() {
     constexpr int ActualN = DiagonalIntReturnType<N>::ActualIndex;
     return typename DiagonalIntReturnType<N>::Type(typename DiagonalIntReturnType<N>::BuildType(
         coeffs(), supers() - ActualN, (std::max)(0, ActualN), 1, diagonalLength(ActualN)));
@@ -188,20 +188,20 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns a vector expression of the \a N -th sub or super diagonal; for a self-adjoint matrix that stores
    * only the opposite diagonal, the conjugate of that one */
   template <int N>
-  inline const typename DiagonalIntReturnType<N>::ConstType diagonal() const {
+  constexpr const typename DiagonalIntReturnType<N>::ConstType diagonal() const {
     constexpr int ActualN = DiagonalIntReturnType<N>::ActualIndex;
     return typename DiagonalIntReturnType<N>::ConstType(typename DiagonalIntReturnType<N>::ConstBuildType(
         coeffs(), supers() - ActualN, (std::max)(0, ActualN), 1, diagonalLength(ActualN)));
   }
 
   /** \returns a vector expression of the \a i -th sub or super diagonal */
-  inline Block<CoefficientsType, 1, Dynamic> diagonal(Index i) {
+  constexpr Block<CoefficientsType, 1, Dynamic> diagonal(Index i) {
     eigen_assert((i < 0 && -i <= subs()) || (i >= 0 && i <= supers()));
     return Block<CoefficientsType, 1, Dynamic>(coeffs(), supers() - i, std::max<Index>(0, i), 1, diagonalLength(i));
   }
 
   /** \returns a vector expression of the \a i -th sub or super diagonal */
-  inline const Block<const CoefficientsType, 1, Dynamic> diagonal(Index i) const {
+  constexpr const Block<const CoefficientsType, 1, Dynamic> diagonal(Index i) const {
     eigen_assert((i < 0 && -i <= subs()) || (i >= 0 && i <= supers()));
     return Block<const CoefficientsType, 1, Dynamic>(coeffs(), supers() - i, std::max<Index>(0, i), 1,
                                                      diagonalLength(i));
@@ -212,7 +212,7 @@ class BandMatrixBase : public EigenBase<Derived> {
    * matrix coefficient at row \a j - min(k, 0) and column \a j + max(k, 0). The main diagonal of a self-adjoint
    * matrix is read as stored. */
   template <typename Func>
-  void forEachDiagonal(Func&& func) const {
+  constexpr void forEachDiagonal(Func&& func) const {
     for (Index k = -subs(); k <= supers(); ++k)
       if (diagonalLength(k) > 0) func(k, diagonal(k));
     EIGEN_IF_CONSTEXPR (IsSelfAdjoint) {
@@ -223,7 +223,7 @@ class BandMatrixBase : public EigenBase<Derived> {
   }
 
   template <typename Dest>
-  inline void evalTo(Dest& dst) const {
+  constexpr void evalTo(Dest& dst) const {
     dst.resize(rows(), cols());
     dst.setZero();
     forEachDiagonal([&dst](Index k, const auto& d) { dst.diagonal(k) = d.transpose(); });
@@ -231,16 +231,16 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   // dst += *this and dst -= *this update the diagonals in place: O(size * bandwidth), no dense temporary.
   template <typename Dest>
-  void addTo(Dest& dst) const {
+  constexpr void addTo(Dest& dst) const {
     forEachDiagonal([&dst](Index k, const auto& d) { dst.diagonal(k) += d.transpose(); });
   }
 
   template <typename Dest>
-  void subTo(Dest& dst) const {
+  constexpr void subTo(Dest& dst) const {
     forEachDiagonal([&dst](Index k, const auto& d) { dst.diagonal(k) -= d.transpose(); });
   }
 
-  DenseMatrixType toDenseMatrix() const {
+  constexpr DenseMatrixType toDenseMatrix() const {
     DenseMatrixType res(rows(), cols());
     evalTo(res);
     return res;
@@ -248,33 +248,34 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   /** \returns the product with the dense matrix or vector \a rhs, a dense expression */
   template <typename OtherDerived>
-  const Product<Derived, OtherDerived> operator*(const MatrixBase<OtherDerived>& rhs) const {
+  constexpr const Product<Derived, OtherDerived> operator*(const MatrixBase<OtherDerived>& rhs) const {
     return Product<Derived, OtherDerived>(derived(), rhs.derived());
   }
 
   /** \returns the product of the dense matrix or vector \a lhs and the band matrix \a rhs, a dense expression */
   template <typename OtherDerived>
-  friend const Product<OtherDerived, Derived> operator*(const MatrixBase<OtherDerived>& lhs,
-                                                        const BandMatrixBase& rhs) {
+  friend constexpr const Product<OtherDerived, Derived> operator*(const MatrixBase<OtherDerived>& lhs,
+                                                                  const BandMatrixBase& rhs) {
     return Product<OtherDerived, Derived>(lhs.derived(), rhs.derived());
   }
 
   /** \returns the band matrix with the permutation \a perm applied to its columns, a dense expression */
   template <typename PermutationDerived>
-  const Product<Derived, PermutationDerived> operator*(const PermutationBase<PermutationDerived>& perm) const {
+  constexpr const Product<Derived, PermutationDerived> operator*(
+      const PermutationBase<PermutationDerived>& perm) const {
     return Product<Derived, PermutationDerived>(derived(), perm.derived());
   }
 
   /** \returns the band matrix \a band with the permutation \a perm applied to its rows, a dense expression */
   template <typename PermutationDerived>
-  friend const Product<PermutationDerived, Derived> operator*(const PermutationBase<PermutationDerived>& perm,
-                                                              const BandMatrixBase& band) {
+  friend constexpr const Product<PermutationDerived, Derived> operator*(const PermutationBase<PermutationDerived>& perm,
+                                                                        const BandMatrixBase& band) {
     return Product<PermutationDerived, Derived>(perm.derived(), band.derived());
   }
 
   /** \returns the band matrix with the inverse permutation \a perm applied to its columns, a dense expression */
   template <typename PermutationDerived>
-  const Product<Derived, Inverse<PermutationDerived>> operator*(
+  constexpr const Product<Derived, Inverse<PermutationDerived>> operator*(
       const InverseImpl<PermutationDerived, PermutationStorage>& perm) const {
     return Product<Derived, Inverse<PermutationDerived>>(derived(), perm.derived());
   }
@@ -282,14 +283,14 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns the band matrix \a band with the inverse permutation \a perm applied to its rows, a dense
    * expression */
   template <typename PermutationDerived>
-  friend const Product<Inverse<PermutationDerived>, Derived> operator*(
+  friend constexpr const Product<Inverse<PermutationDerived>, Derived> operator*(
       const InverseImpl<PermutationDerived, PermutationStorage>& perm, const BandMatrixBase& band) {
     return Product<Inverse<PermutationDerived>, Derived>(perm.derived(), band.derived());
   }
 
   /** \returns the product with the diagonal matrix \a rhs, a band matrix of the same bandwidths */
   template <typename DiagonalDerived>
-  DiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& rhs) const {
+  constexpr DiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& rhs) const {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, rhs);
     return diagonalProduct<OnTheRight, DiagonalProductType<DiagonalDerived>>(rhs.derived());
   }
@@ -297,8 +298,8 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns the product of the diagonal matrix \a lhs and the band matrix \a rhs, a band matrix of the same
    * bandwidths */
   template <typename DiagonalDerived>
-  friend LeftDiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& lhs,
-                                                            const BandMatrixBase& rhs) {
+  friend constexpr LeftDiagonalProductType<DiagonalDerived> operator*(const DiagonalBase<DiagonalDerived>& lhs,
+                                                                      const BandMatrixBase& rhs) {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(lhs, rhs);
     return rhs.template diagonalProduct<OnTheLeft, LeftDiagonalProductType<DiagonalDerived>>(lhs.derived());
   }
@@ -306,7 +307,7 @@ class BandMatrixBase : public EigenBase<Derived> {
   /** \returns the product with the band matrix \a other, a band matrix whose bandwidths are the sums of those of
    * the factors */
   template <typename OtherDerived>
-  BandProductType<OtherDerived> operator*(const BandMatrixBase<OtherDerived>& other) const {
+  constexpr BandProductType<OtherDerived> operator*(const BandMatrixBase<OtherDerived>& other) const {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(*this, other);
     BandProductType<OtherDerived> res(rows(), other.cols(), fullSupers() + other.fullSupers(),
                                       fullSubs() + other.fullSubs());
@@ -330,13 +331,13 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   /** \returns the sum with the band matrix \a other, a band matrix of the larger bandwidths */
   template <typename OtherDerived>
-  BandSumType<OtherDerived> operator+(const BandMatrixBase<OtherDerived>& other) const {
+  constexpr BandSumType<OtherDerived> operator+(const BandMatrixBase<OtherDerived>& other) const {
     return bandSum(other.derived(), false);
   }
 
   /** \returns the difference with the band matrix \a other, a band matrix of the larger bandwidths */
   template <typename OtherDerived>
-  BandSumType<OtherDerived> operator-(const BandMatrixBase<OtherDerived>& other) const {
+  constexpr BandSumType<OtherDerived> operator-(const BandMatrixBase<OtherDerived>& other) const {
     return bandSum(other.derived(), true);
   }
 
@@ -345,7 +346,8 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   /** \returns the sum of the dense matrix \a lhs and the band matrix \a rhs, a plain dense matrix */
   template <typename OtherDerived>
-  friend DenseSumType<OtherDerived> operator+(const MatrixBase<OtherDerived>& lhs, const BandMatrixBase& rhs) {
+  friend constexpr DenseSumType<OtherDerived> operator+(const MatrixBase<OtherDerived>& lhs,
+                                                        const BandMatrixBase& rhs) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(lhs, rhs);
     DenseSumType<OtherDerived> res(lhs.template cast<typename DenseSumType<OtherDerived>::Scalar>());
     rhs.addTo(res);
@@ -354,13 +356,15 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   /** \returns the sum of the band matrix \a lhs and the dense matrix \a rhs, a plain dense matrix */
   template <typename OtherDerived>
-  friend DenseSumType<OtherDerived> operator+(const BandMatrixBase& lhs, const MatrixBase<OtherDerived>& rhs) {
+  friend constexpr DenseSumType<OtherDerived> operator+(const BandMatrixBase& lhs,
+                                                        const MatrixBase<OtherDerived>& rhs) {
     return rhs + lhs;
   }
 
   /** \returns the difference of the dense matrix \a lhs and the band matrix \a rhs, a plain dense matrix */
   template <typename OtherDerived>
-  friend DenseSumType<OtherDerived> operator-(const MatrixBase<OtherDerived>& lhs, const BandMatrixBase& rhs) {
+  friend constexpr DenseSumType<OtherDerived> operator-(const MatrixBase<OtherDerived>& lhs,
+                                                        const BandMatrixBase& rhs) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(lhs, rhs);
     DenseSumType<OtherDerived> res(lhs.template cast<typename DenseSumType<OtherDerived>::Scalar>());
     rhs.subTo(res);
@@ -369,7 +373,8 @@ class BandMatrixBase : public EigenBase<Derived> {
 
   /** \returns the difference of the band matrix \a lhs and the dense matrix \a rhs, a plain dense matrix */
   template <typename OtherDerived>
-  friend DenseSumType<OtherDerived> operator-(const BandMatrixBase& lhs, const MatrixBase<OtherDerived>& rhs) {
+  friend constexpr DenseSumType<OtherDerived> operator-(const BandMatrixBase& lhs,
+                                                        const MatrixBase<OtherDerived>& rhs) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(lhs, rhs);
     DenseSumType<OtherDerived> res(-rhs.template cast<typename DenseSumType<OtherDerived>::Scalar>());
     lhs.addTo(res);
@@ -380,9 +385,11 @@ class BandMatrixBase : public EigenBase<Derived> {
   // (B * D)(i, j) = B(i, j) * D(j) and (D * B)(i, j) = D(i) * B(i, j): each diagonal of B times a segment of D, with
   // the factors in that order.
   template <int Side, typename ResultType, typename DiagonalDerived>
-  ResultType diagonalProduct(const DiagonalDerived& diag) const {
+  constexpr ResultType diagonalProduct(const DiagonalDerived& diag) const {
     typename nested_eval<typename DiagonalDerived::DiagonalVectorType, Dynamic>::type diagVector(diag.diagonal());
     ResultType res(rows(), cols(), fullSupers(), fullSubs());
+    // The diagonals leave corners of the storage unwritten, which constant evaluation must not copy.
+    if (is_constant_evaluated()) res.coeffs().setZero();
     forEachDiagonal([&res, &diagVector](Index k, const auto& d) {
       // d is a row; reshaped() reads the diagonal vector as a column whether it is stored as a row or a column.
       const auto scales =
@@ -393,7 +400,7 @@ class BandMatrixBase : public EigenBase<Derived> {
   }
 
   template <typename OtherDerived>
-  BandSumType<OtherDerived> bandSum(const OtherDerived& other, bool subtract) const {
+  constexpr BandSumType<OtherDerived> bandSum(const OtherDerived& other, bool subtract) const {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(*this, other);
     BandSumType<OtherDerived> res(rows(), cols(), numext::maxi(fullSupers(), other.fullSupers()),
                                   numext::maxi(fullSubs(), other.fullSubs()));
@@ -408,7 +415,7 @@ class BandMatrixBase : public EigenBase<Derived> {
     return res;
   }
 
-  inline Index diagonalLength(Index i) const {
+  constexpr Index diagonalLength(Index i) const {
     return i < 0 ? (std::min)(cols(), rows() + i) : (std::min)(rows(), cols() - i);
   }
 };
@@ -528,7 +535,7 @@ class BandMatrix : public BandMatrixBase<BandMatrix<Scalar_, Rows, Cols, Supers,
   using StorageIndex = typename internal::traits<BandMatrix>::StorageIndex;
   using CoefficientsType = typename internal::traits<BandMatrix>::CoefficientsType;
 
-  explicit inline BandMatrix(Index rows = Rows, Index cols = Cols, Index supers = Supers, Index subs = Subs)
+  explicit constexpr BandMatrix(Index rows = Rows, Index cols = Cols, Index supers = Supers, Index subs = Subs)
       : m_coeffs(1 + supers + subs, cols), m_rows(rows), m_supers(supers), m_subs(subs) {}
 
   /** \returns the number of rows */
@@ -543,8 +550,8 @@ class BandMatrix : public BandMatrixBase<BandMatrix<Scalar_, Rows, Cols, Supers,
   /** \returns the number of sub diagonals */
   constexpr Index subs() const { return m_subs.value(); }
 
-  inline const CoefficientsType& coeffs() const { return m_coeffs; }
-  inline CoefficientsType& coeffs() { return m_coeffs; }
+  constexpr const CoefficientsType& coeffs() const { return m_coeffs; }
+  constexpr CoefficientsType& coeffs() { return m_coeffs; }
 
  protected:
   CoefficientsType m_coeffs;
@@ -608,8 +615,8 @@ class BandMatrixWrapper
   using CoefficientsType = typename internal::traits<BandMatrixWrapper>::CoefficientsType;
   using StorageIndex = typename internal::traits<BandMatrixWrapper>::StorageIndex;
 
-  explicit inline BandMatrixWrapper(const CoefficientsType& coeffs, Index rows = Rows_, Index cols = Cols_,
-                                    Index supers = Supers_, Index subs = Subs_)
+  explicit constexpr BandMatrixWrapper(const CoefficientsType& coeffs, Index rows = Rows_, Index cols = Cols_,
+                                       Index supers = Supers_, Index subs = Subs_)
       : m_coeffs(coeffs), m_rows(rows), m_supers(supers), m_subs(subs) {
     EIGEN_UNUSED_VARIABLE(cols);
     // eigen_assert(coeffs.cols()==cols() && (supers()+subs()+1)==coeffs.rows());
@@ -627,7 +634,7 @@ class BandMatrixWrapper
   /** \returns the number of sub diagonals */
   constexpr Index subs() const { return m_subs.value(); }
 
-  inline const CoefficientsType& coeffs() const { return m_coeffs; }
+  constexpr const CoefficientsType& coeffs() const { return m_coeffs; }
 
  protected:
   const CoefficientsType& m_coeffs;
@@ -654,14 +661,14 @@ class TridiagonalMatrix : public BandMatrix<Scalar, Size, Size, Options & SelfAd
   using StorageIndex = typename Base::StorageIndex;
 
  public:
-  explicit TridiagonalMatrix(Index size = Size) : Base(size, size, Options & SelfAdjoint ? 0 : 1, 1) {}
+  constexpr explicit TridiagonalMatrix(Index size = Size) : Base(size, size, Options & SelfAdjoint ? 0 : 1, 1) {}
 
-  inline typename Base::template DiagonalIntReturnType<1>::Type super() { return Base::template diagonal<1>(); }
-  inline const typename Base::template DiagonalIntReturnType<1>::ConstType super() const {
+  constexpr typename Base::template DiagonalIntReturnType<1>::Type super() { return Base::template diagonal<1>(); }
+  constexpr const typename Base::template DiagonalIntReturnType<1>::ConstType super() const {
     return Base::template diagonal<1>();
   }
-  inline typename Base::template DiagonalIntReturnType<-1>::Type sub() { return Base::template diagonal<-1>(); }
-  inline const typename Base::template DiagonalIntReturnType<-1>::ConstType sub() const {
+  constexpr typename Base::template DiagonalIntReturnType<-1>::Type sub() { return Base::template diagonal<-1>(); }
+  constexpr const typename Base::template DiagonalIntReturnType<-1>::ConstType sub() const {
     return Base::template diagonal<-1>();
   }
 };
@@ -722,8 +729,10 @@ template <typename DstXprType, typename SrcXprType, typename Functor>
 struct Assignment<DstXprType, SrcXprType, Functor, Band2Dense> {
   using DstScalar = typename DstXprType::Scalar;
 
-  static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
-    if (band_storage_may_overlap<DstXprType, typename SrcXprType::CoefficientsType>::run(dst, src.coeffs())) {
+  static constexpr void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
+    // Constant evaluation cannot compare the addresses of distinct objects, so it always takes the copy.
+    if (is_constant_evaluated() ||
+        band_storage_may_overlap<DstXprType, typename SrcXprType::CoefficientsType>::run(dst, src.coeffs())) {
       const typename SrcXprType::DenseMatrixType copy = src.toDenseMatrix();
       call_assignment_no_alias(dst, copy, func);
     } else {
@@ -732,19 +741,19 @@ struct Assignment<DstXprType, SrcXprType, Functor, Band2Dense> {
   }
 
   template <typename SrcScalar>
-  static void update(DstXprType& dst, const SrcXprType& src, const assign_op<DstScalar, SrcScalar>& func) {
+  static constexpr void update(DstXprType& dst, const SrcXprType& src, const assign_op<DstScalar, SrcScalar>& func) {
     resize_if_allowed(dst, src, func);
     src.evalTo(dst);
   }
 
   template <typename SrcScalar>
-  static void update(DstXprType& dst, const SrcXprType& src, const add_assign_op<DstScalar, SrcScalar>&) {
+  static constexpr void update(DstXprType& dst, const SrcXprType& src, const add_assign_op<DstScalar, SrcScalar>&) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
     src.addTo(dst);
   }
 
   template <typename SrcScalar>
-  static void update(DstXprType& dst, const SrcXprType& src, const sub_assign_op<DstScalar, SrcScalar>&) {
+  static constexpr void update(DstXprType& dst, const SrcXprType& src, const sub_assign_op<DstScalar, SrcScalar>&) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
     src.subTo(dst);
   }
@@ -760,25 +769,25 @@ struct generic_product_impl<Lhs, Rhs, BandShape, DenseShape, ProductTag>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.setZero();
     accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
-  static void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
-  static void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     accumulate<-1>(dst, lhs, rhs);
   }
 
   // dst += Sign * lhs * rhs. dense_block_update instantiates only the operator of that sign: C++14 compiles both arms
   // of EIGEN_IF_CONSTEXPR, and bool has no subtraction. dst may be an Array, so the blocks are viewed as matrices.
   template <int Sign, typename Dest>
-  static void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename nested_eval<Rhs, Dynamic>::type actualRhs(rhs);
     lhs.forEachDiagonal([&dst, &actualRhs](Index k, const auto& d) {
       dense_block_update<false, Sign>::run(dst.middleRows(numext::maxi<Index>(0, -k), d.size()).matrix(),
@@ -787,7 +796,7 @@ struct generic_product_impl<Lhs, Rhs, BandShape, DenseShape, ProductTag>
   }
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     // Each diagonal reads the dense operand again.
     typename nested_eval<Rhs, Dynamic>::type actualRhs(rhs);
     lhs.forEachDiagonal([&dst, &actualRhs, &alpha](Index k, const auto& d) {
@@ -805,23 +814,23 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.setZero();
     accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
-  static void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     accumulate<1>(dst, lhs, rhs);
   }
 
   template <typename Dest>
-  static void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     accumulate<-1>(dst, lhs, rhs);
   }
 
   template <int Sign, typename Dest>
-  static void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void accumulate(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename nested_eval<Lhs, Dynamic>::type actualLhs(lhs);
     rhs.forEachDiagonal([&dst, &actualLhs](Index k, const auto& d) {
       dense_block_update<false, Sign>::run(dst.middleCols(numext::maxi<Index>(0, k), d.size()).matrix(),
@@ -830,7 +839,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
   }
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     typename nested_eval<Lhs, Dynamic>::type actualLhs(lhs);
     rhs.forEachDiagonal([&dst, &actualLhs, &alpha](Index k, const auto& d) {
       dst.middleCols(numext::maxi<Index>(0, k), d.size()).matrix() +=
@@ -845,7 +854,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, BandShape, ProductTag>
 template <typename ExpressionType, int Side, bool Transposed>
 struct permutation_matrix_product<ExpressionType, Side, Transposed, BandShape> {
   template <typename Dest, typename Indices, typename Func>
-  static void accumulate(Dest& dst, const Indices& indices, const ExpressionType& band, const Func& func) {
+  static constexpr void accumulate(Dest& dst, const Indices& indices, const ExpressionType& band, const Func& func) {
     const Index before = Side == OnTheLeft ? band.fullSubs() : band.fullSupers();
     const Index after = Side == OnTheLeft ? band.fullSupers() : band.fullSubs();
     const Index innerSize = Side == OnTheLeft ? band.cols() : band.rows();
@@ -864,7 +873,7 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, BandShape> {
   }
 
   template <typename Dest, typename PermutationType>
-  static void run(Dest& dst, const PermutationType& perm, const ExpressionType& band) {
+  static constexpr void run(Dest& dst, const PermutationType& perm, const ExpressionType& band) {
     dst.setZero();
     accumulate(dst, perm.indices(), band, assign_op<typename Dest::Scalar, typename ExpressionType::Scalar>());
   }

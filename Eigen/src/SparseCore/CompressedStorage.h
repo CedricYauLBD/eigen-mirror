@@ -28,15 +28,15 @@ class CompressedStorage {
   using Scalar = Scalar_;
   using StorageIndex = StorageIndex_;
 
-  CompressedStorage() = default;
+  constexpr CompressedStorage() = default;
 
-  explicit CompressedStorage(Index size) : CompressedStorage() { resize(size); }
+  constexpr explicit CompressedStorage(Index size) : CompressedStorage() { resize(size); }
 
   // Delegating makes the object complete before the body runs, so the destructor frees a partial allocation if the
   // assignment throws.
-  CompressedStorage(const CompressedStorage& other) : CompressedStorage() { *this = other; }
+  constexpr CompressedStorage(const CompressedStorage& other) : CompressedStorage() { *this = other; }
 
-  CompressedStorage& operator=(const CompressedStorage& other) {
+  constexpr CompressedStorage& operator=(const CompressedStorage& other) {
     if (this == &other) return *this;
     resize(other.size());
     if (other.size() > 0) {
@@ -46,29 +46,29 @@ class CompressedStorage {
     return *this;
   }
 
-  void swap(CompressedStorage& other) {
+  constexpr void swap(CompressedStorage& other) {
     std::swap(m_values, other.m_values);
     std::swap(m_indices, other.m_indices);
     std::swap(m_size, other.m_size);
     std::swap(m_allocatedSize, other.m_allocatedSize);
   }
 
-  ~CompressedStorage() {
+  EIGEN_CONSTEXPR20 ~CompressedStorage() {
     conditional_aligned_delete_auto<Scalar, true>(m_values, m_allocatedSize);
     conditional_aligned_delete_auto<StorageIndex, true>(m_indices, m_allocatedSize);
   }
 
-  void reserve(Index size) {
+  constexpr void reserve(Index size) {
     if (size > NumTraits<Index>::highest() - m_size) internal::throw_std_bad_alloc();
     Index newAllocatedSize = m_size + size;
     if (newAllocatedSize > m_allocatedSize) reallocate(newAllocatedSize);
   }
 
-  void squeeze() {
+  constexpr void squeeze() {
     if (m_allocatedSize > m_size) reallocate(m_size);
   }
 
-  void resize(Index size, double reserveSizeFactor = 0) {
+  constexpr void resize(Index size, double reserveSizeFactor = 0) {
     const Index maxSize = sparse_max_stored_entries<StorageIndex>();
     // Checked on every call, not only when growing: reserve() bounds the capacity by Index alone.
     if (EIGEN_PREDICT_FALSE(size > maxSize)) internal::throw_std_bad_alloc();
@@ -84,51 +84,51 @@ class CompressedStorage {
     m_size = size;
   }
 
-  void append(const Scalar& v, Index i) {
+  constexpr void append(const Scalar& v, Index i) {
     Index id = m_size;
     resize(m_size + 1, 1);
     m_values[id] = v;
     m_indices[id] = internal::convert_index<StorageIndex>(i);
   }
 
-  inline Index size() const { return m_size; }
-  inline Index allocatedSize() const { return m_allocatedSize; }
-  inline void clear() { m_size = 0; }
+  constexpr Index size() const { return m_size; }
+  constexpr Index allocatedSize() const { return m_allocatedSize; }
+  constexpr void clear() { m_size = 0; }
 
-  const Scalar* valuePtr() const { return m_values; }
-  Scalar* valuePtr() { return m_values; }
-  const StorageIndex* indexPtr() const { return m_indices; }
-  StorageIndex* indexPtr() { return m_indices; }
+  constexpr const Scalar* valuePtr() const { return m_values; }
+  constexpr Scalar* valuePtr() { return m_values; }
+  constexpr const StorageIndex* indexPtr() const { return m_indices; }
+  constexpr StorageIndex* indexPtr() { return m_indices; }
 
-  inline Scalar& value(Index i) {
+  constexpr Scalar& value(Index i) {
     eigen_internal_assert(m_values != 0);
     return m_values[i];
   }
-  inline const Scalar& value(Index i) const {
+  constexpr const Scalar& value(Index i) const {
     eigen_internal_assert(m_values != 0);
     return m_values[i];
   }
 
-  inline StorageIndex& index(Index i) {
+  constexpr StorageIndex& index(Index i) {
     eigen_internal_assert(m_indices != 0);
     return m_indices[i];
   }
-  inline const StorageIndex& index(Index i) const {
+  constexpr const StorageIndex& index(Index i) const {
     eigen_internal_assert(m_indices != 0);
     return m_indices[i];
   }
 
   /** \returns the largest \c k such that for all \c j in [0,k) index[\c j]\<\a key */
-  inline Index searchLowerIndex(Index key) const { return searchLowerIndex(0, m_size, key); }
+  constexpr Index searchLowerIndex(Index key) const { return searchLowerIndex(0, m_size, key); }
 
   /** \returns the largest \c k in [start,end) such that for all \c j in [start,k) index[\c j]\<\a key */
-  inline Index searchLowerIndex(Index start, Index end, Index key) const {
+  constexpr Index searchLowerIndex(Index start, Index end, Index key) const {
     return static_cast<Index>(std::distance(m_indices, std::lower_bound(m_indices + start, m_indices + end, key)));
   }
 
   /** \returns the stored value at index \a key
    * If the value does not exist, then the value \a defaultValue is returned without any insertion. */
-  inline Scalar at(Index key, const Scalar& defaultValue = Scalar(0)) const {
+  constexpr Scalar at(Index key, const Scalar& defaultValue = Scalar(0)) const {
     if (m_size == 0)
       return defaultValue;
     else if (key == m_indices[m_size - 1])
@@ -140,7 +140,7 @@ class CompressedStorage {
   }
 
   /** Like at(), but the search is performed in the range [start,end) */
-  inline Scalar atInRange(Index start, Index end, Index key, const Scalar& defaultValue = Scalar(0)) const {
+  constexpr Scalar atInRange(Index start, Index end, Index key, const Scalar& defaultValue = Scalar(0)) const {
     if (start >= end)
       return defaultValue;
     else if (end > start && key == m_indices[end - 1])
@@ -154,7 +154,7 @@ class CompressedStorage {
   /** \returns a reference to the value at index \a key
    * If the value does not exist, then the value \a defaultValue is inserted
    * such that the keys are sorted. */
-  inline Scalar& atWithInsertion(Index key, const Scalar& defaultValue = Scalar(0)) {
+  constexpr Scalar& atWithInsertion(Index key, const Scalar& defaultValue = Scalar(0)) {
     Index id = searchLowerIndex(0, m_size, key);
     if (id >= m_size || m_indices[id] != key) {
       const Index maxSize = sparse_max_stored_entries<StorageIndex>();
@@ -175,7 +175,7 @@ class CompressedStorage {
   }
 
  protected:
-  inline void reallocate(Index size) {
+  EIGEN_CONSTEXPR20 void reallocate(Index size) {
 #ifdef EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN
     EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN
 #endif

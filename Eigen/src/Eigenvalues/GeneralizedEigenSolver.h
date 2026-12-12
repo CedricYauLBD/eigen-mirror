@@ -27,8 +27,8 @@ namespace internal {
 // and double take s = 2^e, the power of two at or above max(|a|, |b|), through the representation, so a' and b' are
 // exact and s need not be representable. Other scalars need not provide frexp or ldexp: s = max(|a|, |b|).
 template <typename RealScalar>
-RealScalar generalized_eigen_split_pair_diagonal(const RealScalar& a, const RealScalar& b, RealScalar& aScaled,
-                                                 RealScalar& bScaled, true_type) {
+constexpr RealScalar generalized_eigen_split_pair_diagonal(const RealScalar& a, const RealScalar& b,
+                                                           RealScalar& aScaled, RealScalar& bScaled, true_type) {
   int e = 0;
   const RealScalar maxT = max_preserving_subnormals(abs_preserving_subnormals(a), abs_preserving_subnormals(b));
   if (numext::equal_strict(frexp_preserving_subnormals(maxT, e), RealScalar(0.5))) --e;
@@ -37,8 +37,8 @@ RealScalar generalized_eigen_split_pair_diagonal(const RealScalar& a, const Real
   return ldexp_preserving_subnormals(aScaled, e) * bScaled;
 }
 template <typename RealScalar>
-RealScalar generalized_eigen_split_pair_diagonal(const RealScalar& a, const RealScalar& b, RealScalar& aScaled,
-                                                 RealScalar& bScaled, false_type) {
+constexpr RealScalar generalized_eigen_split_pair_diagonal(const RealScalar& a, const RealScalar& b,
+                                                           RealScalar& aScaled, RealScalar& bScaled, false_type) {
   const RealScalar maxT = numext::maxi(numext::abs(a), numext::abs(b));
   aScaled = a;
   bScaled = b;
@@ -151,7 +151,7 @@ class GeneralizedEigenSolver {
    *
    * \sa compute() for an example.
    */
-  GeneralizedEigenSolver()
+  constexpr GeneralizedEigenSolver()
       : m_eivec(), m_alphas(), m_betas(), m_computeEigenvectors(false), m_isInitialized(false), m_realQZ() {}
 
   /** \brief Default constructor with memory preallocation
@@ -160,7 +160,7 @@ class GeneralizedEigenSolver {
    * according to the specified problem \a size.
    * \sa GeneralizedEigenSolver()
    */
-  explicit GeneralizedEigenSolver(Index size)
+  constexpr explicit GeneralizedEigenSolver(Index size)
       : m_eivec(size, size),
         m_alphas(size),
         m_betas(size),
@@ -182,8 +182,8 @@ class GeneralizedEigenSolver {
    * \sa compute()
    */
   template <typename InputTypeA, typename InputTypeB>
-  GeneralizedEigenSolver(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B,
-                         bool computeEigenvectors = true)
+  constexpr GeneralizedEigenSolver(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B,
+                                   bool computeEigenvectors = true)
       : m_eivec(A.rows(), A.cols()),
         m_alphas(A.cols()),
         m_betas(A.cols()),
@@ -199,7 +199,7 @@ class GeneralizedEigenSolver {
    */
   template <typename InputTypeA, typename InputTypeB, typename Option,
             internal::enable_if_eigensolver_option_t<Option> = 0>
-  GeneralizedEigenSolver(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B, Option option)
+  constexpr GeneralizedEigenSolver(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B, Option option)
       : GeneralizedEigenSolver(A, B, internal::requests_eigenvectors(option)) {}
 
   /** \brief Constructor for \link InplaceDecomposition inplace decomposition \endlink
@@ -214,7 +214,7 @@ class GeneralizedEigenSolver {
    * like GeneralizedEigenSolver(const EigenBase<InputTypeA>&, const EigenBase<InputTypeB>&, bool).
    */
   template <typename InputTypeA, typename InputTypeB>
-  GeneralizedEigenSolver(EigenBase<InputTypeA>& A, EigenBase<InputTypeB>& B, bool computeEigenvectors = true)
+  constexpr GeneralizedEigenSolver(EigenBase<InputTypeA>& A, EigenBase<InputTypeB>& B, bool computeEigenvectors = true)
       : m_eivec(A.rows(), A.cols()),
         m_alphas(A.cols()),
         m_betas(A.cols()),
@@ -230,7 +230,7 @@ class GeneralizedEigenSolver {
    */
   template <typename InputTypeA, typename InputTypeB, typename Option,
             internal::enable_if_eigensolver_option_t<Option> = 0>
-  GeneralizedEigenSolver(EigenBase<InputTypeA>& A, EigenBase<InputTypeB>& B, Option option)
+  constexpr GeneralizedEigenSolver(EigenBase<InputTypeA>& A, EigenBase<InputTypeB>& B, Option option)
       : GeneralizedEigenSolver(A, B, internal::requests_eigenvectors(option)) {}
 
   /** \brief Returns the computed generalized eigenvectors.
@@ -245,7 +245,7 @@ class GeneralizedEigenSolver {
    *
    * \sa eigenvalues()
    */
-  EigenvectorsType eigenvectors() const {
+  constexpr EigenvectorsType eigenvectors() const {
     eigen_assert(info() == Success && "GeneralizedEigenSolver failed to compute eigenvectors");
     eigen_assert(m_computeEigenvectors && "Eigenvectors for GeneralizedEigenSolver were not calculated");
     return m_eivec;
@@ -269,7 +269,7 @@ class GeneralizedEigenSolver {
    *
    * \sa alphas(), betas(), eigenvectors()
    */
-  EigenvalueType eigenvalues() const {
+  constexpr EigenvalueType eigenvalues() const {
     eigen_assert(info() == Success && "GeneralizedEigenSolver failed to compute eigenvalues.");
     return EigenvalueType(m_alphas, m_betas);
   }
@@ -279,7 +279,7 @@ class GeneralizedEigenSolver {
    * This vector permits to reconstruct the j-th eigenvalues as alphas(i)/betas(j).
    *
    * \sa betas(), eigenvalues() */
-  const ComplexVectorType& alphas() const {
+  constexpr const ComplexVectorType& alphas() const {
     eigen_assert(info() == Success && "GeneralizedEigenSolver failed to compute alphas.");
     return m_alphas;
   }
@@ -289,7 +289,7 @@ class GeneralizedEigenSolver {
    * This vector permits to reconstruct the j-th eigenvalues as alphas(i)/betas(j).
    *
    * \sa alphas(), eigenvalues() */
-  const VectorType& betas() const {
+  constexpr const VectorType& betas() const {
     eigen_assert(info() == Success && "GeneralizedEigenSolver failed to compute betas.");
     return m_betas;
   }
@@ -318,26 +318,27 @@ class GeneralizedEigenSolver {
    * This method reuses the allocated data in the GeneralizedEigenSolver object.
    */
   template <typename InputTypeA, typename InputTypeB>
-  GeneralizedEigenSolver& compute(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B,
-                                  bool computeEigenvectors = true);
+  constexpr GeneralizedEigenSolver& compute(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B,
+                                            bool computeEigenvectors = true);
 
   /** \overload
    * Pass #EigenvaluesOnly or #ComputeEigenvectors as \p option.
    */
   template <typename InputTypeA, typename InputTypeB, typename Option,
             internal::enable_if_eigensolver_option_t<Option> = 0>
-  GeneralizedEigenSolver& compute(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B, Option option) {
+  constexpr GeneralizedEigenSolver& compute(const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B,
+                                            Option option) {
     return compute(A, B, internal::requests_eigenvectors(option));
   }
 
-  ComputationInfo info() const {
+  constexpr ComputationInfo info() const {
     eigen_assert(m_isInitialized && "EigenSolver is not initialized.");
     return m_realQZ.info();
   }
 
   /** Sets the maximal number of iterations allowed.
    */
-  GeneralizedEigenSolver& setMaxIterations(Index maxIters) {
+  constexpr GeneralizedEigenSolver& setMaxIterations(Index maxIters) {
     m_realQZ.setMaxIterations(maxIters);
     return *this;
   }
@@ -355,13 +356,13 @@ class GeneralizedEigenSolver {
   ComplexVectorType m_tmp;
 
  private:
-  GeneralizedEigenSolver& computeFromQZ(bool computeEigenvectors);
+  constexpr GeneralizedEigenSolver& computeFromQZ(bool computeEigenvectors);
 
   // Solves m x = r with complete pivoting, replacing a pivot of modulus below smin by smin, after LAPACK's xLALN2.
   template <typename T>
-  static Matrix<T, 2, 1> solveWithPerturbedPivots(const Matrix<T, 2, 2>& m, const Matrix<T, 2, 1>& r,
-                                                  const RealScalar& smin) {
-    Index row, col;
+  static constexpr Matrix<T, 2, 1> solveWithPerturbedPivots(const Matrix<T, 2, 2>& m, const Matrix<T, 2, 1>& r,
+                                                            const RealScalar& smin) {
+    Index row = 0, col = 0;
     m.cwiseAbs().maxCoeff(&row, &col);
     const Index otherRow = 1 - row, otherCol = 1 - col;
     T pivot = m.coeff(row, col);
@@ -378,9 +379,8 @@ class GeneralizedEigenSolver {
 
 template <typename MatrixType>
 template <typename InputTypeA, typename InputTypeB>
-GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::compute(const EigenBase<InputTypeA>& A,
-                                                                                const EigenBase<InputTypeB>& B,
-                                                                                bool computeEigenvectors) {
+constexpr GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::compute(
+    const EigenBase<InputTypeA>& A, const EigenBase<InputTypeB>& B, bool computeEigenvectors) {
   EIGEN_INTERNAL_ASSERT_SQUARE(A);
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE(A, B);
   // Reduce to generalized real Schur form:
@@ -392,7 +392,8 @@ GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::compute(
 /** \internal Computes the generalized eigenvalues, and the eigenvectors when requested, from the QZ decomposition
  * held by m_realQZ. */
 template <typename MatrixType>
-GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::computeFromQZ(bool computeEigenvectors) {
+constexpr GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::computeFromQZ(
+    bool computeEigenvectors) {
   const Index size = m_realQZ.matrixS().cols();
   if (m_realQZ.info() == Success) {
     // Resize storage
@@ -403,8 +404,12 @@ GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::computeF
       m_tmp.resize(size);
     }
 
-    // Aliases:
-    Map<VectorType> v(reinterpret_cast<Scalar*>(m_tmp.data()), size);
+    // Aliases: v is a real workspace in the storage of m_tmp. Constant evaluation forbids the reinterpret_cast, so
+    // it allocates v instead.
+    VectorType vStorage;
+    if (internal::is_constant_evaluated() && computeEigenvectors) vStorage.resize(size);
+    Map<VectorType> v(internal::is_constant_evaluated() ? vStorage.data() : reinterpret_cast<Scalar*>(m_tmp.data()),
+                      size);
     ComplexVectorType& cv = m_tmp;
     const MatrixType& mS = m_realQZ.matrixS();
     const MatrixType& mT = m_realQZ.matrixT();
@@ -493,9 +498,14 @@ GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::computeF
             }
             if (largest > big) v /= largest;
           }
-          m_eivec.col(i).real().noalias() = m_realQZ.matrixZ().transpose() * v;
-          m_eivec.col(i).real().normalize();
-          m_eivec.col(i).imag().setConstant(0);
+          if (internal::is_constant_evaluated()) {
+            // Constant evaluation cannot reference the components of a complex coefficient.
+            m_eivec.col(i) = (m_realQZ.matrixZ().transpose() * v).normalized().template cast<ComplexScalar>();
+          } else {
+            m_eivec.col(i).real().noalias() = m_realQZ.matrixZ().transpose() * v;
+            m_eivec.col(i).real().normalize();
+            m_eivec.col(i).imag().setConstant(0);
+          }
         }
         ++i;
       } else {

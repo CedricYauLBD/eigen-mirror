@@ -22,27 +22,30 @@ namespace Eigen {
 #define EIGEN_DBG_SPARSE(X) X
 #endif
 
-#define EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATOR(Derived, Op)                                    \
-  template <typename OtherDerived>                                                               \
-  EIGEN_STRONG_INLINE Derived& operator Op(const Eigen::SparseMatrixBase<OtherDerived>& other) { \
-    return Base::operator Op(other.derived());                                                   \
-  }                                                                                              \
-  EIGEN_STRONG_INLINE Derived& operator Op(const Derived & other) { return Base::operator Op(other); }
+// Derived names a type, and Op is an operator token; neither can be parenthesized.
+// NOLINTBEGIN(bugprone-macro-parentheses)
+#define EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATOR(Derived, Op)                                              \
+  template <typename OtherDerived>                                                                         \
+  EIGEN_STRONG_INLINE constexpr Derived& operator Op(const Eigen::SparseMatrixBase<OtherDerived>& other) { \
+    return Base::operator Op(other.derived());                                                             \
+  }                                                                                                        \
+  EIGEN_STRONG_INLINE constexpr Derived& operator Op(const Derived & other) { return Base::operator Op(other); }
 
-#define EIGEN_SPARSE_INHERIT_SCALAR_ASSIGNMENT_OPERATOR(Derived, Op) \
-  template <typename Other>                                          \
-  EIGEN_STRONG_INLINE Derived& operator Op(const Other & scalar) {   \
-    return Base::operator Op(scalar);                                \
+#define EIGEN_SPARSE_INHERIT_SCALAR_ASSIGNMENT_OPERATOR(Derived, Op)         \
+  template <typename Other>                                                  \
+  EIGEN_STRONG_INLINE constexpr Derived& operator Op(const Other & scalar) { \
+    return Base::operator Op(scalar);                                        \
   }
+// NOLINTEND(bugprone-macro-parentheses)
 
 #define EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATORS(Derived) EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATOR(Derived, =)
 
 #define EIGEN_SPARSE_PUBLIC_INTERFACE(Derived) EIGEN_GENERIC_PUBLIC_INTERFACE(Derived)
 
-const int CoherentAccessPattern = 0x1;
-const int InnerRandomAccessPattern = 0x2 | CoherentAccessPattern;
-const int OuterRandomAccessPattern = 0x4 | CoherentAccessPattern;
-const int RandomAccessPattern = 0x8 | OuterRandomAccessPattern | InnerRandomAccessPattern;
+constexpr int CoherentAccessPattern = 0x1;
+constexpr int InnerRandomAccessPattern = 0x2 | CoherentAccessPattern;
+constexpr int OuterRandomAccessPattern = 0x4 | CoherentAccessPattern;
+constexpr int RandomAccessPattern = 0x8 | OuterRandomAccessPattern | InnerRandomAccessPattern;
 
 template <typename Scalar_, int Flags_ = 0, typename StorageIndex_ = int>
 class SparseMatrix;
@@ -68,7 +71,8 @@ struct sparse_scalar_product_op {
   }
   // Keep multiply and addition in one expression for -ffp-contract=on.
   template <typename Acc>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Acc& acc, const LhsScalar& lhs, const RhsScalar& rhs) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void accumulate(Acc& acc, const LhsScalar& lhs,
+                                                                  const RhsScalar& rhs) const {
     acc += lhs * rhs;
   }
 };
@@ -79,7 +83,8 @@ struct sparse_scalar_product_op<LhsScalar, RhsScalar, true, false> {
     return rhs * lhs;
   }
   template <typename Acc>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Acc& acc, const LhsScalar& lhs, const RhsScalar& rhs) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void accumulate(Acc& acc, const LhsScalar& lhs,
+                                                                  const RhsScalar& rhs) const {
     acc += rhs * lhs;
   }
 };
@@ -100,7 +105,7 @@ struct has_compressed_access : bool_constant<(int(traits<Derived>::Flags) & Comp
 // The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
 // StorageIndex can be wider than Index (long long with a 32-bit Index).
 template <typename StorageIndex>
-inline Index sparse_max_stored_entries() {
+constexpr Index sparse_max_stored_entries() {
   using WideIndex = typename std::common_type<Index, StorageIndex>::type;
   return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
 }
@@ -196,8 +201,8 @@ struct glue_shapes<SparseShape, TriangularShape> {
 
 // return type of SparseCompressedBase::lower_bound;
 struct LowerBoundIndex {
-  LowerBoundIndex() = default;
-  LowerBoundIndex(Index val, bool ok) : value(val), found(ok) {}
+  constexpr LowerBoundIndex() = default;
+  constexpr LowerBoundIndex(Index val, bool ok) : value(val), found(ok) {}
   Index value = -1;
   bool found = false;
 };
@@ -215,18 +220,19 @@ struct LowerBoundIndex {
 template <typename Scalar, typename StorageIndex = typename SparseMatrix<Scalar>::StorageIndex>
 class Triplet {
  public:
-  Triplet() = default;
+  constexpr Triplet() = default;
 
-  Triplet(const StorageIndex& i, const StorageIndex& j, const Scalar& v = Scalar(0)) : m_row(i), m_col(j), m_value(v) {}
+  constexpr Triplet(const StorageIndex& i, const StorageIndex& j, const Scalar& v = Scalar(0))
+      : m_row(i), m_col(j), m_value(v) {}
 
   /** \returns the row index of the element */
-  const StorageIndex& row() const { return m_row; }
+  constexpr const StorageIndex& row() const { return m_row; }
 
   /** \returns the column index of the element */
-  const StorageIndex& col() const { return m_col; }
+  constexpr const StorageIndex& col() const { return m_col; }
 
   /** \returns the value of the element */
-  const Scalar& value() const { return m_value; }
+  constexpr const Scalar& value() const { return m_value; }
 
  protected:
   StorageIndex m_row = 0;

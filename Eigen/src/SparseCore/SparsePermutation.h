@@ -23,15 +23,15 @@ namespace internal {
 template <typename ExpressionType, typename PlainObjectType,
           bool NeedEval = !std::is_same<ExpressionType, PlainObjectType>::value>
 struct XprHelper {
-  XprHelper(const ExpressionType& xpr) : m_xpr(xpr) {}
-  inline const PlainObjectType& xpr() const { return m_xpr; }
+  constexpr XprHelper(const ExpressionType& xpr) : m_xpr(xpr) {}
+  constexpr const PlainObjectType& xpr() const { return m_xpr; }
   // this is a new PlainObjectType initialized by xpr
   const PlainObjectType m_xpr;
 };
 template <typename ExpressionType, typename PlainObjectType>
 struct XprHelper<ExpressionType, PlainObjectType, false> {
-  XprHelper(const ExpressionType& xpr) : m_xpr(xpr) {}
-  inline const PlainObjectType& xpr() const { return m_xpr; }
+  constexpr XprHelper(const ExpressionType& xpr) : m_xpr(xpr) {}
+  constexpr const PlainObjectType& xpr() const { return m_xpr; }
   // this is a reference to xpr
   const PlainObjectType& m_xpr;
 };
@@ -41,16 +41,16 @@ struct PermHelper {
   using IndicesType = typename PermDerived::IndicesType;
   using PermutationIndex = typename IndicesType::Scalar;
   using type = PermutationMatrix<IndicesType::SizeAtCompileTime, IndicesType::MaxSizeAtCompileTime, PermutationIndex>;
-  PermHelper(const PermDerived& perm) : m_perm(perm.inverse()) {}
-  inline const type& perm() const { return m_perm; }
+  constexpr PermHelper(const PermDerived& perm) : m_perm(perm.inverse()) {}
+  constexpr const type& perm() const { return m_perm; }
   // this is a new PermutationMatrix initialized by perm.inverse()
   const type m_perm;
 };
 template <typename PermDerived>
 struct PermHelper<PermDerived, false> {
   using type = PermDerived;
-  PermHelper(const PermDerived& perm) : m_perm(perm) {}
-  inline const type& perm() const { return m_perm; }
+  constexpr PermHelper(const PermDerived& perm) : m_perm(perm) {}
+  constexpr const type& perm() const { return m_perm; }
   // this is a reference to perm
   const type& m_perm;
 };
@@ -89,12 +89,12 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
   // A permutation keeps the entry count, which the result's offsets must hold in its index type. The stored
   // coordinates are converted one by one, so a dimension beyond that type's range is fine when they all fit.
   template <typename ResultIndex>
-  static void check_entry_count(const ReturnType& tmp) {
+  static constexpr void check_entry_count(const ReturnType& tmp) {
     if (tmp.nonZeros() > sparse_max_stored_entries<ResultIndex>()) throw_std_bad_alloc();
   }
 
   template <typename Dest, typename PermutationType>
-  static inline void permute_outer(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
+  static constexpr void permute_outer(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
     // if ExpressionType is not ReturnType, evaluate `xpr` (allocation)
     // otherwise, just reference `xpr`
     // TODO: handle trivial expressions such as CwiseBinaryOp without temporary
@@ -135,7 +135,7 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
   }
 
   template <typename Dest, typename PermutationType>
-  static inline void permute_inner(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
+  static constexpr void permute_inner(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
     using InnerPermHelper = PermHelper<PermutationType, NeedInversePermutation>;
     using InnerPermType = typename InnerPermHelper::type;
 
@@ -183,13 +183,13 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
 
   template <typename Dest, typename PermutationType, bool DoOuter = NeedOuterPermutation,
             std::enable_if_t<DoOuter, int> = 0>
-  static inline void run(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
+  static constexpr void run(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
     permute_outer(dst, perm, xpr);
   }
 
   template <typename Dest, typename PermutationType, bool DoOuter = NeedOuterPermutation,
             std::enable_if_t<!DoOuter, int> = 0>
-  static inline void run(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
+  static constexpr void run(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
     permute_inner(dst, perm, xpr);
   }
 };
@@ -235,7 +235,7 @@ struct sparse_scaled_permutation_product {
 /** \returns the matrix with the permutation applied to the columns
  */
 template <typename SparseDerived, typename PermDerived>
-inline const Product<SparseDerived, PermDerived, AliasFreeProduct> operator*(
+constexpr const Product<SparseDerived, PermDerived, AliasFreeProduct> operator*(
     const SparseMatrixBase<SparseDerived>& matrix, const PermutationBase<PermDerived>& perm) {
   return Product<SparseDerived, PermDerived, AliasFreeProduct>(matrix.derived(), perm.derived());
 }
@@ -243,7 +243,7 @@ inline const Product<SparseDerived, PermDerived, AliasFreeProduct> operator*(
 /** \returns the matrix with the permutation applied to the rows
  */
 template <typename SparseDerived, typename PermDerived>
-inline const Product<PermDerived, SparseDerived, AliasFreeProduct> operator*(
+constexpr const Product<PermDerived, SparseDerived, AliasFreeProduct> operator*(
     const PermutationBase<PermDerived>& perm, const SparseMatrixBase<SparseDerived>& matrix) {
   return Product<PermDerived, SparseDerived, AliasFreeProduct>(perm.derived(), matrix.derived());
 }
@@ -251,7 +251,7 @@ inline const Product<PermDerived, SparseDerived, AliasFreeProduct> operator*(
 /** \returns the matrix with the inverse permutation applied to the columns.
  */
 template <typename SparseDerived, typename PermutationType>
-inline const Product<SparseDerived, Inverse<PermutationType>, AliasFreeProduct> operator*(
+constexpr const Product<SparseDerived, Inverse<PermutationType>, AliasFreeProduct> operator*(
     const SparseMatrixBase<SparseDerived>& matrix, const InverseImpl<PermutationType, PermutationStorage>& tperm) {
   return Product<SparseDerived, Inverse<PermutationType>, AliasFreeProduct>(matrix.derived(), tperm.derived());
 }
@@ -259,7 +259,7 @@ inline const Product<SparseDerived, Inverse<PermutationType>, AliasFreeProduct> 
 /** \returns the matrix with the inverse permutation applied to the rows.
  */
 template <typename SparseDerived, typename PermutationType>
-inline const Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct> operator*(
+constexpr const Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct> operator*(
     const InverseImpl<PermutationType, PermutationStorage>& tperm, const SparseMatrixBase<SparseDerived>& matrix) {
   return Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct>(tperm.derived(), matrix.derived());
 }
@@ -272,8 +272,8 @@ inline const Product<Inverse<PermutationType>, SparseDerived, AliasFreeProduct> 
  * \a matrix must be sorted; those of the result are sorted too.
  */
 template <typename SparseDerived, typename ScaledDerived>
-typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::ReturnType operator*(
-    const SparseMatrixBase<SparseDerived>& matrix, const ScaledPermutationBase<ScaledDerived>& scaled) {
+constexpr typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>::ReturnType
+operator*(const SparseMatrixBase<SparseDerived>& matrix, const ScaledPermutationBase<ScaledDerived>& scaled) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, scaled);
   using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheRight>;
   typename Types::Permuted permuted;
@@ -289,8 +289,8 @@ typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerive
  * \a matrix must be sorted; those of the result are sorted too.
  */
 template <typename ScaledDerived, typename SparseDerived>
-typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::ReturnType operator*(
-    const ScaledPermutationBase<ScaledDerived>& scaled, const SparseMatrixBase<SparseDerived>& matrix) {
+constexpr typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>::ReturnType
+operator*(const ScaledPermutationBase<ScaledDerived>& scaled, const SparseMatrixBase<SparseDerived>& matrix) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(scaled, matrix);
   using Types = internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerived, OnTheLeft>;
   typename Types::Permuted permuted;
@@ -305,8 +305,8 @@ typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerive
  * \relates Transpositions */
 template <typename SparseDerived, typename TranspositionsFactor,
           std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
-typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, SparseShape>::ReturnType operator*(
-    const SparseMatrixBase<SparseDerived>& matrix, const TranspositionsFactor& transpositions) {
+constexpr typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, SparseShape>::ReturnType
+operator*(const SparseMatrixBase<SparseDerived>& matrix, const TranspositionsFactor& transpositions) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, transpositions);
   using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
   typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, SparseShape>::ReturnType result;
@@ -320,8 +320,8 @@ typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, 
  * \relates Transpositions */
 template <typename TranspositionsFactor, typename SparseDerived,
           std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
-typename internal::permutation_matrix_product<SparseDerived, OnTheLeft, false, SparseShape>::ReturnType operator*(
-    const TranspositionsFactor& transpositions, const SparseMatrixBase<SparseDerived>& matrix) {
+constexpr typename internal::permutation_matrix_product<SparseDerived, OnTheLeft, false, SparseShape>::ReturnType
+operator*(const TranspositionsFactor& transpositions, const SparseMatrixBase<SparseDerived>& matrix) {
   EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(transpositions, matrix);
   using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
   typename internal::permutation_matrix_product<SparseDerived, OnTheLeft, false, SparseShape>::ReturnType result;
