@@ -58,22 +58,28 @@ struct traits<RefBase<Derived> > : public traits<Derived> {};
 }  // namespace internal
 
 template <typename Derived>
-class RefBase : public MapBase<Derived> {
+class RefBase
+    : public MapBase<Derived>,
+      private internal::variable_if_dynamic_pair<Index, internal::traits<Derived>::StrideType::OuterStrideAtCompileTime,
+                                                 internal::traits<Derived>::StrideType::InnerStrideAtCompileTime, 1> {
   using PlainObjectType = typename internal::traits<Derived>::PlainObjectType;
   using StrideType = typename internal::traits<Derived>::StrideType;
+  // Tag 1: distinct from MapBase's dimensions.
+  using StrideStorage = internal::variable_if_dynamic_pair<Index, StrideType::OuterStrideAtCompileTime,
+                                                           StrideType::InnerStrideAtCompileTime, 1>;
 
  public:
   using Base = MapBase<Derived>;
   EIGEN_DENSE_PUBLIC_INTERFACE(RefBase)
 
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const {
-    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return m_stride.inner();
+    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::pairSecond();
     return StrideType::InnerStrideAtCompileTime == 0 ? 1 : Index(StrideType::InnerStrideAtCompileTime);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
     EIGEN_IF_CONSTEXPR (Base::OuterStrideAtCompileTime != Dynamic) return Base::OuterStrideAtCompileTime;
-    return StrideType::OuterStrideAtCompileTime != 0 ? m_stride.outer()
+    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::pairFirst()
            : IsVectorAtCompileTime                   ? this->size() * innerStride()
            : int(Flags) & RowMajorBit                ? this->cols() * innerStride()
                                                      : this->rows() * innerStride();
@@ -82,15 +88,12 @@ class RefBase : public MapBase<Derived> {
   EIGEN_DEVICE_FUNC RefBase()
       : Base(0, RowsAtCompileTime == Dynamic ? 0 : RowsAtCompileTime,
              ColsAtCompileTime == Dynamic ? 0 : ColsAtCompileTime),
-        // Stride<> does not allow default ctor for Dynamic strides, so let' initialize it with dummy values:
-        m_stride(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
-                 StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime) {}
+        StrideStorage(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
+                      StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime) {}
 
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(RefBase)
 
  protected:
-  using StrideBase = Stride<StrideType::OuterStrideAtCompileTime, StrideType::InnerStrideAtCompileTime>;
-
   // Resolves inner stride if default 0.
   static EIGEN_DEVICE_FUNC constexpr Index resolveInnerStride(Index inner) { return inner == 0 ? 1 : inner; }
 
@@ -192,12 +195,10 @@ class RefBase : public MapBase<Derived> {
     }
 
     internal::construct_at<Base>(this, expr.data(), rows, cols);
-    internal::construct_at(&m_stride, (StrideType::OuterStrideAtCompileTime == 0) ? 0 : outer_stride,
-                           (StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
+    StrideStorage::setPairFirst((StrideType::OuterStrideAtCompileTime == 0) ? 0 : outer_stride);
+    StrideStorage::setPairSecond((StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
     return true;
   }
-
-  StrideBase m_stride;
 };
 
 /** \class Ref

@@ -199,6 +199,85 @@ class variable_if_dynamicindex<T, DynamicIndex> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T value) { m_value = value; }
 };
 
+/** \internal Two values, each fixed at compile time or Dynamic, as with variable_if_dynamic. Only the Dynamic
+ * values are stored. A data member of empty class type still occupies at least one byte, so a class that holds
+ * compile-time values without paying for them inherits this instead. Distinct Tags tell apart several such bases of
+ * one class, which must not share a type. Names of private bases still take part in member lookup on the inheriting
+ * class, so the accessors have names that expression classes and their plugins do not use.
+ */
+template <typename T, int First, int Second, int Tag = 0, bool FirstIsDynamic = First == Dynamic,
+          bool SecondIsDynamic = Second == Dynamic>
+class variable_if_dynamic_pair {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept {
+    EIGEN_ONLY_USED_FOR_DEBUG(first);
+    EIGEN_ONLY_USED_FOR_DEBUG(second);
+    eigen_plain_assert(first == T(First) && second == T(Second));
+  }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairFirst() { return T(First); }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairSecond() { return T(Second); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(First));
+  }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(Second));
+  }
+};
+
+template <typename T, int First, int Second, int Tag>
+class variable_if_dynamic_pair<T, First, Second, Tag, true, false> {
+  T m_first;
+
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
+      : m_first(first) {
+    EIGEN_ONLY_USED_FOR_DEBUG(second);
+    eigen_plain_assert(second == T(Second));
+  }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairFirst() const { return m_first; }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairSecond() { return T(Second); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) { m_first = v; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(Second));
+  }
+};
+
+template <typename T, int First, int Second, int Tag>
+class variable_if_dynamic_pair<T, First, Second, Tag, false, true> {
+  T m_second;
+
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
+      : m_second(second) {
+    EIGEN_ONLY_USED_FOR_DEBUG(first);
+    eigen_plain_assert(first == T(First));
+  }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T pairFirst() { return T(First); }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairSecond() const { return m_second; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(First));
+  }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) { m_second = v; }
+};
+
+template <typename T, int First, int Second, int Tag>
+class variable_if_dynamic_pair<T, First, Second, Tag, true, true> {
+  T m_first;
+  T m_second;
+
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_pair(T first, T second) noexcept
+      : m_first(first), m_second(second) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairFirst() const { return m_first; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T pairSecond() const { return m_second; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairFirst(T v) { m_first = v; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setPairSecond(T v) { m_second = v; }
+};
+
 template <typename T>
 struct functor_traits {
   enum { Cost = 10, PacketAccess = false, IsRepeatable = false };

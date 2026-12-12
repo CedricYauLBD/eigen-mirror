@@ -145,7 +145,7 @@ class TranspositionsWrapper;
 
 template <typename Derived,
           int Level = internal::accessors_level<Derived>::has_write_access ? WriteAccessors : ReadOnlyAccessors>
-class MapBase;
+class EIGEN_EMPTY_BASES MapBase;
 template <int OuterStrideAtCompileTime, int InnerStrideAtCompileTime>
 class Stride;
 template <int Value = Dynamic>
@@ -153,9 +153,9 @@ class InnerStride;
 template <int Value = Dynamic>
 class OuterStride;
 template <typename MatrixType, int MapOptions = Unaligned, typename StrideType = Stride<0, 0>>
-class Map;
+class EIGEN_EMPTY_BASES Map;
 template <typename Derived>
-class RefBase;
+class EIGEN_EMPTY_BASES RefBase;
 template <typename PlainObjectType, int Options = 0,
           typename StrideType =
               std::conditional_t<PlainObjectType::IsVectorAtCompileTime, InnerStride<1>, OuterStride<>>>
