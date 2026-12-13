@@ -68,11 +68,15 @@ EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index row
   return cols >= kWideCols || double(sizeof(Scalar)) * double(rows) * double(cols) * double(cols) >= kMinBytesTimesCols;
 }
 
-/** \internal */
-// This variant avoids modifications in vectors
+/** \internal
+ * Forms the upper triangular factor T of the block reflector I - V T V^* without modifying the reflectors in
+ * \a vectors. \a workspace holds vectors.cols() scalars.
+ */
 template <typename TriangularFactorType, typename VectorsType, typename CoeffsType>
 void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
-                                              const CoeffsType& hCoeffs) {
+                                              const CoeffsType& hCoeffs,
+                                              typename TriangularFactorType::Scalar* workspace) {
+  using Scalar = typename TriangularFactorType::Scalar;
   const Index nbVecs = vectors.cols();
   eigen_assert(triFactor.rows() == nbVecs && triFactor.cols() == nbVecs && vectors.rows() >= nbVecs);
 
@@ -84,11 +88,22 @@ void make_block_householder_triangular_factor(TriangularFactorType& triFactor, c
       triFactor.row(i).tail(rt).noalias() = -hCoeffs(i) * vectors.col(i).tail(rs).adjoint() *
                                             vectors.bottomRightCorner(rs, rt).template triangularView<UnitLower>();
 
-      triFactor.row(i).tail(rt) =
-          (triFactor.row(i).tail(rt) * triFactor.bottomRightCorner(rt, rt).template triangularView<Upper>()).eval();
+      Map<Matrix<Scalar, 1, Dynamic>> row(workspace, rt);
+      row.noalias() = triFactor.row(i).tail(rt) * triFactor.bottomRightCorner(rt, rt).template triangularView<Upper>();
+      triFactor.row(i).tail(rt) = row;
     }
     triFactor(i, i) = hCoeffs(i);
   }
+}
+
+/** \internal */
+template <typename TriangularFactorType, typename VectorsType, typename CoeffsType>
+void make_block_householder_triangular_factor(TriangularFactorType& triFactor, const VectorsType& vectors,
+                                              const CoeffsType& hCoeffs) {
+  Matrix<typename TriangularFactorType::Scalar, 1, TriangularFactorType::ColsAtCompileTime, RowMajor, 1,
+         TriangularFactorType::MaxColsAtCompileTime>
+      workspace(vectors.cols());
+  make_block_householder_triangular_factor(triFactor, vectors, hCoeffs, workspace.data());
 }
 
 /** \internal
@@ -106,29 +121,39 @@ void make_block_householder_triangular_factor(TriangularFactorType& triFactor, c
 EIGEN_DIAGNOSTICS(push)
 EIGEN_DIAGNOSTICS_OFF(disable : 4789, ignored "-Warray-bounds")
 
+// Out of line, so that the stack buffer is released when each block is done.
 template <typename MatrixType, typename VectorsType, typename CoeffsType>
-void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vectors, const CoeffsType& hCoeffs,
-                                         bool forward) {
-  enum { TFactorSize = VectorsType::ColsAtCompileTime };
+EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vectors,
+                                                           const CoeffsType& hCoeffs, bool forward) {
+  using Scalar = typename MatrixType::Scalar;
+  using TFactorType = Matrix<Scalar, VectorsType::ColsAtCompileTime, VectorsType::ColsAtCompileTime, RowMajor>;
+  using ProductType =
+      Matrix<Scalar, VectorsType::ColsAtCompileTime, MatrixType::ColsAtCompileTime,
+             (VectorsType::MaxColsAtCompileTime == 1 && MatrixType::MaxColsAtCompileTime != 1) ? RowMajor : ColMajor,
+             VectorsType::MaxColsAtCompileTime, MatrixType::MaxColsAtCompileTime>;
   const Index nbVecs = vectors.cols();
   const Index nbBelow = vectors.rows() - nbVecs;
-  Matrix<typename MatrixType::Scalar, TFactorSize, TFactorSize, RowMajor> T(nbVecs, nbVecs);
+
+  // buffer = [T, row workspace | V^* mat | T V^* mat], each part starting on a multiple of kAlign scalars. It is on
+  // the stack up to EIGEN_STACK_ALLOCATION_LIMIT.
+  constexpr Index kAlign = 16;
+  const Index factorSize = first_multiple<Index>(nbVecs * (nbVecs + 1), kAlign);
+  const Index productSize = first_multiple<Index>(nbVecs * mat.cols(), kAlign);
+  ei_declare_aligned_stack_constructed_variable(Scalar, buffer, factorSize + 2 * productSize, nullptr);
+  Map<TFactorType> T(buffer, nbVecs, nbVecs);
+  Scalar* const rowWorkspace = buffer + nbVecs * nbVecs;
 
   if (forward)
-    make_block_householder_triangular_factor(T, vectors, hCoeffs);
+    make_block_householder_triangular_factor(T, vectors, hCoeffs, rowWorkspace);
   else
-    make_block_householder_triangular_factor(T, vectors, hCoeffs.conjugate());
+    make_block_householder_triangular_factor(T, vectors, hCoeffs.conjugate(), rowWorkspace);
 
   const auto V_top = vectors.topRows(nbVecs);
 
   // tmp = V^* * mat, computed as V_top^* * mat.topRows(nbVecs) + V_bot^* * mat.bottomRows(nbBelow).
-  Matrix<typename MatrixType::Scalar, VectorsType::ColsAtCompileTime, MatrixType::ColsAtCompileTime,
-         (VectorsType::MaxColsAtCompileTime == 1 && MatrixType::MaxColsAtCompileTime != 1) ? RowMajor : ColMajor,
-         VectorsType::MaxColsAtCompileTime, MatrixType::MaxColsAtCompileTime>
-      tmp(nbVecs, mat.cols());
+  Map<ProductType> tmp(buffer + factorSize, nbVecs, mat.cols());
   tmp.noalias() = V_top.template triangularView<UnitLower>().adjoint() * mat.topRows(nbVecs);
   if (nbBelow > 0) {
-    using Scalar = typename MatrixType::Scalar;
     // The matrix product V_bot^* * mat_bot vectorizes across its nbVecs rows, so rows past the last whole packet take
     // narrower packets or scalar code, and so do columns past the last group of four. For a result with fewer than
     // kMaxSize rows and columns, one matrix-vector product per column vectorizes along the nbBelow rows instead, over
@@ -155,15 +180,16 @@ void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vec
     }
   }
 
+  Map<ProductType> scaled(buffer + factorSize + productSize, nbVecs, mat.cols());
   if (forward)
-    tmp = (T.template triangularView<Upper>() * tmp).eval();
+    scaled.noalias() = T.template triangularView<Upper>() * tmp;
   else
-    tmp = (T.template triangularView<Upper>().adjoint() * tmp).eval();
+    scaled.noalias() = T.template triangularView<Upper>().adjoint() * tmp;
 
-  // mat -= V * tmp, split along the same top/bottom partition.
-  mat.topRows(nbVecs).noalias() -= V_top.template triangularView<UnitLower>() * tmp;
+  // mat -= V * scaled, split along the same top/bottom partition.
+  mat.topRows(nbVecs).noalias() -= V_top.template triangularView<UnitLower>() * scaled;
   if (nbBelow > 0) {
-    mat.bottomRows(nbBelow).noalias() -= vectors.bottomRows(nbBelow) * tmp;
+    mat.bottomRows(nbBelow).noalias() -= vectors.bottomRows(nbBelow) * scaled;
   }
 }
 

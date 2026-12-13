@@ -8,6 +8,8 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+// For block_householder_stack_buffer(), which forbids heap allocation around one call.
+#define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
 #include "fp_control.h"
 #include "NonCommutativeScalar.h"
@@ -2089,8 +2091,47 @@ void householder_sequence_empty_destination() {
 #endif
 }
 
+// A block reflector keeps T and its two products in one buffer, which is on the stack up to
+// EIGEN_STACK_ALLOCATION_LIMIT: a small one does not use the heap. Seven reflectors are not a whole number of packets
+// and eight are one for most packet sizes, which selects between the two forms of V^* * mat.
+template <typename Scalar>
+void block_householder_stack_buffer() {
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA) && EIGEN_STACK_ALLOCATION_LIMIT >= 65536
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index rows = 64, cols = 20;
+  for (Index nbVecs : {7, 8}) {
+    const HouseholderQR<MatrixX> qr(MatrixX::Random(rows, nbVecs));
+    const MatrixX& vectors = qr.matrixQR();
+    const typename HouseholderQR<MatrixX>::HCoeffsType& hCoeffs = qr.hCoeffs();
+    const MatrixX mat = MatrixX::Random(rows, cols);
+    // The same error model as in householder_sequence_left_blocking().
+    const RealScalar bound = RealScalar(4 * nbVecs * rows) * NumTraits<RealScalar>::epsilon() * mat.norm();
+    for (bool forward : {true, false}) {
+      // forward: H_0 ... H_{nbVecs-1} * mat, otherwise H_{nbVecs-1} ... H_0 * mat, with H_k = I - hCoeffs(k) v_k v_k^*.
+      MatrixX expected = mat;
+      Matrix<Scalar, 1, Dynamic> workspace(cols);
+      for (Index i = 0; i < nbVecs; ++i) {
+        const Index k = forward ? nbVecs - i - 1 : i;
+        expected.bottomRows(rows - k).applyHouseholderOnTheLeft(vectors.col(k).tail(rows - k - 1), hCoeffs(k),
+                                                                workspace.data());
+      }
+      MatrixX actual = mat;
+      internal::set_is_malloc_allowed(false);
+      internal::apply_block_householder_on_the_left(actual, vectors, hCoeffs, forward);
+      internal::set_is_malloc_allowed(true);
+      VERIFY((actual - expected).norm() <= bound);
+    }
+  }
+#endif
+}
+
 EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_29(householder_sequence_empty_destination<MatrixXd>());
+  CALL_SUBTEST_29(block_householder_stack_buffer<float>());
+  CALL_SUBTEST_29(block_householder_stack_buffer<double>());
+  CALL_SUBTEST_29(block_householder_stack_buffer<std::complex<float>>());
+  CALL_SUBTEST_29(block_householder_stack_buffer<std::complex<double>>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheLeft>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheRight>());
   CALL_SUBTEST_26(householder_real_sequence_complex_matrix<float>(7));

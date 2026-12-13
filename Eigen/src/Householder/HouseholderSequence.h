@@ -462,7 +462,8 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   template <typename Dest>
   EIGEN_DEVICE_FUNC Index leftBlockSize(Index cols) const {
     if (!internal::use_block_householder_on_the_left<Scalar>(m_length, rows() - m_shift, cols)) return 0;
-    // The block factor T needs heap storage even when the caller supplied a workspace for single reflectors.
+    // A block reflector and its products take their temporaries from the heap past EIGEN_STACK_ALLOCATION_LIMIT,
+    // whatever workspace the caller supplied for single reflectors.
     if (Dest::MaxSizeAtCompileTime != Dynamic && m_length <= Index(BlockSize)) return 0;
 #ifdef EIGEN_NO_MALLOC
     return 0;
