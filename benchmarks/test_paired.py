@@ -79,6 +79,9 @@ class PairedTest(unittest.TestCase):
             b["time_unit"] = "us"
             self.assertEqual(read([a, b, {"run_type": "aggregate"}]), {"a/real_time": [2, 4000]})
             self.assertEqual(paired.timer("gpu/manual_time/threads:2"), "real_time")
+            path.write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "filter matched no case"):
+                paired.samples(path, 2)
             for invalid in [[], [a], [a, a], [a, dict(b, error_occurred=True)], [a, dict(b, skipped=True)],
                             [a, dict(b, real_time=0)], [a, dict(b, real_time=float("nan"))]]:
                 with self.assertRaises(ValueError):
@@ -86,8 +89,9 @@ class PairedTest(unittest.TestCase):
 
     def test_run_and_replay(self):
         # Simulate Google Benchmark's JSON writer, including a noisy candidate pilot and
-        # names that need escaping in the filter for the second round.
-        names = ["fast", "loss", "near(x)/1", "near(x)/10", "small"]
+        # names that need escaping in the filter for the second round. Google Benchmark rejects a
+        # backslash before an ordinary character such as the space and "-" of a template case.
+        names = ["fast", "loss", "near(x)/1", "near(x)/10", "small", "tmpl<float, -1>/[8]"]
         calls = []
 
         def run(command, **kwargs):
@@ -98,6 +102,7 @@ class PairedTest(unittest.TestCase):
             m = int(options["--benchmark_repetitions"])
             self.assertLessEqual(m, 18)
             pattern = options["--benchmark_filter"]
+            self.assertIsNone(re.search(r"\\[^\\^.$|?*+()\[{]", pattern))
             cases = [name for name in names if re.search(pattern, name)]
             calls.append((stage, m, side, cases))
             rows = []
@@ -108,7 +113,7 @@ class PairedTest(unittest.TestCase):
                         rows.extend(row(name, i, 98 if i < 5 else 102) for i in range(m))
                         continue
                 elif side == "A":
-                    time = {"fast": 120, "loss": 90, "small": 98, "near(x)/1": 95, "near(x)/10": 95}[name]
+                    time = {"fast": 120, "loss": 90, "small": 98, "near(x)/1": 95, "near(x)/10": 95}.get(name, 100)
                     if name.startswith("near") and len(calls) % 4 in (0, 3):
                         time = 102
                     if stage == "retry" and name == "near(x)/1":
@@ -134,6 +139,7 @@ class PairedTest(unittest.TestCase):
             self.assertEqual(results["near(x)/1"]["initial"]["verdict"], "inconclusive")
             self.assertEqual(results["near(x)/1"]["retry"]["ratios"], [1.1] * 24)
             self.assertEqual(results["near(x)/10"]["retry"]["verdict"], "inconclusive")
+            self.assertEqual(results[names[5]]["initial"]["verdict"], "no regression")
             self.assertIn("Inconclusive 1", paired.report(settings, results))
             self.assertEqual(paired.compare(directory, settings, replay=True), results)
             self.assertEqual(len(calls), 2 + 2 * (6 + 6 + 24 + 6))

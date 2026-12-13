@@ -45,9 +45,19 @@ def timer(name):
     return "cpu_time"
 
 
+def escape(name):
+    # Google Benchmark compiles the filter as a POSIX extended regular expression, where a backslash
+    # before an ordinary character is an error. re.escape also escapes spaces and "-".
+    return re.sub(r"([\\^.$|?*+()\[{])", r"\\\1", name)
+
+
 def samples(path, repetitions):
     cases = defaultdict(dict)
-    for row in json.loads(path.read_text(encoding="utf-8"))["benchmarks"]:
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        # Google Benchmark exits 0 and leaves the file empty in both cases.
+        raise ValueError(f"{path}: empty, the filter matched no case or did not compile, see benchmark.log")
+    for row in json.loads(text)["benchmarks"]:
         if row.get("error_occurred") or row.get("skipped"):
             raise ValueError(f"{path}: {row['name']} skipped or failed: {row.get('error_message', '')}")
         if row["run_type"] == "aggregate":
@@ -92,7 +102,7 @@ def compare(directory, settings, replay=False):
         if not replay:
             print(f"{stage} — cases {len(names)}, pairs {n}, repetitions per case {m}", file=sys.stderr)
         # Group only cases with the same fixed repetition count. A retry may select a strict subset.
-        pattern = "^(" + "|".join(map(re.escape, names)) + ")$"
+        pattern = "^(" + "|".join(map(escape, names)) + ")$"
         pairs = {name: [] for name in names}
         for i in range(n):
             order = ("baseline", "candidate") if i % 2 == 0 else ("candidate", "baseline")

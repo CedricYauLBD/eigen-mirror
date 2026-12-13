@@ -209,8 +209,8 @@ which is 96.9% for (n, k) = (6, 1), 96.1% for (9, 2) and 99.34% for (24, 6). Fiv
 
 At θ = 1 − δ, the probability that L ≥ 1 − δ in the first round is p = 1/64 for six pairs or 10/512 for nine.
 Only an inconclusive first round triggers the retry, with probability 1 − 2p. Across both rounds the probability
-of ruling out a regression at the margin is p + (1 − 2p) · P(Bin(24, ½) ≤ 5). This is 1.88% or 2.27% respectively,
-below the 2.5% limit per case.
+of ruling out a regression at the margin is p + (1 − 2p) · P(Bin(24, ½) ≤ 5). This is 1.88% or 2.27% respectively.
+The rule is designed to keep this probability at or below 2.5% per case, the one-sided error of a 95% interval.
 
 - Do not drop a pair because it looks like an outlier. A choice made after seeing the data lets real regressions pass.
 - Do not add pairs until the verdict changes. Stopping at the first good result also lets real regressions pass.
