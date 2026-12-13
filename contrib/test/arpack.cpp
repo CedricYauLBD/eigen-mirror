@@ -148,7 +148,7 @@ void test_arpack_sigma_below() {
 //  - checks whether the solver returns success
 //  - checks whether the extracted eigenvalues match w.r.t. theory
 template <class T>
-void test_arpack_sigma_indefinite(double sig_val) {
+void test_arpack_sigma_indefinite(bool above) {
   const Index n = 200;
   static const double h = 1.0 / (n + 1);
   const Index nev = 6;
@@ -156,6 +156,8 @@ void test_arpack_sigma_indefinite(double sig_val) {
   const SparseMatrix<double> B = build_laplacian_1d_B_matrix(n, h);
   ArpackGeneralizedSelfAdjointEigenSolver<SparseMatrix<double>, T> solver;
 
+  // arbitrary sigma, as long as it is inside or above the spectrum
+  const double sig_val = above ? lambda_exact(n + 1, h) * 1.5 : (lambda_exact(1, h) + lambda_exact(n + 1, h)) / 2.0;
   std::stringstream sig;
   sig << std::setprecision(8) << sig_val;  // string version
   solver.compute(A, B, nev, sig.str());
@@ -271,14 +273,10 @@ EIGEN_DECLARE_TEST(arpack) {
   // sigma below the spectrum, with SimplicialLLT matrix solver
   CALL_SUBTEST_1(test_arpack_sigma_below<SimplicialLLT<SparseMatrix<double>>>());
 
-  // sigma inside and above the spectrum (arbitrary, as long as it is), with SimplicialLLT and SparseLU matrix solvers
-  const Index n = 200;
-  const double h = 1.0 / (n + 1);
-  const double sigma_inside = (lambda_exact(1, h) + lambda_exact(n + 1, h)) / 2.0;
-  const double sigma_above = lambda_exact(n + 1, h) * 1.5;
-  for (double sigma : {sigma_inside, sigma_above}) {
-    CALL_SUBTEST_1(test_arpack_sigma_indefinite<SimplicialLLT<SparseMatrix<double>>>(sigma));
-    CALL_SUBTEST_1(test_arpack_sigma_indefinite<SparseLU<SparseMatrix<double>>>(sigma));
+  // sigma inside and above the spectrum, with SimplicialLLT and SparseLU matrix solvers
+  for (bool above : {false, true}) {
+    CALL_SUBTEST_1(test_arpack_sigma_indefinite<SimplicialLLT<SparseMatrix<double>>>(above));
+    CALL_SUBTEST_1(test_arpack_sigma_indefinite<SparseLU<SparseMatrix<double>>>(above));
   }
 
   // testing for bad values

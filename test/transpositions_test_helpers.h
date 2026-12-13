@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: The Eigen Authors
 // SPDX-License-Identifier: MPL-2.0
 
-#ifndef EIGEN_TRANSPOSITIONS_TEST_HELPERS_H
-#define EIGEN_TRANSPOSITIONS_TEST_HELPERS_H
+#ifndef EIGEN_TEST_TRANSPOSITIONS_TEST_HELPERS_H
+#define EIGEN_TEST_TRANSPOSITIONS_TEST_HELPERS_H
+
+// Uses VERIFY and internal::random. Include after main.h.
 
 #include <cstdint>
 #include <type_traits>
@@ -51,4 +53,4 @@ Transpositions<N, N, short> random_fixed_transpositions() {
 
 }  // namespace Eigen
 
-#endif  // EIGEN_TRANSPOSITIONS_TEST_HELPERS_H
+#endif  // EIGEN_TEST_TRANSPOSITIONS_TEST_HELPERS_H

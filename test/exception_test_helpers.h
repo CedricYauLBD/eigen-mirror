@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Eigen Authors
 // SPDX-License-Identifier: MPL-2.0
 
-#ifndef EIGEN_EXCEPTION_TEST_HELPERS_H
-#define EIGEN_EXCEPTION_TEST_HELPERS_H
+#ifndef EIGEN_TEST_EXCEPTION_TEST_HELPERS_H
+#define EIGEN_TEST_EXCEPTION_TEST_HELPERS_H
 
 #include <new>
 
@@ -23,4 +23,4 @@ bool throws_bad_alloc(F&& f) {
 }  // namespace Eigen
 #endif
 
-#endif  // EIGEN_EXCEPTION_TEST_HELPERS_H
+#endif  // EIGEN_TEST_EXCEPTION_TEST_HELPERS_H

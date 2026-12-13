@@ -125,7 +125,7 @@ struct single_pass_triplet_iterator {
 };
 
 #ifdef EIGEN_EXCEPTIONS
-// assign() must throw std::bad_alloc and leave dst, a sparse matrix, as it was.
+// assign() must throw std::bad_alloc and leave dst, a sparse matrix or vector of double, as it was.
 template <typename Dst, typename Assign>
 void verify_bad_alloc_keeps(Dst& dst, Assign&& assign) {
   const MatrixXd before = dst;
