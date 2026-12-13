@@ -566,6 +566,13 @@ void block_storage() {
   static_assert(!std::is_convertible<decltype(m.col(1)), Index>::value, "");
   static_assert(!std::is_convertible<decltype(m.row(1)), Index>::value, "");
   static_assert(!std::is_convertible<decltype(m.block<2, 2>(1, 2)), Index>::value, "");
+  // A wrong start along an extent the block spans whole, where the start is a compile-time 0, reaches the bounds check
+  // of Block, with or without direct access.
+  VERIFY_RAISES_ASSERT(v.segment<4>(1));
+  VERIFY_RAISES_ASSERT((m.block<4, 2>(1, 0)));
+  VERIFY_RAISES_ASSERT((m.block<2, 4>(0, 1)));
+  VERIFY_RAISES_ASSERT((v + w).segment<4>(1));
+  VERIFY_RAISES_ASSERT(((m + m).block<4, 2>(1, 0)));
 }
 
 EIGEN_DECLARE_TEST(block) {
