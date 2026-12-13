@@ -304,7 +304,8 @@ try {
   $jobs = [Environment]::ProcessorCount + 2
   $build_log = New-TemporaryFile
   while ($jobs -gt 0) {
-    cmake --build . ${target} -- -k0 "-j$jobs" 2>&1 | Tee-Object -FilePath $build_log
+    # Write-Host, not the pipeline's output, which the runner holds back until the script ends.
+    cmake --build . ${target} -- -k0 "-j$jobs" 2>&1 | Tee-Object -FilePath $build_log | Write-Host
     $success = $LASTEXITCODE
     if ($success -eq 0) { break }
     if (-Not (Select-String -Path $build_log -Quiet -CaseSensitive -Pattern $memory_failure_pattern)) { break }
