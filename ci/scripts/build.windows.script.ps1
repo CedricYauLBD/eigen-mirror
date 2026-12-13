@@ -299,13 +299,15 @@ try {
   # cl.exe runs out of memory (C1060 and friends) when too many large tests
   # compile at once. -k0 builds everything else; each retry rebuilds only what
   # is left, with half the jobs, and only while memory is what failed.
+  # Same pattern as build.linux.script.sh.
+  $memory_failure_pattern = 'Killed|signal 9|[Oo]ut of memory|[Mm]emory exhausted|[Mm]emory allocation failure|[Cc]annot allocate memory|out of heap space|paging file is too small|C1002|C1060|C1076|C3859|LNK1102'
   $jobs = [Environment]::ProcessorCount + 2
   $build_log = New-TemporaryFile
   while ($jobs -gt 0) {
-    cmake --build . ${target} -- -k0 "-j$jobs" | Tee-Object -FilePath $build_log
+    cmake --build . ${target} -- -k0 "-j$jobs" 2>&1 | Tee-Object -FilePath $build_log
     $success = $LASTEXITCODE
     if ($success -eq 0) { break }
-    if (-Not (Select-String -Path $build_log -Quiet -Pattern 'out of heap space|C1002|C1060|C1076|C3859|LNK1102')) { break }
+    if (-Not (Select-String -Path $build_log -Quiet -CaseSensitive -Pattern $memory_failure_pattern)) { break }
     $jobs = [Math]::Floor($jobs / 2)
     if ($jobs -gt 0) { Write-Host "The compiler ran out of memory; retrying with -j$jobs." }
   }

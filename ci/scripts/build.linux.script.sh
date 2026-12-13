@@ -245,10 +245,13 @@ fallback_jobs="-j${EIGEN_CI_FALLBACK_JOBS:-2}"
 # once.  -k0 builds everything else; each retry rebuilds only what is left,
 # with half the jobs, and only while memory is what failed.  Usage:
 # halving_build <command...>, where the command takes the job count as its
-# last argument.
-memory_failure_pattern='Killed|signal 9|[Cc]annot allocate memory|virtual memory exhausted|out of memory|out of heap space|C1002|C1060|C1076|C3859|LNK1102'
+# last argument.  The pattern is case-sensitive: Colamd's debug output says
+# "killed" about columns.  build.windows.script.ps1 uses the same one.
+memory_failure_pattern='Killed|signal 9|[Oo]ut of memory|[Mm]emory exhausted|[Mm]emory allocation failure|[Cc]annot allocate memory|out of heap space|paging file is too small|C1002|C1060|C1076|C3859|LNK1102'
+memory_exhausted=false
 halving_build() {
   local j=${start_jobs} rc=1 log
+  memory_exhausted=false
   log=$(mktemp)
   while (( j > 0 )); do
     "$@" "${j}" 2>&1 | tee "${log}"
@@ -257,6 +260,7 @@ halving_build() {
     grep -qE "${memory_failure_pattern}" "${log}" || break
     j=$((j / 2))
     (( j > 0 )) && echo "The compiler ran out of memory; retrying with -j${j}."
+    (( j > 0 )) || memory_exhausted=true
   done
   rm -f "${log}"
   return "${rc}"
@@ -265,17 +269,18 @@ ninja_batch() { ninja -k0 "-j${*: -1}" "${@:1:$#-1}"; }
 cmake_target() { cmake --build . ${target} -- -k0 "-j$1"; }
 
 # Last retry: rebuild without reading the compiler cache those of the given
-# targets (`all` when none is given) that both earlier attempts left
-# unbuilt.  The cache can hold a truncated object: the MSVC cross build under
+# targets (`all` when none is given) that halving_build left unbuilt.  It is
+# skipped when even -j1 ran out of memory, since it builds with more jobs.  The cache can hold a truncated object: the MSVC cross build under
 # Wine has linked a cache hit and failed with LNK1136 (invalid or corrupt
-# file).  The fallback retry cannot recover from that, because ninja finds the
-# object up to date and only links again.  Deleting the outputs forces a
+# file).  Retrying with fewer jobs cannot recover from that, because ninja
+# finds the object up to date and only links again.  Deleting the outputs forces a
 # compile, and RECACHE makes sccache and ccache store the fresh result over
 # the stored one, so the pool this job pushes no longer carries it.  A target
 # is unbuilt when a dry run still has a step for it; cleaning only those keeps
 # the rest of a batch, which can be ~100 targets, from compiling cold.
 recache_build() {
   local t failed=()
+  [[ ${memory_exhausted} == true ]] && return 1
   (( $# )) || set -- all
   for t in "$@"; do
     ninja -n "$t" | grep "^\[" >/dev/null && failed+=("$t")
