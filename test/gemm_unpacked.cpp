@@ -297,10 +297,85 @@ void entry_points() {
   entry_points_reach_kernel<Scalar, ColMajor, RowMajor, RowMajor>(Reached());
 }
 
+template <typename Scalar, int RhsOrder, bool ConjugateLhs, bool ConjugateRhs>
+void complex_block() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
+  using Kernel = internal::gemm_unpacked_kernel<Scalar, Index, ConjugateLhs, ConjugateRhs>;
+  const Scalar alpha(-0.75, 0.5);
+  for (Index m : {Index(Kernel::kMinRows), Index(3 * Kernel::kMinRows)}) {
+    for (Index n : {4, 12}) {
+      for (Index k : {15, 32}) {
+        const Mat lhs = Mat::Random(m + 3, k);
+        const Rhs rhs = Rhs::Random(k + 2, n + 1);
+        const auto a = lhs.middleRows(1, m);
+        const auto b = rhs.block(1, 1, k, n);
+        const auto& x = a.template conjugateIf<ConjugateLhs>();
+        const auto& y = b.template conjugateIf<ConjugateRhs>();
+        const Mat original = Mat::Random(m + 3, n);
+        for (bool overwrite : {false, true}) {
+          Mat storage = original;
+          auto c = storage.middleRows(1, m);
+          Mat direct = c;
+          const Mat initial = overwrite ? Mat::Zero(m, n).eval() : direct;
+          const Mat expected = initial + alpha * x.lazyProduct(y);
+          VERIFY((internal::gemm_run_unpacked<RhsOrder, ConjugateLhs, ConjugateRhs>(
+              std::true_type(), overwrite, m, n, k, a.data(), a.outerStride(), b.data(), b.outerStride(), direct.data(),
+              direct.outerStride(), alpha)));
+          VERIFY(verifyProductUpdateCoeffwise(direct, expected, alpha, x, y, initial));
+          if (overwrite)
+            c.noalias() = alpha * x * y;
+          else
+            c.noalias() += alpha * x * y;
+          VERIFY(verifyProductUpdateCoeffwise(c, expected, alpha, x, y, initial));
+          VERIFY(strided_block_gaps_untouched(storage, original, 1, m, n, 1, storage.outerStride()));
+#ifndef EIGEN_USE_BLAS
+          VERIFY(bitwise_equal(c, direct));
+#endif
+          // The transposed product swaps the operands and their conjugation flags.
+          Matrix<Scalar, Dynamic, Dynamic, RowMajor> transposed = initial.transpose();
+          transposed.noalias() += alpha * y.transpose() * x.transpose();
+          VERIFY(verifyProductUpdateCoeffwise(transposed.transpose(), expected, alpha, x, y, initial));
+        }
+      }
+    }
+  }
+}
+
+template <typename Scalar>
+void complex_products(std::true_type) {
+  using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
+  const Index rows = Kernel::kMinRows, cols = Kernel::kMinCols;
+  auto wins = [](Index m, Index n, Index k) {
+    return internal::gemm_unpacked_wins<Scalar, Index>(m, n, k, m, 1, k, m);
+  };
+  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
+  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
+  setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
+  VERIFY(wins(rows, cols, 16));
+  VERIFY(!wins(rows + 1, cols, 16));
+  VERIFY(!wins(rows, cols + 1, 16));
+  const Index depth = Index(l1CacheSize() / std::ptrdiff_t(sizeof(Scalar))) / cols;
+  VERIFY(wins(rows, cols, depth));
+  VERIFY(!wins(rows, cols, depth + 1));
+  const int threads = nbThreads();
+  setNbThreads(1);
+  complex_block<Scalar, ColMajor, false, false>();
+  complex_block<Scalar, RowMajor, false, true>();
+  complex_block<Scalar, ColMajor, true, false>();
+  complex_block<Scalar, RowMajor, true, true>();
+  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
+  setNbThreads(threads);
+}
+template <typename Scalar>
+void complex_products(std::false_type) {}
+
 EIGEN_DECLARE_TEST(gemm_unpacked) {
   // The scalars that never take the kernel, whatever the target.
-  STATIC_CHECK((!internal::gemm_has_unpacked_kernel<std::complex<float>, std::complex<float>, Index>::value));
-  STATIC_CHECK((!internal::gemm_has_unpacked_kernel<std::complex<double>, std::complex<double>, Index>::value));
+  STATIC_CHECK((!internal::gemm_has_unpacked_kernel<std::complex<float>, float, Index>::value));
+  STATIC_CHECK((!internal::gemm_has_unpacked_kernel<double, std::complex<double>, Index>::value));
+  STATIC_CHECK(
+      (!internal::gemm_has_unpacked_kernel<std::complex<long double>, std::complex<long double>, Index>::value));
   STATIC_CHECK((!internal::gemm_has_unpacked_kernel<long double, long double, Index>::value));
   STATIC_CHECK((!internal::gemm_has_unpacked_kernel<float, double, Index>::value));
   STATIC_CHECK((!internal::gemm_has_unpacked_kernel<int, int, Index>::value));
@@ -310,14 +385,26 @@ EIGEN_DECLARE_TEST(gemm_unpacked) {
                 (EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS && internal::gemm_unpacked_kernel<float, Index>::kAvailable)));
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<double, double, Index>::value ==
                 (EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS && internal::gemm_unpacked_kernel<double, Index>::kAvailable)));
-#if ((EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_SSE2)) || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))) && \
+#if EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS &&                                                                            \
+    ((EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_SSE2)) || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))) && \
     (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<float, float, Index>::value));
   STATIC_CHECK((internal::gemm_has_unpacked_kernel<double, double, Index>::value));
 #endif
 
+  using ComplexFloat = internal::gemm_has_unpacked_kernel<std::complex<float>, std::complex<float>, Index>;
+  using ComplexDouble = internal::gemm_has_unpacked_kernel<std::complex<double>, std::complex<double>, Index>;
+#if EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS && ((EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_AVX2) &&                \
+                                            defined(EIGEN_VECTORIZE_FMA) && !defined(EIGEN_VECTORIZE_AVX512)) || \
+                                           (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)))
+  STATIC_CHECK((ComplexFloat::value && ComplexDouble::value));
+#else
+  STATIC_CHECK((!ComplexFloat::value && !ComplexDouble::value));
+#endif
   CALL_SUBTEST_1(unpacked_kernel<float>());
   CALL_SUBTEST_2(unpacked_kernel<double>());
   CALL_SUBTEST_3(entry_points<float>());
   CALL_SUBTEST_4(entry_points<double>());
+  CALL_SUBTEST_5(complex_products<std::complex<float>>(ComplexFloat()));
+  CALL_SUBTEST_6(complex_products<std::complex<double>>(ComplexDouble()));
 }
