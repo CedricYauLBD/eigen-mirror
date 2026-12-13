@@ -807,6 +807,9 @@ void test_cxx20_ranges(int rows = Rows, int cols = Cols) {
 
 // A unit-stride iterator holds only a pointer; a fixed stride adds only the logical index.
 static void iterator_storage() {
+  // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
+  using ColMatrixXf = Matrix<float, Dynamic, Dynamic, ColMajor>;
   // Layouts holding only the pointer and the Dynamic index and stride, padding included.
   struct PointerIndex {
     float* ptr;
@@ -818,21 +821,21 @@ static void iterator_storage() {
   };
   static_assert(sizeof(Vector4f::iterator) == sizeof(float*), "");
   static_assert(sizeof(VectorXf::const_iterator) == sizeof(float*), "");
-  static_assert(sizeof(Block<Matrix4f, 4, 1, true>::iterator) == sizeof(float*), "");
-  static_assert(sizeof(Block<Matrix4f, 1, 4>::iterator) == sizeof(PointerIndex), "");
-  static_assert(sizeof(Block<MatrixXf, 1, Dynamic>::iterator) == sizeof(PointerIndices2), "");
+  static_assert(sizeof(Block<ColMatrix4f, 4, 1, true>::iterator) == sizeof(float*), "");
+  static_assert(sizeof(Block<ColMatrix4f, 1, 4>::iterator) == sizeof(PointerIndex), "");
+  static_assert(sizeof(Block<ColMatrixXf, 1, Dynamic>::iterator) == sizeof(PointerIndices2), "");
   // Default construction stays constexpr.
   constexpr Vector4f::iterator unit{};
-  constexpr Block<Matrix4f, 1, 4>::iterator fixed_stride{};
-  constexpr Block<MatrixXf, 1, Dynamic>::const_iterator dynamic_stride{};
+  constexpr Block<ColMatrix4f, 1, 4>::iterator fixed_stride{};
+  constexpr Block<ColMatrixXf, 1, Dynamic>::const_iterator dynamic_stride{};
   EIGEN_UNUSED_VARIABLE(unit);
   EIGEN_UNUSED_VARIABLE(fixed_stride);
   EIGEN_UNUSED_VARIABLE(dynamic_stride);
 
-  Matrix4f m = Matrix4f::Random();
+  ColMatrix4f m = ColMatrix4f::Random();
   auto row = m.row(1);
-  Block<Matrix4f, 1, 4>::iterator it = row.begin();
-  Block<Matrix4f, 1, 4>::const_iterator cit = it;
+  Block<ColMatrix4f, 1, 4>::iterator it = row.begin();
+  Block<ColMatrix4f, 1, 4>::const_iterator cit = it;
   VERIFY_IS_EQUAL(*(it + 2), m(1, 2));
   VERIFY_IS_EQUAL(cit[3], m(1, 3));
   VERIFY_IS_EQUAL(row.end() - row.begin(), 4);

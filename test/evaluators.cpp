@@ -143,14 +143,16 @@ static void copy_only_empty_functor() {
 }
 
 static void evaluator_storage() {
+  // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
   using internal::evaluator;
   Vector4f a = Vector4f::Random(), b = Vector4f::Random();
-  Matrix4f m = Matrix4f::Random();
+  ColMatrix4f m = ColMatrix4f::Random();
   constexpr size_t ptr = sizeof(float*);
 
   static_assert(sizeof(evaluator<Vector4f>) == ptr, "");
   static_assert(sizeof(evaluator<Map<Vector4f>>) == ptr, "");
-  static_assert(sizeof(evaluator<Block<Matrix4f, 2, 2>>) == ptr, "");
+  static_assert(sizeof(evaluator<Block<ColMatrix4f, 2, 2>>) == ptr, "");
   static_assert(sizeof(evaluator<decltype(-a)>) == ptr, "");
   static_assert(sizeof(evaluator<decltype(a + b)>) == 2 * ptr, "");
   // A block spanning the whole of a fixed-size expression stores no starts and no linear offset.

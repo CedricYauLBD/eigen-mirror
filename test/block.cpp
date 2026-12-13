@@ -504,6 +504,9 @@ void product_block_packet_access_test() {
 // Compile-time start offsets, sizes and outer strides occupy no storage in a Block.
 template <int>
 void block_storage() {
+  // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
+  using ColMatrixXf = Matrix<float, Dynamic, Dynamic, ColMajor>;
   Vector4f v, w;
   using Sum = decltype(v + w);
   // Layouts holding only the pointers, the nested expression and the Dynamic quantities, padding included.
@@ -534,13 +537,13 @@ void block_storage() {
     Sum xpr;
     Index i[2];
   };
-  static_assert(sizeof(Block<Matrix4f, 2, 2>) == sizeof(Pointers2Indices2), "");
+  static_assert(sizeof(Block<ColMatrix4f, 2, 2>) == sizeof(Pointers2Indices2), "");
   // A block spanning a fixed extent starts at 0 along it: a column of a fixed-size matrix stores only its start column.
-  static_assert(sizeof(Block<Matrix4f, 4, 1, true>) == sizeof(Pointers2Indices1), "");
-  static_assert(sizeof(Block<Matrix4f, 1, 4>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<ColMatrix4f, 4, 1, true>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<ColMatrix4f, 1, 4>) == sizeof(Pointers2Indices1), "");
   static_assert(sizeof(Block<const Sum, 4, 1>) == sizeof(Sum), "");
   static_assert(sizeof(Block<Vector4f, 2, 1>) == sizeof(Pointers2Indices1), "");
-  static_assert(sizeof(Block<MatrixXf, Dynamic, 1, true>) == sizeof(MapBaseIndices3Pointer), "");
+  static_assert(sizeof(Block<ColMatrixXf, Dynamic, 1, true>) == sizeof(MapBaseIndices3Pointer), "");
   static_assert(sizeof(Block<const Sum, 2, 1>) == sizeof(SumIndices1), "");
   static_assert(sizeof(Block<const Sum, Dynamic, 1>) == sizeof(SumIndices2), "");
 
@@ -548,7 +551,7 @@ void block_storage() {
   w << 10, 20, 30, 40;
   VERIFY_IS_EQUAL((v + w).segment<2>(1), (Vector2f(22, 33)));
   VERIFY_IS_EQUAL((v + w).segment(1, 3), (Vector3f(22, 33, 44)));
-  Matrix4f m = Matrix4f::Random();
+  ColMatrix4f m = ColMatrix4f::Random();
   VERIFY_IS_EQUAL(m.col(2).outerStride(), 4);
   VERIFY_IS_EQUAL(m.row(2).innerStride(), 4);
   VERIFY_IS_EQUAL((m.block<2, 2>(1, 2).startRow()), 1);
