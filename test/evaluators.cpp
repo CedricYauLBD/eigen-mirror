@@ -139,6 +139,10 @@ static void evaluator_storage() {
   static_assert(sizeof(evaluator<Block<Matrix4f, 2, 2>>) == ptr, "");
   static_assert(sizeof(evaluator<decltype(-a)>) == ptr, "");
   static_assert(sizeof(evaluator<decltype(a + b)>) == 2 * ptr, "");
+  // A block spanning the whole of a fixed-size expression stores no starts and no linear offset.
+  using Sum = decltype(a + b);
+  static_assert(sizeof(evaluator<Block<const Sum, 4, 1>>) == 2 * ptr, "");
+  static_assert(sizeof(evaluator<Block<const Sum, 2, 1>>) == 2 * ptr + 2 * sizeof(Index), "");
   static_assert(sizeof(evaluator<decltype(a + b - a + b)>) == 4 * ptr, "");
   static_assert(sizeof(evaluator<decltype(a.reverse())>) == ptr, "");
   static_assert(sizeof(evaluator<decltype(a.cast<double>())>) == ptr, "");

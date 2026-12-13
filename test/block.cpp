@@ -535,7 +535,10 @@ void block_storage() {
     Index i[2];
   };
   static_assert(sizeof(Block<Matrix4f, 2, 2>) == sizeof(Pointers2Indices2), "");
-  static_assert(sizeof(Block<Matrix4f, 4, 1, true>) == sizeof(Pointers2Indices2), "");
+  // A block spanning a fixed extent starts at 0 along it: a column of a fixed-size matrix stores only its start column.
+  static_assert(sizeof(Block<Matrix4f, 4, 1, true>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<Matrix4f, 1, 4>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<const Sum, 4, 1>) == sizeof(Sum), "");
   static_assert(sizeof(Block<Vector4f, 2, 1>) == sizeof(Pointers2Indices1), "");
   static_assert(sizeof(Block<MatrixXf, Dynamic, 1, true>) == sizeof(MapBaseIndices3Pointer), "");
   static_assert(sizeof(Block<const Sum, 2, 1>) == sizeof(SumIndices1), "");
@@ -551,6 +554,13 @@ void block_storage() {
   VERIFY_IS_EQUAL((m.block<2, 2>(1, 2).startRow()), 1);
   VERIFY_IS_EQUAL((m.block<2, 2>(1, 2).startCol()), 2);
   VERIFY_IS_EQUAL((m.block<2, 2>(1, 2)(1, 1)), m(2, 3));
+  VERIFY_IS_EQUAL(m.col(2).startRow(), 0);
+  VERIFY_IS_EQUAL(m.col(2).startCol(), 2);
+  VERIFY_IS_EQUAL(m.row(3).startRow(), 3);
+  VERIFY_IS_EQUAL(m.row(3).startCol(), 0);
+  VERIFY_IS_EQUAL(m.col(2)(3), m(3, 2));
+  VERIFY_IS_EQUAL(m.row(3)(2), m(3, 2));
+  VERIFY_IS_EQUAL((v + w).segment<4>(0), (Vector4f(11, 22, 33, 44)));
   // The compile-time members add neither a value() nor a conversion to Index to a Block.
   VERIFY_IS_EQUAL((m.block<1, 1>(1, 2).value()), m(1, 2));
   static_assert(!std::is_convertible<decltype(m.col(1)), Index>::value, "");

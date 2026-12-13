@@ -200,24 +200,27 @@ struct block_vector_start {
   }
 };
 
+/** \internal The start row and column, and the rows and columns, of a block without direct access. */
+template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
+using block_region = block_start_array<typename XprType::StorageIndex, XprType, BlockRows, BlockCols,
+                                       traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::RowsAtCompileTime,
+                                       traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::ColsAtCompileTime>;
+
+/** \internal The start row and column, and the outer stride, of a block with direct access. */
+template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
+using block_start_and_stride =
+    block_start_array<Index, XprType, BlockRows, BlockCols,
+                      traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::OuterStrideAtCompileTime>;
+
 /** \internal Internal implementation of dense Blocks in the general case. Coefficient and packet access go through
  * DenseCoeffsBase and evaluator<Block>. */
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel, bool HasDirectAccess>
-class BlockImpl_dense
-    : public internal::dense_xpr_base<Block<XprType, BlockRows, BlockCols, InnerPanel>>::type,
-      private variable_if_dynamic_array<typename XprType::StorageIndex, 0,
-                                        (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-                                        (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-                                        traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::RowsAtCompileTime,
-                                        traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::ColsAtCompileTime> {
+class BlockImpl_dense : public internal::dense_xpr_base<Block<XprType, BlockRows, BlockCols, InnerPanel>>::type,
+                        private block_region<XprType, BlockRows, BlockCols, InnerPanel> {
   using BlockType = Block<XprType, BlockRows, BlockCols, InnerPanel>;
   using XprTypeNested = typename internal::ref_selector<XprType>::non_const_type;
   using VectorStart = block_vector_start<XprType, BlockRows, BlockCols>;
-  // The start row and column, and the block's rows and columns.
-  using Region = variable_if_dynamic_array<typename XprType::StorageIndex, 0,
-                                           (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-                                           (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-                                           traits<BlockType>::RowsAtCompileTime, traits<BlockType>::ColsAtCompileTime>;
+  using Region = block_region<XprType, BlockRows, BlockCols, InnerPanel>;
 
  public:
   using Base = typename internal::dense_xpr_base<BlockType>::type;
@@ -270,18 +273,11 @@ class BlockImpl_dense
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
 class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
     : public MapBase<Block<XprType, BlockRows, BlockCols, InnerPanel>>,
-      private variable_if_dynamic_array<
-          Index, 0, (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-          (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-          traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::OuterStrideAtCompileTime> {
+      private block_start_and_stride<XprType, BlockRows, BlockCols, InnerPanel> {
   using BlockType = Block<XprType, BlockRows, BlockCols, InnerPanel>;
   using XprTypeNested = typename internal::ref_selector<XprType>::non_const_type;
   using VectorStart = block_vector_start<XprType, BlockRows, BlockCols>;
-  // The start row and column, and the outer stride.
-  using StartAndStride =
-      variable_if_dynamic_array<Index, 0, (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-                                (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-                                traits<BlockType>::OuterStrideAtCompileTime>;
+  using StartAndStride = block_start_and_stride<XprType, BlockRows, BlockCols, InnerPanel>;
 
   /** \internal An empty block gets a null pointer: its start can lie past the end of xpr's storage. So does a block of
    * a null xpr, since offsetting nullptr is undefined behavior. */
@@ -296,8 +292,8 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 #endif
       return data;
     }
-    constexpr bool fullRows = BlockRows != Dynamic && BlockRows == XprType::RowsAtCompileTime;
-    constexpr bool fullCols = BlockCols != Dynamic && BlockCols == XprType::ColsAtCompileTime;
+    constexpr bool fullRows = block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows) == 0;
+    constexpr bool fullCols = block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols) == 0;
     EIGEN_IF_CONSTEXPR (!fullRows) data += startRow * xpr.rowStride();
     EIGEN_IF_CONSTEXPR (!fullCols) data += startCol * xpr.colStride();
     return data;

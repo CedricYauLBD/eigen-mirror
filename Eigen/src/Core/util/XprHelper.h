@@ -312,6 +312,12 @@ template <typename T, int Tag, int... Values>
 using variable_if_dynamic_array =
     variable_if_dynamic_array_impl<T, Tag, dynamic_value_list<Values...>::dynamicBefore(sizeof...(Values)), Values...>;
 
+/** \internal The start row and column of a block, followed by Values. */
+template <typename T, typename XprType, int BlockRows, int BlockCols, int... Values>
+using block_start_array =
+    variable_if_dynamic_array<T, 0, block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows),
+                              block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols), Values...>;
+
 /** \internal Holds a copy of a functor, read through func(), at the least storage the functor allows:
  * - A functor that is empty, trivially default constructible and trivially copyable holds no state, so none is stored
  *   and func() returns a value-initialized const one. Calls then differ from calls on a stored copy only for a functor

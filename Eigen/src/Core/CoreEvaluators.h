@@ -1583,20 +1583,23 @@ struct block_forward_linear_access
                      int(Block<ArgType, BlockRows, BlockCols, InnerPanel>::IsRowMajor) == int(ArgType::IsRowMajor)) &&
                     (evaluator<ArgType>::Flags & LinearAccessBit) != 0> {};
 
+// The start row and column of a block, and the linear offset of its start: 0 unless linear access is forwarded from
+// a start that can be nonzero.
+template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
+using block_evaluator_offsets =
+    block_start_array<Index, ArgType, BlockRows, BlockCols,
+                      block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value &&
+                              (block_start_at_compile_time(ArgType::RowsAtCompileTime, BlockRows) == Dynamic ||
+                               block_start_at_compile_time(ArgType::ColsAtCompileTime, BlockCols) == Dynamic)
+                          ? Dynamic
+                          : 0>;
+
 template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
 struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBased>
     : evaluator_base<Block<ArgType, BlockRows, BlockCols, InnerPanel>>,
-      private variable_if_dynamic_array<
-          Index, 0, (ArgType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-          (ArgType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-          block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value ? Dynamic : 0> {
+      private block_evaluator_offsets<ArgType, BlockRows, BlockCols, InnerPanel> {
  private:
-  // The start row and column, and the linear offset of the start.
-  using Offsets =
-      variable_if_dynamic_array<Index, 0, (ArgType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic,
-                                (ArgType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic,
-                                block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value ? Dynamic
-                                                                                                              : 0>;
+  using Offsets = block_evaluator_offsets<ArgType, BlockRows, BlockCols, InnerPanel>;
 
  public:
   using XprType = Block<ArgType, BlockRows, BlockCols, InnerPanel>;
