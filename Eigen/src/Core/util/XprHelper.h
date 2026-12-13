@@ -321,21 +321,21 @@ using block_start_array =
                               block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols), Values...>;
 
 /** \internal Holds a copy of a functor, read through func(), at the least storage the functor allows:
- * - A functor that is empty, trivially default constructible and trivially copyable holds no state, so none is stored
- *   and func() returns a value-initialized const one. Calls then differ from calls on a stored copy only for a functor
- *   whose operator() is ref-qualified or depends on the functor's address. Tag, the owning class, makes holders of
- *   different owners distinct types, so that nested owners do not hold equal empty subobjects, which may not share an
- *   address.
+ * - An empty functor that is trivially default constructible, trivially copyable and move constructible (C++14 moves
+ *   the return value) holds no state, so none is stored and func() returns a value-initialized const one. Calls then
+ *   differ from calls on a stored copy only for a functor whose operator() is ref-qualified or depends on the
+ *   functor's address. Tag, the owning class, makes holders of different owners distinct types, so that nested owners
+ *   do not hold equal empty subobjects, which may not share an address.
  * - Any other empty, non-final functor is held as a base class.
  * - A final or non-class functor is held as a member.
  */
 template <typename Functor, typename Tag,
-          int Kind =
-              !std::is_empty<Functor>::value ? 0
-              : std::is_trivially_default_constructible<Functor>::value && std::is_trivially_copyable<Functor>::value
-                  ? 2
-              : !std::is_final<Functor>::value ? 1
-                                               : 0>
+          int Kind = !std::is_empty<Functor>::value ? 0
+                     : std::is_trivially_default_constructible<Functor>::value &&
+                             std::is_trivially_copyable<Functor>::value && std::is_move_constructible<Functor>::value
+                         ? 2
+                     : !std::is_final<Functor>::value ? 1
+                                                      : 0>
 class functor_holder {
  public:
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor& func) : m_func(func) {}
