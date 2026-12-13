@@ -35,6 +35,9 @@
   script:
      - ./ci/scripts/build.windows.script.ps1
   after_script: !reference [.windows:stop-sccache, script]
+  # A cold full build has taken 3.2 h.  Builds on these runners have also
+  # hung with no output; the project default would hold the runner for 10 h.
+  timeout: 5h
   tags:
     - eigen-runner
     - windows
