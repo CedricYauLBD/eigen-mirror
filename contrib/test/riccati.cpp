@@ -365,6 +365,24 @@ void dare_scaling_matched_to_solution() {
   check_real_dare_relative<MatrixType>(A, B, -Id, -Id, 30 * A.rows());
 }
 
+#if defined(EIGEN_TEST_PART_11) || defined(EIGEN_TEST_PART_ALL)
+// X is close to diag(2^14, 0.573). With the state scaling diag(2^7, 1) matched to it, rounding errors of the large
+// state destroy X(1, 1), which the norm of the residual does not show, and the closed loop becomes unstable.
+void dare_matched_scaling_keeps_stability() {
+  MatrixXf A(2, 2), B(2, 2), Q(2, 2);
+  A << 0, 1.25f, 0, 1.25f;
+  B << 2048, 0, 0, 1.f / 4096;
+  Q << 16384, 0, 0, 1.f / 256;
+  const MatrixXf R = MatrixXf::Identity(2, 2) / 16777216;
+  DiscreteAlgebraicRiccatiSolver<MatrixXf> dare(A, B, Q, R);
+  VERIFY_IS_EQUAL(dare.info(), Success);
+  const MatrixXd a = A.cast<double>(), b = B.cast<double>(), X = dare.solution().cast<double>();
+  const MatrixXd K = (R.cast<double>() + b.transpose() * X * b).partialPivLu().solve(b.transpose() * X * a);
+  // The first column of A is zero, so this is the only eigenvalue of A - B K that can be nonzero. It is 0.7945.
+  VERIFY(numext::abs((a - b * K)(1, 1)) < 1);
+}
+#endif
+
 // The generalized test cases of scipy.linalg.solve_discrete_are.
 template <typename MatrixType>
 void dare_generalized_scipy_cases() {
@@ -803,6 +821,7 @@ EIGEN_DECLARE_TEST(riccati) {
   CALL_SUBTEST_7(dare_scipy_real_cases<MatrixXcd>());
   CALL_SUBTEST_7(dare_scaling_matched_to_solution<MatrixXcd>());
   CALL_SUBTEST_11(dare_scaling_matched_to_solution<MatrixXf>());
+  CALL_SUBTEST_11(dare_matched_scaling_keeps_stability());
   CALL_SUBTEST_8(dare_scaling_matched_to_solution<MatrixXcf>());
   CALL_SUBTEST_7(dare_generalized_scipy_cases<MatrixXcd>());
   for (int i = 0; i < g_repeat; i++) {
