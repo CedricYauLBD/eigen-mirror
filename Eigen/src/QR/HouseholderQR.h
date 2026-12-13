@@ -480,7 +480,7 @@ struct householder_qr_inplace_blocked {
       Index brows = rows - k;                // rows of the block
       Index pcols = bs;                      // columns of the panel
       // Forming T takes bs / (4 * tcols) of the multiply-adds of the update it serves. A trailing block narrower than
-      // bs / 2 is factored with the panel, which is then the last one.
+      // bs / 2 is factored with the panel, which is then the last one and uses cols - k scalars of tempData.
       if (householder_qr_fold_trailing(tcols, bs)) {
         pcols += tcols;
         bs = size - k;

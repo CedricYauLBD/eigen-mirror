@@ -174,7 +174,8 @@ void qr_narrow_trailing_block() {
     a.col(size - 2).setZero();
     MatrixType qr = a;
     VectorType hCoeffs(size);
-    internal::householder_qr_inplace_blocked<MatrixType, VectorType>::run(qr, hCoeffs, shape.width);
+    // InnerStrideIsOne = false names the primary template: the LAPACKE specialization ignores the width.
+    internal::householder_qr_inplace_blocked<MatrixType, VectorType, Scalar, false>::run(qr, hCoeffs, shape.width);
     const MatrixType q = householderSequence(qr, hCoeffs.conjugate()) * MatrixType::Identity(rows, size);
     const MatrixType r = qr.topRows(size).template triangularView<Upper>();
     // Householder QR is backward stable: ||A - QR|| <= c * max(rows, cols) * eps * ||A||; c = 4 has a wide margin here.
