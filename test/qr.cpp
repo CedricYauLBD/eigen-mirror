@@ -114,6 +114,10 @@ void qr_check_thin_factors(const MatrixType& a) {
 template <int>
 void qr_blocking_shapes() {
   using MatrixType = Matrix<double, Dynamic, Dynamic>;
+  static_assert(internal::householder_qr_fold_trailing(4, 9), "Fold a block narrower than half a panel");
+  static_assert(!internal::householder_qr_fold_trailing(4, 8), "Keep a half-panel block separate");
+  static_assert(!internal::householder_qr_fold_trailing(NumTraits<Index>::highest() - 1, 1),
+                "The comparison must not overflow Index");
   VERIFY_IS_EQUAL(internal::householder_qr_panel_width<double>(64, 64), Index(64));
   VERIFY_IS_EQUAL(internal::householder_qr_panel_width<double>(1024, 16), Index(16));
   // A packet wider than every candidate width falls back to one packet per panel.

@@ -445,6 +445,12 @@ void householder_qr_inplace_update(MatrixQR& mat, HCoeffs& hCoeffs, const Vector
   mat.coeffRef(k, k) = beta;
 }
 
+constexpr bool householder_qr_fold_trailing(Index tcols, Index bs) {
+  // Twice any nonnegative Index fits in its unsigned counterpart.
+  using UnsignedIndex = std::make_unsigned_t<Index>;
+  return 2u * UnsignedIndex(tcols) < UnsignedIndex(bs);
+}
+
 /** \internal */
 template <typename MatrixQR, typename HCoeffs, typename MatrixQRScalar = typename MatrixQR::Scalar,
           bool InnerStrideIsOne = (MatrixQR::InnerStrideAtCompileTime == 1 && HCoeffs::InnerStrideAtCompileTime == 1)>
@@ -475,7 +481,7 @@ struct householder_qr_inplace_blocked {
       Index pcols = bs;                      // columns of the panel
       // Forming T takes bs / (4 * tcols) of the multiply-adds of the update it serves. A trailing block narrower than
       // bs / 2 is factored with the panel, which is then the last one.
-      if (2 * tcols < bs) {
+      if (householder_qr_fold_trailing(tcols, bs)) {
         pcols += tcols;
         bs = size - k;
         tcols = 0;
