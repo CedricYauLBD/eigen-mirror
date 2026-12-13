@@ -345,7 +345,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
         dst.col(k).tail(rows() - k - 1).setZero();
       }
-    } else if (useBlockOnTheLeft<Dest>(leftBlockSize(rows()), rows() - m_shift, rows(), true)) {
+    } else if (useBlockOnTheLeft(leftBlockSize<Dest>(rows()), rows() - m_shift, rows(), true)) {
       dst.setIdentity(rows(), rows());
       applyThisOnTheLeft(dst, workspace, true);
     } else {
@@ -457,17 +457,23 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     dst.imag() = part;
   }
 
+  // The full dimensions bound every block, including the trailing corners of an identity destination.
+  // Reject ineligible shapes before computing a width, which divides by sqrt(8 * cols).
+  template <typename Dest>
   EIGEN_DEVICE_FUNC Index leftBlockSize(Index cols) const {
+    if (!internal::use_block_householder_on_the_left<Scalar>(m_length, rows() - m_shift, cols)) return 0;
+    // The block factor T needs heap storage even when the caller supplied a workspace for single reflectors.
+    if (Dest::MaxSizeAtCompileTime != Dynamic && m_length <= Index(BlockSize)) return 0;
+#ifdef EIGEN_NO_MALLOC
+    return 0;
+#elif defined(EIGEN_RUNTIME_NO_MALLOC)
+    if (!internal::is_malloc_allowed() || !internal::is_free_allowed()) return 0;
+#endif
     return numext::mini(m_length, internal::block_householder_width_on_the_left<Scalar>(cols));
   }
 
-  // Whether bs reflectors go through a block reflector when applied to the last dstRows rows of a Dest. Of an
-  // identity matrix they change the trailing dstRows columns only, and one at a time they would reach
-  // dstRows - bs + 1, ..., dstRows of those. A block reflector allocates T on the heap, so a destination of bounded
-  // size takes single reflectors from a sequence of up to BlockSize of them.
-  template <typename Dest>
-  EIGEN_DEVICE_FUNC bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) const {
-    if (Dest::MaxSizeAtCompileTime != Dynamic && m_length <= Index(BlockSize)) return false;
+  // On an identity destination the individual reflectors reach dstRows - bs + 1, ..., dstRows columns.
+  EIGEN_DEVICE_FUNC static bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) {
     return internal::use_block_householder_on_the_left<Scalar>(bs, dstRows, dstIsIdentity ? dstRows - bs / 2 : dstCols);
   }
 
@@ -494,23 +500,19 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   template <typename Dest, typename Workspace>
   inline void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
     if (inputIsIdentity && m_reverse) inputIsIdentity = false;
-    // useBlockOnTheLeft is nondecreasing in bs, dstRows and dstCols, and an identity destination's dstRows - bs / 2
-    // is at most dst.cols(). If these upper bounds fail it, every block does: take all reflectors in one pass.
-    const Index maxBlockSize = leftBlockSize(dst.cols());
-    const bool anyBlock = useBlockOnTheLeft<Dest>(maxBlockSize, rows() - m_shift, dst.cols(), false);
-    const Index blockSize = anyBlock ? maxBlockSize : m_length;
+    const Index blockSize = leftBlockSize<Dest>(dst.cols());
     Index bs = 0;
     for (Index i = 0; i < m_length; i += bs) {
-      bs = numext::mini(blockSize, m_length - i);
+      bs = blockSize ? numext::mini(blockSize, m_length - i) : m_length;
       const Index k = m_reverse ? i : m_length - i - bs;
       const Index dstRows = rows() - m_shift - k;
 
-      if (anyBlock && useBlockOnTheLeft<Dest>(bs, dstRows, dst.cols(), inputIsIdentity)) {
+      if (blockSize && useBlockOnTheLeft(bs, dstRows, dst.cols(), inputIsIdentity)) {
         applyBlockOnTheLeft(dst, inputIsIdentity, k, bs, dstRows);
       } else {
         workspace.resize(dst.cols());
-        for (Index j = 0; j < bs; ++j) {
-          Index actual_k = m_reverse ? k + j : k + bs - j - 1;
+        for (Index j = i; j < i + bs; ++j) {
+          const Index actual_k = m_reverse ? j : m_length - j - 1;
           Index vecRows = rows() - m_shift - actual_k;
 
           if (inputIsIdentity) {

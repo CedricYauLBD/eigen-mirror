@@ -2073,7 +2073,24 @@ void householder_sequence_left_blocking() {
   }
 }
 
+template <typename MatrixType>
+void householder_sequence_empty_destination() {
+#if defined(FE_DIVBYZERO) && defined(FE_INVALID)
+  const HouseholderQR<MatrixType> qr(MatrixType::Random(64, 8));
+  volatile Index zero = 0;
+  MatrixType dst;
+  const int exceptions = fp_exceptions_raised_by(FE_DIVBYZERO | FE_INVALID, [&] {
+    dst.resize(qr.rows(), zero);
+    dst.applyOnTheLeft(qr.householderQ());
+    dst = HouseholderQR<MatrixType>(MatrixType(zero, zero)).householderQ();
+  });
+  if (exceptions >= 0) VERIFY_IS_EQUAL(exceptions, 0);
+  VERIFY_IS_EQUAL(dst.size(), 0);
+#endif
+}
+
 EIGEN_DECLARE_TEST(householder) {
+  CALL_SUBTEST_29(householder_sequence_empty_destination<MatrixXd>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheLeft>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheRight>());
   CALL_SUBTEST_26(householder_real_sequence_complex_matrix<float>(7));
