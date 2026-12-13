@@ -126,7 +126,7 @@ run time. However, these assertions do cost time and can thus be turned off.
    when each is contiguous, has columns of at most 1 KB, and takes at most a quarter of the L2 cache and at most
    128 KB. The cache sizes are those that \c l1CacheSize() and \c l2CacheSize() return. The left factor of a
    column-major result has to be column-major, and the right factor of a row-major result row-major. The result needs
-   at least a 128-bit packet of rows and 4 columns (8 with AVX-512 or AArch64 NEON), rows and columns exchanged for a row-major one.
+   at least a 128-bit packet of rows and 4 columns (8 with AVX-512), rows and columns exchanged for a row-major one.
    A product that runs on several threads always packs. The packed kernel sums some rows of a product in another
    order, so the last bits of a result can depend on which one ran. Define the macro to the same value in every
    translation unit. Default is 1 on x86-64 and AArch64 NEON with GCC or clang, and 0 elsewhere.

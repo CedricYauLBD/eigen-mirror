@@ -95,6 +95,48 @@ void kernel_rounding_ignores_shape(std::true_type) {
 template <typename Scalar, int RhsOrder>
 void kernel_rounding_ignores_shape(std::false_type) {}
 
+// A coefficient of the result has the same bits whatever the strides of the rhs. A unit depth or column stride lets
+// the kernel take several rhs entries per load; with neither it takes one per load, in depth order.
+template <typename Scalar>
+void kernel_rounding_ignores_rhs_strides(std::true_type) {
+  using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using RowMat = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
+  for (Index m : row_counts<Scalar>()) {
+    for (Index n : {Index(Kernel::kMinCols), Index(Kernel::kMinCols + 1), Index(Kernel::kCols + 1),
+                    Index(2 * Kernel::kCols + 3)}) {
+      for (Index k : {1, 2, 3, 8, 19}) {
+        const Mat c0 = Mat::Random(m, n);
+        auto same_bits = [&](const Mat& a, const Mat& b) {
+          auto run = [&](const Scalar* rhs, Index depth_stride, Index col_stride) {
+            Mat c = c0;
+            Kernel::run({/*overwrite=*/false, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/a.data(), /*lhsStride=*/m,
+                         /*rhs=*/rhs, /*rhsDepthStride=*/depth_stride, /*rhsColStride=*/col_stride, /*res=*/c.data(),
+                         /*resStride=*/m, /*alpha=*/Scalar(-0.75)});
+            return c;
+          };
+          const RowMat by_rows = b;
+          Mat spread = Mat::Random(2 * k, n);
+          spread(seqN(0, k, 2), placeholders::all) = b;
+          const Mat one_per_load = run(spread.data(), 2, 2 * k);
+          return bitwise_equal(run(b.data(), 1, k), one_per_load) &&
+                 bitwise_equal(run(by_rows.data(), n, 1), one_per_load);
+        };
+        const Mat a = Mat::Random(m, k), b = Mat::Random(k, n);
+        VERIFY(same_bits(a, b));
+        Mat special = a;
+        special.row(m / 2).setConstant(NumTraits<Scalar>::infinity());
+        VERIFY(same_bits(special, b));
+        special = b;
+        special.col(n - 2).setConstant(std::numeric_limits<Scalar>::quiet_NaN());
+        VERIFY(same_bits(a, special));
+      }
+    }
+  }
+}
+template <typename Scalar>
+void kernel_rounding_ignores_rhs_strides(std::false_type) {}
+
 // Overwriting computes what accumulating into a zeroed result does, bit for bit. A non-finite row of A, column of B or
 // coefficient of C reaches the coefficients of C it enters and no other, also where two packets share the row and
 // where two column blocks share the column.
@@ -380,13 +422,14 @@ void entry_points_reach_kernel(std::true_type) {
   // A product on several threads packs.
   const int threads = nbThreads();
   setNbThreads(1);
-  // A row-major result swaps rows and cols, so both are at least the kernel's column count.
+  // A row-major result swaps rows and cols, so both are at least the kernel's least column count.
   const Index full = numext::maxi<Index>(Kernel::kFull, Kernel::kCols), block = Kernel::kCols;
   const std::array<Index, 3> shapes[] = {{17, 24, 31},
                                          {33, 21, 12},
                                          {17, 24, 1},
                                          {full, 2 * block + 3, 9},
                                          {2 * full + 1, block, 40},
+                                         {2 * full + 1, Index(Kernel::kMinCols), 40},
                                          {5 * full - 1, block + 1, 7}};
   for (const auto& shape : shapes) {
     const Index m = shape[0], n = shape[1], k = shape[2];
@@ -435,6 +478,7 @@ void unpacked_kernel() {
   kernel_shapes<Scalar, RowMajor>(Available());
   kernel_rounding_ignores_shape<Scalar, ColMajor>(Available());
   kernel_rounding_ignores_shape<Scalar, RowMajor>(Available());
+  kernel_rounding_ignores_rhs_strides<Scalar>(Available());
   kernel_overwrite_and_nonfinite<Scalar>(Available());
   size_gate<Scalar>(Available());
 }
