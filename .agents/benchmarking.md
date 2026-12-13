@@ -142,6 +142,9 @@ sources must not reference. A grid that seems to need `Apply()` can be written b
 
 ## Running Measurements
 
+For two Google Benchmark binaries, prefer the [paired runner](#automating-paired-comparisons) for steps 3–5.
+For other harnesses, apply the same rule to the timings from each pair.
+
 1. Check `uptime` and stop or finish competing builds and compute-heavy work. Run only one benchmark process at a
    time; concurrent benchmarks invalidate both measurements.
 2. Keep the machine, CPU affinity, power/governor policy, thermal state, compiler, flags, ISA, and dependencies as
@@ -217,33 +220,37 @@ below the 2.5% limit per case.
 - When most cases are inconclusive, the noise is too large for the margin. An unchanged case passes 95% of the time
   only while sd(log S) ≤ 0.4 δ for n = 6, or 0.5 δ for n = 9. For δ = 3.5% these limits are 1.4% and 1.75%. Make the
   machine quieter or use n = 9. Raise m only when cv/√m exceeds δ/7.
-- When a benchmark has many cases, expect about one unchanged case in 50 to read "small regression" by chance. Measure
-  such a case once more before you report it.
-- A verdict says that the two binaries differ, not why. Check a "faster" or "regression" verdict against
+- When a benchmark has many cases, expect about one unchanged case in 50 to read "small regression" by chance.
+  Check each small regression once with the initial pair count. Report both verdicts separately, including any disagreement.
+- Before attributing a "faster" or "regression" verdict to the change, check
   [Code Placement](#code-placement).
 - Report δ, n, m, and the number of cases with each verdict. For every case that is not "no regression", report L, the
   median of S, and U.
 
 ### Automating Paired Comparisons
 
-For two Google Benchmark binaries, [`benchmarks/paired.py`](../benchmarks/paired.py) runs the rule above with
-Python 3 and its standard library. Choose a quiet host and set CPU affinity before starting the runner.
-Give each comparison a new output directory.
+[`benchmarks/paired.py`](../benchmarks/paired.py) uses only the Python 3 standard library. Give each comparison
+a new output directory. Set CPU affinity on the runner where available so both binaries inherit it.
 
 ```bash
 python3 benchmarks/paired.py run before/Core/bench_vecadd after/Core/bench_vecadd results --filter '^BM_VecAdd/'
 python3 benchmarks/paired.py report results
 ```
 
-The defaults are `--pairs 6 --margin 0.035 --min-time 0.01` (seconds per repetition). Use `--pairs 9` for occasional
-slow runs. The runner takes the larger CV from two ten-repetition trials and fixes m for each case, with a minimum
-of ten. To limit the cost, pass `--max-repetitions 100`, for example. If any case needs more, the runner stops
-after the trials. Try a longer `--min-time` on a quieter host.
+The defaults are `--pairs 6 --margin 0.035 --min-time 0.01`. Pass the margin as a fraction and the minimum time
+in seconds per repetition. Use `--pairs 9` for occasional slow runs. The runner uses CPU time except for
+`/real_time` and `/manual_time` cases.
 
-The runner uses CPU time except for `/real_time` and `/manual_time` cases. It measures small regressions again with
-the initial pair count and shows both verdicts separately. Review any disagreement before reporting a result.
-The output directory holds the commands, raw JSON, settings, per-case results and `report.md`. The `report`
-command regenerates the Markdown from the settings and raw JSON without running either binary.
+The runner fixes m per case from the larger CV of the two ten-repetition pilots, with a minimum of ten.
+It excludes the pilots from the pairs. To limit cost, pass `--max-repetitions 100`, for example. If any case
+needs more, the runner stops after the pilots. Try a longer `--min-time` or a quieter host before starting again.
+
+Keep the output directory. It contains the commands, settings, raw JSON, paired ratios and `report.md`.
+The `report` command regenerates the Markdown from the settings and raw JSON without running either binary.
+The verdict counts include the 24-pair decisions where applicable. The report shows small-regression checks separately.
+
+When you suspect measurement bias, pass the same executable twice as an A/A control. If the control shows a
+difference, investigate the measurement conditions before attributing a similar difference to the code.
 
 ### Code Placement
 
