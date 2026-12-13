@@ -474,7 +474,11 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   template <typename Dest, typename Workspace>
   inline void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
     if (inputIsIdentity && m_reverse) inputIsIdentity = false;
-    const Index blockSize = leftBlockSize(dst.cols());
+    // useBlockOnTheLeft is nondecreasing in bs, dstRows and dstCols, and an identity destination's dstRows - bs / 2
+    // is at most dst.cols(). If these upper bounds fail it, every block does: take all reflectors in one pass.
+    const Index maxBlockSize = leftBlockSize(dst.cols());
+    const bool anyBlock = useBlockOnTheLeft<Dest>(maxBlockSize, rows() - m_shift, dst.cols(), false);
+    const Index blockSize = anyBlock ? maxBlockSize : m_length;
     for (Index i = 0; i < m_length; i += blockSize) {
       Index end = m_reverse ? (std::min)(m_length, i + blockSize) : m_length - i;
       Index k = m_reverse ? i : (std::max)(Index(0), end - blockSize);
@@ -482,7 +486,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
       Index start = k + m_shift;
       Index dstRows = rows() - m_shift - k;
 
-      if (useBlockOnTheLeft<Dest>(bs, dstRows, dst.cols(), inputIsIdentity)) {
+      if (anyBlock && useBlockOnTheLeft<Dest>(bs, dstRows, dst.cols(), inputIsIdentity)) {
         using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
         SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
                                  Side == OnTheRight ? start : k, Side == OnTheRight ? bs : m_vectors.rows() - start,
