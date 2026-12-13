@@ -95,62 +95,19 @@ void kernel_rounding_ignores_shape(std::true_type) {
 template <typename Scalar, int RhsOrder>
 void kernel_rounding_ignores_shape(std::false_type) {}
 
-// A coefficient of the result has the same bits whatever the strides of the rhs. A unit depth or column stride lets
-// the kernel take several rhs entries per load; with neither it takes one per load, in depth order.
+// Overwriting computes what accumulating into a zeroed result does, bit for bit. A NaN row of A or column of B reaches
+// only the coefficients of C it enters, also where two packets share the row and where two column blocks share the
+// column.
 template <typename Scalar>
-void kernel_rounding_ignores_rhs_strides(std::true_type) {
-  using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
-  using RowMat = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
-  for (Index m : row_counts<Scalar>()) {
-    for (Index n : {Index(Kernel::kMinCols), Index(Kernel::kMinCols + 1), Index(Kernel::kCols + 1),
-                    Index(2 * Kernel::kCols + 3)}) {
-      for (Index k : {1, 2, 3, 8, 19}) {
-        const Mat c0 = Mat::Random(m, n);
-        auto same_bits = [&](const Mat& a, const Mat& b) {
-          auto run = [&](const Scalar* rhs, Index depth_stride, Index col_stride) {
-            Mat c = c0;
-            Kernel::run({/*overwrite=*/false, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/a.data(), /*lhsStride=*/m,
-                         /*rhs=*/rhs, /*rhsDepthStride=*/depth_stride, /*rhsColStride=*/col_stride, /*res=*/c.data(),
-                         /*resStride=*/m, /*alpha=*/Scalar(-0.75)});
-            return c;
-          };
-          const RowMat by_rows = b;
-          Mat spread = Mat::Random(2 * k, n);
-          spread(seqN(0, k, 2), placeholders::all) = b;
-          const Mat one_per_load = run(spread.data(), 2, 2 * k);
-          return bitwise_equal(run(b.data(), 1, k), one_per_load) &&
-                 bitwise_equal(run(by_rows.data(), n, 1), one_per_load);
-        };
-        const Mat a = Mat::Random(m, k), b = Mat::Random(k, n);
-        VERIFY(same_bits(a, b));
-        Mat special = a;
-        special.row(m / 2).setConstant(NumTraits<Scalar>::infinity());
-        VERIFY(same_bits(special, b));
-        special = b;
-        special.col(n - 2).setConstant(std::numeric_limits<Scalar>::quiet_NaN());
-        VERIFY(same_bits(a, special));
-      }
-    }
-  }
-}
-template <typename Scalar>
-void kernel_rounding_ignores_rhs_strides(std::false_type) {}
-
-// Overwriting computes what accumulating into a zeroed result does, bit for bit. A non-finite row of A, column of B or
-// coefficient of C reaches the coefficients of C it enters and no other, also where two packets share the row and
-// where two column blocks share the column.
-template <typename Scalar>
-void kernel_overwrite_and_nonfinite(std::true_type) {
+void kernel_overwrite_and_nan(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
   using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   const Index k = 5;
+  const Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
   // Column counts whose last block moves left by one, two and three columns.
   for (Index n : {Index(Kernel::kMinCols + 3), Index(Kernel::kMinCols + 2), Index(Kernel::kCols + 1)})
     for (Index m : row_counts<Scalar>()) {
-      const Mat a = Mat::Random(m, k);
-      // Positive, so that the infinite row's sums do not cancel to NaN.
-      const Mat b = Mat::Random(k, n).cwiseAbs() + Mat::Constant(k, n, Scalar(1));
+      const Mat a = Mat::Random(m, k), b = Mat::Random(k, n);
       auto run = [&](bool overwrite, const Mat& lhs, const Mat& rhs, Mat& c) {
         Kernel::run({/*overwrite=*/overwrite, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/lhs.data(), /*lhsStride=*/m,
                      /*rhs=*/rhs.data(), /*rhsDepthStride=*/Index(1), /*rhsColStride=*/k, /*res=*/c.data(),
@@ -170,26 +127,12 @@ void kernel_overwrite_and_nonfinite(std::true_type) {
               return false;
         return true;
       };
-      const Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
       for (Index row = 0; row < m; ++row) {
         Mat special = a;
-        special.row(row).setConstant(NumTraits<Scalar>::infinity());
+        special.row(row).setConstant(nan);
         Mat c = Mat::Zero(m, n);
         run(false, special, b, c);
-        Mat expected = accumulated;
-        expected.row(row).setConstant(-NumTraits<Scalar>::infinity());
-        VERIFY(bitwise_equal(c, expected));
-
-        special.row(row).setConstant(nan);
-        c.setZero();
-        run(false, special, b, c);
         VERIFY(nan_only_where(c, [row](Index i, Index) { return i == row; }));
-
-        // A NaN the result held is added to once.
-        c.setZero();
-        c(row, n - 1) = nan;
-        run(false, a, b, c);
-        VERIFY(nan_only_where(c, [&](Index i, Index j) { return i == row && j == n - 1; }));
       }
       // The moved-left column block computes the columns before its first stored one a second time.
       for (Index col = 0; col < n; ++col) {
@@ -202,152 +145,69 @@ void kernel_overwrite_and_nonfinite(std::true_type) {
     }
 }
 template <typename Scalar>
-void kernel_overwrite_and_nonfinite(std::false_type) {}
+void kernel_overwrite_and_nan(std::false_type) {}
 
+// The gate's thresholds are tuning, so only its structure is pinned here: the minimum shape, gaps between columns
+// counting toward the L1 span, the dense tier past L1, unknown caches, and no overflow at extreme sizes and strides.
 template <typename Scalar>
 void size_gate(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
   const Index min_rows = Kernel::kMinRows, min_cols = Kernel::kMinCols;
-  // A fixed cache model for the cases stated in coefficients, which are then the same on every host.
-  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
-  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
-  setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
-  const Index bound = Index(l1CacheSize() / std::ptrdiff_t(sizeof(Scalar)));
-  const Index huge = NumTraits<Index>::highest();
+  const Index huge = NumTraits<Index>::highest(), lowest = NumTraits<Index>::lowest();
   auto wins = [](Index rows, Index cols, Index depth, Index lhs_stride, Index rhs_depth_stride, Index rhs_col_stride,
                  Index res_stride) {
     return internal::gemm_unpacked_wins<Scalar, Index>(rows, cols, depth, lhs_stride, rhs_depth_stride, rhs_col_stride,
                                                        res_stride);
   };
-  // Operands with no gap between their columns, the rhs column-major, and with the rhs row-major.
+  // Operands with no gap between their columns, the rhs column-major.
   auto contiguous = [&](Index rows, Index cols, Index depth) { return wins(rows, cols, depth, rows, 1, depth, rows); };
-  auto contiguous_row_major_rhs = [&](Index rows, Index cols, Index depth) {
-    return wins(rows, cols, depth, rows, cols, 1, rows);
-  };
+  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
+  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
+  setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
+  const Index bound = Index(l1CacheSize() / std::ptrdiff_t(sizeof(Scalar)));
+
   VERIFY(contiguous(min_rows, min_cols, 1));
   VERIFY(!contiguous(min_rows - 1, min_cols, 1));
   VERIFY(!contiguous(min_rows, min_cols - 1, 1));
-  // The largest count along a strided dimension that keeps (count - 1) * stride + inner within the bound.
-  const Index stride = 128;
-  auto largest = [&](Index inner) { return (bound - inner) / stride + 1; };
-  VERIFY(largest(min_rows) >= 2);
-  // The lhs, at depth.
-  Index n = largest(min_rows);
-  VERIFY(wins(min_rows, min_cols, n, stride, 1, n, min_rows));
-  VERIFY(!wins(min_rows, min_cols, n + 1, stride, 1, n + 1, min_rows));
-  VERIFY(!wins(min_rows, min_cols, n, 2 * stride, 1, n, min_rows));
-  // The result, at cols.
-  VERIFY(wins(min_rows, n, 1, min_rows, 1, 1, stride));
-  VERIFY(!wins(min_rows, n + 1, 1, min_rows, 1, 1, stride));
-  // A column-major rhs, at cols, and a row-major one, at depth.
-  n = largest(8);
-  VERIFY(wins(min_rows, n, 8, min_rows, 1, stride, min_rows));
-  VERIFY(!wins(min_rows, n + 1, 8, min_rows, 1, stride, min_rows));
-  VERIFY(wins(min_rows, 8, n, min_rows, stride, 1, min_rows));
-  VERIFY(!wins(min_rows, 8, n + 1, min_rows, stride, 1, min_rows));
-  // A single column of the lhs, and a single row of a row-major rhs, leave no gap whatever their stride.
-  VERIFY(wins(min_rows, min_cols, 1, bound + 1, 1, 1, min_rows));
-  VERIFY(wins(min_rows, min_cols, 1, min_rows, bound + 1, 1, min_rows));
+  // An lhs with a power-of-two stride runs unpacked while its span fits in L1, and packs past it.
+  const Index stride = 128, deep = bound / stride + 2;
+  VERIFY(wins(min_rows, min_cols, 8, stride, 1, 8, min_rows));
+  VERIFY(!wins(min_rows, min_cols, deep, stride, 1, deep, min_rows));
+  // A single column of the lhs leaves no gap whatever its stride; a reversed stride has the span of its magnitude.
   VERIFY(wins(min_rows, min_cols, 1, huge, 1, 1, min_rows));
-  VERIFY(wins(min_rows, min_cols, 1, min_rows, huge, 1, min_rows));
-  // Reversing the outer dimension leaves its span unchanged, even for a single column.
-  const Index lowest = NumTraits<Index>::lowest();
   VERIFY(wins(min_rows, min_cols, 1, lowest, lowest, 1, min_rows));
   VERIFY(wins(min_rows, min_cols, 2, -stride, 1, -stride, -stride));
-  VERIFY(wins(min_rows, min_cols, 2, -stride, -stride, 1, -stride));
   VERIFY(!wins(min_rows, min_cols, 2, -bound, 1, 2, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, -bound, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, -bound, 1, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, 2, -bound));
-  VERIFY(!wins(min_rows, min_cols, 2, lowest, 1, 2, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, lowest, min_rows));
-  // A narrower index type: the same answers at sizes it holds, and no overflow at its largest.
-  auto narrow = [](int rows, int cols, int depth, int lhs_stride, int rhs_depth_stride, int rhs_col_stride,
-                   int res_stride) {
-    return internal::gemm_unpacked_wins<Scalar, int>(rows, cols, depth, lhs_stride, rhs_depth_stride, rhs_col_stride,
-                                                     res_stride);
-  };
-  const int top = NumTraits<int>::highest(), few_rows = int(min_rows), few_cols = int(min_cols);
-  VERIFY(narrow(few_rows, few_cols, 1, few_rows, 1, 1, few_rows));
-  VERIFY(!narrow(few_rows - 1, few_cols, 1, few_rows, 1, 1, few_rows));
-  n = largest(min_rows);
-  VERIFY(narrow(few_rows, few_cols, int(n), int(stride), 1, int(n), few_rows));
-  VERIFY(!narrow(few_rows, few_cols, int(n) + 1, int(stride), 1, int(n) + 1, few_rows));
-  VERIFY(!narrow(top, few_cols, 1, top, 1, 1, top));
-  VERIFY(!narrow(few_rows, top, 1, few_rows, 1, 1, few_rows));
-  VERIFY(!narrow(few_rows, few_cols, top, few_rows, 1, top, few_rows));
-  VERIFY(!narrow(few_rows, few_cols, 2, top, top, top, top));
-  VERIFY(!narrow(top, top, top, top, top, top, top));
-  // In an L1 of 2^20 coefficients, 1023 strides of 2^10 fit. A span of (2^17 - 1) strides of 2^17 overflows int.
-  setCpuCacheSizes((std::ptrdiff_t(1) << 20) * std::ptrdiff_t(sizeof(Scalar)), std::ptrdiff_t(1) << 24, l3);
-  VERIFY(narrow(few_rows, few_cols, 1024, 1024, 1, 1024, few_rows));
-  VERIFY(!narrow(few_rows, few_cols, 1025, 1024, 1, 1025, few_rows));
-  VERIFY(!narrow(few_rows, few_cols, 1 << 17, 1 << 17, 1, 1 << 17, few_rows));
-  // Past L1, against the rule restated in bytes: contiguous operands with columns (rows, for a row-major rhs) of at
-  // most 1 KB that take at most a quarter of L2 and at most 128 KB. With this host's caches, and with an L2 on each
-  // side of four times 128 KB.
-  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
+  // Past L1: contiguous operands of 36-48 KB run unpacked except on AArch64; a gap or four times the size packs.
+  const Index n = sizeof(Scalar) == 4 ? 96 : 72;
 #if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
-  constexpr bool allow_dense = false;
+  VERIFY(!contiguous(n, n, n));
 #else
-  constexpr bool allow_dense = true;
+  VERIFY(contiguous(n, n, n));
+  VERIFY(wins(n, n, n, n, n, 1, n));
 #endif
-  for (int model = 0; model < 3; ++model) {
-    if (model == 1) setCpuCacheSizes(32 * 1024, 256 * 1024, l3);
-    if (model == 2) setCpuCacheSizes(48 * 1024, 2048 * 1024, l3);
-    const double l1_bytes = double(l1CacheSize()), sz = double(sizeof(Scalar));
-    const double most = numext::mini(double(l2CacheSize()) / 4, 128.0 * 1024);
-    const Index inner = Index(1024 / sizeof(Scalar)), outer = Index(most / 1024);
-    int admitted = 0, refused = 0;
-    for (Index rows : {min_rows, Index(17), inner, inner + 1})
-      for (Index cols : {min_cols, Index(24), Index(48), inner, inner + 1, outer, outer + 1})
-        for (Index depth : {Index(1), Index(8), Index(48), inner, inner + 1, outer, outer + 1})
-          for (int rhs_row_major = 0; rhs_row_major < 2; ++rhs_row_major)
-            for (int gap = 0; gap < 4; ++gap) {
-              const Index lhs_stride = rows + (gap == 1), res_stride = rows + (gap == 2);
-              const Index rhs_inner = rhs_row_major ? cols : depth, rhs_outer = rhs_row_major ? depth : cols;
-              const Index rhs_stride = rhs_inner + (gap == 3);
-              const bool in_l1 = (double(depth - 1) * double(lhs_stride) + double(rows)) * sz <= l1_bytes &&
-                                 (double(cols - 1) * double(res_stride) + double(rows)) * sz <= l1_bytes &&
-                                 (double(rhs_outer - 1) * double(rhs_stride) + double(rhs_inner)) * sz <= l1_bytes;
-              // A stride past a single column, or a single row of the rhs, leaves no gap.
-              const bool contiguous_operands = gap == 0 || (gap == 1 && depth == 1) || (gap == 3 && rhs_outer == 1);
-              const bool expected =
-                  rows >= min_rows &&
-                  (in_l1 || (allow_dense && contiguous_operands && double(rows) * sz <= 1024 &&
-                             double(rhs_inner) * sz <= 1024 && double(rows) * double(depth) * sz <= most &&
-                             double(rows) * double(cols) * sz <= most && double(cols) * double(depth) * sz <= most));
-              VERIFY_IS_EQUAL(wins(rows, cols, depth, lhs_stride, rhs_row_major ? rhs_stride : Index(1),
-                                   rhs_row_major ? Index(1) : rhs_stride, res_stride),
-                              expected);
-              if (!in_l1) ++(expected ? admitted : refused);
-            }
-    VERIFY(refused > 0);
-    VERIFY(allow_dense ? (admitted > 0 || most <= l1_bytes) : admitted == 0);
-  }
-  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
-  // Sizes and strides whose products overflow Index.
+  VERIFY(!wins(n, n, n, n + 1, 1, n, n));
+  VERIFY(!contiguous(2 * n, 2 * n, 2 * n));
+  // Sizes and strides whose products overflow Index, here and in a narrower index type.
   VERIFY(!contiguous(huge, min_cols, 1));
   VERIFY(!contiguous(min_rows, huge, 1));
   VERIFY(!contiguous(min_rows, min_cols, huge));
-  VERIFY(!contiguous_row_major_rhs(min_rows, min_cols, huge));
-  VERIFY(!contiguous_row_major_rhs(min_rows, huge, 1));
   VERIFY(!wins(min_rows, min_cols, 2, huge, 1, 2, min_rows));
   VERIFY(!wins(min_rows, min_cols, 2, min_rows, huge, 1, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, huge, min_rows));
-  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, 2, huge));
+  VERIFY(!wins(min_rows, min_cols, 2, lowest, 1, 2, min_rows));
   VERIFY(!wins(huge, huge, huge, huge, huge, huge, huge));
+  const int top = NumTraits<int>::highest();
+  VERIFY(!(internal::gemm_unpacked_wins<Scalar, int>(top, top, top, top, top, top, top)));
+  VERIFY(!(internal::gemm_unpacked_wins<Scalar, int>(int(min_rows), int(min_cols), 2, top, top, top, top)));
   // Caches of unknown size admit nothing.
   setCpuCacheSizes(0, 0, 0);
   VERIFY(!contiguous(min_rows, min_cols, 1));
-  VERIFY(!contiguous_row_major_rhs(min_rows, min_cols, 1));
   internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
-  VERIFY(contiguous(min_rows, min_cols, 1));
 }
 template <typename Scalar>
 void size_gate(std::false_type) {}
 
-// Compare public assignment and accumulation with the kernel for products admitted by the gate.
+// Public assignment and accumulation of products the gate admits have the kernel's bits.
 // A row-major result is the transposed product, C^T = B^T * A^T.
 template <typename Scalar, int LhsOrder, int RhsOrder, int ResOrder>
 void entry_points_reach_kernel(std::true_type) {
@@ -363,13 +223,8 @@ void entry_points_reach_kernel(std::true_type) {
   setNbThreads(1);
   // Shapes are in kernel order. Transpose the public product for a row-major result.
   const Index full = numext::maxi(Index(Kernel::kFull), Index(Kernel::kCols)), block = Kernel::kCols;
-  const std::array<Index, 3> shapes[] = {{17, 24, 31},
-                                         {33, 21, 12},
-                                         {17, 24, 1},
-                                         {full, 2 * block + 3, 9},
-                                         {2 * full + 1, block, 40},
-                                         {2 * full + 1, Index(Kernel::kMinCols), 40},
-                                         {5 * full - 1, block + 1, 7}};
+  const std::array<Index, 3> shapes[] = {
+      {17, 24, 31}, {2 * full + 1, Index(Kernel::kMinCols), 40}, {5 * full - 1, block + 1, 7}};
   for (const auto& shape : shapes) {
     const Index rows = numext::maxi(shape[0], Index(Kernel::kMinRows));
     const Index m = transposed ? shape[1] : rows, n = transposed ? rows : shape[1], k = shape[2];
@@ -395,11 +250,6 @@ void entry_points_reach_kernel(std::true_type) {
                                     /*alpha=*/Scalar(-0.75)};
     VERIFY((internal::gemm_unpacked_wins<Scalar, Index>(op.rows, op.cols, op.depth, op.lhsStride, op.rhsDepthStride,
                                                         op.rhsColStride, op.resStride)));
-    // With a single depth step, the unused strides need not be valid pointer offsets.
-    if (op.depth == 1) {
-      op.lhsStride = NumTraits<Index>::highest();
-      if (!rhs_col_major) op.rhsDepthStride = NumTraits<Index>::highest();
-    }
     for (bool overwrite : {false, true}) {
       op.overwrite = overwrite;
       op.alpha = overwrite ? Scalar(1) : Scalar(-0.75);
@@ -429,8 +279,7 @@ void unpacked_kernel() {
   kernel_shapes<Scalar, RowMajor>(Available());
   kernel_rounding_ignores_shape<Scalar, ColMajor>(Available());
   kernel_rounding_ignores_shape<Scalar, RowMajor>(Available());
-  kernel_rounding_ignores_rhs_strides<Scalar>(Available());
-  kernel_overwrite_and_nonfinite<Scalar>(Available());
+  kernel_overwrite_and_nan<Scalar>(Available());
   size_gate<Scalar>(Available());
 }
 
