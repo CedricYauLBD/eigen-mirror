@@ -502,9 +502,6 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     Index bs = 0;
     for (Index i = 0; i < m_length; i += bs) {
       bs = numext::mini(blockSize, m_length - i);
-      // The product kernel vectorizes V^* C across its bs rows: keep bs a multiple of 4, and leave the last 1 to 3
-      // reflectors to a block of their own, which takes them one at a time.
-      if (anyBlock && bs > 4) bs -= bs % 4;
       const Index k = m_reverse ? i : m_length - i - bs;
       const Index dstRows = rows() - m_shift - k;
 

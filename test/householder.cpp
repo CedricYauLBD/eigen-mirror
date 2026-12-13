@@ -2004,13 +2004,14 @@ void householder_sequence_left_blocking() {
     Index rows, length, shift, cols;
     bool blocked;  // whether the first block applied to a destination with `cols` columns is a block reflector
   };
-  const Shape shapes[] = {{2000, 37, 0, 37, true},  // tall thin Q: blocks of 16 and 16, and 5 more reflectors
+  const Shape shapes[] = {{2000, 13, 0, 13, true},  // tall thin Q, reflector count not a multiple of a packet
+                          {2000, 37, 0, 37, true},  // blocks of 16 and 16 reflectors, then one of 5
                           {2000, 18, 5, 20, true},  // shifted, with a tail of two reflectors applied one at a time
                           {64, 60, 0, 3, false},    // many reflectors, few columns
                           {40, 20, 0, 20, false},   // destination too small
                           {70, 66, 2, 50, true},    // wide destination, short reflectors
                           {300, 3, 0, 300, false},  // too few reflectors
-                          {300, 16, 0, 300, true},  // full Q of a tall matrix
+                          {300, 6, 0, 300, true},   // full Q of a tall matrix
                           {96, 96, 0, 8, false}};   // evaluating the square Q blocks the large corners only
 
   for (const Shape& shape : shapes) {

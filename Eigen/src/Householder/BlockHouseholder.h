@@ -56,13 +56,11 @@ EIGEN_DEVICE_FUNC Index block_householder_width_on_the_left(Index cols) {
  * at a time. The block form does the same 2 * nbVecs * rows * cols multiply-adds at level 3 in one pass over the
  * destination instead of nbVecs passes at level 2, and adds nbVecs^2 * rows / 2 to form T. Measured on AVX2,
  * AVX-512 and NEON, that pays from 8 columns on once sizeof(Scalar) * rows * cols^2 >= 2^20, where the level 2
- * passes leave the cache, and from 48 columns on at any size. The product V^* * C has nbVecs rows, which the product
- * kernel vectorizes across, so a block takes at least one packet of reflectors, and at least 4.
+ * passes leave the cache, and from 48 columns on at any size.
  */
 template <typename Scalar>
 EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index rows, Index cols) {
-  constexpr Index kPacketSize = packet_traits<Scalar>::size;
-  constexpr Index kMinVecs = kPacketSize > 4 ? kPacketSize : 4;
+  constexpr Index kMinVecs = 4;
   constexpr Index kMinCols = 8;
   constexpr Index kWideCols = 48;
   constexpr double kMinBytesTimesCols = 1048576.0;
@@ -130,7 +128,28 @@ void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vec
       tmp(nbVecs, mat.cols());
   tmp.noalias() = V_top.template triangularView<UnitLower>().adjoint() * mat.topRows(nbVecs);
   if (nbBelow > 0) {
-    tmp.noalias() += vectors.bottomRows(nbBelow).adjoint() * mat.bottomRows(nbBelow);
+    using Scalar = typename MatrixType::Scalar;
+    // The matrix product V_bot^* * mat_bot vectorizes across its nbVecs rows, so rows past the last whole packet take
+    // narrower packets or scalar code. When nbVecs % kPacketSize != 0, one matrix-vector product per column vectorizes
+    // along the nbBelow rows instead, over kChunkBytes of V_bot at a time so the chunk stays in cache across the
+    // columns. That needs both operands stored in memory by column.
+    constexpr bool kStoredByColumn =
+        bool(blas_traits<MatrixType>::HasUsableDirectAccess) && !(int(MatrixType::Flags) & RowMajorBit) &&
+        bool(blas_traits<VectorsType>::HasUsableDirectAccess) && !(int(VectorsType::Flags) & RowMajorBit);
+    constexpr Index kPacketSize = packet_traits<Scalar>::size;
+    constexpr Index kChunkBytes = 16384;
+    const auto V_bot = vectors.bottomRows(nbBelow);
+    const auto mat_bot = mat.bottomRows(nbBelow);
+    if (kStoredByColumn && nbVecs % kPacketSize != 0) {
+      const Index chunk = numext::maxi<Index>(64, (kChunkBytes / (Index(sizeof(Scalar)) * (nbVecs + 1))) & ~Index(63));
+      for (Index start = 0; start < nbBelow; start += chunk) {
+        const Index size = numext::mini(chunk, nbBelow - start);
+        for (Index j = 0; j < mat.cols(); ++j)
+          tmp.col(j).noalias() += V_bot.middleRows(start, size).adjoint() * mat_bot.col(j).segment(start, size);
+      }
+    } else {
+      tmp.noalias() += V_bot.adjoint() * mat_bot;
+    }
   }
 
   if (forward)
