@@ -381,12 +381,14 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
   const std::ptrdiff_t l1Bytes = l1CacheSize();
 #endif
   const Size l1 = numext::mini<Size>(Size(l1Bytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
-  // (outer - 1) * stride + inner <= l1. A single column has no stride to bound.
-  auto spans = [&](Size outer, Size stride, Size inner) {
-    return outer <= l1 && inner <= l1 && (outer == 1 || stride <= l1) && (outer - 1) * stride + inner <= l1;
+  // Bound the stride before taking its magnitude, since abs(lowest()) overflows. A single column ignores it.
+  auto span = [&](Size outer, Size stride, Size inner) {
+    if (outer == 1) return inner;
+    if (outer > l1 || inner > l1 || stride < -l1 || stride > l1) return l1 + 1;
+    return (outer - 1) * numext::abs(stride) + inner;
   };
-  if (spans(depth, lhsStride, rows) && spans(cols, resStride, rows) && spans(cols, rhsColStride, 1) &&
-      spans(depth, rhsDepthStride, (Size(cols) - 1) * Size(rhsColStride) + 1))
+  if (span(depth, lhsStride, rows) <= l1 && span(cols, resStride, rows) <= l1 &&
+      span(depth, rhsDepthStride, span(cols, rhsColStride, 1)) <= l1)
     return true;
 #if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
   // On Cortex-A76 packing pays again for dense products beyond L1.

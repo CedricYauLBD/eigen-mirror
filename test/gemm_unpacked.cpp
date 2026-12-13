@@ -202,9 +202,6 @@ void kernel_overwrite_and_nonfinite(std::true_type) {
 template <typename Scalar>
 void kernel_overwrite_and_nonfinite(std::false_type) {}
 
-// gemm_unpacked_wins admits exactly rows >= kMinRows, cols >= kMinCols and operands that each span at most the L1
-// data cache: (depth - 1) * lhsStride + rows, (cols - 1) * resStride + rows and
-// (depth - 1) * rhsDepthStride + (cols - 1) * rhsColStride + 1 coefficients.
 template <typename Scalar>
 void size_gate(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
@@ -229,17 +226,17 @@ void size_gate(std::true_type) {
   VERIFY(!contiguous(min_rows - 1, min_cols, 1));
   VERIFY(!contiguous(min_rows, min_cols - 1, 1));
   // The largest count along a strided dimension that keeps (count - 1) * stride + inner within the bound.
-  const Index stride = 64;
+  const Index stride = 128;
   auto largest = [&](Index inner) { return (bound - inner) / stride + 1; };
-  VERIFY(largest(16) >= 2);
+  VERIFY(largest(min_rows) >= 2);
   // The lhs, at depth.
-  Index n = largest(16);
-  VERIFY(wins(16, min_cols, n, stride, 1, n, 16));
-  VERIFY(!wins(16, min_cols, n + 1, stride, 1, n + 1, 16));
-  VERIFY(!wins(16, min_cols, n, stride + 1, 1, n, 16));
+  Index n = largest(min_rows);
+  VERIFY(wins(min_rows, min_cols, n, stride, 1, n, min_rows));
+  VERIFY(!wins(min_rows, min_cols, n + 1, stride, 1, n + 1, min_rows));
+  VERIFY(!wins(min_rows, min_cols, n, 2 * stride, 1, n, min_rows));
   // The result, at cols.
-  VERIFY(wins(16, n, 1, 16, 1, 1, stride));
-  VERIFY(!wins(16, n + 1, 1, 16, 1, 1, stride));
+  VERIFY(wins(min_rows, n, 1, min_rows, 1, 1, stride));
+  VERIFY(!wins(min_rows, n + 1, 1, min_rows, 1, 1, stride));
   // A column-major rhs, at cols, and a row-major one, at depth.
   n = largest(8);
   VERIFY(wins(min_rows, n, 8, min_rows, 1, stride, min_rows));
@@ -247,10 +244,21 @@ void size_gate(std::true_type) {
   VERIFY(wins(min_rows, 8, n, min_rows, stride, 1, min_rows));
   VERIFY(!wins(min_rows, 8, n + 1, min_rows, stride, 1, min_rows));
   // A single column of the lhs, and a single row of a row-major rhs, leave no gap whatever their stride.
-  VERIFY(wins(16, min_cols, 1, bound + 1, 1, 1, 16));
-  VERIFY(wins(16, min_cols, 1, 16, bound + 1, 1, 16));
+  VERIFY(wins(min_rows, min_cols, 1, bound + 1, 1, 1, min_rows));
+  VERIFY(wins(min_rows, min_cols, 1, min_rows, bound + 1, 1, min_rows));
   VERIFY(wins(min_rows, min_cols, 1, huge, 1, 1, min_rows));
   VERIFY(wins(min_rows, min_cols, 1, min_rows, huge, 1, min_rows));
+  // Reversing the outer dimension leaves its span unchanged, even for a single column.
+  const Index lowest = NumTraits<Index>::lowest();
+  VERIFY(wins(min_rows, min_cols, 1, lowest, lowest, 1, min_rows));
+  VERIFY(wins(min_rows, min_cols, 2, -stride, 1, -stride, -stride));
+  VERIFY(wins(min_rows, min_cols, 2, -stride, -stride, 1, -stride));
+  VERIFY(!wins(min_rows, min_cols, 2, -bound, 1, 2, min_rows));
+  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, -bound, min_rows));
+  VERIFY(!wins(min_rows, min_cols, 2, min_rows, -bound, 1, min_rows));
+  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, 2, -bound));
+  VERIFY(!wins(min_rows, min_cols, 2, lowest, 1, 2, min_rows));
+  VERIFY(!wins(min_rows, min_cols, 2, min_rows, 1, lowest, min_rows));
   // A narrower index type: the same answers at sizes it holds, and no overflow at its largest.
   auto narrow = [](int rows, int cols, int depth, int lhs_stride, int rhs_depth_stride, int rhs_col_stride,
                    int res_stride) {
@@ -260,20 +268,19 @@ void size_gate(std::true_type) {
   const int top = NumTraits<int>::highest(), few_rows = int(min_rows), few_cols = int(min_cols);
   VERIFY(narrow(few_rows, few_cols, 1, few_rows, 1, 1, few_rows));
   VERIFY(!narrow(few_rows - 1, few_cols, 1, few_rows, 1, 1, few_rows));
-  n = largest(16);
-  VERIFY(narrow(16, few_cols, int(n), int(stride), 1, int(n), 16));
-  VERIFY(!narrow(16, few_cols, int(n) + 1, int(stride), 1, int(n) + 1, 16));
+  n = largest(min_rows);
+  VERIFY(narrow(few_rows, few_cols, int(n), int(stride), 1, int(n), few_rows));
+  VERIFY(!narrow(few_rows, few_cols, int(n) + 1, int(stride), 1, int(n) + 1, few_rows));
   VERIFY(!narrow(top, few_cols, 1, top, 1, 1, top));
   VERIFY(!narrow(few_rows, top, 1, few_rows, 1, 1, few_rows));
   VERIFY(!narrow(few_rows, few_cols, top, few_rows, 1, top, few_rows));
   VERIFY(!narrow(few_rows, few_cols, 2, top, top, top, top));
   VERIFY(!narrow(top, top, top, top, top, top, top));
-  // An L1 of 2^20 coefficients: a span of 1023 * 2^10 + 16 fits, and 2^17 - 1 strides of 2^17, which each fit, make a
-  // span that `int` does not hold.
+  // In an L1 of 2^20 coefficients, 1023 strides of 2^10 fit. A span of (2^17 - 1) strides of 2^17 overflows int.
   setCpuCacheSizes((std::ptrdiff_t(1) << 20) * std::ptrdiff_t(sizeof(Scalar)), std::ptrdiff_t(1) << 24, l3);
-  VERIFY(narrow(16, few_cols, 1024, 1024, 1, 1024, 16));
-  VERIFY(!narrow(16, few_cols, 1025, 1024, 1, 1025, 16));
-  VERIFY(!narrow(16, few_cols, 1 << 17, 1 << 17, 1, 1 << 17, 16));
+  VERIFY(narrow(few_rows, few_cols, 1024, 1024, 1, 1024, few_rows));
+  VERIFY(!narrow(few_rows, few_cols, 1025, 1024, 1, 1025, few_rows));
+  VERIFY(!narrow(few_rows, few_cols, 1 << 17, 1 << 17, 1, 1 << 17, few_rows));
   // Past L1, against the rule restated in bytes: contiguous operands with columns (rows, for a row-major rhs) of at
   // most 1 KB that take at most a quarter of L2 and at most 128 KB. With this host's caches, and with an L2 on each
   // side of four times 128 KB.
@@ -304,9 +311,10 @@ void size_gate(std::true_type) {
               // A stride past a single column, or a single row of the rhs, leaves no gap.
               const bool contiguous_operands = gap == 0 || (gap == 1 && depth == 1) || (gap == 3 && rhs_outer == 1);
               const bool expected =
-                  in_l1 || (allow_dense && contiguous_operands && double(rows) * sz <= 1024 &&
-                            double(rhs_inner) * sz <= 1024 && double(rows) * double(depth) * sz <= most &&
-                            double(rows) * double(cols) * sz <= most && double(cols) * double(depth) * sz <= most);
+                  rows >= min_rows &&
+                  (in_l1 || (allow_dense && contiguous_operands && double(rows) * sz <= 1024 &&
+                             double(rhs_inner) * sz <= 1024 && double(rows) * double(depth) * sz <= most &&
+                             double(rows) * double(cols) * sz <= most && double(cols) * double(depth) * sz <= most));
               VERIFY_IS_EQUAL(wins(rows, cols, depth, lhs_stride, rhs_row_major ? rhs_stride : Index(1),
                                    rhs_row_major ? Index(1) : rhs_stride, res_stride),
                               expected);
