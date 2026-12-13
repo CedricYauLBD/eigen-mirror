@@ -2401,8 +2401,8 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 // C (+)= alpha * A * B on operands read in place, for products too small to repay packing them (gemm_unpacked_wins).
 // A is column-major; B has a depth stride and a column stride, so it can be either order. Rows are covered by groups
 // of at most mr / LhsProgress packets. Column blocks normally span nr columns. A single packet can span eight
-// columns even when nr is four. One or two four-column blocks cover the tail of an eight-column loop, and on AArch64
-// NEON a product of four to seven columns.
+// columns even when nr is four. One or two four-column blocks cover the tail of an eight-column loop, and a
+// product of four to seven columns.
 // The last packet and block move back to end at the last row and column. Narrow packets cover rows < LhsProgress.
 template <typename Scalar, typename Index>
 struct gemm_unpacked_kernel {
@@ -2426,13 +2426,9 @@ struct gemm_unpacked_kernel {
   static constexpr bool kAvailable = Traits::Vectorizable && kMaxPackets >= 2 &&
                                      kMaxPackets * kCols + kMaxPackets + 1 <= int(Traits::NumberOfRegisters);
   static constexpr int kMinRows = kQuarter;
-  // Starting at kTailCols columns is measured on AArch64 NEON only; elsewhere fewer than kCols columns still pack.
+  // Tail blocks alone cover a product of kTailCols to kCols - 1 columns.
   static constexpr int kTailCols = kCols == 8 ? 4 : kCols;
-#if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
   static constexpr int kMinCols = kTailCols;
-#else
-  static constexpr int kMinCols = kCols;
-#endif
   static_assert(kHalf < kFull || kQuarter == kFull, "rows below a full packet need the half tier to reach the quarter");
 
   struct Operands {

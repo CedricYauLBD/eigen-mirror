@@ -144,60 +144,62 @@ template <typename Scalar>
 void kernel_overwrite_and_nonfinite(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
   using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
-  const Index n = Kernel::kCols + 1, k = 5;
-  for (Index m : row_counts<Scalar>()) {
-    const Mat a = Mat::Random(m, k);
-    // Positive, so that the infinite row's sums do not cancel to NaN.
-    const Mat b = Mat::Random(k, n).cwiseAbs() + Mat::Constant(k, n, Scalar(1));
-    auto run = [&](bool overwrite, const Mat& lhs, const Mat& rhs, Mat& c) {
-      Kernel::run({/*overwrite=*/overwrite, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/lhs.data(), /*lhsStride=*/m,
-                   /*rhs=*/rhs.data(), /*rhsDepthStride=*/Index(1), /*rhsColStride=*/k, /*res=*/c.data(),
-                   /*resStride=*/m, /*alpha=*/Scalar(-0.75)});
-    };
-    Mat accumulated = Mat::Zero(m, n), overwritten = Mat::Random(m, n);
-    run(false, a, b, accumulated);
-    run(true, a, b, overwritten);
-    VERIFY(bitwise_equal(overwritten, accumulated));
+  const Index k = 5;
+  // Column counts whose last block moves left by one, two and three columns.
+  for (Index n : {Index(Kernel::kMinCols + 3), Index(Kernel::kMinCols + 2), Index(Kernel::kCols + 1)})
+    for (Index m : row_counts<Scalar>()) {
+      const Mat a = Mat::Random(m, k);
+      // Positive, so that the infinite row's sums do not cancel to NaN.
+      const Mat b = Mat::Random(k, n).cwiseAbs() + Mat::Constant(k, n, Scalar(1));
+      auto run = [&](bool overwrite, const Mat& lhs, const Mat& rhs, Mat& c) {
+        Kernel::run({/*overwrite=*/overwrite, /*rows=*/m, /*cols=*/n, /*depth=*/k, /*lhs=*/lhs.data(), /*lhsStride=*/m,
+                     /*rhs=*/rhs.data(), /*rhsDepthStride=*/Index(1), /*rhsColStride=*/k, /*res=*/c.data(),
+                     /*resStride=*/m, /*alpha=*/Scalar(-0.75)});
+      };
+      Mat accumulated = Mat::Zero(m, n), overwritten = Mat::Random(m, n);
+      run(false, a, b, accumulated);
+      run(true, a, b, overwritten);
+      VERIFY(bitwise_equal(overwritten, accumulated));
 
-    // True where `actual` is NaN at exactly the coefficients `is_nan` names and has the bits of `accumulated`
-    // elsewhere.
-    auto nan_only_where = [&](const Mat& actual, const std::function<bool(Index, Index)>& is_nan) {
-      for (Index j = 0; j < n; ++j)
-        for (Index i = 0; i < m; ++i)
-          if (is_nan(i, j) ? !(numext::isnan)(actual(i, j)) : !test::biteq(actual(i, j), accumulated(i, j)))
-            return false;
-      return true;
-    };
-    const Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
-    for (Index row = 0; row < m; ++row) {
-      Mat special = a;
-      special.row(row).setConstant(NumTraits<Scalar>::infinity());
-      Mat c = Mat::Zero(m, n);
-      run(false, special, b, c);
-      Mat expected = accumulated;
-      expected.row(row).setConstant(-NumTraits<Scalar>::infinity());
-      VERIFY(bitwise_equal(c, expected));
+      // True where `actual` is NaN at exactly the coefficients `is_nan` names and has the bits of `accumulated`
+      // elsewhere.
+      auto nan_only_where = [&](const Mat& actual, const std::function<bool(Index, Index)>& is_nan) {
+        for (Index j = 0; j < n; ++j)
+          for (Index i = 0; i < m; ++i)
+            if (is_nan(i, j) ? !(numext::isnan)(actual(i, j)) : !test::biteq(actual(i, j), accumulated(i, j)))
+              return false;
+        return true;
+      };
+      const Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
+      for (Index row = 0; row < m; ++row) {
+        Mat special = a;
+        special.row(row).setConstant(NumTraits<Scalar>::infinity());
+        Mat c = Mat::Zero(m, n);
+        run(false, special, b, c);
+        Mat expected = accumulated;
+        expected.row(row).setConstant(-NumTraits<Scalar>::infinity());
+        VERIFY(bitwise_equal(c, expected));
 
-      special.row(row).setConstant(nan);
-      c.setZero();
-      run(false, special, b, c);
-      VERIFY(nan_only_where(c, [row](Index i, Index) { return i == row; }));
+        special.row(row).setConstant(nan);
+        c.setZero();
+        run(false, special, b, c);
+        VERIFY(nan_only_where(c, [row](Index i, Index) { return i == row; }));
 
-      // A NaN the result held is added to once.
-      c.setZero();
-      c(row, n - 1) = nan;
-      run(false, a, b, c);
-      VERIFY(nan_only_where(c, [&](Index i, Index j) { return i == row && j == n - 1; }));
+        // A NaN the result held is added to once.
+        c.setZero();
+        c(row, n - 1) = nan;
+        run(false, a, b, c);
+        VERIFY(nan_only_where(c, [&](Index i, Index j) { return i == row && j == n - 1; }));
+      }
+      // The moved-left column block computes the columns before its first stored one a second time.
+      for (Index col = 0; col < n; ++col) {
+        Mat special = b;
+        special.col(col).setConstant(nan);
+        Mat c = Mat::Zero(m, n);
+        run(false, a, special, c);
+        VERIFY(nan_only_where(c, [col](Index, Index j) { return j == col; }));
+      }
     }
-    // The moved-left column block computes the columns before its first stored one a second time.
-    for (Index col = 0; col < n; ++col) {
-      Mat special = b;
-      special.col(col).setConstant(nan);
-      Mat c = Mat::Zero(m, n);
-      run(false, a, special, c);
-      VERIFY(nan_only_where(c, [col](Index, Index j) { return j == col; }));
-    }
-  }
 }
 template <typename Scalar>
 void kernel_overwrite_and_nonfinite(std::false_type) {}
