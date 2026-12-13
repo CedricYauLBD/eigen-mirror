@@ -2406,7 +2406,12 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 // The last packet and block move back to end at the last row and column. Narrow packets cover rows < LhsProgress.
 template <typename Scalar, typename Index>
 struct gemm_unpacked_kernel {
+#if EIGEN_ARCH_ARM && EIGEN_COMP_CLANG && defined(EIGEN_VECTORIZE_NEON) && defined(EIGEN_VECTORIZE_FMA)
+  // The ARM32 Clang specialization uses non-fused vmla.f32. Use pmadd at both widths so that short rows round alike.
+  using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Generic, GEBPPacketFull>;
+#else
   using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketFull>;
+#endif
   using HalfTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketHalf>;
   using QuarterTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketQuarter>;
 
