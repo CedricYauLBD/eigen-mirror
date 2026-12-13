@@ -72,9 +72,6 @@ configure_file(
   ${Eigen_BINARY_DIR}/doc/contrib/eigendoxy_layout.xml
 )
 
-set(examples_targets "")
-set(snippets_targets "")
-
 add_definitions("-DEIGEN_MAKING_DOCS")
 add_custom_target(all_examples)
 
