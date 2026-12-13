@@ -345,7 +345,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
         dst.col(k).tail(rows() - k - 1).setZero();
       }
-    } else if (useBlockOnTheLeft(leftBlockSize(rows()), rows() - m_shift, rows(), true)) {
+    } else if (useBlockOnTheLeft<Dest>(leftBlockSize(rows()), rows() - m_shift, rows(), true)) {
       dst.setIdentity(rows(), rows());
       applyThisOnTheLeft(dst, workspace, true);
     } else {
@@ -461,10 +461,13 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     return numext::mini(m_length, internal::block_householder_width_on_the_left<Scalar>(cols));
   }
 
-  // Whether bs reflectors go through a block reflector when applied to the last dstRows rows of a matrix. Of an
+  // Whether bs reflectors go through a block reflector when applied to the last dstRows rows of a Dest. Of an
   // identity matrix they change the trailing dstRows columns only, and one at a time they would reach
-  // dstRows - bs + 1, ..., dstRows of those.
-  EIGEN_DEVICE_FUNC static bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) {
+  // dstRows - bs + 1, ..., dstRows of those. A block reflector allocates T on the heap, so a destination of bounded
+  // size takes single reflectors from a sequence of up to BlockSize of them.
+  template <typename Dest>
+  EIGEN_DEVICE_FUNC bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) const {
+    if (Dest::MaxSizeAtCompileTime != Dynamic && m_length <= Index(BlockSize)) return false;
     return internal::use_block_householder_on_the_left<Scalar>(bs, dstRows, dstIsIdentity ? dstRows - bs / 2 : dstCols);
   }
 
@@ -479,7 +482,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
       Index start = k + m_shift;
       Index dstRows = rows() - m_shift - k;
 
-      if (useBlockOnTheLeft(bs, dstRows, dst.cols(), inputIsIdentity)) {
+      if (useBlockOnTheLeft<Dest>(bs, dstRows, dst.cols(), inputIsIdentity)) {
         using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
         SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
                                  Side == OnTheRight ? start : k, Side == OnTheRight ? bs : m_vectors.rows() - start,
