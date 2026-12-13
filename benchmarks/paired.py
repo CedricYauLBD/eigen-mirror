@@ -78,7 +78,9 @@ def samples(path, repetitions):
         raise ValueError(f"{path}: empty, the filter matched no case or did not compile, see benchmark.log")
     for row in json.loads(text)["benchmarks"]:
         if row.get("error_occurred") or row.get("skipped"):
-            raise ValueError(f"{path}: {row['name']} skipped or failed: {row.get('error_message', '')}")
+            # SkipWithError writes error_message. SkipWithMessage writes skip_message.
+            reason = row.get("error_message") or row.get("skip_message", "")
+            raise ValueError(f"{path}: {row['name']} skipped or failed: {reason}")
         if row["run_type"] == "aggregate":
             continue
         name = row["run_name"]

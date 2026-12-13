@@ -104,10 +104,14 @@ class PairedTest(unittest.TestCase):
             path.write_text("", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "filter matched no case"):
                 paired.samples(path, 2)
-            for invalid in [[], [a], [a, a], [a, dict(b, error_occurred=True)], [a, dict(b, skipped=True)],
-                            [a, dict(b, real_time=0)], [a, dict(b, real_time=float("nan"))]]:
+            for invalid in [[], [a], [a, a], [a, dict(b, real_time=0)], [a, dict(b, real_time=float("nan"))]]:
                 with self.assertRaises(ValueError):
                     read(invalid)
+            # Google Benchmark reports SkipWithError and SkipWithMessage under different keys.
+            for skipped in [dict(error_occurred=True, error_message="no device"),
+                            dict(skipped=True, skip_message="no device")]:
+                with self.assertRaisesRegex(ValueError, "a/real_time skipped or failed: no device"):
+                    read([a, dict(b, name="a/real_time", **skipped)])
 
     def test_run_and_replay(self):
         # Simulate Google Benchmark's JSON writer, including a noisy candidate pilot and
