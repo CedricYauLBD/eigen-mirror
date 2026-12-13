@@ -224,13 +224,10 @@ struct dynamic_value_list {
   }
 };
 
-template <typename T>
-EIGEN_DEVICE_FUNC constexpr T nth_argument(int, T first) {
-  return first;
-}
-template <typename T, typename... Ts>
-EIGEN_DEVICE_FUNC constexpr T nth_argument(int n, T first, Ts... rest) {
-  return n == 0 ? first : nth_argument<T>(n - 1, rest...);
+template <typename T, int N, typename... Ts>
+EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T nth_argument(Ts... values) {
+  const T all[] = {values...};
+  return all[N];
 }
 
 /** \internal Values, each fixed at compile time or Dynamic, as with variable_if_dynamic, read with held<Pos>().
@@ -249,10 +246,10 @@ class variable_if_dynamic_array_impl {
   template <int... Ks, typename... Ts>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_array_impl(std::integer_sequence<int, Ks...>,
                                                                                  Ts... values) noexcept
-      : m_heldValues{nth_argument<T>(List::positionOfDynamic(Ks), values...)...} {
+      : m_heldValues{nth_argument<T, List::positionOfDynamic(Ks)>(values...)...} {
 #ifndef EIGEN_NO_DEBUG
-    const T all[] = {values...};
-    for (int i = 0; i < List::size; ++i) eigen_plain_assert(List::value(i) == Dynamic || all[i] == T(List::value(i)));
+    const int checks[] = {(eigen_plain_assert(Values == Dynamic || values == T(Values)), 0)...};
+    EIGEN_UNUSED_VARIABLE(checks);
 #endif
   }
 
@@ -265,20 +262,25 @@ class variable_if_dynamic_array_impl {
 
   template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    return T(List::value(Pos));
+    constexpr int Value = List::value(Pos);
+    return T(Value);
   }
   template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    return m_heldValues[List::dynamicBefore(Pos)];
+    constexpr int Slot = List::dynamicBefore(Pos);
+    return m_heldValues[Slot];
   }
   template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+    constexpr int Value = List::value(Pos);
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(List::value(Pos)));
+    EIGEN_ONLY_USED_FOR_DEBUG(Value);
+    eigen_assert(v == T(Value));
   }
   template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) {
-    m_heldValues[List::dynamicBefore(Pos)] = v;
+    constexpr int Slot = List::dynamicBefore(Pos);
+    m_heldValues[Slot] = v;
   }
 };
 
@@ -290,21 +292,21 @@ class variable_if_dynamic_array_impl<T, Tag, 0, Values...> {
   template <typename... Args>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_array_impl(Args... values) noexcept {
     static_assert(sizeof...(Args) == List::size, "one argument per value");
-    const T all[] = {T(values)...};
-    EIGEN_ONLY_USED_FOR_DEBUG(all);
-#ifndef EIGEN_NO_DEBUG
-    for (int i = 0; i < List::size; ++i) eigen_plain_assert(all[i] == T(List::value(i)));
-#endif
+    const int checks[] = {(EIGEN_UNUSED_VARIABLE(values), eigen_plain_assert(T(values) == T(Values)), 0)...};
+    EIGEN_UNUSED_VARIABLE(checks);
   }
 
   template <int Pos>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    return T(List::value(Pos));
+    constexpr int Value = List::value(Pos);
+    return T(Value);
   }
   template <int Pos>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+    constexpr int Value = List::value(Pos);
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    eigen_assert(v == T(List::value(Pos)));
+    EIGEN_ONLY_USED_FOR_DEBUG(Value);
+    eigen_assert(v == T(Value));
   }
 };
 
