@@ -471,6 +471,26 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     return internal::use_block_householder_on_the_left<Scalar>(bs, dstRows, dstIsIdentity ? dstRows - bs / 2 : dstCols);
   }
 
+  // Applies reflectors k, ..., k + bs - 1 to the last dstRows rows of dst as one block reflector. Out of line:
+  // inlined, it costs the loop over single reflectors in the caller its registers.
+  template <typename Dest>
+  EIGEN_DONT_INLINE void applyBlockOnTheLeft(Dest& dst, bool dstIsIdentity, Index k, Index bs, Index dstRows) const {
+    const Index start = k + m_shift;
+    using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
+    SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
+                             Side == OnTheRight ? start : k, Side == OnTheRight ? bs : m_vectors.rows() - start,
+                             Side == OnTheRight ? m_vectors.cols() - start : bs);
+    std::conditional_t<Side == OnTheRight, Transpose<SubVectorsType>, SubVectorsType&> sub_vecs(sub_vecs1);
+
+    if (dstIsIdentity) {
+      Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dstRows, dstRows);
+      apply_block_householder_on_the_left(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
+    } else {
+      auto sub_dst = dst.bottomRows(dstRows);
+      apply_block_householder_on_the_left(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
+    }
+  }
+
   template <typename Dest, typename Workspace>
   inline void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
     if (inputIsIdentity && m_reverse) inputIsIdentity = false;
@@ -479,31 +499,21 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     const Index maxBlockSize = leftBlockSize(dst.cols());
     const bool anyBlock = useBlockOnTheLeft<Dest>(maxBlockSize, rows() - m_shift, dst.cols(), false);
     const Index blockSize = anyBlock ? maxBlockSize : m_length;
-    for (Index i = 0; i < m_length; i += blockSize) {
-      Index end = m_reverse ? (std::min)(m_length, i + blockSize) : m_length - i;
-      Index k = m_reverse ? i : (std::max)(Index(0), end - blockSize);
-      Index bs = end - k;
-      Index start = k + m_shift;
-      Index dstRows = rows() - m_shift - k;
+    Index bs = 0;
+    for (Index i = 0; i < m_length; i += bs) {
+      bs = numext::mini(blockSize, m_length - i);
+      // The product kernel vectorizes V^* C across its bs rows: keep bs a multiple of 4, and leave the last 1 to 3
+      // reflectors to a block of their own, which takes them one at a time.
+      if (anyBlock && bs > 4) bs -= bs % 4;
+      const Index k = m_reverse ? i : m_length - i - bs;
+      const Index dstRows = rows() - m_shift - k;
 
       if (anyBlock && useBlockOnTheLeft<Dest>(bs, dstRows, dst.cols(), inputIsIdentity)) {
-        using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
-        SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
-                                 Side == OnTheRight ? start : k, Side == OnTheRight ? bs : m_vectors.rows() - start,
-                                 Side == OnTheRight ? m_vectors.cols() - start : bs);
-        std::conditional_t<Side == OnTheRight, Transpose<SubVectorsType>, SubVectorsType&> sub_vecs(sub_vecs1);
-
-        if (inputIsIdentity) {
-          Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dstRows, dstRows);
-          apply_block_householder_on_the_left(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
-        } else {
-          auto sub_dst = dst.bottomRows(dstRows);
-          apply_block_householder_on_the_left(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
-        }
+        applyBlockOnTheLeft(dst, inputIsIdentity, k, bs, dstRows);
       } else {
         workspace.resize(dst.cols());
         for (Index j = 0; j < bs; ++j) {
-          Index actual_k = m_reverse ? k + j : end - j - 1;
+          Index actual_k = m_reverse ? k + j : k + bs - j - 1;
           Index vecRows = rows() - m_shift - actual_k;
 
           if (inputIsIdentity) {

@@ -54,13 +54,15 @@ EIGEN_DEVICE_FUNC Index block_householder_width_on_the_left(Index cols) {
 /** \internal
  * Whether to apply \a nbVecs reflectors of length \a rows to \a cols columns as one block reflector rather than one
  * at a time. The block form does the same 2 * nbVecs * rows * cols multiply-adds at level 3 in one pass over the
- * destination instead of nbVecs passes at level 2, and adds nbVecs^2 * rows / 2 to form T. Measured on AVX2 and
- * NEON, that pays from 8 columns on once sizeof(Scalar) * rows * cols^2 >= 2^20, where the level 2 passes leave the
- * cache, and from 48 columns on at any size.
+ * destination instead of nbVecs passes at level 2, and adds nbVecs^2 * rows / 2 to form T. Measured on AVX2,
+ * AVX-512 and NEON, that pays from 8 columns on once sizeof(Scalar) * rows * cols^2 >= 2^20, where the level 2
+ * passes leave the cache, and from 48 columns on at any size. The product V^* * C has nbVecs rows, which the product
+ * kernel vectorizes across, so a block takes at least one packet of reflectors, and at least 4.
  */
 template <typename Scalar>
 EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index rows, Index cols) {
-  constexpr Index kMinVecs = 4;
+  constexpr Index kPacketSize = packet_traits<Scalar>::size;
+  constexpr Index kMinVecs = kPacketSize > 4 ? kPacketSize : 4;
   constexpr Index kMinCols = 8;
   constexpr Index kWideCols = 48;
   constexpr double kMinBytesTimesCols = 1048576.0;
