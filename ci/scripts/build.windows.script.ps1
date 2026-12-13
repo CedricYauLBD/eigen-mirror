@@ -303,19 +303,25 @@ try {
   # its own limit; the cap budgets the whole host, so a host that runs builds
   # concurrently must set it.
   $jobs = [Environment]::ProcessorCount + 2
+  $jobs_from = "ninja default"
   if ($env:EIGEN_CI_BUILD_JOBS) {
     $jobs = [int]$env:EIGEN_CI_BUILD_JOBS
+    $jobs_from = "EIGEN_CI_BUILD_JOBS"
   } elseif ($env:CMAKE_BUILD_PARALLEL_LEVEL) {
     $jobs = [int]$env:CMAKE_BUILD_PARALLEL_LEVEL
+    $jobs_from = "CMAKE_BUILD_PARALLEL_LEVEL"
   } else {
     $mem_kb = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).TotalVisibleMemorySize
     if ($mem_kb) {
       $gib_per_job = 6
       $by_memory = [math]::Max(1, [math]::Floor($mem_kb / ($gib_per_job * 1MB)))
-      $jobs = [math]::Min($jobs, $by_memory)
+      if ($by_memory -lt $jobs) {
+        $jobs = $by_memory
+        $jobs_from = "$gib_per_job GiB per job"
+      }
     }
   }
-  Write-Host "Build parallelism: -j$jobs"
+  Write-Host "Build parallelism: -j$jobs ($jobs_from)"
 
   $show_stats = $true
   # cl.exe runs out of memory (C1060 and friends) when too many large tests
