@@ -467,11 +467,19 @@ struct householder_qr_inplace_blocked {
 
     Index blockSize = (std::min)(maxBlockSize, size);
 
-    Index k = 0;
-    for (k = 0; k < size; k += blockSize) {
-      Index bs = (std::min)(size - k, blockSize);  // actual size of the block
-      Index tcols = cols - k - bs;                 // trailing columns
-      Index brows = rows - k;                      // rows of the block
+    Index bs = 0;
+    for (Index k = 0; k < size; k += bs) {
+      bs = (std::min)(size - k, blockSize);  // actual size of the block
+      Index tcols = cols - k - bs;           // trailing columns
+      Index brows = rows - k;                // rows of the block
+      Index pcols = bs;                      // columns of the panel
+      // Forming T takes bs / (4 * tcols) of the multiply-adds of the update it serves. A trailing block narrower than
+      // bs / 2 is factored with the panel, which is then the last one.
+      if (2 * tcols < bs) {
+        pcols += tcols;
+        bs = size - k;
+        tcols = 0;
+      }
 
       // partition the matrix:
       //        A00 | A01 | A02
@@ -481,7 +489,7 @@ struct householder_qr_inplace_blocked {
       // and update [A21^T A22^T]^T using level 3 operations.
       // Finally, the algorithm continues on A22
 
-      BlockType A11_21 = mat.block(k, k, brows, bs);
+      BlockType A11_21 = mat.block(k, k, brows, pcols);
       Block<HCoeffs, Dynamic, 1> hCoeffsSegment = hCoeffs.segment(k, bs);
 
       householder_qr_inplace_unblocked(A11_21, hCoeffsSegment, tempData);

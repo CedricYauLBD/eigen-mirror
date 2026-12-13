@@ -142,6 +142,45 @@ void qr_blocking_shapes() {
   qr_check_thin_factors(a);
 }
 
+// householder_qr_inplace_blocked factors a trailing block together with the panel before it when the block has
+// fewer than half as many columns as the panel. The width is passed explicitly, so the shapes reach that path
+// whatever householder_qr_panel_width() returns. A zero column gives a tau = 0 reflector in the last panel.
+template <typename Scalar>
+void qr_narrow_trailing_block() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  struct Shape {
+    Index rows, cols, width;
+  };
+  const Shape shapes[] = {{900, 9, 8},     // one panel of 9 columns
+                          {800, 11, 8},    // 3 = b / 2 - 1 trailing columns: one panel
+                          {800, 12, 8},    // 4 = b / 2 trailing columns: panels of 8 and 4
+                          {1700, 17, 8},   // panels of 8 and 9
+                          {70, 70, 16},    // square: panels of 16, 16, 16 and 22
+                          {64, 65, 16},    // wide: the last panel takes the extra column
+                          {100, 103, 16},  // wide: the last panel takes a partial panel and the extra columns
+                          {60, 65, 16},    // wide: partial last panel of 12 with 5 extra columns
+                          {60, 66, 16},    // wide: 6 = 12 / 2 extra columns stay a trailing block
+                          {40, 100, 8},    // wide: every trailing block is blocked
+                          {20, 23, 48}};   // a single panel narrower than the width
+  for (const Shape& shape : shapes) {
+    const Index rows = shape.rows, cols = shape.cols, size = (std::min)(rows, cols);
+    MatrixType a = MatrixType::Random(rows, cols);
+    a.col(size - 2).setZero();
+    MatrixType qr = a;
+    VectorType hCoeffs(size);
+    internal::householder_qr_inplace_blocked<MatrixType, VectorType>::run(qr, hCoeffs, shape.width);
+    const MatrixType q = householderSequence(qr, hCoeffs.conjugate()) * MatrixType::Identity(rows, size);
+    const MatrixType r = qr.topRows(size).template triangularView<Upper>();
+    // Householder QR is backward stable: ||A - QR|| <= c * max(rows, cols) * eps * ||A||; c = 4 has a wide margin here.
+    const RealScalar eps = NumTraits<RealScalar>::epsilon();
+    VERIFY((a - q * r).norm() <= 4 * RealScalar((std::max)(rows, cols)) * eps * a.norm());
+    VERIFY((q.adjoint() * q - MatrixType::Identity(size, size)).norm() <=
+           4 * RealScalar(rows) * eps * numext::sqrt(RealScalar(size)));
+  }
+}
+
 template <typename MatrixType>
 void qr_verify_assert() {
   MatrixType tmp;
@@ -187,4 +226,6 @@ EIGEN_DECLARE_TEST(qr) {
   CALL_SUBTEST_12(HouseholderQR<MatrixXf>(10, 20));
 
   CALL_SUBTEST_13(qr_blocking_shapes<0>());
+  CALL_SUBTEST_13(qr_narrow_trailing_block<double>());
+  CALL_SUBTEST_13(qr_narrow_trailing_block<std::complex<float>>());
 }
