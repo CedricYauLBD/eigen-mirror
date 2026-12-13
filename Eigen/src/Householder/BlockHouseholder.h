@@ -21,6 +21,53 @@ namespace Eigen {
 
 namespace internal {
 
+/** \internal
+ * Width of a block reflector: the nearest to \a target, in ratio, of 8, 16, 24, 32, 48 that is a whole number of
+ * packets, or one packet if none is. The width is the row count of the product V^* * C, which slows sharply on a
+ * partial packet. Blocks wider than 48 measured no faster.
+ */
+template <typename Scalar>
+EIGEN_DEVICE_FUNC Index block_householder_width(double target) {
+  constexpr Index kPacketSize = packet_traits<Scalar>::size;
+  const Index kWidths[] = {8, 16, 24, 32, 48};
+  Index width = kPacketSize;
+  double distance = NumTraits<double>::highest();
+  for (Index w : kWidths) {
+    const double d = numext::maxi(double(w) / target, target / double(w));
+    if (w % kPacketSize == 0 && d < distance) {
+      width = w;
+      distance = d;
+    }
+  }
+  return width;
+}
+
+/** \internal
+ * Width b of the block reflectors applied on the left of a matrix with \a cols columns. Forming T adds b / (4 * cols)
+ * to the work of applying a block, and each block streams the destination once: b ~ sqrt(cols) balances the two.
+ */
+template <typename Scalar>
+EIGEN_DEVICE_FUNC Index block_householder_width_on_the_left(Index cols) {
+  return block_householder_width<Scalar>(numext::sqrt(8.0 * double(cols)));
+}
+
+/** \internal
+ * Whether to apply \a nbVecs reflectors of length \a rows to \a cols columns as one block reflector rather than one
+ * at a time. The block form does the same 2 * nbVecs * rows * cols multiply-adds at level 3 in one pass over the
+ * destination instead of nbVecs passes at level 2, and adds nbVecs^2 * rows / 2 to form T. Measured on AVX2 and
+ * NEON, that pays from 8 columns on once sizeof(Scalar) * rows * cols^2 >= 2^20, where the level 2 passes leave the
+ * cache, and from 48 columns on at any size.
+ */
+template <typename Scalar>
+EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index rows, Index cols) {
+  constexpr Index kMinVecs = 4;
+  constexpr Index kMinCols = 8;
+  constexpr Index kWideCols = 48;
+  constexpr double kMinBytesTimesCols = 1048576.0;
+  if (nbVecs < kMinVecs || cols < kMinCols) return false;
+  return cols >= kWideCols || double(sizeof(Scalar)) * double(rows) * double(cols) * double(cols) >= kMinBytesTimesCols;
+}
+
 /** \internal */
 // This variant avoids modifications in vectors
 template <typename TriangularFactorType, typename VectorsType, typename CoeffsType>

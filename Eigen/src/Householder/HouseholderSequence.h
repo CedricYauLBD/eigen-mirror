@@ -345,7 +345,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
         dst.col(k).tail(rows() - k - 1).setZero();
       }
-    } else if (m_length > BlockSize) {
+    } else if (useBlockOnTheLeft(leftBlockSize(rows()), rows() - m_shift, rows(), true)) {
       dst.setIdentity(rows(), rows());
       applyThisOnTheLeft(dst, workspace, true);
     } else {
@@ -457,26 +457,34 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     dst.imag() = part;
   }
 
+  EIGEN_DEVICE_FUNC Index leftBlockSize(Index cols) const {
+    return numext::mini(m_length, internal::block_householder_width_on_the_left<Scalar>(cols));
+  }
+
+  // Whether bs reflectors go through a block reflector when applied to the last dstRows rows of a matrix. Of an
+  // identity matrix they change the trailing dstRows columns only, and one at a time they would reach
+  // dstRows - bs + 1, ..., dstRows of those.
+  EIGEN_DEVICE_FUNC static bool useBlockOnTheLeft(Index bs, Index dstRows, Index dstCols, bool dstIsIdentity) {
+    return internal::use_block_householder_on_the_left<Scalar>(bs, dstRows, dstIsIdentity ? dstRows - bs / 2 : dstCols);
+  }
+
   template <typename Dest, typename Workspace>
   inline void applyThisOnTheLeftImpl(Dest& dst, Workspace& workspace, bool inputIsIdentity, std::false_type) const {
     if (inputIsIdentity && m_reverse) inputIsIdentity = false;
-    // if the entries are large enough, then apply the reflectors by block
-    if (m_length >= BlockSize && dst.cols() > 1) {
-      // Make sure we have at least 2 useful blocks, otherwise it is point-less:
-      Index blockSize = m_length < Index(2 * BlockSize) ? (m_length + 1) / 2 : Index(BlockSize);
-      for (Index i = 0; i < m_length; i += blockSize) {
-        Index end = m_reverse ? (std::min)(m_length, i + blockSize) : m_length - i;
-        Index k = m_reverse ? i : (std::max)(Index(0), end - blockSize);
-        Index bs = end - k;
-        Index start = k + m_shift;
+    const Index blockSize = leftBlockSize(dst.cols());
+    for (Index i = 0; i < m_length; i += blockSize) {
+      Index end = m_reverse ? (std::min)(m_length, i + blockSize) : m_length - i;
+      Index k = m_reverse ? i : (std::max)(Index(0), end - blockSize);
+      Index bs = end - k;
+      Index start = k + m_shift;
+      Index dstRows = rows() - m_shift - k;
 
+      if (useBlockOnTheLeft(bs, dstRows, dst.cols(), inputIsIdentity)) {
         using SubVectorsType = Block<internal::remove_all_t<VectorsType>, Dynamic, Dynamic>;
         SubVectorsType sub_vecs1(m_vectors.const_cast_derived(), Side == OnTheRight ? k : start,
                                  Side == OnTheRight ? start : k, Side == OnTheRight ? bs : m_vectors.rows() - start,
                                  Side == OnTheRight ? m_vectors.cols() - start : bs);
         std::conditional_t<Side == OnTheRight, Transpose<SubVectorsType>, SubVectorsType&> sub_vecs(sub_vecs1);
-
-        Index dstRows = rows() - m_shift - k;
 
         if (inputIsIdentity) {
           Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dstRows, dstRows);
@@ -485,19 +493,19 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
           auto sub_dst = dst.bottomRows(dstRows);
           apply_block_householder_on_the_left(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
         }
-      }
-    } else {
-      workspace.resize(dst.cols());
-      for (Index k = 0; k < m_length; ++k) {
-        Index actual_k = m_reverse ? k : m_length - k - 1;
-        Index dstRows = rows() - m_shift - actual_k;
+      } else {
+        workspace.resize(dst.cols());
+        for (Index j = 0; j < bs; ++j) {
+          Index actual_k = m_reverse ? k + j : end - j - 1;
+          Index vecRows = rows() - m_shift - actual_k;
 
-        if (inputIsIdentity) {
-          Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dstRows, dstRows);
-          sub_dst.applyHouseholderOnTheLeft(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
-        } else {
-          auto sub_dst = dst.bottomRows(dstRows);
-          sub_dst.applyHouseholderOnTheLeft(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
+          if (inputIsIdentity) {
+            Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(vecRows, vecRows);
+            sub_dst.applyHouseholderOnTheLeft(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
+          } else {
+            auto sub_dst = dst.bottomRows(vecRows);
+            sub_dst.applyHouseholderOnTheLeft(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
+          }
         }
       }
     }
