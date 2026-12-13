@@ -130,18 +130,20 @@ void apply_block_householder_on_the_left(MatrixType& mat, const VectorsType& vec
   if (nbBelow > 0) {
     using Scalar = typename MatrixType::Scalar;
     // The matrix product V_bot^* * mat_bot vectorizes across its nbVecs rows, so rows past the last whole packet take
-    // narrower packets or scalar code. For fewer than kMaxVecs rows that do not fill whole packets, one matrix-vector
-    // product per column vectorizes along the nbBelow rows instead, over kChunkBytes of V_bot at a time so the chunk
-    // stays in cache across the columns. That needs both operands stored by column with unit stride.
+    // narrower packets or scalar code, and so do columns past the last group of four. For a result with fewer than
+    // kMaxSize rows and columns, one matrix-vector product per column vectorizes along the nbBelow rows instead, over
+    // kChunkBytes of V_bot at a time so the chunk stays in cache across the columns. A wider result amortizes the
+    // matrix product's packing and is faster with it. The column form needs both operands stored by column with unit
+    // stride.
     constexpr bool kStoredByColumn =
         int(inner_stride_at_compile_time<MatrixType>::value) == 1 && !(int(MatrixType::Flags) & RowMajorBit) &&
         int(inner_stride_at_compile_time<VectorsType>::value) == 1 && !(int(VectorsType::Flags) & RowMajorBit);
     constexpr Index kPacketSize = packet_traits<Scalar>::size;
-    constexpr Index kMaxVecs = 48;
+    constexpr Index kMaxSize = 48;
     constexpr Index kChunkBytes = 16384;
     const auto V_bot = vectors.bottomRows(nbBelow);
     const auto mat_bot = mat.bottomRows(nbBelow);
-    if (kStoredByColumn && nbVecs < kMaxVecs && nbVecs % kPacketSize != 0) {
+    if (kStoredByColumn && nbVecs < kMaxSize && mat.cols() < kMaxSize && nbVecs % kPacketSize != 0) {
       const Index chunk = numext::maxi<Index>(64, (kChunkBytes / (Index(sizeof(Scalar)) * (nbVecs + 1))) & ~Index(63));
       for (Index start = 0; start < nbBelow; start += chunk) {
         const Index size = numext::mini(chunk, nbBelow - start);
