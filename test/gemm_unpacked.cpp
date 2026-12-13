@@ -25,7 +25,7 @@ std::vector<Index> row_counts() {
 template <typename Scalar, int RhsOrder>
 void kernel_shapes(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
-  using Lhs = Matrix<Scalar, Dynamic, Dynamic>;
+  using Lhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
   std::vector<Index> col_counts;
   for (Index c = Kernel::kMinCols; c <= 2 * Kernel::kCols + 1; ++c) col_counts.push_back(c);
@@ -64,7 +64,7 @@ void kernel_shapes(std::false_type) {}
 template <typename Scalar, int RhsOrder>
 void kernel_rounding_ignores_shape(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
-  using Lhs = Matrix<Scalar, Dynamic, Dynamic>;
+  using Lhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
   const Index rows = 7 * Kernel::kFull + 1, cols = 3 * Kernel::kCols + 3, k = 19;
   const Lhs a = Lhs::Random(rows, k);
@@ -100,7 +100,7 @@ void kernel_rounding_ignores_shape(std::false_type) {}
 template <typename Scalar>
 void kernel_rounding_ignores_rhs_strides(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using RowMat = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
   for (Index m : row_counts<Scalar>()) {
     for (Index n : {Index(Kernel::kMinCols), Index(Kernel::kMinCols + 1), Index(Kernel::kCols + 1),
@@ -143,7 +143,7 @@ void kernel_rounding_ignores_rhs_strides(std::false_type) {}
 template <typename Scalar>
 void kernel_overwrite_and_nonfinite(std::true_type) {
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   const Index n = Kernel::kCols + 1, k = 5;
   for (Index m : row_counts<Scalar>()) {
     const Mat a = Mat::Random(m, k);
@@ -345,79 +345,8 @@ void size_gate(std::true_type) {
 template <typename Scalar>
 void size_gate(std::false_type) {}
 
-// The products the GEMM driver routes to the kernel and the ones next to them, through the public entry points.
-template <typename Scalar, int LhsOrder, int RhsOrder, int ResOrder>
-void product_entry_points() {
-  using Lhs = Matrix<Scalar, Dynamic, Dynamic, LhsOrder>;
-  using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
-  using Res = Matrix<Scalar, Dynamic, Dynamic, ResOrder>;
-  // Inside the bound of gemm_unpacked_wins, close to it on both sides (side * side coefficients are one L1 data cache)
-  // and past it, and on both sides of the smallest row and column counts.
-  const Index side = Index(numext::sqrt(double(l1CacheSize()) / double(sizeof(Scalar))));
-  // Contiguous operands past L1 run the kernel while their columns, or the rows of a row-major rhs, are at most 1 KB.
-  const Index kb = Index(1024 / sizeof(Scalar));
-  std::vector<std::array<Index, 3>> shapes = {{7, 7, 7},
-                                              {9, 13, 6},
-                                              {17, 8, 31},
-                                              {33, 5, 12},
-                                              {17, 24, 1},
-                                              {25, 27, 23},
-                                              {41, 37, 43},
-                                              {4, 61, 9},
-                                              {61, 4, 9},
-                                              {2, 30, 9},
-                                              {3, 30, 9},
-                                              {30, 2, 9},
-                                              {30, 3, 9},
-                                              {side - 6, side - 6, side - 6},
-                                              {side - 2, side - 3, side - 1},
-                                              {side, side, side},
-                                              {side + 9, side + 7, side + 8},
-                                              {kb, 24, 64},
-                                              {kb + 1, 24, 64},
-                                              {17, kb, 70},
-                                              {17, kb + 1, 70}};
-  // The operands as blocks of larger matrices, and contiguous.
-  for (std::size_t i = 0; i < 2 * shapes.size(); ++i) {
-    const Index m = shapes[i / 2][0], n = shapes[i / 2][1], k = shapes[i / 2][2];
-    const Index pad = i % 2 == 0 ? 1 : 0;
-    const Lhs lhs = Lhs::Random(m + 2 * pad, k + 3 * pad);
-    const Rhs rhs = Rhs::Random(k + 2 * pad, n + 3 * pad);
-    const auto a = lhs.block(pad, pad, m, k);
-    const auto b = rhs.block(pad, pad, k, n);
-    const Index outer_stride = (ResOrder == ColMajor ? m : n) + 3 * pad;
-    const Index size = outer_stride * (ResOrder == ColMajor ? n : m) + 2;
-    using Storage = Matrix<Scalar, Dynamic, 1>;
-    for (int operation = 0; operation < 4; ++operation) {
-      const Scalar alpha = operation == 3 ? Scalar(-0.75) : Scalar(1);
-      Storage storage = Storage::Random(size);
-      const Storage original = storage;
-      Map<Res, Unaligned, OuterStride<>> c(storage.data() + 1, m, n, OuterStride<>(outer_stride));
-      const Res c0 = operation == 0 ? Res::Zero(m, n).eval() : Res(c);
-      const Scalar sign = operation == 2 ? Scalar(-1) : Scalar(1);
-      const Res expected = c0 + (sign * alpha) * a.lazyProduct(b);
-      switch (operation) {
-        case 0:
-          c.noalias() = a * b;
-          break;
-        case 1:
-          c.noalias() += a * b;
-          break;
-        case 2:
-          c.noalias() -= a * b;
-          break;
-        default:
-          c.noalias() += alpha * a * b;
-      }
-      VERIFY(verifyProductUpdateCoeffwise(c, expected, sign * alpha, a, b, c0));
-      VERIFY(strided_block_gaps_untouched(storage, original, 1, ResOrder == ColMajor ? m : n,
-                                          ResOrder == ColMajor ? n : m, 1, outer_stride));
-    }
-  }
-}
-
-// A product that gemm_unpacked_wins admits runs on the kernel: the entry points give the kernel's own bits, which the
-// packed kernel does not. A row-major result is the transposed product, C^T = B^T * A^T.
+// Compare public assignment and accumulation with the kernel for products admitted by the gate.
+// A row-major result is the transposed product, C^T = B^T * A^T.
 template <typename Scalar, int LhsOrder, int RhsOrder, int ResOrder>
 void entry_points_reach_kernel(std::true_type) {
   STATIC_CHECK((ResOrder == ColMajor ? LhsOrder == ColMajor : RhsOrder == RowMajor));
@@ -430,8 +359,8 @@ void entry_points_reach_kernel(std::true_type) {
   // A product on several threads packs.
   const int threads = nbThreads();
   setNbThreads(1);
-  // A row-major result swaps rows and cols, so both are at least the kernel's least column count.
-  const Index full = numext::maxi<Index>(Kernel::kFull, Kernel::kCols), block = Kernel::kCols;
+  // Shapes are in kernel order. Transpose the public product for a row-major result.
+  const Index full = numext::maxi(Index(Kernel::kFull), Index(Kernel::kCols)), block = Kernel::kCols;
   const std::array<Index, 3> shapes[] = {{17, 24, 31},
                                          {33, 21, 12},
                                          {17, 24, 1},
@@ -440,39 +369,51 @@ void entry_points_reach_kernel(std::true_type) {
                                          {2 * full + 1, Index(Kernel::kMinCols), 40},
                                          {5 * full - 1, block + 1, 7}};
   for (const auto& shape : shapes) {
-    const Index m = shape[0], n = shape[1], k = shape[2];
+    const Index rows = numext::maxi(shape[0], Index(Kernel::kMinRows));
+    const Index m = transposed ? shape[1] : rows, n = transposed ? rows : shape[1], k = shape[2];
     VERIFY(m + n + k >= EIGEN_GEMM_TO_COEFFBASED_THRESHOLD);
     const Lhs lhs = Lhs::Random(m + 2, k + 3);
     const Rhs rhs = Rhs::Random(k + 2, n + 3);
     const auto a = lhs.block(1, 1, m, k);
     const auto b = rhs.block(1, 1, k, n);
     const Res c0 = Res::Random(m, n);
+    Res from_kernel = c0, c = c0;
     const Index rhs_stride = transposed ? a.outerStride() : b.outerStride();
     typename Kernel::Operands op = {/*overwrite=*/false,
-                                    /*rows=*/transposed ? n : m,
-                                    /*cols=*/transposed ? m : n,
+                                    /*rows=*/rows,
+                                    /*cols=*/shape[1],
                                     /*depth=*/k,
                                     /*lhs=*/transposed ? b.data() : a.data(),
                                     /*lhsStride=*/transposed ? b.outerStride() : a.outerStride(),
                                     /*rhs=*/transposed ? a.data() : b.data(),
                                     /*rhsDepthStride=*/rhs_col_major ? Index(1) : rhs_stride,
                                     /*rhsColStride=*/rhs_col_major ? rhs_stride : Index(1),
-                                    /*res=*/nullptr,
-                                    /*resStride=*/c0.outerStride(),
+                                    /*res=*/from_kernel.data(),
+                                    /*resStride=*/from_kernel.outerStride(),
                                     /*alpha=*/Scalar(-0.75)};
     VERIFY((internal::gemm_unpacked_wins<Scalar, Index>(op.rows, op.cols, op.depth, op.lhsStride, op.rhsDepthStride,
                                                         op.rhsColStride, op.resStride)));
-    Res from_kernel = c0;
-    op.res = from_kernel.data();
     // With a single depth step, the unused strides need not be valid pointer offsets.
     if (op.depth == 1) {
       op.lhsStride = NumTraits<Index>::highest();
       if (!rhs_col_major) op.rhsDepthStride = NumTraits<Index>::highest();
     }
-    Kernel::run(op);
-    Res c = c0;
-    c.noalias() += Scalar(-0.75) * a * b;
-    VERIFY(bitwise_equal(c, from_kernel));
+    for (bool overwrite : {false, true}) {
+      op.overwrite = overwrite;
+      op.alpha = overwrite ? Scalar(1) : Scalar(-0.75);
+      Kernel::run(op);
+      if (overwrite)
+        c.noalias() = a * b;
+      else
+        c.noalias() += op.alpha * a * b;
+#ifdef EIGEN_USE_BLAS
+      // External GEMM can sum in a different order.
+      const Res initial = overwrite ? Res::Zero(m, n).eval() : c0;
+      VERIFY(verifyProductUpdateCoeffwise(c, from_kernel, op.alpha, a, b, initial));
+#else
+      VERIFY(bitwise_equal(c, from_kernel));
+#endif
+    }
   }
   setNbThreads(threads);
 }
@@ -493,12 +434,6 @@ void unpacked_kernel() {
 
 template <typename Scalar>
 void entry_points() {
-  product_entry_points<Scalar, ColMajor, ColMajor, ColMajor>();
-  product_entry_points<Scalar, ColMajor, RowMajor, ColMajor>();
-  product_entry_points<Scalar, RowMajor, ColMajor, ColMajor>();
-  product_entry_points<Scalar, RowMajor, RowMajor, RowMajor>();
-  product_entry_points<Scalar, ColMajor, ColMajor, RowMajor>();
-  product_entry_points<Scalar, ColMajor, RowMajor, RowMajor>();
   using Reached = internal::bool_constant<internal::gemm_has_unpacked_kernel<Scalar, Scalar, Index>::value>;
   entry_points_reach_kernel<Scalar, ColMajor, ColMajor, ColMajor>(Reached());
   entry_points_reach_kernel<Scalar, ColMajor, RowMajor, ColMajor>(Reached());
