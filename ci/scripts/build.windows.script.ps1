@@ -300,7 +300,8 @@ try {
   # "compiler is out of heap space", so start at one job per 6 GiB of physical
   # memory when that is fewer.  EIGEN_CI_BUILD_JOBS overrides the cap, as in
   # build.linux.script.sh.  A runner that sets CMAKE_BUILD_PARALLEL_LEVEL keeps
-  # its own limit.
+  # its own limit; the cap budgets the whole host, so a host that runs builds
+  # concurrently must set it.
   $jobs = [Environment]::ProcessorCount + 2
   if ($env:EIGEN_CI_BUILD_JOBS) {
     $jobs = [int]$env:EIGEN_CI_BUILD_JOBS
