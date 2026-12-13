@@ -172,8 +172,10 @@ as well as improvements. Keep numerical accuracy results separate from performan
 
 Use this rule to decide whether a change made a benchmark case faster or slower. "Within noise" is not a verdict: a
 noisy enough measurement contains a speedup of 1 for any change. A case is one benchmark with one set of arguments on
-one machine. Its speedup is S = t(baseline) / t(candidate), so S < 1 means that the candidate is slower. The margin δ
-is a parameter of the rule: the largest slowdown that may go undetected.
+one machine. For a fixed amount of work, S = t(baseline) / t(candidate) is the candidate's throughput relative to
+the baseline. The margin δ is a fractional loss in throughput. At S = 1 − δ, runtime increases by δ/(1 − δ).
+For example, a 3.5% throughput loss corresponds to a 3.63% runtime increase. If the task allows a fractional
+runtime increase r, use δ = r/(1 + r).
 
 1. Fix δ, the number of pairs n, and the number of repetitions m before you measure. Take δ from the task or from the
    merge request under review. When neither states a margin, use δ = 3.5%. Use n = 6. When the machine sometimes
@@ -217,9 +219,10 @@ The rule is designed to keep this probability at or below 2.5% per case, the one
 - Do not use the U test of Google Benchmark's `compare.py` to show that nothing got slower. With few runs, a test of
   "different or not" finds no difference even when there is one.
 - Do not decide from a mean over cases, such as a geometric mean of the speedups. It hides the cases that got slower.
-- When most cases are inconclusive, the noise is too large for the margin. An unchanged case passes 95% of the time
-  only while sd(log S) ≤ 0.4 δ for n = 6, or 0.5 δ for n = 9. For δ = 3.5% these limits are 1.4% and 1.75%. Make the
-  machine quieter or use n = 9. Raise m only when cv/√m exceeds δ/7.
+- For planning, consider an unchanged case with independent, normally distributed log S of mean zero.
+  At δ = 3.5%, the first round rules out a loss larger than δ about 96.8% of the time with six pairs and
+  sd(log S) = 1.4%, or 98.6% with nine pairs and sd(log S) = 1.75%. These estimates depend on the noise distribution.
+  When most cases are inconclusive, make the machine quieter or use n = 9. Raise m only when cv/√m exceeds δ/7.
 - When a benchmark has many cases, expect about one unchanged case in 50 to read "small regression" by chance.
   Check each small regression once with the initial pair count. Report both verdicts separately, including any disagreement.
 - Before attributing a "faster" or "regression" verdict to the change, check
@@ -237,13 +240,14 @@ python3 benchmarks/paired.py run before/Core/bench_vecadd after/Core/bench_vecad
 python3 benchmarks/paired.py report results
 ```
 
-The defaults are `--pairs 6 --margin 0.035 --min-time 0.01`. Pass the margin as a fraction and the minimum time
+The defaults are `--pairs 6 --margin 0.035 --min-time 0.01`. Pass the throughput loss as a fraction and the minimum time
 in seconds per repetition. Use `--pairs 9` for occasional slow runs. The runner uses CPU time except for
 `/real_time` and `/manual_time` cases.
 
 The runner fixes m per case from the larger CV of the two ten-repetition pilots, with a minimum of ten.
-It excludes the pilots from the pairs. To limit cost, pass `--max-repetitions 100`, for example. If any case
-needs more, the runner stops after the pilots. Try a longer `--min-time` or a quieter host before starting again.
+It excludes the pilots from the pairs. Cases with the same m run in batches so large filters fit the regex engine.
+To limit cost, pass `--max-repetitions 100`, for example. If any case needs more, the runner stops after the pilots.
+Try a longer `--min-time` or a quieter host before starting again.
 
 Keep the output directory. It contains the commands, settings, raw JSON, paired ratios and `report.md`.
 The `report` command regenerates the Markdown from the settings and raw JSON without running either binary.

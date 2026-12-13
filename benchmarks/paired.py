@@ -17,6 +17,8 @@ from statistics import mean, median, stdev
 RANK = {6: 1, 9: 2, 24: 6}
 VERDICTS = ("faster", "no regression", "small regression", "regression", "inconclusive")
 NS = {"ns": 1, "us": 1000, "ms": 10**6, "s": 10**9}
+# Stay well below libstdc++'s regex state limit and the command-line length limit.
+FILTER_BYTES = 16 * 1024
 
 
 def classify(low, high, margin):
@@ -49,6 +51,23 @@ def escape(name):
     # Google Benchmark compiles the filter as a POSIX extended regular expression, where a backslash
     # before an ordinary character is an error. re.escape also escapes spaces and "-".
     return re.sub(r"([\\^.$|?*+()\[{])", r"\\\1", name)
+
+
+def batches(names, limit):
+    batch = []
+    size = 4  # ^(...)$
+    for name in names:
+        length = len(escape(name).encode("utf-8"))
+        if 4 + length > limit:
+            raise ValueError(f"benchmark name too long for a {limit}-byte filter: {name}")
+        if batch and size + 1 + length > limit:
+            yield batch
+            batch = []
+            size = 4
+        size += length + bool(batch)  # One '|' between alternatives.
+        batch.append(name)
+    if batch:
+        yield batch
 
 
 def samples(path, repetitions):
@@ -96,7 +115,7 @@ def compare(directory, settings, replay=False):
             raise ValueError(f"{path}: mismatched benchmark cases: {sorted(data.keys() ^ set(expected))}")
         return data
 
-    def measure(names, stage, n, m):
+    def measure(names, stage, n, m, suffix):
         if not names:
             return
         if not replay:
@@ -106,7 +125,7 @@ def compare(directory, settings, replay=False):
         pairs = {name: [] for name in names}
         for i in range(n):
             order = ("baseline", "candidate") if i % 2 == 0 else ("candidate", "baseline")
-            label = f"{stage}-m{m}-{i + 1:02d}"
+            label = f"{stage}-m{m}{suffix}-{i + 1:02d}"
             times = {side: invoke(side, label, pattern, m, names) for side in order}
             for name in names:
                 pairs[name].append((median(times["baseline"][name]), median(times["candidate"][name])))
@@ -125,13 +144,20 @@ def compare(directory, settings, replay=False):
             raise ValueError(f"{name} needs {m} repetitions (pilot CV {cv:.2%}), exceeding the limit of {limit}")
         groups[m].append(name)
         results[name] = dict(repetitions=m, pilot_cv=cv, timer=timer(name))
-    for m, names in groups.items():
-        measure(names, "initial", settings["pairs"], m)
-    for m, names in groups.items():
+    # Older recordings have one file per side and pair for each repetition count.
+    limit = settings.get("filter_bytes", math.inf)
+    plan = []
+    for m, group in groups.items():
+        for index, names in enumerate(batches(group, limit), 1):
+            suffix = f"-b{index}" if "filter_bytes" in settings else ""
+            plan.append((m, suffix, names))
+    for m, suffix, names in plan:
+        measure(names, "initial", settings["pairs"], m, suffix)
+    for m, suffix, names in plan:
         retry = [name for name in names if results[name]["initial"]["verdict"] == "inconclusive"]
-        measure(retry, "retry", 24, m)
+        measure(retry, "retry", 24, m, suffix)
         confirm = [name for name in names if decision(results[name])["verdict"] == "small regression"]
-        measure(confirm, "confirmation", settings["pairs"], m)
+        measure(confirm, "confirmation", settings["pairs"], m, suffix)
     return results
 
 
@@ -144,7 +170,7 @@ def report(settings, results):
     final = {name: decision(case) for name, case in results.items()}
     counts = Counter(r["verdict"] for r in final.values())
     lines = ["# Paired benchmark comparison", "",
-             f"Margin {settings['margin'] * 100:g}%. Initial pairs {settings['pairs']}. "
+             f"Throughput loss margin {settings['margin'] * 100:g}%. Initial pairs {settings['pairs']}. "
              f"Minimum time {settings['min_time']} s per repetition.", "",
              " · ".join(f"{v.capitalize()} {counts[v]}" for v in VERDICTS), "",
              "Times are medians of run medians. Speedup is the median of paired ratios.", ""]
@@ -183,7 +209,7 @@ def main():
     run.add_argument("directory", type=Path)
     run.add_argument("--filter", default=".", help="Google Benchmark regular expression")
     run.add_argument("--pairs", type=int, choices=(6, 9), default=6, help="initial pairs (default 6)")
-    run.add_argument("--margin", type=float, default=.035, help="fractional speedup margin (default 0.035)")
+    run.add_argument("--margin", type=float, default=.035, help="fractional throughput loss (default 0.035)")
     run.add_argument("--min-time", type=float, default=.01, help="seconds per repetition (default 0.01)")
     run.add_argument("--max-repetitions", type=int, help="stop after the pilots if any case needs more repetitions")
     replay = commands.add_parser("report", help="read existing JSON without running binaries")
@@ -200,7 +226,7 @@ def main():
             settings = dict(baseline=str(args.baseline.resolve(strict=True)),
                             candidate=str(args.candidate.resolve(strict=True)), filter=args.filter,
                             pairs=args.pairs, margin=args.margin, min_time=args.min_time,
-                            max_repetitions=args.max_repetitions)
+                            max_repetitions=args.max_repetitions, filter_bytes=FILTER_BYTES)
             directory.mkdir(parents=True)
             plan.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
         else:

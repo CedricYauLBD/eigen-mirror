@@ -39,6 +39,7 @@ class PairedTest(unittest.TestCase):
                 self.assertEqual(invoke.call_count, 2 + 2 * 9)
                 markdown = (output / "report.md").read_text(encoding="utf-8")
                 self.assertEqual(stdout.getvalue(), markdown)
+                self.assertIn("Throughput loss margin 3.5%", markdown)
                 self.assertIn("No regression 1", markdown)
                 self.assertIn("A/A control", markdown)
                 with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
@@ -50,6 +51,17 @@ class PairedTest(unittest.TestCase):
                 paired.main()
                 self.assertEqual(stdout.getvalue(), markdown)
                 self.assertEqual(invoke.call_count, 2 + 2 * 9)
+                # Pre-batching recordings omit both the byte budget and batch number.
+                plan = output / "settings.json"
+                settings = json.loads(plan.read_text(encoding="utf-8"))
+                del settings["filter_bytes"]
+                plan.write_text(json.dumps(settings), encoding="utf-8")
+                for path in output.glob("initial-*.json"):
+                    path.rename(output / path.name.replace("-b1-", "-"))
+                stdout.seek(0)
+                stdout.truncate()
+                paired.main()
+                self.assertEqual(stdout.getvalue(), markdown)
 
     def test_verdict_boundaries(self):
         for low, high, expected in [(1.001, 1.01, "faster"), (1, 1.01, "no regression"),
@@ -57,6 +69,16 @@ class PairedTest(unittest.TestCase):
                                     (.96, .965, "inconclusive"), (.95, .96, "regression")]:
             self.assertEqual(paired.classify(low, high, .035), expected)
         self.assertEqual(paired.classify(.965, .979, .02), "regression")
+
+        # A 3.6% increase in time costs about 3.47% in throughput.
+        self.assertEqual(paired.summarize([(100, 103.6)] * 6, .035)["verdict"], "small regression")
+
+    def test_filter_budget(self):
+        # Count the anchors, parentheses, separator, UTF-8 bytes and escaped metacharacters.
+        names = ["π", "x+", "z"]
+        self.assertEqual(list(paired.batches(names, 10)), [names[:2], names[2:]])
+        with self.assertRaisesRegex(ValueError, "too long"):
+            list(paired.batches(["x+"], 6))
 
     def test_ranks_and_paired_median(self):
         for n, low, high in [(6, 1, 6), (9, 2, 8), (24, 6, 19)]:
@@ -102,6 +124,7 @@ class PairedTest(unittest.TestCase):
             m = int(options["--benchmark_repetitions"])
             self.assertLessEqual(m, 18)
             pattern = options["--benchmark_filter"]
+            self.assertLessEqual(len(pattern.encode()), settings["filter_bytes"])
             self.assertIsNone(re.search(r"\\[^\\^.$|?*+()\[{]", pattern))
             cases = [name for name in names if re.search(pattern, name)]
             calls.append((stage, m, side, cases))
@@ -123,7 +146,8 @@ class PairedTest(unittest.TestCase):
                 rows.extend(row(name, i, time if i or stage == "pilot" else 1000) for i in range(m))
             path.write_text(json.dumps({"benchmarks": rows}), encoding="utf-8")
 
-        settings = dict(baseline="A", candidate="B", pairs=6, margin=.035, filter=".", min_time=.01)
+        # Force the two inconclusive cases into different batches with the same repetition count.
+        settings = dict(baseline="A", candidate="B", pairs=6, margin=.035, filter=".", min_time=.01, filter_bytes=25)
         with tempfile.TemporaryDirectory() as tmp, patch("paired.subprocess.run", side_effect=run):
             directory = Path(tmp)
             with self.assertRaisesRegex(ValueError, "needs 18 repetitions"):
@@ -142,12 +166,12 @@ class PairedTest(unittest.TestCase):
             self.assertEqual(results[names[5]]["initial"]["verdict"], "no regression")
             self.assertIn("Inconclusive 1", paired.report(settings, results))
             self.assertEqual(paired.compare(directory, settings, replay=True), results)
-            self.assertEqual(len(calls), 2 + 2 * (6 + 6 + 24 + 6))
+            self.assertEqual(len(calls), 2 + 2 * (4 * 6 + 2 * 24 + 6))
             for i in range(2, len(calls), 4):
                 self.assertEqual([call[2] for call in calls[i:i + 4]], list("ABBA"))
             for stage, m, _, cases in calls:
                 if stage == "retry":
-                    self.assertEqual(cases, names[2:4])
+                    self.assertIn(cases, [[names[2]], [names[3]]])
                 if stage == "confirmation":
                     self.assertEqual(cases, ["small"])
             # A missing case must not silently reduce the comparison to an intersection.
