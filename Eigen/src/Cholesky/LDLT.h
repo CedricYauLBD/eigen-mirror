@@ -793,12 +793,11 @@ void LDLT<MatrixType_, UpLo_>::_solve_impl_transposed(const RhsType& rhs, DstTyp
   // xSYTRS routines use 0 for the tolerance. Using numeric_limits::min() gives us more robustness to denormals.
   RealScalar tolerance = (std::numeric_limits<RealScalar>::min)();
   for (Index i = 0; i < vecD.size(); ++i) {
-    // Negated comparison so a NaN pivot takes the division and propagates NaN instead of zeroing the row.
-    // Self-subtraction on the singular branch zeros finite entries to +0 while turning NaN or Inf into NaN.
-    if (!(numext::abs(vecD(i)) <= tolerance))
-      dst.row(i) /= vecD(i);
+    const RealScalar d = vecD(i);
+    if ((numext::isnan)(d) || numext::abs(d) > tolerance)
+      dst.row(i) /= d;
     else
-      dst.row(i) -= dst.row(i);
+      dst.row(i) -= dst.row(i);  // Keeps a NaN or Inf already in the row instead of zeroing it.
   }
 
   // dst = L^-* (D^-* L^-1 P b)
