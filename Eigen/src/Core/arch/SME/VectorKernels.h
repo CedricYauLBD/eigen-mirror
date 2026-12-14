@@ -11,10 +11,13 @@ namespace internal {
 
 #if EIGEN_COMP_CLANG
 #define EIGEN_SME_VECTOR_UNROLL4 _Pragma("unroll")
+#define EIGEN_SME_VECTOR_UNROLL8 _Pragma("unroll")
 #elif EIGEN_COMP_GNUC
 #define EIGEN_SME_VECTOR_UNROLL4 _Pragma("GCC unroll 4")
+#define EIGEN_SME_VECTOR_UNROLL8 _Pragma("GCC unroll 8")
 #else
 #define EIGEN_SME_VECTOR_UNROLL4
+#define EIGEN_SME_VECTOR_UNROLL8
 #endif
 
 // FPCR.RMode == 0b10 (roundTowardNegative), the one mode where (+0) + (-0) is -0.
@@ -98,8 +101,9 @@ static_assert(kSmeGemvPanelCols % 16 == 0, "a panel holds whole batches of 16 or
 // With 4-column batches (a column stride past L1), wider panels stream 6-7% slower from DRAM on Apple M4.
 static constexpr Index kSmeGemvNarrowPanelCols = 16;
 static_assert(kSmeGemvNarrowPanelCols % 4 == 0, "a narrow panel holds whole batches of 4 columns");
-// Row blocks of eight chunks lose to four on Apple M4 below 8 columns or a 64 KiB matrix.
+// Row blocks of eight chunks lose to four on Apple M4 below 8 columns (9 for float) or a 64 KiB matrix.
 static constexpr Index kSmeGemvEightChunkMinCols = 8;
+static constexpr Index kSmeGemvEightChunkMinColsFloat = 9;
 static constexpr std::size_t kSmeGemvEightChunkMinBytes = 65536;
 static constexpr Index kSmeGemvSplitChunks = 2;
 
@@ -126,7 +130,7 @@ EIGEN_ALWAYS_INLINE svfloat64_t sme_gemv_splat(std::uint64_t bits) __arm_streami
   return svreinterpret_f64_u64(svdup_n_u64(bits));
 }
 
-// Accumulator s * G + g (set s, chunk g) is in tiles 0-3, y in tiles 4-7; an unscaled sum spans <= block_cols columns.
+// Set s of chunk g (accumulator s * G + g in tiles 0-3, y in 4-7) sums columns s, s + S, ...: <= block_cols a fold.
 template <int G, int S, bool Stagger, typename Scalar, typename Index>
 __arm_new("za") __arm_locally_streaming
     EIGEN_DONT_INLINE void sme_gemv_kernel(Index rows, Index cols, const Scalar* a, Index stride, const Scalar* x,
@@ -147,11 +151,11 @@ __arm_new("za") __arm_locally_streaming
       const Index remaining = rows - i;
       // An inactive chunk addresses the block start and accesses no memory.
       Index offset[G];
-      EIGEN_SME_VECTOR_UNROLL4
+      EIGEN_SME_VECTOR_UNROLL8
       for (int g = 0; g < G; ++g) offset[g] = remaining > 4 * g * lanes ? 4 * g * lanes : 0;
       // y stays in ZA for the panel, as y traffic per batch is 2.5x slower unless y is 64-byte aligned.
       svzero_za();
-      EIGEN_SME_VECTOR_UNROLL4
+      EIGEN_SME_VECTOR_UNROLL8
       for (int g = 0; g < G; ++g)
         sme_write_za_vg1x4(sme_gemv_accumulator(g) + 4,
                            ploadu_x4(sme_gemv_chunk<Scalar>(i, g, rows), y + i + offset[g]));
@@ -160,13 +164,14 @@ __arm_new("za") __arm_locally_streaming
         const bool stagger = Stagger && panel_end - panel_first > block_cols;
         // One ZERO of tiles 0-3 beats G zero writes on Apple M4 only in 4-chunk row blocks with 16-column batches.
         const bool zero_tiles = !Stagger && G <= 4 && block_cols >= 16;
+        // The second half folds half_batch columns off the batch boundaries, so its sums straddle two batches.
         const Index step = stagger ? half_batch : block_cols;
         for (Index first = panel_first; first < panel_end;) {
           const Index end = panel_end - first < step ? panel_end : first + step;
           for (Index j = first; j < end; ++j) {
             const auto b = pset1<Vec>(x[j]);
             const Scalar* column = a + i + j * stride;
-            EIGEN_SME_VECTOR_UNROLL4
+            EIGEN_SME_VECTOR_UNROLL8
             for (int g = 0; g < G; ++g)
               sme_madd_za_vg1x4(sme_gemv_accumulator(g),
                                 ploadu_x4(sme_gemv_chunk<Scalar>(i, g, rows), column + offset[g]), b);
@@ -174,7 +179,7 @@ __arm_new("za") __arm_locally_streaming
           for (int half = 0; half < 2; ++half) {
             if (stagger && end != panel_end && (end - panel_first) % block_cols != (half == 0 ? 0 : half_batch))
               continue;
-            EIGEN_SME_VECTOR_UNROLL4
+            EIGEN_SME_VECTOR_UNROLL8
             for (int g = half * kHalf; g < (half + 1) * kHalf; ++g) {
               sme_madd_za_vg1x4(sme_gemv_accumulator(g) + 4, sme_read_za_vg1x4<Scalar>(sme_gemv_accumulator(g)), scale);
               // The next row block clears the accumulators after the panel's last fold.
@@ -190,11 +195,11 @@ __arm_new("za") __arm_locally_streaming
           const Index end = panel_end - first < window ? panel_end : first + window;
           Index j = first;
           for (; j <= end - S; j += S) {
-            EIGEN_SME_VECTOR_UNROLL4
+            EIGEN_SME_VECTOR_UNROLL8
             for (int s = 0; s < S; ++s) {
               const auto b = pset1<Vec>(x[j + s]);
               const Scalar* column = a + i + (j + s) * stride;
-              EIGEN_SME_VECTOR_UNROLL4
+              EIGEN_SME_VECTOR_UNROLL8
               for (int g = 0; g < G; ++g)
                 sme_madd_za_vg1x4(sme_gemv_accumulator(s * G + g),
                                   ploadu_x4(sme_gemv_chunk<Scalar>(i, g, rows), column + offset[g]), b);
@@ -203,22 +208,25 @@ __arm_new("za") __arm_locally_streaming
           for (int s = 0; j < end; ++j, ++s) {
             const auto b = pset1<Vec>(x[j]);
             const Scalar* column = a + i + j * stride;
-            EIGEN_SME_VECTOR_UNROLL4
+            EIGEN_SME_VECTOR_UNROLL8
             for (int g = 0; g < G; ++g)
               sme_madd_za_vg1x4(sme_gemv_accumulator(s * G + g),
                                 ploadu_x4(sme_gemv_chunk<Scalar>(i, g, rows), column + offset[g]), b);
           }
-          EIGEN_SME_VECTOR_UNROLL4
+          // A set that received no column holds 0, and an infinite alpha would add inf * 0.
+          const int active = G * int(end - first < S ? end - first : S);
+          EIGEN_SME_VECTOR_UNROLL8
           for (int k = 0; k < kAccumulators; ++k) {
-            sme_madd_za_vg1x4(sme_gemv_accumulator(k % G) + 4, sme_read_za_vg1x4<Scalar>(sme_gemv_accumulator(k)),
-                              scale);
+            if (k < active)
+              sme_madd_za_vg1x4(sme_gemv_accumulator(k % G) + 4, sme_read_za_vg1x4<Scalar>(sme_gemv_accumulator(k)),
+                                scale);
           }
           // The G * S <= 8 accumulators fill tiles 0-3, and one ZERO beats G * S zero writes on Apple M4.
           if (end != panel_end) svzero_mask_za(0x0f);
           first = end;
         }
       }
-      EIGEN_SME_VECTOR_UNROLL4
+      EIGEN_SME_VECTOR_UNROLL8
       for (int g = 0; g < G; ++g)
         pstoreu_x4(sme_gemv_chunk<Scalar>(i, g, rows), y + i + offset[g],
                    sme_read_za_vg1x4<Scalar>(sme_gemv_accumulator(g) + 4));
@@ -270,8 +278,8 @@ template <typename Scalar, typename Index>
 EIGEN_DONT_INLINE void sme_gemv(Index rows, Index cols, const Scalar* a, Index stride, const Scalar* x, Scalar* y,
                                 Scalar alpha, Index block_cols) {
   const sme_gemv_bits<Scalar> alpha_bits = numext::bit_cast<sme_gemv_bits<Scalar>>(alpha);
-  if (svcntsb() >= 64 && cols >= kSmeGemvEightChunkMinCols &&
-      cols > Index(kSmeGemvEightChunkMinBytes / sizeof(Scalar)) / rows)
+  const Index min_cols = sizeof(Scalar) == 4 ? kSmeGemvEightChunkMinColsFloat : kSmeGemvEightChunkMinCols;
+  if (svcntsb() >= 64 && cols >= min_cols && cols > Index(kSmeGemvEightChunkMinBytes / sizeof(Scalar)) / rows)
     sme_gemv_blocks<8>(rows, cols, a, stride, x, y, alpha_bits, block_cols);
   else
     sme_gemv_blocks<4>(rows, cols, a, stride, x, y, alpha_bits, block_cols);
@@ -344,6 +352,7 @@ __arm_new("za") __arm_locally_streaming
 }
 
 #undef EIGEN_SME_VECTOR_UNROLL4
+#undef EIGEN_SME_VECTOR_UNROLL8
 
 template <typename Scalar>
 struct sme_vector_scalar : false_type {};
