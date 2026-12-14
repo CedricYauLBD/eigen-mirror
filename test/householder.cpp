@@ -2075,6 +2075,24 @@ void householder_sequence_left_blocking() {
   }
 }
 
+// Sequences of fewer than 48 reflectors go through block reflectors only where those were measured faster: with
+// packets of 32 bytes or more, and with NEON. long double has no packets.
+void block_householder_min_length() {
+  VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<long double>(), Index(48));
+#if defined(EIGEN_VECTORIZE_AVX) || (defined(EIGEN_VECTORIZE_NEON) && EIGEN_ARCH_ARM64)
+#define EIGEN_TEST_BLOCK_HOUSEHOLDER_MIN_LENGTH 0
+#elif defined(EIGEN_VECTORIZE_SSE) || !defined(EIGEN_VECTORIZE)
+#define EIGEN_TEST_BLOCK_HOUSEHOLDER_MIN_LENGTH 48
+#endif
+#ifdef EIGEN_TEST_BLOCK_HOUSEHOLDER_MIN_LENGTH
+  const Index expected = EIGEN_TEST_BLOCK_HOUSEHOLDER_MIN_LENGTH;
+  VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<float>(), expected);
+  VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<double>(), expected);
+  VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<std::complex<float>>(), expected);
+  VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<std::complex<double>>(), expected);
+#endif
+}
+
 template <typename MatrixType>
 void householder_sequence_empty_destination() {
 #if defined(FE_DIVBYZERO) && defined(FE_INVALID)
@@ -2128,6 +2146,7 @@ void block_householder_stack_buffer() {
 }
 
 EIGEN_DECLARE_TEST(householder) {
+  CALL_SUBTEST_29(block_householder_min_length());
   CALL_SUBTEST_29(householder_sequence_empty_destination<MatrixXd>());
   CALL_SUBTEST_29(block_householder_stack_buffer<float>());
   CALL_SUBTEST_29(block_householder_stack_buffer<double>());

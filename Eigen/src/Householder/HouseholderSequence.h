@@ -345,7 +345,10 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
         dst.col(k).tail(rows() - k - 1).setZero();
       }
-    } else if (useBlockOnTheLeft(leftBlockSize<Dest>(rows()), rows() - m_shift, rows(), true)) {
+    } else if (m_length > internal::block_householder_min_length_on_the_left<Scalar>() &&
+               useBlockOnTheLeft(leftBlockSize<Dest>(rows()), rows() - m_shift, rows(), true)) {
+      // Strictly more than the minimum: a dense Q of exactly that length measured faster from the loop below
+      // (48 x 48 std::complex<double>, SSE4.2).
       dst.setIdentity(rows(), rows());
       applyThisOnTheLeft(dst, workspace, true);
     } else {
@@ -461,6 +464,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   // Reject ineligible shapes before computing a width, which divides by sqrt(8 * cols).
   template <typename Dest>
   EIGEN_DEVICE_FUNC Index leftBlockSize(Index cols) const {
+    if (m_length < internal::block_householder_min_length_on_the_left<Scalar>()) return 0;
     if (!internal::use_block_householder_on_the_left<Scalar>(m_length, rows() - m_shift, cols)) return 0;
     // A block reflector and its products take their temporaries from the heap past EIGEN_STACK_ALLOCATION_LIMIT,
     // whatever workspace the caller supplied for single reflectors.

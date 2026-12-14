@@ -52,6 +52,26 @@ EIGEN_DEVICE_FUNC Index block_householder_width_on_the_left(Index cols) {
 }
 
 /** \internal
+ * Fewest reflectors in a sequence that is applied on the left through block reflectors; 0 sets no floor. A block
+ * reflector moves the multiply-adds from level 2 to level 3, and for a short sequence that pays only when level 3 is
+ * the faster of the two per multiply-add: measured with packets of 32 and 64 bytes (AVX2, AVX-512) and with NEON.
+ * With 16-byte SSE packets and in scalar code, block reflectors measured slower than single ones at nearly every size
+ * for sequences of 8 to 32 reflectors, so those keep single reflectors below 48.
+ */
+template <typename Scalar>
+EIGEN_DEVICE_FUNC constexpr Index block_householder_min_length_on_the_left() {
+#ifdef EIGEN_VECTORIZE_NEON
+  constexpr Index kMinPacketBytes = 16;
+#else
+  constexpr Index kMinPacketBytes = 32;
+#endif
+  return packet_traits<Scalar>::Vectorizable &&
+                 Index(packet_traits<Scalar>::size) * Index(sizeof(Scalar)) >= kMinPacketBytes
+             ? 0
+             : 48;
+}
+
+/** \internal
  * Whether to apply \a nbVecs reflectors of length \a rows to \a cols columns as one block reflector rather than one
  * at a time. The block form does the same 2 * nbVecs * rows * cols multiply-adds at level 3 in one pass over the
  * destination instead of nbVecs passes at level 2, and adds nbVecs^2 * rows / 2 to form T. Measured on AVX2,
