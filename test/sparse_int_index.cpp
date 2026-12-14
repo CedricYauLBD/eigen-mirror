@@ -188,6 +188,10 @@ void sparse_dense_product_openmp_scratch_gate() {
 
 void sparse_wide_assembly_count() {
 #ifdef EIGEN_EXCEPTIONS
+  // Check a wide input before narrowing it to Index, even if the storage index would hold it.
+  const long long pastIndex = static_cast<long long>(NumTraits<Index>::highest()) + 1;
+  VERIFY(throws_bad_alloc([&] { internal::sparse_stored_index<long long>(pastIndex); }));
+
   SparseMatrix<double, ColMajor, long long> matrix(2, 2);
   VectorX<Index> counts(2);
   counts << NumTraits<Index>::highest(), 1;
