@@ -70,10 +70,10 @@ template <int id, DimensionIndex dim>
 struct BoundTensorIndex {};
 
 template <typename... Ts>
-constexpr std::common_type_t<int, Ts...> indexed_sum(Ts... values) {
-  const std::common_type_t<int, Ts...> terms[] = {0, values...};
-  std::common_type_t<int, Ts...> sum = 0;
-  for (auto term : terms) sum += term;
+constexpr int indexed_sum(Ts... values) {
+  const int terms[] = {0, int(values)...};
+  int sum = 0;
+  for (int term : terms) sum += term;
   return sum;
 }
 
