@@ -260,26 +260,21 @@ class variable_if_dynamic_array_impl {
     static_assert(sizeof...(Args) == List::size, "one argument per value");
   }
 
-  template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
+  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    constexpr int Value = List::value(Pos);
     return T(Value);
   }
-  template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    constexpr int Slot = List::dynamicBefore(Pos);
     return m_heldValues[Slot];
   }
-  template <int Pos, std::enable_if_t<List::value(Pos) != Dynamic, int> = 0>
+  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
-    constexpr int Value = List::value(Pos);
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    EIGEN_ONLY_USED_FOR_DEBUG(Value);
     eigen_assert(v == T(Value));
   }
-  template <int Pos, std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) {
-    constexpr int Slot = List::dynamicBefore(Pos);
     m_heldValues[Slot] = v;
   }
 };
@@ -296,16 +291,13 @@ class variable_if_dynamic_array_impl<T, Tag, 0, Values...> {
     EIGEN_UNUSED_VARIABLE(checks);
   }
 
-  template <int Pos>
+  template <int Pos, int Value = List::value(Pos)>
   EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
-    constexpr int Value = List::value(Pos);
     return T(Value);
   }
-  template <int Pos>
+  template <int Pos, int Value = List::value(Pos)>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
-    constexpr int Value = List::value(Pos);
     EIGEN_ONLY_USED_FOR_DEBUG(v);
-    EIGEN_ONLY_USED_FOR_DEBUG(Value);
     eigen_assert(v == T(Value));
   }
 };
