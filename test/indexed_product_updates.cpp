@@ -6,6 +6,7 @@
 #include "main.h"
 #include <Eigen/SparseCore>
 #include "NonCommutativeScalar.h"
+#include "transpositions_test_helpers.h"
 
 template <typename Matrix, typename Expression>
 void check_indexed_update(const Matrix& input, const Matrix& expected, const Expression& expression, int allocations) {
@@ -24,6 +25,41 @@ void check_indexed_update(const Matrix& input, const Matrix& expected, const Exp
   dst.noalias() = expression;
   VERIFY_IS_APPROX(dst, expected);
   EIGEN_UNUSED_VARIABLE(input);
+}
+
+// Whether an index vector of this compile-time capacity is stored on the stack.
+constexpr bool indices_fit_stack(Index capacity) {
+  return capacity != Dynamic &&
+         (EIGEN_STACK_ALLOCATION_LIMIT == 0 || std::size_t(capacity) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(Index));
+}
+
+// The swaps of tr applied in order to the rows (left) or columns of result, in reverse for the inverse.
+template <typename Matrix, typename Tr>
+Matrix apply_transpositions(const Tr& tr, Matrix result, bool left, bool inverse) {
+  const Index n = tr.size();
+  for (Index step = 0; step < n; ++step) {
+    const Index k = inverse ? n - 1 - step : step;
+    if (left)
+      result.row(k).swap(result.row(tr.coeff(k)));
+    else
+      result.col(k).swap(result.col(tr.coeff(k)));
+  }
+  return result;
+}
+
+// Calls check(view) on triangular and self-adjoint views of a, and check(view, &dense) on a scaled one whose dense
+// reconstruction mirrors the stored half.
+template <typename Matrix, typename F>
+void for_each_structured_view(const Matrix& a, F&& check) {
+  using Scalar = typename Matrix::Scalar;
+  check(a.template triangularView<UnitLower>());
+  check(a.template triangularView<StrictlyUpper>());
+  check(a.template selfadjointView<Lower>());
+  check(a.template selfadjointView<Upper>());
+  const Scalar alpha = Scalar(2) + internal::random<Scalar>();
+  // Product factor extraction scales the whole reconstructed view, including its mirrored half.
+  const Matrix scaled = alpha * Matrix(a.template selfadjointView<Lower>());
+  check((alpha * a).template selfadjointView<Lower>(), &scaled);
 }
 
 template <typename Scalar, int Order>
@@ -73,22 +109,11 @@ template <typename Scalar, int Order, typename Tr>
 void transposition_updates(const Tr& tr) {
   using Matrix = Eigen::Matrix<Scalar, Dynamic, Dynamic, Order>;
   const Index n = tr.size();
-  constexpr bool FitsStack = Tr::IndicesType::MaxSizeAtCompileTime != Dynamic &&
-                             (EIGEN_STACK_ALLOCATION_LIMIT == 0 || std::size_t(Tr::IndicesType::MaxSizeAtCompileTime) <=
-                                                                       EIGEN_STACK_ALLOCATION_LIMIT / sizeof(Index));
+  constexpr bool FitsStack = indices_fit_stack(Tr::IndicesType::MaxSizeAtCompileTime);
   const int allocations = n != 0 && !FitsStack ? 1 : 0;
   const Matrix a = Matrix::Random(n, n + 3), b = Matrix::Random(n + 3, n);
-  const auto reference = [&](Matrix result, bool left, bool inverse) {
-    for (Index step = 0; step < n; ++step) {
-      const Index k = inverse ? n - 1 - step : step;
-      for (Index j = 0; j < n + 3; ++j) {
-        if (left)
-          numext::swap(result(k, j), result(tr.coeff(k), j));
-        else
-          numext::swap(result(j, k), result(j, tr.coeff(k)));
-      }
-    }
-    return result;
+  const auto reference = [&](const Matrix& input, bool left, bool inverse) {
+    return apply_transpositions(tr, input, left, inverse);
   };
   const auto check = [&](const Matrix& input, const Matrix& expected, const auto& makeProduct) {
     check_indexed_update(input, expected, makeProduct(input), allocations);
@@ -165,15 +190,52 @@ void structured_permutation_updates() {
       check_indexed_update(dense, right, view * p, allocations);
       check_indexed_update(dense, inverseRight, view * p.inverse(), allocations);
     };
-    check(a.template triangularView<UnitLower>());
-    check(a.template triangularView<StrictlyUpper>());
-    check(a.template selfadjointView<Lower>());
-    check(a.template selfadjointView<Upper>());
-    const Scalar alpha = Scalar(2) + internal::random<Scalar>();
-    // Product factor extraction scales the whole reconstructed view, including its mirrored half.
-    const Matrix scaled = alpha * Matrix(a.template selfadjointView<Lower>());
-    check((alpha * a).template selfadjointView<Lower>(), &scaled);
+    for_each_structured_view(a, check);
   }
+}
+
+// Triangular and self-adjoint operands of a transposition sequence, against the swaps applied to the dense view.
+template <typename Scalar, int Order, typename Tr>
+void structured_transposition_updates(const Tr& tr) {
+  using Matrix = Eigen::Matrix<Scalar, Dynamic, Dynamic, Order>;
+  const Index n = tr.size();
+  constexpr bool FitsStack = indices_fit_stack(Tr::IndicesType::MaxSizeAtCompileTime);
+  // The dense copy of the view, and the indices of the equivalent permutation unless they fit the stack.
+  const int allocations = n == 0 ? 0 : FitsStack ? 1 : 2;
+  const Matrix a = Matrix::Random(n, n);
+  const auto reference = [&](const Matrix& input, bool left, bool inverse) {
+    return apply_transpositions(tr, input, left, inverse);
+  };
+  const auto check = [&](const auto& view, const Matrix* expectedDense = nullptr) {
+    const Matrix dense = expectedDense ? *expectedDense : Matrix(view);
+    check_indexed_update(dense, reference(dense, true, false), tr * view, allocations);
+    check_indexed_update(dense, reference(dense, true, true), tr.inverse() * view, allocations);
+    check_indexed_update(dense, reference(dense, false, false), view * tr, allocations);
+    check_indexed_update(dense, reference(dense, false, true), view * tr.transpose(), allocations);
+  };
+  for_each_structured_view(a, check);
+
+  // The destination may be the matrix under the view.
+  const Matrix lower = a.template triangularView<Lower>(), selfadjoint = a.template selfadjointView<Upper>();
+  Matrix alias = a;
+  alias = tr * alias.template triangularView<Lower>();
+  VERIFY_IS_APPROX(alias, reference(lower, true, false));
+  alias = a;
+  alias = alias.template selfadjointView<Upper>() * tr;
+  VERIFY_IS_APPROX(alias, reference(selfadjoint, false, false));
+  alias = a;
+  alias += alias.template triangularView<Lower>() * tr.inverse();
+  VERIFY_IS_APPROX(alias, (a + reference(lower, false, true)).eval());
+  alias = a;
+  alias -= tr.transpose() * alias.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(alias, (a - reference(selfadjoint, true, true)).eval());
+}
+
+template <typename Scalar, int Order>
+void structured_transposition_update_cases() {
+  for (Index n : {Index(0), Index(1), Index(7), Index(24)})
+    for_each_transpositions_kind(n, [](const auto& tr) { structured_transposition_updates<Scalar, Order>(tr); });
+  structured_transposition_updates<Scalar, Order>(random_fixed_transpositions<7>());
 }
 
 template <typename Scalar, int Order>
@@ -221,9 +283,7 @@ void transposition_widened_capacity() {
   Matrix expected = input, dst = Matrix::Zero(Capacity, 2);
   for (Index i = 0; i < Capacity; ++i)
     for (Index j = 0; j < 2; ++j) numext::swap(expected(i, j), expected(0, j));
-  constexpr bool FitsStack =
-      EIGEN_STACK_ALLOCATION_LIMIT == 0 || std::size_t(Capacity) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(Index);
-  const int allocations = Capacity != 0 && !FitsStack ? 1 : 0;
+  const int allocations = Capacity != 0 && !indices_fit_stack(Capacity) ? 1 : 0;
   VERIFY_EVALUATION_COUNT((dst.noalias() += fixed * input), allocations);
   VERIFY_IS_EQUAL(dst, expected);
   VERIFY_EVALUATION_COUNT((dst.noalias() -= fixed * input), allocations);
@@ -379,5 +439,9 @@ EIGEN_DECLARE_TEST(indexed_product_updates) {
     CALL_SUBTEST_9((transposition_row_wrappers<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_10((transposition_widened_capacity<ColMajor>()));
     CALL_SUBTEST_10((transposition_widened_capacity<RowMajor>()));
+    CALL_SUBTEST_11((structured_transposition_update_cases<double, ColMajor>()));
+    CALL_SUBTEST_11((structured_transposition_update_cases<double, RowMajor>()));
+    CALL_SUBTEST_11((structured_transposition_update_cases<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_11((structured_transposition_update_cases<std::complex<float>, RowMajor>()));
   }
 }

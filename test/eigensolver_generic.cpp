@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "fp_control.h"
 #include <limits>
 #include <Eigen/Eigenvalues>
 
@@ -115,6 +116,27 @@ void eigensolver_verify_assert(const MatrixType& m) {
   eig.compute(a, false);
   VERIFY_RAISES_ASSERT(eig.eigenvectors());
   VERIFY_RAISES_ASSERT(eig.pseudoEigenvectors());
+}
+
+void eigensolver_named_options() {
+  Matrix2d a;
+  a << 1, 2, 0, 3;
+  const Matrix2d original = a;
+  EigenSolver<Matrix2d> eig(a, EigenvaluesOnly);
+  VERIFY_IS_EQUAL(eig.info(), Success);
+  VERIFY_IS_APPROX(eig.eigenvalues().sum(), std::complex<double>(4));
+  VERIFY_IS_APPROX(eig.eigenvalues().prod(), std::complex<double>(3));
+  VERIFY_RAISES_ASSERT(eig.eigenvectors());
+
+  EigenSolver<Matrix2d> fromConst(original, EigenvaluesOnly);
+  VERIFY_RAISES_ASSERT(fromConst.eigenvectors());
+  EigenSolver<Matrix2d> fromBraces(original, {});
+  VERIFY_RAISES_ASSERT(fromBraces.eigenvectors());
+  eig.compute(original, ComputeEigenvectors);
+  const Matrix2cd v = eig.eigenvectors();
+  VERIFY_IS_APPROX(original * v, v * eig.eigenvalues().asDiagonal());
+  eig.compute(original, EigenvaluesOnly);
+  VERIFY_RAISES_ASSERT(eig.eigenvectors());
 }
 
 // After a failed compute(), eigenvectors() passed its assertions and indexed the eigenvalues of an earlier
@@ -261,9 +283,10 @@ void eigensolver_scale_sweep() {
   using MatrixType = Matrix<RealScalar, Dynamic, Dynamic>;
   const Index n = 6;
   const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  const int minExp = std::numeric_limits<RealScalar>::min_exponent - 1 + std::numeric_limits<RealScalar>::digits / 2;
   const int maxExp = std::numeric_limits<RealScalar>::max_exponent - 6;
   const int step = std::numeric_limits<RealScalar>::digits / 4;
+  const int minExp = scale_sweep_min_exponent<RealScalar>(
+      std::numeric_limits<RealScalar>::min_exponent - 1 + std::numeric_limits<RealScalar>::digits / 2, step);
   MatrixType A0 = RealScalar(0.3) * MatrixType::Random(n, n);
   A0.template topLeftCorner<2, 2>() << RealScalar(0), RealScalar(1.5), RealScalar(-1.5), RealScalar(0);
   A0.template block<2, 2>(2, 2) << RealScalar(1), RealScalar(2), RealScalar(-2), RealScalar(1);
@@ -416,6 +439,7 @@ EIGEN_DECLARE_TEST(eigensolver_generic) {
   CALL_SUBTEST_2(eigensolver_verify_assert(MatrixXd(s, s)));
   CALL_SUBTEST_3(eigensolver_verify_assert(Matrix<double, 1, 1>()));
   CALL_SUBTEST_4(eigensolver_verify_assert(Matrix2d()));
+  CALL_SUBTEST_4(eigensolver_named_options());
 
   // Test problem size constructors
   CALL_SUBTEST_5(EigenSolver<MatrixXf> tmp(s));

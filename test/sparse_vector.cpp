@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "sparse.h"
+#include "exception_test_helpers.h"
 
 template <typename Scalar, typename StorageIndex>
 void sparse_vector(int rows, int cols) {
@@ -330,6 +331,25 @@ void test_assign_from_matrix() {
   VERIFY_RAISES_ASSERT(SparseVector<double> u(matrix));
 }
 
+// coeffRef() inserts into the compressed storage without resize(); it must still refuse more than highest() entries.
+void test_coeff_ref_entry_count_limit() {
+#ifdef EIGEN_EXCEPTIONS
+  using Narrow = SparseVector<double, 0, signed char>;
+  const Index highest = NumTraits<signed char>::highest();
+  Narrow v(highest + 1);  // indices 0..highest are all representable, but only `highest` entries are countable
+  Index inserted = 0;
+  VERIFY(throws_bad_alloc([&] {
+    for (Index i = 0; i <= highest; ++i, ++inserted) v.coeffRef(i) = double(i + 1);
+  }));
+  VERIFY_IS_EQUAL(inserted, highest);
+  // The failed insertion leaves the vector intact, and later resizes of the storage still work.
+  VERIFY_IS_EQUAL(v.nonZeros(), highest);
+  for (Index i = 0; i < highest; ++i) VERIFY_IS_EQUAL(v.coeff(i), double(i + 1));
+  v.prune([](const double& x) { return x != 2.0; });
+  VERIFY_IS_EQUAL(v.nonZeros(), highest - 1);
+#endif
+}
+
 EIGEN_DECLARE_TEST(sparse_vector) {
   for (int i = 0; i < g_repeat; i++) {
     int r = Eigen::internal::random<int>(1, 500), c = Eigen::internal::random<int>(1, 500);
@@ -350,4 +370,5 @@ EIGEN_DECLARE_TEST(sparse_vector) {
   CALL_SUBTEST_1(test_assign_from_matrix());
   CALL_SUBTEST_1(test_empty_reductions());
   CALL_SUBTEST_1(test_empty_outer_vector_block_opens_no_iterator());
+  CALL_SUBTEST_1(test_coeff_ref_entry_count_limit());
 }

@@ -69,24 +69,27 @@ class CompressedStorage {
   }
 
   void resize(Index size, double reserveSizeFactor = 0) {
+    const Index maxSize = sparse_max_stored_entries<StorageIndex>();
+    // Checked on every call, not only when growing: reserve() bounds the capacity by Index alone.
+    if (EIGEN_PREDICT_FALSE(size > maxSize)) internal::throw_std_bad_alloc();
     if (m_allocatedSize < size) {
-      // Avoid underflow on the std::min<Index> call by choosing the smaller index type.
-      using SmallerIndexType = std::conditional_t<static_cast<size_t>((std::numeric_limits<Index>::max)()) <
-                                                      static_cast<size_t>((std::numeric_limits<StorageIndex>::max)()),
-                                                  Index, StorageIndex>;
-      Index realloc_size =
-          (std::min<Index>)(NumTraits<SmallerIndexType>::highest(), size + Index(reserveSizeFactor * double(size)));
-      if (realloc_size < size) internal::throw_std_bad_alloc();
+      Index realloc_size = size;
+      if (reserveSizeFactor > 0) {
+        // Compared in double: the spare count can exceed the range of Index.
+        const double spare = reserveSizeFactor * double(size);
+        realloc_size = spare < double(maxSize - size) ? size + Index(spare) : maxSize;
+      }
       reallocate(realloc_size);
     }
     m_size = size;
   }
 
   void append(const Scalar& v, Index i) {
+    const StorageIndex index = sparse_stored_index<StorageIndex>(i);
     Index id = m_size;
     resize(m_size + 1, 1);
     m_values[id] = v;
-    m_indices[id] = internal::convert_index<StorageIndex>(i);
+    m_indices[id] = index;
   }
 
   inline Index size() const { return m_size; }
@@ -155,8 +158,11 @@ class CompressedStorage {
   inline Scalar& atWithInsertion(Index key, const Scalar& defaultValue = Scalar(0)) {
     Index id = searchLowerIndex(0, m_size, key);
     if (id >= m_size || m_indices[id] != key) {
+      const StorageIndex index = sparse_stored_index<StorageIndex>(key);
+      const Index maxSize = sparse_max_stored_entries<StorageIndex>();
+      if (EIGEN_PREDICT_FALSE(m_size >= maxSize)) internal::throw_std_bad_alloc();
       if (m_allocatedSize < m_size + 1) {
-        Index newAllocatedSize = 2 * (m_size + 1);
+        const Index newAllocatedSize = m_size >= maxSize / 2 ? maxSize : 2 * (m_size + 1);
         reallocate(newAllocatedSize);
       }
       if (m_size > id) {
@@ -164,7 +170,7 @@ class CompressedStorage {
         std::move_backward(m_indices + id, m_indices + m_size, m_indices + m_size + 1);
       }
       m_size++;
-      m_indices[id] = internal::convert_index<StorageIndex>(key);
+      m_indices[id] = index;
       m_values[id] = defaultValue;
     }
     return m_values[id];

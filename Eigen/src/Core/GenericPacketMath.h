@@ -159,6 +159,27 @@ struct unpacket_traits<const T> : unpacket_traits<T> {};
 template <typename Packet>
 struct is_scalar : std::is_same<Packet, typename unpacket_traits<Packet>::type> {};
 
+// True for native real vectors where a * x broadcasts the scalar x to all lanes and += is lane-wise addition.
+template <typename Packet>
+struct has_native_packet_scalar_product : std::false_type {};
+
+/** \internal The real counterpart of a packet or scalar: unpacket_traits<Packet>::as_real for a complex packet, the
+ * real type of a complex scalar, and the type itself otherwise.
+ */
+template <typename Packet, bool IsComplex = NumTraits<typename unpacket_traits<Packet>::type>::IsComplex,
+          bool IsScalar = is_scalar<Packet>::value>
+struct real_view {
+  using type = Packet;
+};
+template <typename Packet>
+struct real_view<Packet, true, false> {
+  using type = typename unpacket_traits<Packet>::as_real;
+};
+template <typename Scalar>
+struct real_view<Scalar, true, true> {
+  using type = typename NumTraits<Scalar>::Real;
+};
+
 // automatically and succinctly define combinations of pcast<SrcPacket,TgtPacket> when
 // 1) the packets are the same type, or
 // 2) the packets differ only in sign.
@@ -1043,7 +1064,7 @@ EIGEN_DEVICE_FUNC inline Packet ploadquad(const typename unpacket_traits<Packet>
  * a2 = pload1(a+2);
  * a3 = pload1(a+3);
  * \endcode
- * \sa pset1, pload1, ploaddup, pbroadcast2
+ * \sa pset1, pload1, ploaddup
  */
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline void pbroadcast4(const typename unpacket_traits<Packet>::type* a, Packet& a0, Packet& a1,
@@ -1052,19 +1073,6 @@ EIGEN_DEVICE_FUNC inline void pbroadcast4(const typename unpacket_traits<Packet>
   a1 = pload1<Packet>(a + 1);
   a2 = pload1<Packet>(a + 2);
   a3 = pload1<Packet>(a + 3);
-}
-
-/** \internal equivalent to
- * \code
- * a0 = pload1(a+0);
- * a1 = pload1(a+1);
- * \endcode
- * \sa pset1, pload1, ploaddup, pbroadcast4
- */
-template <typename Packet>
-EIGEN_DEVICE_FUNC inline void pbroadcast2(const typename unpacket_traits<Packet>::type* a, Packet& a0, Packet& a1) {
-  a0 = pload1<Packet>(a + 0);
-  a1 = pload1<Packet>(a + 1);
 }
 
 /** \internal \brief Returns a packet with coefficients (a,a+1,...,a+packet_size-1). */
@@ -2049,37 +2057,6 @@ EIGEN_DEVICE_FUNC inline void pstoretSegment(Scalar* to, const Packet& from, Ind
     pstoreuSegment<Scalar, Packet>(to, from, begin, count);
   }
 }
-
-#ifndef EIGEN_NO_IO
-
-template <typename Packet>
-class StreamablePacket {
- public:
-  using Scalar = typename unpacket_traits<Packet>::type;
-  StreamablePacket(const Packet& packet) { pstoreu(v_, packet); }
-
-  friend std::ostream& operator<<(std::ostream& os, const StreamablePacket& packet) {
-    os << "{" << packet.v_[0];
-    for (int i = 1; i < unpacket_traits<Packet>::size; ++i) {
-      os << "," << packet.v_[i];
-    }
-    os << "}";
-    return os;
-  }
-
- private:
-  Scalar v_[unpacket_traits<Packet>::size];
-};
-
-/**
- * \internal \returns an intermediary that can be used to ostream packets, e.g. for debugging.
- */
-template <typename Packet>
-StreamablePacket<Packet> postream(const Packet& packet) {
-  return StreamablePacket<Packet>(packet);
-}
-
-#endif  // EIGEN_NO_IO
 
 }  // end namespace internal
 

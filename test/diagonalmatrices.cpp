@@ -134,6 +134,17 @@ void diagonalmatrices(const MatrixType& m) {
   VERIFY_IS_APPROX(sq_m3 = v1.asDiagonal() - v2.asDiagonal(), sq_m1 - sq_m2);
   VERIFY_IS_APPROX(sq_m3 = v1.asDiagonal() - 2 * v2.asDiagonal() + v1.asDiagonal(), sq_m1 - 2 * sq_m2 + sq_m1);
 
+  // Unary minus is a diagonal expression, so it composes with the diagonal sums and products.
+  STATIC_CHECK((std::is_base_of<DiagonalBase<std::decay_t<decltype(-ldm1)>>, std::decay_t<decltype(-ldm1)>>::value));
+  VERIFY_IS_EQUAL(LeftDiagonalMatrix(-ldm1).diagonal(), VectorType(-ldm1.diagonal()));
+  VERIFY_IS_EQUAL(LeftDiagonalMatrix(-v1.asDiagonal()).diagonal(), VectorType(-v1));
+  VERIFY_IS_EQUAL(LeftDiagonalMatrix(-(-ldm1)).diagonal(), ldm1.diagonal());
+  VERIFY_IS_EQUAL(sq_m3 = -v1.asDiagonal(), SquareMatrixType(-sq_m1));
+  VERIFY_IS_APPROX(sq_m3 = -v1.asDiagonal() + v2.asDiagonal(), sq_m2 - sq_m1);
+  VERIFY_IS_APPROX(sq_m3 = sq_m2 + -ldm1, sq_m2 - sq_m1);
+  VERIFY_IS_APPROX(-ldm1 * m1, -(ldm1 * m1));
+  VERIFY_IS_APPROX(m1 * -rdm1, -(m1 * rdm1));
+
   // transpose(), conjugate() and adjoint() are diagonal expressions: D^T = D and D^H = conj(D).
   {
     const SquareMatrixType dense1 = ldm1.toDenseMatrix();
@@ -1041,6 +1052,14 @@ void singleton_diagonal_cast_products() {
   check_singleton_diagonal_product(tall.cast<double>() * two.asDiagonal(), scaledTall);
 }
 
+void boolean_diagonal_products() {
+  const Vector<bool, 4> d(true, true, false, false);
+  const Vector<bool, 4> x(true, false, true, false);
+  const Vector<bool, 4> expected(true, false, false, false);
+  VERIFY_IS_EQUAL((d.asDiagonal() * x).eval(), expected);
+  VERIFY_IS_EQUAL((x.transpose() * d.asDiagonal()).eval(), expected.transpose());
+}
+
 EIGEN_DECLARE_TEST(diagonalmatrices) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(diagonalmatrices(Matrix<float, 1, 1>()));
@@ -1092,4 +1111,5 @@ EIGEN_DECLARE_TEST(diagonalmatrices) {
   CALL_SUBTEST_13((singleton_diagonal_products<double, Matrix<double, 1, 1>>()));
   CALL_SUBTEST_13((singleton_diagonal_products<float, Matrix<float, Dynamic, 1, 0, 1, 1>>()));
   CALL_SUBTEST_13(singleton_diagonal_cast_products());
+  CALL_SUBTEST_13(boolean_diagonal_products());
 }

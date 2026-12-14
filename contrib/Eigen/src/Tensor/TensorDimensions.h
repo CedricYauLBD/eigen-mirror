@@ -69,6 +69,15 @@ struct fixed_size_tensor_index_extraction_helper<Index, 0> {
   }
 };
 
+template <std::ptrdiff_t... Indices>
+EIGEN_DEVICE_FUNC constexpr std::ptrdiff_t fixed_tensor_size() {
+  // Keep the right-to-left product and provide an element for rank zero.
+  constexpr std::ptrdiff_t dimensions[] = {1, Indices...};
+  std::ptrdiff_t size = 1;
+  for (std::size_t i = sizeof...(Indices); i > 0; --i) size *= dimensions[i];
+  return size;
+}
+
 }  // end namespace internal
 
 /** \internal
@@ -87,14 +96,13 @@ template <std::ptrdiff_t... Indices>
 struct Sizes {
   using Base = std::integer_sequence<std::ptrdiff_t, Indices...>;
   const Base t = Base();
-  static constexpr std::ptrdiff_t total_size = internal::arg_prod(Indices...);
   static constexpr ptrdiff_t count = sizeof...(Indices);
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t rank() const { return count; }
 
-  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t TotalSize() {
-    return internal::arg_prod(Indices...);
-  }
+  static constexpr std::ptrdiff_t total_size = internal::fixed_tensor_size<Indices...>();
+
+  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t TotalSize() { return total_size; }
 
   constexpr EIGEN_DEVICE_FUNC Sizes() = default;
   template <typename DenseIndex>
@@ -137,6 +145,34 @@ constexpr std::ptrdiff_t Sizes<Indices...>::count;
 #endif
 
 namespace internal {
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T array_prod(const array<T, 0>&) {
+  return T(1);
+}
+
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T array_prod(const array<T, 1>& dimensions) {
+  return dimensions[0];
+}
+
+template <typename T, std::size_t N>
+EIGEN_DEVICE_FUNC constexpr auto array_prod(const array<T, N>& dimensions) {
+  // Start with the first product so narrow indices undergo integer promotion.
+  auto size = dimensions[0] * dimensions[1];
+  for (std::size_t i = 2; i < N; ++i) size = size * dimensions[i];
+  return size;
+}
+
+template <typename t>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE t array_prod(const std::vector<t>& a) {
+  eigen_assert(!a.empty());
+  t prod = 1;
+  for (size_t i = 0; i < a.size(); ++i) {
+    prod *= a[i];
+  }
+  return prod;
+}
+
 template <std::ptrdiff_t... Indices>
 constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_prod(const Sizes<Indices...>&) {
   return Sizes<Indices...>::total_size;
@@ -186,7 +222,11 @@ struct DSizes : array<DenseIndex, NumDims> {
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index rank() const { return NumDims; }
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex TotalSize() const {
-    return (NumDims == 0) ? 1 : internal::array_prod(*static_cast<const Base*>(this));
+    // A later zero can make the tensor empty even when an earlier partial product would overflow.
+    for (int i = 2; i < NumDims; ++i) {
+      if ((*this)[i] == 0) return 0;
+    }
+    return internal::array_prod(static_cast<const Base&>(*this));
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DSizes() {
@@ -283,21 +323,36 @@ std::ostream& operator<<(std::ostream& os, const DSizes<IndexType, NumDims>& dim
 
 namespace internal {
 
+template <typename Index, int NumDims>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index array_prod(const DSizes<Index, NumDims>& dimensions) {
+  return dimensions.TotalSize();
+}
+
+template <typename Index, typename Extent, typename Factor>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Extent extent, Factor factor) {
+  using WideIndex = std::common_type_t<Index, Extent, Factor>;
+  if (extent < 0 || factor < 0 ||
+      (extent != 0 && WideIndex(factor) > WideIndex(NumTraits<Index>::highest()) / WideIndex(extent))) {
+    throw_std_bad_alloc();
+  }
+  return extent == 0 || factor == 0 ? Index(0) : static_cast<Index>(extent) * static_cast<Index>(factor);
+}
+
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,
- * throws std::bad_alloc if the product overflows \c Index, so that storage is never allocated for a wrapped size. Like
- * the check in PlainObjectBase::resize, this is compiled out when EIGEN_NO_DEBUG is defined. */
+ * throws std::bad_alloc if the product overflows \c Index, so that storage is never allocated for a wrapped size. */
 template <typename Index, std::size_t NumDims>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions) {
-#ifndef EIGEN_NO_DEBUG
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions) {
+  bool empty = false;
+  for (int i = 0; i < int(NumDims); ++i) {
+    if (dimensions[i] < 0) throw_std_bad_alloc();
+    empty |= dimensions[i] == 0;
+  }
+  if (empty) return Index(0);
   Index size = Index(1);
   for (int i = 0; i < int(NumDims); ++i) {
-    check_rows_cols_for_overflow<Dynamic, Dynamic, Dynamic>::run(size, dimensions[i]);
-    size *= dimensions[i];
+    size = checked_extent_product<Index>(size, dimensions[i]);
   }
   return size;
-#else
-  return array_prod(dimensions);
-#endif
 }
 
 template <typename DenseIndex, int NumDims>

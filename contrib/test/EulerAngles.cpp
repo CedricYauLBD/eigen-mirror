@@ -10,8 +10,6 @@
 
 #include "main.h"
 
-EIGEN_DISABLE_DEPRECATED_WARNING
-
 #include <contrib/Eigen/EulerAngles>
 
 using namespace Eigen;
@@ -28,10 +26,6 @@ bool verifyIsApprox(const Eigen::EulerAngles<Scalar, System>& a, const Eigen::Eu
     VERIFY_IS_APPROX_OR_LESS_THAN(a, x); \
     VERIFY_IS_APPROX_OR_LESS_THAN(x, b); \
   } while (0)
-
-const char X = EULER_X;
-const char Y = EULER_Y;
-const char Z = EULER_Z;
 
 template <typename Scalar, class EulerSystem>
 void verify_euler(const EulerAngles<Scalar, EulerSystem>& e) {
@@ -145,6 +139,9 @@ void verify_euler_all_neg(const Matrix<Scalar, 3, 1>& ea) {
 
 template <typename Scalar>
 void check_all_var(const Matrix<Scalar, 3, 1>& ea) {
+  constexpr char X = EULER_X;
+  constexpr char Y = EULER_Y;
+  constexpr char Z = EULER_Z;
   verify_euler_all_neg<X, Y, Z>(ea);
   verify_euler_all_neg<X, Y, X>(ea);
   verify_euler_all_neg<X, Z, Y>(ea);
@@ -228,17 +225,17 @@ void eulerangles_rand() {
   Matrix3 m;
   m = q1;
 
-  Vector3 ea = m.eulerAngles(0, 1, 2);
+  Vector3 ea = m.canonicalEulerAngles(0, 1, 2);
   check_all_var(ea);
-  ea = m.eulerAngles(0, 1, 0);
+  ea = m.canonicalEulerAngles(0, 1, 0);
   check_all_var(ea);
 
   // Check with purely random Quaternion:
   q1.coeffs() = Quaternionx::Coefficients::Random().normalized();
   m = q1;
-  ea = m.eulerAngles(0, 1, 2);
+  ea = m.canonicalEulerAngles(0, 1, 2);
   check_all_var(ea);
-  ea = m.eulerAngles(0, 1, 0);
+  ea = m.canonicalEulerAngles(0, 1, 0);
   check_all_var(ea);
 
   // Check with random angles in range [0:pi]x[-pi:pi]x[-pi:pi].

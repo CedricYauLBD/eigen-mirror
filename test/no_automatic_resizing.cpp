@@ -179,6 +179,25 @@ void testVectorOrientationNoAutomaticResizing() {
   VERIFY_IS_EQUAL(c.sum(), 12.0);
 }
 
+// MatrixBase::operator= skips PlainObjectBase's size check and leaves it to the assignment.
+template <typename Derived, typename Source>
+void assignThroughMatrixBase(MatrixBase<Derived>& dst, const Source& src) {
+  dst = src;
+}
+
+template <int>
+void testBandNoAutomaticResizing() {
+  internal::BandMatrix<double> band(3, 3, 1, 1);
+  band.coeffs().setOnes();
+  MatrixXd m = MatrixXd::Constant(2, 2, -1.0);
+  VERIFY_RAISES_ASSERT(m = band);
+  VERIFY_RAISES_ASSERT(assignThroughMatrixBase(m, band));
+  VERIFY_IS_EQUAL(m, MatrixXd::Constant(2, 2, -1.0));
+  MatrixXd empty;
+  assignThroughMatrixBase(empty, band);
+  VERIFY_IS_EQUAL(empty, band.toDenseMatrix());
+}
+
 template <int Order>
 void testSparseNoAutomaticResizing() {
   SparseMatrix<double, Order> row(1, 3), column(3, 1);
@@ -198,7 +217,7 @@ void testSparseNoAutomaticResizing() {
 template <typename SparseMatrixType>
 SparseMatrixType makeSolverMatrix(Index n) {
   using Scalar = typename SparseMatrixType::Scalar;
-  std::vector<Triplet<Scalar>> triplets;
+  std::vector<Triplet<Scalar, Index>> triplets;
   for (Index i = 0; i < n; ++i) {
     triplets.emplace_back(i, i, Scalar(4));
     if (i > 0) triplets.emplace_back(i, i - 1, Scalar(-1));
@@ -640,6 +659,7 @@ EIGEN_DECLARE_TEST(no_automatic_resizing) {
   CALL_SUBTEST_3(testNoAutomaticResizing<std::complex<double>>());
   CALL_SUBTEST_4(testSparseNoAutomaticResizing<ColMajor>());
   CALL_SUBTEST_4(testSparseNoAutomaticResizing<RowMajor>());
+  CALL_SUBTEST_4(testBandNoAutomaticResizing<0>());
   CALL_SUBTEST_5(testSparseLUNoAutomaticResizing<ColMajor>());
   CALL_SUBTEST_5(testSparseLUNoAutomaticResizing<RowMajor>());
   CALL_SUBTEST_6(testSparseQRNoAutomaticResizing<ColMajor>());

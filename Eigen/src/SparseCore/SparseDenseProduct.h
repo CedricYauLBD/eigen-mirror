@@ -43,6 +43,18 @@ struct sparse_scratch_allocator {
   }
 };
 
+// The entries [begin, end) of inner vector j of a matrix with compressed access. A sparse vector stores no outer
+// indices.
+template <typename Mat>
+EIGEN_ALWAYS_INLINE void sparse_inner_range(const Mat& mat, Index j, Index& begin, Index& end) {
+  const auto* outer = mat.outerIndexPtr();
+  const auto* innerNnz = mat.innerNonZeroPtr();
+  begin = outer ? convert_index<Index>(outer[j]) : 0;
+  end = innerNnz ? begin + convert_index<Index>(innerNnz[j])
+        : outer  ? convert_index<Index>(outer[j + 1])
+                 : mat.nonZeros();
+}
+
 template <typename Lhs, typename Rhs, typename Dest, typename Alpha>
 void ordered_sparse_dense_add(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Alpha& alpha, true_type) {
   if (numext::is_exactly_zero(alpha)) return;
@@ -74,12 +86,6 @@ struct product_promote_storage_type<Dense, Sparse, OuterProduct> {
   using ret = Sparse;
 };
 
-// Type trait to detect if a sparse type supports direct compressed storage access
-// (i.e., has valuePtr(), innerIndexPtr(), outerIndexPtr(), isCompressed()).
-// All types deriving from SparseCompressedBase provide these methods.
-template <typename T>
-struct has_compressed_storage : std::is_base_of<SparseCompressedBase<T>, T> {};
-
 template <typename SparseLhsType, typename DenseRhsType, typename DenseResType, typename AlphaType,
           int LhsStorageOrder = ((SparseLhsType::Flags & RowMajorBit) == RowMajorBit) ? RowMajor : ColMajor,
           bool ColPerCol = ((DenseRhsType::Flags & RowMajorBit) == 0) || DenseRhsType::ColsAtCompileTime == 1>
@@ -97,21 +103,18 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
-    LhsEval lhsEval(lhs);
-    Index n = lhs.outerSize();
-
     // Nothing to add for an empty inner dimension. A Block without rows has data() == nullptr but a non-zero
     // outerStride(), so the column pointer below would be a non-zero offset to a null pointer.
     if (rhs.rows() == 0) return;
-    for (Index c = 0; c < rhs.cols(); ++c) {
-      runCol(lhsEval, lhs, rhs, res, alpha, n, c, bool_constant<has_compressed_storage<Lhs>::value>());
-    }
+    runCols(lhs, rhs, res, alpha, lhs.outerSize(), bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
-  static void runCol(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::true_type /* has_compressed_storage */) {
-    runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
+  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
+                      Index n, std::true_type /* has_compressed_access */) {
+    for (Index c = 0; c < rhs.cols(); ++c) {
+      runColImpl(lhs, rhs, res, alpha, n, c, bool_constant<bool(DenseRhsType::Flags & DirectAccessBit)>());
+    }
   }
 
   template <typename RhsT>
@@ -120,9 +123,6 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     const Lhs& mat = lhs;
     const auto* vals = mat.valuePtr();
     const auto* inds = mat.innerIndexPtr();
-    // Sparse vectors don't store outer indices.
-    const auto* outer = mat.outerIndexPtr();
-    const auto* innerNnz = mat.innerNonZeroPtr();
     // The fast rhs pointer path requires unit inner stride (common case: VectorXd, contiguous matrix column).
     if (rhs.innerStride() == 1) {
       const auto* x = rhs.data() + c * rhs.outerStride();
@@ -131,8 +131,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
       if (threads > 1 && mat.nonZeros() > 20000) {
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
         for (Index i = 0; i < n; ++i) {
-          Index k = outer ? outer[i] : 0;
-          const Index end = innerNnz ? (outer ? outer[i] : 0) + innerNnz[i] : (outer ? outer[i + 1] : mat.nonZeros());
+          Index k, end;
+          sparse_inner_range(mat, i, k, end);
           ResScalar sum0(0), sum1(0);
           for (; k < end; ++k) {
             sum0 += vals[k] * x[inds[k]];
@@ -147,8 +147,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 #endif
       {
         for (Index i = 0; i < n; ++i) {
-          Index k = outer ? outer[i] : 0;
-          const Index end = innerNnz ? (outer ? outer[i] : 0) + innerNnz[i] : (outer ? outer[i + 1] : mat.nonZeros());
+          Index k, end;
+          sparse_inner_range(mat, i, k, end);
           // Two independent accumulators to break the dependency chain
           ResScalar sum0(0), sum1(0);
           for (; k < end; ++k) {
@@ -173,18 +173,16 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     const Lhs& mat = lhs;
     const auto* vals = mat.valuePtr();
     const auto* inds = mat.innerIndexPtr();
-    const auto* outer = mat.outerIndexPtr();
-    const auto* innerNnz = mat.innerNonZeroPtr();
     // Non-unit rhs stride (or no direct access): use direct pointers for sparse side, coeff() for rhs
     for (Index i = 0; i < n; ++i) {
-      Index k = outer ? outer[i] : 0;
-      const Index end = innerNnz ? (outer ? outer[i] : 0) + innerNnz[i] : (outer ? outer[i + 1] : mat.nonZeros());
+      Index k, end;
+      sparse_inner_range(mat, i, k, end);
       ResScalar sum0(0), sum1(0);
       for (; k < end; ++k) {
-        sum0 += vals[k] * rhs.coeff(inds[k], c);
+        sum0 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
         ++k;
         if (k < end) {
-          sum1 += vals[k] * rhs.coeff(inds[k], c);
+          sum1 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
         }
       }
       res.coeffRef(i, c) += alpha * (sum0 + sum1);
@@ -192,17 +190,23 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   }
 
   // Iterator fallback path
-  static void runCol(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, DenseResType& res,
-                     const ResScalar& alpha, Index n, Index c, std::false_type /* has_compressed_storage */) {
+  static void runCols(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const ResScalar& alpha,
+                      Index n, std::false_type /* has_compressed_access */) {
+    LhsEval lhsEval(lhs);
 #ifdef EIGEN_HAS_OPENMP
     Index threads = Eigen::nbThreads();
+    // Decided once, not per column: the estimate of an inner panel of an expression walks all of its entries.
     if (threads > 1 && lhsEval.nonZerosEstimate() > 20000) {
+      for (Index c = 0; c < rhs.cols(); ++c) {
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      }
     } else
 #endif
     {
-      for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      for (Index c = 0; c < rhs.cols(); ++c) {
+        for (Index i = 0; i < n; ++i) processRow(lhsEval, rhs, res, alpha, i, c);
+      }
     }
   }
 
@@ -211,10 +215,10 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     ResScalar tmp_a(0);
     ResScalar tmp_b(0);
     for (LhsInnerIterator it(lhsEval, i); it; ++it) {
-      tmp_a += it.value() * rhs.coeff(it.index(), col);
+      tmp_a += it.value() * rhs.coeff(convert_index<Index>(it.index()), col);
       ++it;
       if (it) {
-        tmp_b += it.value() * rhs.coeff(it.index(), col);
+        tmp_b += it.value() * rhs.coeff(convert_index<Index>(it.index()), col);
       }
     }
     res.coeffRef(i, col) += alpha * (tmp_a + tmp_b);
@@ -231,20 +235,17 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsInnerIterator = typename LhsEval::InnerIterator;
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha) {
-    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_storage<Lhs>::value>());
+    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::true_type /* has_compressed_storage */) {
+                      std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
     const LhsScalar* vals = mat.valuePtr();
     const StorageIndex* inds = mat.innerIndexPtr();
-    // Sparse vectors don't store outer indices.
-    const auto* outer = mat.outerIndexPtr();
-    const auto* innerNnz = mat.innerNonZeroPtr();
     // An empty result (a Block without rows has data() == nullptr but a non-zero outerStride()) receives nothing.
     if (res.rows() == 0 || rhs.cols() == 0) return;
     // The fast result pointer path requires contiguous ColMajor result layout.
@@ -259,6 +260,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
         using ResScalar = typename Res::Scalar;
         const Index m = res.rows();
         const Index threads = Eigen::nbThreads();
+        // Sparse vectors don't store outer indices.
+        const auto* outer = mat.outerIndexPtr();
         // Per-thread scratch + reduction: the natural per-column partition would
         // race on the output (writes to y[inds[k]] are scattered across rows),
         // so each thread accumulates into its own m-sized output buffer and the
@@ -327,8 +330,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
               for (Index j = j_lo; j < j_hi; ++j) {
                 typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha *
                                                                                                  rhs_ref.coeff(j, c));
-                const Index start = outer ? outer[j] : 0;
-                const Index end = innerNnz ? start + innerNnz[j] : (outer ? outer[j + 1] : mat.nonZeros());
+                Index start, end;
+                sparse_inner_range(mat, j, start, end);
                 Index k = start;
                 for (; k + 3 < end; k += 4) {
                   yt[inds[k]] += vals[k] * rhs_j;
@@ -383,8 +386,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
             typename Res::Scalar* y = res.data() + c * res.outerStride();
             for (Index j = 0; j < n; ++j) {
               typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha * rhs.coeff(j, c));
-              const Index start = outer ? outer[j] : 0;
-              const Index end = innerNnz ? start + innerNnz[j] : (outer ? outer[j + 1] : mat.nonZeros());
+              Index start, end;
+              sparse_inner_range(mat, j, start, end);
               Index k = start;
               // 4-way unrolled scatter-add (no SIMD: writes are scattered)
               for (; k + 3 < end; k += 4) {
@@ -404,21 +407,22 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     for (Index c = 0; c < rhs.cols(); ++c) {
       for (Index j = 0; j < lhs.outerSize(); ++j) {
         typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha * rhs.coeff(j, c));
-        const Index start = outer ? outer[j] : 0;
-        const Index end = innerNnz ? start + innerNnz[j] : (outer ? outer[j + 1] : mat.nonZeros());
-        for (Index k = start; k < end; ++k) res.coeffRef(inds[k], c) += vals[k] * rhs_j;
+        Index start, end;
+        sparse_inner_range(mat, j, start, end);
+        for (Index k = start; k < end; ++k) res.coeffRef(convert_index<Index>(inds[k]), c) += vals[k] * rhs_j;
       }
     }
   }
 
   // Iterator-based fallback
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res, const AlphaType& alpha,
-                      std::false_type /* has_compressed_storage */) {
+                      std::false_type /* has_compressed_access */) {
     LhsEval lhsEval(lhs);
     for (Index c = 0; c < rhs.cols(); ++c) {
       for (Index j = 0; j < lhs.outerSize(); ++j) {
         typename ScalarBinaryOpTraits<AlphaType, typename Rhs::Scalar>::ReturnType rhs_j(alpha * rhs.coeff(j, c));
-        for (LhsInnerIterator it(lhsEval, j); it; ++it) res.coeffRef(it.index(), c) += it.value() * rhs_j;
+        for (LhsInnerIterator it(lhsEval, j); it; ++it)
+          res.coeffRef(convert_index<Index>(it.index()), c) += it.value() * rhs_j;
       }
     }
   }
@@ -433,7 +437,7 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   using LhsEval = evaluator<Lhs>;
   using LhsInnerIterator = typename LhsEval::InnerIterator;
 
-  static constexpr bool IsCompressedLhs = has_compressed_storage<Lhs>::value;
+  static constexpr bool IsCompressedLhs = has_compressed_access<Lhs>::value;
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
@@ -444,7 +448,8 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
     Index threads = Eigen::nbThreads();
     // This 20000 threshold has been found experimentally on 2D and 3D Poisson problems.
     // It basically represents the minimal amount of work to be done to be worth it.
-    if (threads > 1 && lhsEval.nonZerosEstimate() * rhs.cols() > 20000) {
+    // The estimate can be as large as the largest Index, so the test divides rather than multiplies.
+    if (threads > 1 && rhs.cols() > 0 && lhsEval.nonZerosEstimate() > 20000 / rhs.cols()) {
 #pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
       for (Index i = 0; i < n; ++i) processRow(lhsEval, lhs, rhs, res, alpha, i, bool_constant<IsCompressedLhs>());
     } else
@@ -456,25 +461,23 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void processRow(const LhsEval& /*lhsEval*/, const SparseLhsType& lhs, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::true_type /* has_compressed_storage */) {
+                         const typename Res::Scalar& alpha, Index i, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
     const LhsScalar* vals = mat.valuePtr();
     const StorageIndex* inds = mat.innerIndexPtr();
-    // Sparse vectors don't store outer indices.
-    const Index start = mat.outerIndexPtr() ? mat.outerIndexPtr()[i] : 0;
-    const auto* innerNnz = mat.innerNonZeroPtr();
-    const Index end =
-        innerNnz ? start + innerNnz[i] : (mat.outerIndexPtr() ? mat.outerIndexPtr()[i + 1] : mat.nonZeros());
+    Index start, end;
+    sparse_inner_range(mat, i, start, end);
     typename Res::RowXpr res_i(res.row(i));
-    for (Index k = start; k < end; ++k) res_i.matrix() += (alpha * vals[k]) * rhs.row(inds[k]);
+    for (Index k = start; k < end; ++k) res_i.matrix() += (alpha * vals[k]) * rhs.row(convert_index<Index>(inds[k]));
   }
 
   static void processRow(const LhsEval& lhsEval, const SparseLhsType& /*lhs*/, const DenseRhsType& rhs, Res& res,
-                         const typename Res::Scalar& alpha, Index i, std::false_type /* has_compressed_storage */) {
+                         const typename Res::Scalar& alpha, Index i, std::false_type /* has_compressed_access */) {
     typename Res::RowXpr res_i(res.row(i));
-    for (LhsInnerIterator it(lhsEval, i); it; ++it) res_i.matrix() += (alpha * it.value()) * rhs.row(it.index());
+    for (LhsInnerIterator it(lhsEval, i); it; ++it)
+      res_i.matrix() += (alpha * it.value()) * rhs.row(convert_index<Index>(it.index()));
   }
 };
 
@@ -489,34 +492,32 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
 
   static void run(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
                   const typename Res::Scalar& alpha) {
-    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_storage<Lhs>::value>());
+    runImpl(lhs, rhs, res, alpha, bool_constant<has_compressed_access<Lhs>::value>());
   }
 
   // Direct pointer path: works for both compressed and non-compressed storage.
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::true_type /* has_compressed_storage */) {
+                      const typename Res::Scalar& alpha, std::true_type /* has_compressed_access */) {
     using LhsScalar = typename Lhs::Scalar;
     using StorageIndex = typename Lhs::StorageIndex;
     const Lhs& mat = lhs;
     const LhsScalar* vals = mat.valuePtr();
     const StorageIndex* inds = mat.innerIndexPtr();
-    // Sparse vectors don't store outer indices.
-    const auto* outer = mat.outerIndexPtr();
-    const auto* innerNnz = mat.innerNonZeroPtr();
     for (Index j = 0; j < lhs.outerSize(); ++j) {
       typename Rhs::ConstRowXpr rhs_j(rhs.row(j));
-      const Index start = outer ? outer[j] : 0;
-      const Index end = innerNnz ? start + innerNnz[j] : (outer ? outer[j + 1] : mat.nonZeros());
-      for (Index k = start; k < end; ++k) res.row(inds[k]).matrix() += (alpha * vals[k]) * rhs_j;
+      Index start, end;
+      sparse_inner_range(mat, j, start, end);
+      for (Index k = start; k < end; ++k) res.row(convert_index<Index>(inds[k])).matrix() += (alpha * vals[k]) * rhs_j;
     }
   }
 
   static void runImpl(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                      const typename Res::Scalar& alpha, std::false_type /* has_compressed_storage */) {
+                      const typename Res::Scalar& alpha, std::false_type /* has_compressed_access */) {
     evaluator<Lhs> lhsEval(lhs);
     for (Index j = 0; j < lhs.outerSize(); ++j) {
       typename Rhs::ConstRowXpr rhs_j(rhs.row(j));
-      for (LhsInnerIterator it(lhsEval, j); it; ++it) res.row(it.index()).matrix() += (alpha * it.value()) * rhs_j;
+      for (LhsInnerIterator it(lhsEval, j); it; ++it)
+        res.row(convert_index<Index>(it.index())).matrix() += (alpha * it.value()) * rhs_j;
     }
   }
 };
@@ -615,6 +616,14 @@ EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, TriangularShape)
 EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL(SparseSelfAdjointShape, SelfAdjointShape)
 #undef EIGEN_SPARSE_DENSE_VIEW_PRODUCT_IMPL
 
+// Whether a sparse evaluator reports nonZerosEstimate(); the evaluator of a sparse view of a dense expression need not.
+template <typename Eval, typename = void>
+struct has_nonzeros_estimate : std::false_type {};
+
+template <typename Eval>
+struct has_nonzeros_estimate<Eval, void_t<decltype(std::declval<const Eval&>().nonZerosEstimate())>> : std::true_type {
+};
+
 template <typename LhsT, typename RhsT, bool NeedToTranspose>
 struct sparse_dense_outer_product_evaluator {
  protected:
@@ -627,7 +636,7 @@ struct sparse_dense_outer_product_evaluator {
   using ActualLhs = std::conditional_t<std::is_same<typename internal::traits<Lhs1>::StorageKind, Sparse>::value, Lhs1,
                                        SparseView<Lhs1>>;
   using LhsArg = std::conditional_t<std::is_same<typename internal::traits<Lhs1>::StorageKind, Sparse>::value,
-                                    const Lhs1&, SparseView<Lhs1>>;
+                                    typename ref_selector<Lhs1>::type, SparseView<Lhs1>>;
 
   using LhsEval = evaluator<ActualLhs>;
   using RhsEval = evaluator<ActualRhs>;
@@ -637,7 +646,9 @@ struct sparse_dense_outer_product_evaluator {
   using ProductOp = sparse_scalar_product_op<typename ActualLhs::Scalar, FactorScalar, NeedToTranspose>;
 
  public:
-  enum { Flags = NeedToTranspose ? RowMajorBit : 0, CoeffReadCost = HugeCost };
+  static constexpr unsigned int Flags = NeedToTranspose ? RowMajorBit : 0;
+  static constexpr int CoeffReadCost = HugeCost;
+  static constexpr int Alignment = 0;
 
   class InnerIterator : public LhsIterator {
    public:
@@ -670,18 +681,40 @@ struct sparse_dense_outer_product_evaluator {
   };
 
   sparse_dense_outer_product_evaluator(const Lhs1& lhs, const ActualRhs& rhs)
-      : m_lhs(lhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(rhs) {
+      : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
   // transpose case
   sparse_dense_outer_product_evaluator(const ActualRhs& rhs, const Lhs1& lhs)
-      : m_lhs(lhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(rhs) {
+      : m_lhs(lhs), m_rhs(rhs), m_lhsXprImpl(m_lhs), m_rhsXprImpl(m_rhs) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
+  // One entry per pair of entries of the two vectors, saturated at the largest Index: the product is not materialized,
+  // so it can have more entries than an Index counts.
+  Index nonZerosEstimate() const {
+    const Index lhsEntries = entriesEstimate(m_lhsXprImpl, m_lhs, has_nonzeros_estimate<LhsEval>());
+    const Index rhsEntries = entriesEstimate(m_rhsXprImpl, m_rhs, has_nonzeros_estimate<RhsEval>());
+    return lhsEntries != 0 && rhsEntries > NumTraits<Index>::highest() / lhsEntries ? NumTraits<Index>::highest()
+                                                                                    : lhsEntries * rhsEntries;
+  }
+
  protected:
+  template <typename Eval, typename Xpr>
+  static Index entriesEstimate(const Eval& eval, const Xpr&, std::true_type) {
+    return eval.nonZerosEstimate();
+  }
+  // A dense vector, or a sparse view of one, has no estimate: every coefficient counts as an entry.
+  template <typename Eval, typename Xpr>
+  static Index entriesEstimate(const Eval&, const Xpr& xpr, std::false_type) {
+    return xpr.size();
+  }
+
+  // The evaluators refer to their expressions, and "scalar * (a * b)" is evaluated from the temporary product
+  // "(scalar * a) * b": hold the operands here, as the product does.
   const LhsArg m_lhs;
+  typename ref_selector<ActualRhs>::type m_rhs;
   evaluator<ActualLhs> m_lhsXprImpl;
   evaluator<ActualRhs> m_rhsXprImpl;
 };

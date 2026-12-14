@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "exception_test_helpers.h"
 #include "fp_control.h"
 
 #include <contrib/Eigen/StructuredMatrices>
@@ -1925,20 +1926,12 @@ template <typename = void>
 void test_kron_dimension_overflow() {
 #ifdef EIGEN_EXCEPTIONS
   const Index n = Index((std::numeric_limits<std::make_unsigned_t<Index>>::max)() / 3) + 1;
-  bool threw = false;
-  try {
-    const MatrixXd K = makeKroneckerOperator(MatrixXd::Ones(3, 1), MatrixXd::Identity(n, 1));
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
-  threw = false;
-  try {
-    const MatrixXd K = makeKroneckerOperator(MatrixXd::Identity(1, n), MatrixXd::Ones(1, 3));
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
+  // Fixed-size factors let GCC fold the dimension check that throws; with a MatrixXd it keeps the evaluation loop of
+  // n rows and reports -Waggressive-loop-optimizations on it.
+  VERIFY(
+      throws_bad_alloc([&] { const MatrixXd K = makeKroneckerOperator(Vector3d::Ones(), MatrixXd::Identity(n, 1)); }));
+  VERIFY(throws_bad_alloc(
+      [&] { const MatrixXd K = makeKroneckerOperator(MatrixXd::Identity(1, n), RowVector3d::Ones()); }));
 #endif
 }
 
@@ -2130,7 +2123,7 @@ void check_kron_spectrum_is_nan(const Kron& K, bool eigen) {
 }
 
 // Every SVD of a non-finite factor fails, in the JacobiSVD that BDCSVD falls
-// back to below 16 columns and in BDCSVD proper. The eigenvalue iteration fails
+// back to for a small factor and in BDCSVD proper. The eigenvalue iteration fails
 // on diag(NaN, 1, ..., 1), whose leading subdiagonal entry never tests as
 // negligible. On an Inf entry it can converge, and then writes its outputs, so
 // the eigenpairs are checked for NaN only.

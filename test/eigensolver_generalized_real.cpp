@@ -56,16 +56,17 @@ void generalized_eigensolver_real(const MatrixType& m) {
   {
     GeneralizedEigenSolver<MatrixType> eig(rows);
     eig.compute(a, b);
+    VERIFY_IS_EQUAL(eig.info(), Success);
+    const auto V = eig.eigenvectors();
+    const Scalar tolerance = Scalar(4 * rows) * NumTraits<Scalar>::epsilon();
     for (Index k = 0; k < cols; ++k) {
+      // Check beta*A*v = alpha*B*v without magnifying errors in B*v when beta is small.
+      VERIFY(generalized_eigenpair_backward_error(a, b, eig.alphas()(k), eig.betas()(k), V.col(k)) <= tolerance);
       Matrix<ComplexScalar, Dynamic, Dynamic> tmp =
           (eig.betas()(k) * a).template cast<ComplexScalar>() - eig.alphas()(k) * b;
       if (tmp.size() > 1 && tmp.norm() > (std::numeric_limits<Scalar>::min)()) tmp /= tmp.norm();
       VERIFY_IS_MUCH_SMALLER_THAN(std::abs(tmp.determinant()), Scalar(1));
     }
-    // check eigenvectors
-    typename GeneralizedEigenSolver<MatrixType>::EigenvectorsType D = eig.eigenvalues().asDiagonal();
-    typename GeneralizedEigenSolver<MatrixType>::EigenvectorsType V = eig.eigenvectors();
-    VERIFY_IS_APPROX(a * V, b * V * D);
   }
 
   // regression test for bug 1098
@@ -110,6 +111,28 @@ void generalized_eigensolver_assert() {
   eig.alphas();
   eig.betas();
 
+  MatrixType a = MatrixType::Identity(2, 2);
+  const MatrixType& original = a;
+  GeneralizedEigenSolver<MatrixType> fromMutable(a, a, EigenvaluesOnly);
+  VERIFY_IS_EQUAL(fromMutable.info(), Success);
+  VERIFY_RAISES_ASSERT(fromMutable.eigenvectors());
+  GeneralizedEigenSolver<MatrixType> fromConst(original, original, EigenvaluesOnly);
+  VERIFY_IS_EQUAL(fromConst.info(), Success);
+  VERIFY_RAISES_ASSERT(fromConst.eigenvectors());
+  eig.compute(original, original, ComputeEigenvectors);
+  VERIFY_IS_EQUAL(eig.info(), Success);
+  VERIFY_IS_EQUAL(eig.eigenvectors().cols(), a.cols());
+  eig.compute(original, original, EigenvaluesOnly);
+  VERIFY_RAISES_ASSERT(eig.eigenvectors());
+  eig.compute(original, original, {});
+  VERIFY_RAISES_ASSERT(eig.eigenvectors());
+#if defined(EIGEN_NO_DEBUG) && defined(EIGEN_NO_ASSERTION_CHECKING)
+  GeneralizedEigenSolver<MatrixType> fallback(original, original, ComputeFullU);
+  VERIFY_IS_APPROX(fallback.eigenvectors().colwise().norm(), a.colwise().norm());
+  VERIFY(!internal::requests_eigenvectors(DecompositionOptions{}));
+#else
+  VERIFY_RAISES_ASSERT(eig.compute(original, original, ComputeFullU));
+#endif
   // all except info raise assert if realQZ did not converge
   eig.setMaxIterations(0);  // force real QZ to fail.
   eig.compute(MatrixType::Random(20, 20), MatrixType::Random(20, 20));

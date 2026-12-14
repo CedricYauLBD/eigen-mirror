@@ -76,15 +76,18 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, ProductTag, SparseSh
 template <int Mode, int ProductOrder, typename SelfAdjointViewType, typename DiagonalType, typename Dest>
 struct sparse_selfadjoint_diagonal_product_impl {
   using MatrixType = typename SelfAdjointViewType::MatrixTypeNested_;
-  using MatrixEvaluator = evaluator<MatrixType>;
+  using Input = sparse_two_pass_input<MatrixType>;
+  using MatrixEvaluator = evaluator<remove_all_t<Input>>;
   using MatrixIterator = typename MatrixEvaluator::InnerIterator;
   using DiagonalEvaluator = vector_evaluator<DiagonalType>;
   using StorageIndex = typename Dest::StorageIndex;
-  using VectorI = Matrix<StorageIndex, Dynamic, 1>;
+  // Each source entry contributes at most once to any one output vector. Only the total can overflow Index.
+  using VectorI = Matrix<Index, Dynamic, 1>;
   enum { IsFullMode = Mode == int(Upper | Lower), IsLowerMode = (Mode & int(Lower)) == int(Lower) };
 
   static void run(Dest& dest, const SelfAdjointViewType& selfadjoint, const DiagonalType& diagonal) {
-    MatrixEvaluator matrixEval(selfadjoint.matrix());
+    Input input(selfadjoint.matrix());
+    MatrixEvaluator matrixEval(input);
     // One evaluator for all entries: diagonal.coeff(i) builds one per call, and with it evaluates a nested product.
     DiagonalEvaluator diagonalEval(diagonal);
     const Index size = selfadjoint.rows();
@@ -96,12 +99,7 @@ struct sparse_selfadjoint_diagonal_product_impl {
       for (MatrixIterator it(matrixEval, outer); it; ++it) countEntry(count, it.row(), it.col());
     }
 
-    Index nnz = count.sum();
-    dest.resizeNonZeros(nnz);
-    dest.outerIndexPtr()[0] = 0;
-    for (Index outer = 0; outer < size; ++outer)
-      dest.outerIndexPtr()[outer + 1] = dest.outerIndexPtr()[outer] + count[outer];
-    for (Index outer = 0; outer < size; ++outer) count[outer] = dest.outerIndexPtr()[outer];
+    sparse_allocate_counted_entries(dest, count);
 
     for (Index outer = 0; outer < selfadjoint.matrix().outerSize(); ++outer) {
       for (MatrixIterator it(matrixEval, outer); it; ++it) {
@@ -238,11 +236,15 @@ struct sparse_diagonal_product_evaluator<SparseXprType, DiagonalCoeffType, SDP_A
   };
 
   sparse_diagonal_product_evaluator(const SparseXprType& sparseXpr, const DiagonalCoeffType& diagCoeff)
-      : m_sparseXprImpl(sparseXpr), m_diagCoeffImpl(diagCoeff) {}
+      : m_sparseXpr(sparseXpr), m_diagCoeff(diagCoeff), m_sparseXprImpl(m_sparseXpr), m_diagCoeffImpl(m_diagCoeff) {}
 
   Index nonZerosEstimate() const { return m_sparseXprImpl.nonZerosEstimate(); }
 
  protected:
+  // The evaluators refer to their expressions, and "scalar * (a * b)" is evaluated from the temporary product
+  // "(scalar * a) * b": hold the operands here, as the product does.
+  typename ref_selector<SparseXprType>::type m_sparseXpr;
+  typename ref_selector<DiagonalCoeffType>::type m_diagCoeff;
   evaluator<SparseXprType> m_sparseXprImpl;
   vector_evaluator<DiagonalCoeffType> m_diagCoeffImpl;
 };
@@ -288,11 +290,16 @@ struct sparse_diagonal_product_evaluator<SparseXprType, DiagCoeffType, SDP_AsCwi
   };
 
   sparse_diagonal_product_evaluator(const SparseXprType& sparseXpr, const DiagCoeffType& diagCoeff)
-      : m_sparseXprEval(sparseXpr), m_diagCoeffNested(diagCoeff), m_diagCoeffImpl(m_diagCoeffNested) {}
+      : m_sparseXpr(sparseXpr),
+        m_sparseXprEval(m_sparseXpr),
+        m_diagCoeffNested(diagCoeff),
+        m_diagCoeffImpl(m_diagCoeffNested) {}
 
   Index nonZerosEstimate() const { return m_sparseXprEval.nonZerosEstimate(); }
 
  protected:
+  // See the scalar-product case: the operands are held here.
+  typename ref_selector<SparseXprType>::type m_sparseXpr;
   evaluator<SparseXprType> m_sparseXprEval;
   DiagCoeffNested m_diagCoeffNested;
   DiagCoeffEval m_diagCoeffImpl;

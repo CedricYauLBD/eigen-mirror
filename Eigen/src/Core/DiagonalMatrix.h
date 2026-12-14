@@ -101,6 +101,12 @@ class DiagonalBase : public EigenBase<Derived> {
     return diagonal().cwiseProduct(other.diagonal()).asDiagonal();
   }
 
+  using DiagonalOppositeReturnType =
+      DiagonalWrapper<const CwiseUnaryOp<internal::scalar_opposite_op<Scalar>, const DiagonalVectorType>>;
+
+  /** \returns the opposite of \c *this, as a lazy expression of a diagonal matrix. */
+  EIGEN_DEVICE_FUNC const DiagonalOppositeReturnType operator-() const { return (-diagonal()).asDiagonal(); }
+
   using DiagonalInverseReturnType =
       DiagonalWrapper<const CwiseUnaryOp<internal::scalar_inverse_op<Scalar>, const DiagonalVectorType>>;
 
@@ -612,10 +618,11 @@ struct additive_assign_sign<add_assign_op<Scalar, Scalar>> : std::integral_const
 template <typename Scalar>
 struct additive_assign_sign<sub_assign_op<Scalar, Scalar>> : std::integral_constant<int, -1> {};
 
+// Whether Functor is the plain assignment functor, for any pair of scalar types.
 template <typename Functor>
 struct is_plain_assign : std::false_type {};
-template <typename Scalar>
-struct is_plain_assign<assign_op<Scalar, Scalar>> : std::true_type {};
+template <typename DstScalar, typename SrcScalar>
+struct is_plain_assign<assign_op<DstScalar, SrcScalar>> : std::true_type {};
 
 template <typename BinaryOp>
 struct is_additive_binary_op : std::false_type {};

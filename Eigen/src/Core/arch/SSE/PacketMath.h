@@ -55,6 +55,13 @@ using Packet16b = eigen_packet_wrapper<__m128i, 1>;
 using Packet4ui = eigen_packet_wrapper<__m128i, 4>;
 using Packet2l = eigen_packet_wrapper<__m128i, 5>;
 
+#if !EIGEN_COMP_MSVC && (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
+template <>
+struct has_native_packet_scalar_product<__m128> : std::true_type {};
+template <>
+struct has_native_packet_scalar_product<__m128d> : std::true_type {};
+#endif
+
 template <>
 struct is_arithmetic<__m128> : std::true_type {};
 template <>
@@ -1788,13 +1795,6 @@ EIGEN_STRONG_INLINE void pbroadcast4<Packet2d>(const double* a, Packet2d& a0, Pa
 #endif
 }
 #endif
-
-EIGEN_STRONG_INLINE void punpackp(Packet4f* vecs) {
-  vecs[1] = _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(vecs[0]), 0x55));
-  vecs[2] = _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(vecs[0]), 0xAA));
-  vecs[3] = _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(vecs[0]), 0xFF));
-  vecs[0] = _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(vecs[0]), 0x00));
-}
 
 EIGEN_STRONG_INLINE void ptranspose(PacketBlock<Packet4f, 4>& kernel) {
   _MM_TRANSPOSE4_PS(kernel.packet[0], kernel.packet[1], kernel.packet[2], kernel.packet[3]);

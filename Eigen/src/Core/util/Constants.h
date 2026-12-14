@@ -366,8 +366,13 @@ enum Sequential_t { Sequential };
 enum Default_t { Default };
 
 /** \internal \ingroup enums
- * Deprecated and unused by Eigen. Kept so that code naming these values still compiles. */
-enum EIGEN_DEPRECATED_WITH_REASON("unused by Eigen") AmbiVectorMode { IsDense = 0, IsSparse };
+ * Deprecated and unused by Eigen. Kept so that code naming these values still compiles. The standard attribute, since
+ * nvcc ignores the __declspec that EIGEN_DEPRECATED_WITH_REASON gives under an MSVC host on an enum (#1723-D). */
+#ifdef EIGEN_NO_DEPRECATED_WARNING
+enum AmbiVectorMode { IsDense = 0, IsSparse };
+#else
+enum [[deprecated("unused by Eigen")]] AmbiVectorMode{IsDense = 0, IsSparse};
+#endif
 
 /** \ingroup enums
  * Used as template parameter in DenseCoeffBase and MapBase to indicate
@@ -398,10 +403,10 @@ enum DecompositionOptions {
   ComputeFullV = 0x10,
   /** Used in JacobiSVD to indicate that the thin matrix V is to be computed. */
   ComputeThinV = 0x20,
-  /** Used in SelfAdjointEigenSolver and GeneralizedSelfAdjointEigenSolver to specify
+  /** Used by eigensolvers to specify
    * that only the eigenvalues are to be computed and not the eigenvectors. */
   EigenvaluesOnly = 0x40,
-  /** Used in SelfAdjointEigenSolver and GeneralizedSelfAdjointEigenSolver to specify
+  /** Used by eigensolvers to specify
    * that both the eigenvalues and the eigenvectors are to be computed. */
   ComputeEigenvectors = 0x80,
   /** \internal */

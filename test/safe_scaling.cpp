@@ -621,7 +621,7 @@ void check_scale_binary_by_exponent() {
       VERIFY_IS_EQUAL(Binary::bits(internal::ldexp_preserving_subnormals(value, c.exponent)), c.expected);
       const Bits magnitude = c.value & ~Binary::kSignBit;
       VERIFY_IS_EQUAL(numext::is_exactly_zero_no_flush(value), magnitude == 0);
-      VERIFY_IS_EQUAL(internal::is_subnormal_magnitude(value), magnitude != 0 && magnitude < Binary::kExponentUnit);
+      VERIFY_IS_EQUAL(internal::is_zero_or_subnormal_magnitude(value), magnitude < Binary::kExponentUnit);
       if (magnitude == c.value &&
           (numext::isfinite)(value)) {  // non-negative: the maximum against every larger power of two
         VERIFY_IS_EQUAL(Binary::bits(internal::max_preserving_subnormals(value, numext::bit_cast<Scalar>(Bits(1)))),
@@ -630,7 +630,7 @@ void check_scale_binary_by_exponent() {
       // frexp from the representation agrees with frexp on every finite value; zeros give exponent 0.
       if ((numext::isfinite)(value)) {
         int frexpExponent = 0;
-        const Scalar significand = internal::binary_frexp(value, frexpExponent);
+        const Scalar significand = internal::frexp_preserving_subnormals(value, frexpExponent);
         VERIFY_IS_EQUAL(frexpExponent, c.frexpExponent);
         VERIFY_IS_EQUAL(Binary::bits(significand), c.frexpSignificand);
         VERIFY_IS_EQUAL(internal::binary_frexp_exponent(value), c.frexpExponent);
@@ -669,8 +669,8 @@ void check_preserving_subnormals_fallbacks() {
   VERIFY_IS_EQUAL(exponent, 4);
   VERIFY_IS_EQUAL(internal::frexp_exponent_preserving_subnormals(0.0L), 0);
   VERIFY(numext::is_exactly_zero_no_flush(0.0L));
-  VERIFY(!internal::is_subnormal_magnitude(1.0L));
-  VERIFY(internal::is_subnormal_magnitude(std::numeric_limits<long double>::denorm_min()));
+  VERIFY(!internal::is_zero_or_subnormal_magnitude(1.0L));
+  VERIFY(internal::is_zero_or_subnormal_magnitude(std::numeric_limits<long double>::denorm_min()));
   VERIFY_IS_EQUAL(internal::max_preserving_subnormals(1.5L, 2.5L), 2.5L);
 }
 
@@ -791,11 +791,12 @@ void check_scaled_product_real() {
     // log(mantissa) and exponent log(2) each round once, and the mantissa is the eager one: the log is right
     // whether or not the product itself is representable.
     const long double expectedLog = eager.logAbs();
-    const long double tolerance = 4 * NumTraits<RealScalar>::epsilon() * (std::max)(1.0L, std::abs(expectedLog));
+    const long double tolerance =
+        4 * static_cast<long double>(NumTraits<RealScalar>::epsilon()) * (std::max)(1.0L, std::abs(expectedLog));
     if ((std::isfinite)(expectedLog))
       VERIFY(std::abs(static_cast<long double>(scaled.logAbs()) - expectedLog) <= tolerance);
-    else  // a zero factor
-      VERIFY_IS_EQUAL(static_cast<long double>(scaled.logAbs()), expectedLog);
+    else
+      VERIFY(identical(static_cast<long double>(scaled.logAbs()), expectedLog));
     if ((std::isnormal)(expected))
       ++normalResults;
     else
@@ -818,8 +819,8 @@ void check_scaled_product_real() {
     }
     const long double expectedLog = eager.logAbs();
     if (!(std::isfinite)(expectedLog)) continue;
-    const long double tolerance =
-        (4 + 2 * size) * NumTraits<RealScalar>::epsilon() * (std::max)(1.0L, std::abs(expectedLog));
+    const long double tolerance = (4 + 2 * size) * static_cast<long double>(NumTraits<RealScalar>::epsilon()) *
+                                  (std::max)(1.0L, std::abs(expectedLog));
     VERIFY(std::abs(static_cast<long double>(internal::scaled_prod(factors).logAbs()) - expectedLog) <= tolerance);
   }
   // At the block bound, just inside it and just outside it, with partial products that overflow and that do not.

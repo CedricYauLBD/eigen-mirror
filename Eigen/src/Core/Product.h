@@ -54,6 +54,15 @@ struct traits<Product<Lhs, Rhs, Option>> {
       typename product_storage_index<typename LhsTraits::StorageIndex, typename RhsTraits::StorageIndex,
                                      typename LhsTraits::StorageKind, typename RhsTraits::StorageKind>::type;
 
+  // The outer product of a dense and a sparse vector is not materialized: it is iterated in the storage order of the
+  // sparse factor.
+  static constexpr bool LhsIsDense = std::is_same<typename LhsTraits::StorageKind, Dense>::value;
+  static constexpr bool RhsIsDense = std::is_same<typename RhsTraits::StorageKind, Dense>::value;
+  static constexpr bool SparseDenseOuter = std::is_same<StorageKind, Sparse>::value && LhsIsDense != RhsIsDense &&
+                                           int(internal::product_type<Lhs, Rhs>::value) == OuterProduct;
+  static constexpr bool SparseFactorRowMajor =
+      ((LhsIsDense ? int(RhsTraits::Flags) : int(LhsTraits::Flags)) & RowMajorBit) != 0;
+
   enum {
     RowsAtCompileTime = LhsTraits::RowsAtCompileTime,
     ColsAtCompileTime = RhsTraits::ColsAtCompileTime,
@@ -79,7 +88,8 @@ struct traits<Product<Lhs, Rhs, Option>> {
                                (LhsTraits::Flags & RowMajorBit))),
 
     // For other products the storage order is somewhat arbitrary: their evaluators materialize a PlainObject of it.
-    Flags = (MaxRowsAtCompileTime == 1 && MaxColsAtCompileTime != 1)   ? RowMajorBit
+    Flags = SparseDenseOuter ? (SparseFactorRowMajor ? RowMajorBit : NoPreferredStorageOrderBit)
+            : (MaxRowsAtCompileTime == 1 && MaxColsAtCompileTime != 1) ? RowMajorBit
             : (MaxColsAtCompileTime == 1 && MaxRowsAtCompileTime != 1) ? 0
             : (((LhsTraits::Flags & NoPreferredStorageOrderBit) && (RhsTraits::Flags & RowMajorBit)) ||
                ((RhsTraits::Flags & NoPreferredStorageOrderBit) && (LhsTraits::Flags & RowMajorBit)) ||
@@ -268,15 +278,15 @@ class Product
   using TransposeReturnType = typename internal::product_transpose_helper<Lhs, Rhs, Option>::TransposeType;
   using AdjointReturnType = typename internal::product_transpose_helper<Lhs, Rhs, Option>::AdjointType;
 
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Product(const Lhs& lhs, const Rhs& rhs) : m_lhs(lhs), m_rhs(rhs) {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Product(const Lhs& lhs, const Rhs& rhs) : m_lhs(lhs), m_rhs(rhs) {
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(lhs, rhs);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return m_lhs.rows(); }
   EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return m_rhs.cols(); }
 
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const LhsNestedCleaned& lhs() const { return m_lhs; }
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const RhsNestedCleaned& rhs() const { return m_rhs; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE const LhsNestedCleaned& lhs() const { return m_lhs; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE const RhsNestedCleaned& rhs() const { return m_rhs; }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TransposeReturnType transpose() const {
     return internal::product_transpose_helper<Lhs, Rhs, Option>::run_transpose(*this);

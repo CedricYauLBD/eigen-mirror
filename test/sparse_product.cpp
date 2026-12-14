@@ -27,9 +27,16 @@ inline void on_dense_temporary_creation(long int size, int) {
 #define EIGEN_DENSE_STORAGE_CTOR_PLUGIN \
   { on_dense_temporary_creation(size, Size); }
 
+static long long max_sparse_reallocation;
+
+#define EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN \
+  if (static_cast<long long>(size) > max_sparse_reallocation) max_sparse_reallocation = static_cast<long long>(size);
+
 #include "sparse.h"
+#include "sparse_test_helpers.h"
 #include <map>
 #include <set>
+#include <functional>
 
 #define EIGEN_TEST_ANNOYING_SCALAR_DONT_THROW
 #include "AnnoyingScalar.h"
@@ -72,6 +79,95 @@ void sparse_structured_view_product_sfinae() {
   STATIC_CHECK((has_product<DenseMatrixType, SelfAdjointViewType>::value));
   STATIC_CHECK((has_product<SelfAdjointViewType, DiagonalType>::value));
   STATIC_CHECK((has_product<DiagonalType, SelfAdjointViewType>::value));
+}
+
+template <typename StorageIndex>
+void sparse_product_with_storage_order_traits() {
+  using ColMat = SparseMatrix<double, ColMajor, StorageIndex>;
+  using RowMat = SparseMatrix<double, RowMajor, StorageIndex>;
+  using ColVec = SparseVector<double, ColMajor, StorageIndex>;
+  using RowVec = SparseVector<double, RowMajor, StorageIndex>;
+  using TransposedCol = Transpose<const ColMat>;
+  using TransposedRow = Transpose<const RowMat>;
+  using CrossOrderIndex = std::conditional_t<(sizeof(StorageIndex) < sizeof(int)), Index, StorageIndex>;
+
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<ColMat, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<ColMat, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, CrossOrderIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<RowMat, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<RowMat, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, CrossOrderIndex>>::value));
+
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<ColVec, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<ColVec, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, CrossOrderIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<RowVec, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<RowVec, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, CrossOrderIndex>>::value));
+
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<TransposedCol, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<TransposedCol, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, CrossOrderIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<TransposedRow, ColMajor>::type,
+                             SparseMatrix<double, ColMajor, StorageIndex>>::value));
+  STATIC_CHECK((std::is_same<typename internal::sparse_product_with_storage_order<TransposedRow, RowMajor>::type,
+                             SparseMatrix<double, RowMajor, CrossOrderIndex>>::value));
+}
+
+// sparse ?= sparse * sparse on random operands, with the destination as an addend of the product. Kept out of
+// sparse_product(), whose parts compile together (see EigenTestPartGroups.cmake).
+template <typename SparseMatrixType>
+void sparse_product_add_assign_random() {
+  Index n = 100;
+  const Index rows = internal::random<Index>(1, n);
+  const Index cols = internal::random<Index>(1, n);
+  const Index depth = internal::random<Index>(1, n);
+  using Scalar = typename SparseMatrixType::Scalar;
+  using StorageIndex = typename SparseMatrixType::StorageIndex;
+  using DenseMatrix = Matrix<Scalar, Dynamic, Dynamic>;
+  double density = (std::max)(8. / (rows * cols), 0.2);
+  Scalar s1 = internal::random<Scalar>();
+  Scalar s2 = internal::random<Scalar>();
+  DenseMatrix refMat2 = DenseMatrix::Zero(rows, depth), refMat2t = DenseMatrix::Zero(depth, rows);
+  DenseMatrix refMat3 = DenseMatrix::Zero(depth, cols), refMat3t = DenseMatrix::Zero(cols, depth);
+  DenseMatrix refMat4 = DenseMatrix::Zero(rows, cols), refMat6 = DenseMatrix::Zero(rows, rows);
+  SparseMatrixType m2(rows, depth), m2t(depth, rows), m3(depth, cols), m3t(cols, depth), m4(rows, cols), m6(rows, rows);
+  initSparse(density, refMat2, m2);
+  initSparse(density, refMat2t, m2t);
+  initSparse(density, refMat3, m3);
+  initSparse(density, refMat3t, m3t);
+  initSparse(density, refMat4, m4);
+  initSparse(density, refMat6, m6);
+
+  VERIFY_IS_APPROX(m4 += m2 * m3, refMat4 += refMat2 * refMat3);
+  VERIFY_IS_APPROX(m4 -= m2 * m3t.transpose(), refMat4 -= refMat2 * refMat3t.transpose());
+  VERIFY_IS_APPROX(m4 += m2t.transpose() * m3, refMat4 += refMat2t.transpose() * refMat3);
+  VERIFY_IS_APPROX(m4 -= m2t.transpose() * m3t.transpose(), refMat4 -= refMat2t.transpose() * refMat3t.transpose());
+  VERIFY_IS_APPROX(m4 += s1 * (m2 * m3), refMat4 += s1 * (refMat2 * refMat3));
+  VERIFY_IS_APPROX(m4 -= (m2 * m3) * s2, refMat4 -= (refMat2 * refMat3) * s2);
+  VERIFY_IS_APPROX(m4 += s1 * m2 * m3, refMat4 += s1 * refMat2 * refMat3);
+  VERIFY_IS_APPROX(m4 -= (m2 + m2) * m3, refMat4 -= (refMat2 + refMat2) * refMat3);
+  VERIFY_IS_APPROX(m6 += m6 * m6, refMat6 += refMat6 * refMat6);
+  VERIFY_IS_APPROX(m6 -= m6.transpose() * m6, refMat6 -= refMat6.transpose() * refMat6);
+  m4.reserve(Matrix<StorageIndex, Dynamic, 1>::Constant(m4.outerSize(), 2));
+  VERIFY(!m4.isCompressed());
+  VERIFY_IS_APPROX(m4 += m2 * m3, refMat4 += refMat2 * refMat3);
+  VERIFY(m4.isCompressed());
+  VERIFY_IS_EQUAL(m4.innerIndicesAreSorted(), m4.outerSize());
+
+#ifndef EIGEN_SPARSE_PRODUCT_IGNORE_TEMPORARY_COUNT
+  if (!SparseMatrixType::IsRowMajor) {
+    VERIFY_EVALUATION_COUNT(m4 += m2 * m3, 0);
+    VERIFY_EVALUATION_COUNT(m4 -= m2 * m3, 0);
+    VERIFY_EVALUATION_COUNT(m4 += s1 * (m2 * m3), 0);
+    VERIFY_EVALUATION_COUNT(m4 -= (m2 * m3) * s1, 0);
+  }
+#endif
 }
 
 template <typename SparseMatrixType>
@@ -1094,13 +1190,13 @@ void test_sparse_product_huge_inner_dimension() {
     for (Index q = 0; q < perVector; ++q) {
       // Spread over the whole range, shifted per vector except for every seventh index, which the vectors share.
       StorageIndex i = StorageIndex(rows - 1 - ((perVector - 1 - q) * (rows / 100) + (q % 7 == 0 ? 0 : k * 1000 + q)));
-      a.insertBackUncompressed(i, k) = double(1 + (q + k) % 5);
+      a.insertBackUncompressed(Index(i), k) = double(1 + (q + k) % 5);
     }
   for (Index j = 0; j < 2; ++j)
     for (Index t = 0; t < 3; ++t) b.insert(3 * j + t, j) = double(t + 2);
   for (Index j = 0; j < 2; ++j)
     for (SpMat::InnerIterator bi(b, j); bi; ++bi)
-      for (SpMat::InnerIterator ai(a, bi.index()); ai; ++ai) expected[j][ai.index()] += ai.value() * bi.value();
+      for (SpMat::InnerIterator ai(a, Index(bi.index())); ai; ++ai) expected[j][ai.index()] += ai.value() * bi.value();
   SpMat c = a * b;
   VERIFY_IS_EQUAL(c.innerIndicesAreSorted(), c.outerSize());
   VERIFY_IS_EQUAL(c.nonZeros(), Index(expected[0].size() + expected[1].size()));
@@ -1163,6 +1259,792 @@ void test_pruned_product_row_vector() {
   }
   SparseMatrix<double, RowMajor> R = (P * Q * S).pruned();
   VERIFY_IS_APPROX(MatrixXd(R.toDense()), MatrixXd(P.toDense() * Q.toDense() * S.toDense()));
+}
+
+// With OpenMP, the row-major sparse-dense kernels for an lhs without compressed storage read nonZerosEstimate() from
+// its evaluator to decide on threading. n is chosen so that both views exceed their 20000-entry threshold.
+// D.sparseView() * B evaluates the view first (nested_eval<., Dynamic>); the other products pass it to the kernels.
+template <int Order>
+void test_sparse_view_dense_product() {
+  using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
+  using RowMajorMat = Matrix<double, Dynamic, Dynamic, RowMajor>;
+  const Index n = 256;
+  const DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
+  const SparseMatrix<double, Order> A = D.sparseView();
+  const VectorXd v = VectorXd::Random(n);
+  const RowMajorMat B = RowMajorMat::Random(n, 3);
+  const VectorXd refv = D * v;
+  const MatrixXd refB = D * B;
+
+  VERIFY_IS_EQUAL(nonzeros_estimate(D.sparseView()), n * n);
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.pruned()), A.nonZeros());
+  VERIFY(A.nonZeros() > 20000);
+
+  VectorXd resv = D.sparseView() * v;
+  VERIFY_IS_APPROX(resv, refv);
+  resv = A.pruned() * v;
+  VERIFY_IS_APPROX(resv, refv);
+  MatrixXd resB = D.sparseView() * B;
+  VERIFY_IS_APPROX(resB, refB);
+  resB = A.pruned() * B;
+  VERIFY_IS_APPROX(resB, refB);
+}
+
+// Non-const real() and imag() return a CwiseUnaryView, which reaches the same kernels with a vector rhs.
+template <int Order>
+void test_sparse_unary_view_dense_product() {
+  using Scalar = std::complex<double>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic, Order>;
+  using RealMat = Matrix<double, Dynamic, Dynamic, Order>;
+  using RowMajorMat = Matrix<double, Dynamic, Dynamic, RowMajor>;
+  const Index n = 256;
+  const DenseMat D = (RealMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), Scalar(0));
+  SparseMatrix<Scalar, Order> A = D.sparseView();
+  const VectorXd v = VectorXd::Random(n);
+  const RowMajorMat B = RowMajorMat::Random(n, 3);
+
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.real()), A.nonZeros());
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.imag()), A.nonZeros());
+  VERIFY(A.nonZeros() > 20000);
+
+  VectorXd resv = A.real() * v;
+  VERIFY_IS_APPROX(resv, (D.real() * v).eval());
+  resv = A.imag() * v;
+  VERIFY_IS_APPROX(resv, (D.imag() * v).eval());
+  MatrixXd resB = A.real() * B;
+  VERIFY_IS_APPROX(resB, (D.real() * B).eval());
+  resB = A.imag() * B;
+  VERIFY_IS_APPROX(resB, (D.imag() * B).eval());
+}
+
+// An inner panel of a sparse expression derives from SparseCompressedBase but has no storage arrays: the sparse-dense
+// kernels must read it through its evaluator, for a vector, a column-major and a row-major rhs. The panel exceeds the
+// 20000-entry threshold of the OpenMP kernels. The row-major rhs has two columns at compile time: with Dynamic columns
+// the product copies the panel into a SparseMatrix first and never reaches the evaluator path.
+template <int Order>
+void test_sparse_expression_panel_dense_product() {
+  using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
+  using RowMajorMat = Matrix<double, Dynamic, 2, RowMajor>;
+  const Index n = 256, start = 40, size = 160;
+  const DenseMat D1 = random_sparse_dense<DenseMat>(n, n, 0.5);
+  const DenseMat D2 = random_sparse_dense<DenseMat>(n, n, 0.5);
+  const SparseMatrix<double, Order> A1 = D1.sparseView(), A2 = D2.sparseView();
+  const DenseMat ref =
+      Order == RowMajor ? DenseMat((D1 + D2).middleRows(start, size)) : DenseMat((D1 + D2).middleCols(start, size));
+  const auto panel = (A1 + A2).innerVectors(start, size);
+  STATIC_CHECK((internal::has_compressed_access<std::decay_t<decltype(A1.innerVectors(start, size))>>::value));
+  STATIC_CHECK((!internal::has_compressed_access<std::decay_t<decltype(panel)>>::value));
+  STATIC_CHECK((!internal::nested_eval<std::decay_t<decltype(panel)>, RowMajorMat::ColsAtCompileTime>::Evaluate));
+  VERIFY(panel.nonZeros() > 20000);
+  const VectorXd v = VectorXd::Random(ref.cols());
+  const MatrixXd C = MatrixXd::Random(ref.cols(), 3);
+  const RowMajorMat B = RowMajorMat::Random(ref.cols(), 2);
+
+  VectorXd resv = panel * v;
+  VERIFY_IS_APPROX(resv, (ref * v).eval());
+  MatrixXd res = panel * C;
+  VERIFY_IS_APPROX(res, (ref * C).eval());
+  res = panel * B;
+  VERIFY_IS_APPROX(res, (ref * B).eval());
+  res += panel * B;
+  VERIFY_IS_APPROX(res, (2 * ref * B).eval());
+}
+
+// A sparse-sparse product evaluates a dense-backed view first: it reserves nonZerosEstimate() entries, size() for that
+// view, and traverses a column of its lhs once per rhs entry. A pruned sparse operand is passed through.
+template <int Order>
+void test_sparse_view_sparse_product() {
+  using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
+  using SpMat = SparseMatrix<double, Order>;
+  using OtherSpMat = SparseMatrix<double, Order == ColMajor ? RowMajor : ColMajor>;
+  using DenseView = SparseView<DenseMat>;
+  using SparseOperandView = SparseView<SpMat>;
+  STATIC_CHECK(
+      (std::is_same<typename internal::nested_eval<DenseView, Dynamic>::type, typename DenseView::PlainObject>::value));
+  STATIC_CHECK(
+      (!std::is_same<typename internal::nested_eval<DenseView, 1>::type, typename DenseView::PlainObject>::value));
+  STATIC_CHECK((!std::is_same<typename internal::nested_eval<SparseOperandView, Dynamic>::type,
+                              typename SparseOperandView::PlainObject>::value));
+
+  const Index n = 200;
+  const DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
+  const SpMat A = D.sparseView();
+  const SpMat S = random_sparse_dense<DenseMat>(n, n, 0.05).sparseView();
+  const MatrixXd denseS = S.toDense();
+
+  SpMat C = D.sparseView() * S;
+  VERIFY_IS_APPROX(C.toDense(), (D * denseS).eval());
+  C = S * D.sparseView();
+  VERIFY_IS_APPROX(C.toDense(), (denseS * D).eval());
+  C = A.pruned() * S;
+  VERIFY_IS_APPROX(C.toDense(), (D * denseS).eval());
+  C = S * A.pruned();
+  VERIFY_IS_APPROX(C.toDense(), (denseS * D).eval());
+  OtherSpMat Ct = D.sparseView() * S;
+  VERIFY_IS_APPROX(Ct.toDense(), (D * denseS).eval());
+
+  // The identity view has n entries; reserving its size() would take n * n.
+  max_sparse_reallocation = 0;
+  C = DenseMat::Identity(n, n).sparseView() * S;
+  VERIFY_IS_APPROX(C.toDense(), denseS);
+  VERIFY(max_sparse_reallocation < n * n / 4);
+}
+
+// dst += lhs * rhs and dst -= lhs * rhs, and with a scalar factor, against the dense sums: a destination with
+// spare capacity, an explicit zero, a cancelled entry, an empty product, an inner panel of a matrix and a sparse
+// vector.
+template <typename Scalar, int DstOrder>
+void test_sparse_product_add_assign() {
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  SparseMatrix<Scalar> a(5, 4), b(4, 6);
+  a.insert(0, 0) = Scalar(1);
+  a.insert(3, 0) = Scalar(2);
+  a.insert(1, 2) = Scalar(-3);
+  a.insert(4, 3) = Scalar(5);
+  b.insert(0, 1) = Scalar(2);
+  b.insert(2, 1) = Scalar(1);
+  b.insert(0, 4) = Scalar(-1);
+  b.insert(3, 4) = Scalar(3);
+  Dense ad = a.toDense(), bd = b.toDense();
+
+  // c(0, 1) cancels the product, c(2, 2) is an explicit zero, column 3 and row 2 have no product entries.
+  Dst c(5, 6);
+  c.insert(0, 1) = Scalar(-2);
+  c.insert(2, 2) = Scalar(0);
+  c.insert(2, 3) = Scalar(7);
+  c.insert(4, 0) = Scalar(1);
+  c.insert(4, 4) = Scalar(-4);
+  VERIFY(!c.isCompressed());
+  Dense cd = c.toDense();
+  Index patternSize = 9;  // the 5 of c and the 6 of the product, sharing (0, 1) and (4, 4)
+
+  Dst sum = c;
+  sum += a * b;
+  VERIFY(sum.isCompressed());
+  VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+  VERIFY_IS_EQUAL(sum.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(sum.coeff(0, 1), Scalar(0));
+  VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(cd + ad * bd));
+  sum -= a * b;
+  VERIFY_IS_EQUAL(sum.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(Dense(sum.toDense()), cd);
+
+  Scalar alpha = Scalar(3);
+  sum = c;
+  sum += alpha * (a * b);
+  VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(cd + alpha * (ad * bd)));
+  sum -= (a * b) * alpha;
+  VERIFY_IS_EQUAL(Dense(sum.toDense()), cd);
+
+  // An empty product leaves the pattern and the values of dst, now compressed.
+  sum = c;
+  sum += a * SparseMatrix<Scalar>(4, 6);
+  VERIFY(sum.isCompressed());
+  VERIFY_IS_EQUAL(sum.nonZeros(), Index(5));
+  VERIFY_IS_EQUAL(Dense(sum.toDense()), cd);
+  // An empty dst takes the pattern of the product.
+  Dst empty(5, 6);
+  empty += a * b;
+  VERIFY_IS_EQUAL(empty.nonZeros(), Index(6));
+  VERIFY_IS_EQUAL(Dense(empty.toDense()), Dense(ad * bd));
+
+  // The operands may be dst itself.
+  Dst square(4, 4);
+  Dense squared = Dense::Zero(4, 4);
+  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Scalar(k + 1);
+  square.insert(2, 2) = Scalar(-1);
+  squared = square.toDense();
+  square += square * square;
+  VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(squared + squared * squared));
+  squared = square.toDense();
+  square -= square.transpose() * square;
+  VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(squared - squared.transpose() * squared));
+
+  // An inner panel of a larger matrix.
+  SparseMatrix<Scalar, DstOrder> big(DstOrder == ColMajor ? 5 : 8, DstOrder == ColMajor ? 8 : 6);
+  big.insert(1, 1) = Scalar(4);
+  big.insert(4, 5) = Scalar(2);
+  Dense bigd = big.toDense();
+  big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) += a * b;
+  if (DstOrder == ColMajor)
+    bigd.middleCols(1, 6) += ad * bd;
+  else
+    bigd.middleRows(1, 5) += ad * bd;
+  VERIFY_IS_EQUAL(Dense(big.toDense()), bigd);
+  // Merged with the panel: a scaled and a pruned product.
+  big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) -= alpha * (a * b);
+  big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) += (a * b).pruned();
+  if (DstOrder == ColMajor)
+    bigd.middleCols(1, 6) += ad * bd - alpha * (ad * bd);
+  else
+    bigd.middleRows(1, 5) += ad * bd - alpha * (ad * bd);
+  VERIFY_IS_EQUAL(Dense(big.toDense()), bigd);
+
+  // A sparse vector.
+  using DenseVector = Matrix<Scalar, Dynamic, 1>;
+  SparseVector<Scalar> v(5), w(4);
+  v.insert(1) = Scalar(2);
+  v.insert(3) = Scalar(-1);
+  w.insert(0) = Scalar(3);
+  w.insert(2) = Scalar(1);
+  DenseVector vd = v.toDense();
+  v += a * w;
+  VERIFY_IS_EQUAL(DenseVector(v.toDense()), DenseVector(vd + ad * w.toDense()));
+  v -= (a * w) * alpha;
+  v += (a * w).pruned();
+  VERIFY_IS_EQUAL(DenseVector(v.toDense()),
+                  DenseVector(vd + ad * w.toDense() - (ad * w.toDense()) * alpha + ad * w.toDense()));
+
+  // A compressed dst whose pattern holds the product's takes it into its own values, keeping its storage.
+  Dst held = c;
+  held += a * b;
+  held.makeCompressed();
+  Dense heldd = held.toDense();
+  const Scalar* heldValues = held.valuePtr();
+  held += a * b;
+  VERIFY(held.valuePtr() == heldValues);
+  VERIFY_IS_EQUAL(held.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(Dense(held.toDense()), Dense(heldd + ad * bd));
+  held -= alpha * (a * b);
+  VERIFY(held.valuePtr() == heldValues);
+  VERIFY_IS_EQUAL(Dense(held.toDense()), Dense(heldd + ad * bd - alpha * (ad * bd)));
+
+  // A vector of the product outside the pattern of dst ends the in-place sum: dst gains the entry, and the vectors
+  // before it, already summed, are not summed again.
+  Dst partial = held;
+  partial.prune([](Index i, Index j, const Scalar&) { return !(i == 4 && j == 4); });
+  VERIFY(partial.isCompressed());
+  Dense partiald = partial.toDense();
+  partial += a * b;
+  VERIFY_IS_EQUAL(partial.innerIndicesAreSorted(), partial.outerSize());
+  VERIFY_IS_EQUAL(partial.nonZeros(), patternSize);
+  VERIFY_IS_EQUAL(Dense(partial.toDense()), Dense(partiald + ad * bd));
+
+  // dst in an operand is summed out of place, whatever its pattern.
+  Dst diagonal(4, 4);
+  for (Index k = 0; k < 4; ++k) diagonal.insert(k, k) = Scalar(k + 2);
+  diagonal.makeCompressed();
+  Dense diagonald = diagonal.toDense();
+  diagonal += diagonal * diagonal;
+  VERIFY_IS_EQUAL(Dense(diagonal.toDense()), Dense(diagonald + diagonald * diagonald));
+  diagonald = diagonal.toDense();
+  diagonal -= diagonal.transpose() * diagonal.innerVectors(0, 4);
+  VERIFY_IS_EQUAL(Dense(diagonal.toDense()), Dense(diagonald - diagonald.transpose() * diagonald));
+}
+
+// dst += (a * b).pruned(reference, epsilon) and -= prune the product before adding dst: an entry of the product alone
+// is kept only above the tolerance, an entry of dst alone always, and an entry of both is c + the pruned product, or
+// c + 0 where the product was pruned. The result equals dst + the pruned product, built through a temporary.
+template <typename Scalar, int DstOrder>
+void test_sparse_product_add_assign_pruned() {
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  using Real = typename NumTraits<Scalar>::Real;
+  SparseMatrix<Scalar> a(5, 4), b(4, 6);
+  a.insert(0, 0) = Scalar(1);
+  a.insert(3, 0) = Scalar(Real(1) / Real(1024));
+  a.insert(1, 2) = Scalar(-3);
+  a.insert(4, 3) = Scalar(5);
+  a.insert(2, 3) = Scalar(Real(1) / Real(4096));
+  b.insert(0, 1) = Scalar(2);
+  b.insert(2, 1) = Scalar(1);
+  b.insert(0, 4) = Scalar(-1);
+  b.insert(3, 4) = Scalar(3);
+  b.insert(3, 5) = Scalar(Real(1) / Real(2));
+  // The product: (0,1) 2, (3,1) 1/512, (1,1) -3, (0,4) -1, (3,4) -1/1024, (4,4) 15, (2,4) 3/4096, (4,5) 5/2,
+  // (2,5) 1/8192. A tolerance of 1/100 prunes (3,1), (3,4), (2,4) and (2,5); c shares (3,1), (0,1) and (4,4).
+  // c(3, 1) holds a pruned entry, c(0, 1) cancels a kept one, c(2, 2) is an explicit zero, c(1, 3) is c's alone.
+  Dst c(5, 6);
+  c.insert(3, 1) = Scalar(7);
+  c.insert(0, 1) = Scalar(-2);
+  c.insert(2, 2) = Scalar(0);
+  c.insert(1, 3) = Scalar(Real(1) / Real(4096));
+  c.insert(4, 4) = Scalar(1);
+  c.makeCompressed();
+  for (Real tolerance : {Real(0), Real(1) / Real(100)}) {
+    SparseMatrix<Scalar, DstOrder> product = (a * b).pruned(Real(1), tolerance);
+    Dst expected = c + product;
+    Dst sum = c;
+    sum += (a * b).pruned(Real(1), tolerance);
+    VERIFY(sum.isCompressed());
+    VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+    VERIFY_IS_EQUAL(sum.nonZeros(), expected.nonZeros());
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(tolerance > Real(0) ? 8 : 11));
+    VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(expected.toDense()));
+    VERIFY_IS_EQUAL(sum.coeff(3, 1), Scalar(tolerance > Real(0) ? Scalar(7) : Scalar(7) + Scalar(Real(1) / Real(512))));
+    VERIFY_IS_EQUAL(sum.coeff(1, 3), Scalar(Real(1) / Real(4096)));
+    expected = c - product;
+    sum = c;
+    sum -= (a * b).pruned(Real(1), tolerance);
+    VERIFY_IS_EQUAL(sum.nonZeros(), expected.nonZeros());
+    VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(expected.toDense()));
+    // An uncompressed dst, read through its inner nonzeros.
+    Dst uncompressed = c;
+    uncompressed.reserve(Matrix<Index, Dynamic, 1>::Constant(c.outerSize(), 2));
+    VERIFY(!uncompressed.isCompressed());
+    uncompressed += (a * b).pruned(Real(1), tolerance);
+    VERIFY_IS_EQUAL(Dense(uncompressed.toDense()), Dense((c + product).toDense()));
+  }
+  // The operands may be dst itself.
+  Dst square(4, 4);
+  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Scalar(k + 1);
+  square.insert(2, 2) = Scalar(Real(1) / Real(1024));
+  square.makeCompressed();
+  Dst expected = square + Dst((square * square).pruned(Real(1), Real(1) / Real(100)));
+  square += (square * square).pruned(Real(1), Real(1) / Real(100));
+  VERIFY_IS_EQUAL(square.nonZeros(), expected.nonZeros());
+  VERIFY_IS_EQUAL(Dense(square.toDense()), Dense(expected.toDense()));
+}
+
+#ifdef EIGEN_EXCEPTIONS
+// A scalar whose + throws once countdown() additions have been made, when countdown() is positive.
+struct throwing_sum_scalar {
+  struct error {};
+  long v;
+  throwing_sum_scalar(long x = 0) : v(x) {}
+  static int& countdown() {
+    static int count = -1;
+    return count;
+  }
+  throwing_sum_scalar operator+(const throwing_sum_scalar& b) const {
+    if (countdown() > 0) {
+      --countdown();
+      if (countdown() == 0) throw error();
+    }
+    return throwing_sum_scalar(v + b.v);
+  }
+  throwing_sum_scalar& operator+=(const throwing_sum_scalar& b) { return *this = *this + b; }
+  throwing_sum_scalar operator-(const throwing_sum_scalar& b) const { return throwing_sum_scalar(v - b.v); }
+  throwing_sum_scalar& operator-=(const throwing_sum_scalar& b) { return *this = *this - b; }
+  throwing_sum_scalar operator-() const { return throwing_sum_scalar(-v); }
+  throwing_sum_scalar operator*(const throwing_sum_scalar& b) const { return throwing_sum_scalar(v * b.v); }
+  bool operator==(const throwing_sum_scalar& b) const { return v == b.v; }
+  bool operator!=(const throwing_sum_scalar& b) const { return v != b.v; }
+};
+
+namespace Eigen {
+template <>
+struct NumTraits<throwing_sum_scalar> : GenericNumTraits<throwing_sum_scalar> {
+  using Real = throwing_sum_scalar;
+  using NonInteger = throwing_sum_scalar;
+  using Nested = throwing_sum_scalar;
+  using Literal = throwing_sum_scalar;
+  static constexpr int IsComplex = 0;
+  static constexpr int IsInteger = 0;
+  static constexpr int IsSigned = 1;
+  static constexpr int RequireInitialization = 1;
+  static constexpr int ReadCost = 1;
+  static constexpr int AddCost = 1;
+  static constexpr int MulCost = 1;
+};
+}  // namespace Eigen
+#endif
+
+// A += whose sum outgrows the StorageIndex after taking some vectors in place gives the basic exception guarantee: dst
+// stays a valid matrix, each of its vectors holds either its old values or its sum, and none is added to twice. Column
+// 0 of the product lies in the pattern of c and is added in place; the full sum needs 144 entries, which a signed char
+// index cannot count. dst = dst + product goes through a temporary and leaves dst unchanged. A custom scalar whose +
+// throws partway through a vector added in place leaves that vector unchanged too.
+template <typename = void>
+void test_sparse_product_add_assign_throw_guarantee() {
+#ifdef EIGEN_EXCEPTIONS
+  using Mat = SparseMatrix<double, ColMajor, signed char>;
+  const int n = 12;
+  Mat a(n, n), b(n, n), c(n, n);
+  for (int i = 0; i < n; ++i) a.insert(i, 0) = 1.0 + i;
+  for (int j = 0; j < n; ++j) b.insert(0, j) = 1.0;
+  for (int i = 0; i < n; ++i) c.insert(i, 0) = 100.0;
+  a.makeCompressed();
+  b.makeCompressed();
+  c.makeCompressed();
+  MatrixXd cd = c.toDense(), pd = a.toDense() * b.toDense();
+
+  Mat sum = c;
+  VERIFY(throws_bad_alloc([&] { sum = sum + a * b; }));
+  VERIFY_IS_EQUAL(MatrixXd(sum.toDense()), cd);
+
+  VERIFY(throws_bad_alloc([&] { sum += a * b; }));
+  VERIFY_IS_EQUAL(sum.nonZeros(), Index(n));
+  VERIFY(sum.isCompressed());
+  MatrixXd sd = sum.toDense();
+  for (Index j = 0; j < n; ++j) VERIFY(sd.col(j) == cd.col(j) || sd.col(j) == MatrixXd(cd.col(j) + pd.col(j)));
+
+  // The product's 3 terms take no addition; the merge c + p of a custom scalar then throws at the countdown-th entry of
+  // the column, which is added in place.
+  using T = throwing_sum_scalar;
+  SparseMatrix<T> ta(3, 1), tb(1, 1), tc(3, 1);
+  for (int i = 0; i < 3; ++i) {
+    ta.insert(i, 0) = T(i + 1);
+    tc.insert(i, 0) = T(10 * (i + 1));
+  }
+  tb.insert(0, 0) = T(1);
+  ta.makeCompressed();
+  tb.makeCompressed();
+  tc.makeCompressed();
+  for (int countdown : {1, 2, 3}) {
+    SparseMatrix<T> tsum = tc;
+    const T* values = tsum.valuePtr();
+    T::countdown() = countdown;
+    bool threw = false;
+    try {
+      tsum += ta * tb;
+    } catch (const throwing_sum_scalar::error&) {
+      threw = true;
+    }
+    T::countdown() = -1;
+    VERIFY(threw);
+    VERIFY(tsum.valuePtr() == values);
+    for (int i = 0; i < 3; ++i) VERIFY_IS_EQUAL(tsum.coeff(i, 0).v, long(10 * (i + 1)));
+  }
+  // Without a throw, the same update is in place.
+  SparseMatrix<T> tsum = tc;
+  const T* values = tsum.valuePtr();
+  tsum += ta * tb;
+  VERIFY(tsum.valuePtr() == values);
+  for (int i = 0; i < 3; ++i) VERIFY_IS_EQUAL(tsum.coeff(i, 0).v, long(11 * (i + 1)));
+#endif
+}
+
+// Edges of the in-place sum. Its sums start at -0, so an entry of dst that is -0 stays -0 whether or not a term reaches
+// it, as in a fused sum out of place, which copies c where the product has no entry. (dst + product through a
+// temporary computes -0 + 0 = +0 there instead.) A dst with fewer entries than its inner size is summed out of place,
+// to the same result. An integer dst -= a product with the most negative value does not negate it: c - x * y is
+// defined, -y is not.
+template <typename = void>
+void test_sparse_product_add_assign_in_place_edges() {
+  SparseMatrix<double> a(3, 2), b(2, 2);
+  a.insert(0, 0) = 1;
+  a.insert(1, 0) = -0.0;
+  b.insert(0, 0) = 2;
+  b.insert(1, 1) = 3;
+  // The product: (0, 0) 2, (1, 0) -0, and column 1 empty. c(2, 0) is -0 and unreached, c(1, 0) -0 + -0.
+  SparseMatrix<double> c(3, 2);
+  c.insert(0, 0) = 5;
+  c.insert(1, 0) = -0.0;
+  c.insert(2, 0) = -0.0;
+  c.insert(1, 1) = -0.0;
+  c.makeCompressed();
+  for (bool inPlace : {true, false}) {
+    SparseMatrix<double> sum = c;
+    if (!inPlace) sum.uncompress();
+    const double* values = sum.valuePtr();
+    sum += a * b;
+    VERIFY(!inPlace || sum.valuePtr() == values);
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(4));
+    VERIFY_IS_EQUAL(sum.coeff(0, 0), 7.0);
+    VERIFY(std::signbit(sum.coeff(1, 0)) && sum.coeff(1, 0) == 0.0);
+    VERIFY(std::signbit(sum.coeff(2, 0)) && sum.coeff(2, 0) == 0.0);
+    VERIFY(std::signbit(sum.coeff(1, 1)) && sum.coeff(1, 1) == 0.0);
+  }
+
+  // A tall dst: 2 entries, 1000 rows.
+  SparseMatrix<double> tallA(1000, 1), tallB(1, 2), tall(1000, 2);
+  tallA.insert(998, 0) = 2;
+  tallB.insert(0, 0) = 3;
+  tall.insert(998, 0) = 1;
+  tall.insert(5, 1) = 4;
+  tall.makeCompressed();
+  tall += tallA * tallB;
+  VERIFY_IS_EQUAL(tall.nonZeros(), Index(2));
+  VERIFY_IS_EQUAL(tall.coeff(998, 0), 7.0);
+  VERIFY_IS_EQUAL(tall.coeff(5, 1), 4.0);
+
+  // Fused -= sums -x y after the identity -0, so a product entry that cancels to +0 gives +0 + c = +0 at c = -0, where
+  // c - p through a temporary gives -0; an entry of c that no term reaches stays -0, as c - 0 does.
+  SparseMatrix<double> cancelA(2, 2), cancelB(2, 1), cancel(2, 1);
+  cancelA.insert(0, 0) = 1;
+  cancelA.insert(0, 1) = 1;
+  cancelB.insert(0, 0) = 1;
+  cancelB.insert(1, 0) = -1;
+  cancel.insert(0, 0) = -0.0;
+  cancel.insert(1, 0) = -0.0;
+  cancel.makeCompressed();
+  for (bool inPlace : {true, false}) {
+    SparseMatrix<double> sum = cancel;
+    if (!inPlace) sum.uncompress();
+    const double* values = sum.valuePtr();
+    sum -= cancelA * cancelB;
+    VERIFY(!inPlace || sum.valuePtr() == values);
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(2));
+    VERIFY(!std::signbit(sum.coeff(0, 0)) && sum.coeff(0, 0) == 0.0);
+    VERIFY(std::signbit(sum.coeff(1, 0)) && sum.coeff(1, 0) == 0.0);
+  }
+
+  SparseMatrix<int> x(1, 1), y(1, 1), z(1, 1);
+  x.insert(0, 0) = 1;
+  y.insert(0, 0) = (std::numeric_limits<int>::min)();
+  z.insert(0, 0) = -1;
+  z.makeCompressed();
+  z -= x * y;
+  VERIFY_IS_EQUAL(z.coeff(0, 0), (std::numeric_limits<int>::max)());
+}
+
+// bool, half and bfloat16 are arithmetic to sparse_sum_has_identity, so += takes the fused path, whose in-place sums
+// start at bool(0) or -0, and half and bfloat16 -= negates each rhs value. Each equals the sum through a temporary
+// product, in place and out of place.
+template <typename Dst>
+void sparse_product_sub_assign_narrow(const Dst&, const Dst&, const Dst&, std::false_type) {}
+template <typename Dst>
+void sparse_product_sub_assign_narrow(const Dst& a, const Dst& b, const Dst& c, std::true_type) {
+  Dst sum = c;
+  const typename Dst::Scalar* values = sum.valuePtr();
+  sum -= a * b;
+  VERIFY(c.nonZeros() < c.innerSize() || sum.valuePtr() == values);
+  VERIFY(sum.toDense() == Dst(c - Dst(a * b)).toDense());
+}
+template <typename Scalar>
+void test_sparse_product_add_assign_narrow() {
+  using Dst = SparseMatrix<Scalar>;
+  // The product: (0, 0) 1, (1, 0) 3, (2, 0) 2, (0, 2) 2, (2, 2) 4.
+  Dst a(3, 2), b(2, 3);
+  a.insert(0, 0) = Scalar(1);
+  a.insert(2, 0) = Scalar(2);
+  a.insert(1, 1) = Scalar(3);
+  b.insert(0, 0) = Scalar(1);
+  b.insert(1, 0) = Scalar(1);
+  b.insert(0, 2) = Scalar(1);
+  for (bool held : {false, true}) {
+    Dst c(3, 3);
+    c.insert(0, 1) = Scalar(1);
+    if (held) {
+      c.insert(0, 0) = Scalar(1);
+      c.insert(1, 0) = Scalar(1);
+      c.insert(2, 0) = Scalar(1);
+      c.insert(0, 2) = Scalar(1);
+      c.insert(2, 2) = Scalar(1);
+    }
+    c.makeCompressed();
+    Dst sum = c;
+    const Scalar* values = sum.valuePtr();
+    sum += a * b;
+    VERIFY(!held || sum.valuePtr() == values);
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(6));
+    VERIFY(sum.toDense() == Dst(c + Dst(a * b)).toDense());
+    sparse_product_sub_assign_narrow(a, b, c, internal::bool_constant<!std::is_same<Scalar, bool>::value>());
+  }
+}
+
+// The rounding of dst ?= lhs * rhs and dst ?= alpha * (lhs * rhs), with values whose sums depend on their order but
+// are exact under FMA contraction. With e = 2^-53, fl(fl(e + 1) + e) = 1 and fl(fl(e + e) + 1) = 1 + 2^-52, so dst
+// must come after the terms; and 3 fl(1 + e) = 3 but fl(3 + 3e) = 3 + 2^-51, so alpha must scale the finished sum.
+// For a column-major dst, each case is checked on the marked, direct and appended paths of the accumulator, on its
+// sorting network, and in place; a row-major dst takes the transposed problem, whose terms come in the same order.
+template <int DstOrder>
+void test_sparse_product_add_assign_rounding() {
+  using Dst = SparseMatrix<double, DstOrder>;
+  using Dense = MatrixXd;
+  double e = std::ldexp(1.0, -53);
+  // lhs is rows x 2 and rhs 2 x cols, so that each entry (i, j) of the product sums lhs(i, 0) * rhs(0, j) first.
+  // Column 0 of lhs holds `first` at row 0 and 1 at each row of pad, column 1 holds `second` at row 0. Column 0 of
+  // rhs is (0, 1) if marked, which makes the next vector marked, and its last column is (1, 1). dst holds c at
+  // (0, cols - 1) and, if held, zeros at the other entries of the product. Entry (0, cols - 1) must be
+  // c + s(first + second), each operation rounded, with s(p) = p, -p, alpha p or -alpha p.
+  auto run = [&](Index rows, const std::vector<Index>& pad, bool marked, bool held, double first, double second,
+                 double c, double alpha, bool subtract) {
+    Index cols = marked ? 2 : 1;
+    SparseMatrix<double> lhs(rows, 2), rhs(2, cols), dst(rows, cols);
+    lhs.insert(0, 0) = first;
+    for (Index i : pad) lhs.insert(i, 0) = 1;
+    lhs.insert(0, 1) = second;
+    if (marked) rhs.insert(1, 0) = 1;
+    rhs.insert(0, cols - 1) = 1;
+    rhs.insert(1, cols - 1) = 1;
+    dst.insert(0, cols - 1) = c;
+    if (held) {
+      for (Index i : pad) dst.insert(i, cols - 1) = 0;
+      if (marked) dst.insert(0, 0) = 0;
+    }
+    dst.makeCompressed();
+    double p = alpha == 0 ? first + second : alpha * (first + second);
+    double expected = subtract ? c - p : c + p;
+    Dense reference = dst.toDense();
+    Dense product = lhs.toDense() * rhs.toDense();
+    for (Index i : pad) VERIFY_IS_EQUAL(product(i, cols - 1), 1.0);
+    // The transposed problem for a row-major dst: dst^T ?= rhs^T * lhs^T.
+    SparseMatrix<double> lhsT = lhs.transpose(), rhsT = rhs.transpose();
+    const SparseMatrix<double>& l = DstOrder == ColMajor ? lhs : rhsT;
+    const SparseMatrix<double>& r = DstOrder == ColMajor ? rhs : lhsT;
+    Dst sum;
+    if (DstOrder == ColMajor)
+      sum = dst;
+    else
+      sum = dst.transpose();
+    const double* values = sum.valuePtr();
+    bool inPlace = held && sum.nonZeros() >= sum.innerSize();
+    if (alpha == 0 && !subtract)
+      sum += l * r;
+    else if (alpha == 0)
+      sum -= l * r;
+    else if (!subtract)
+      sum += alpha * (l * r);
+    else
+      sum -= (l * r) * alpha;
+    VERIFY(!inPlace || sum.valuePtr() == values);
+    Dense result = DstOrder == ColMajor ? Dense(sum.toDense()) : Dense(sum.toDense().transpose());
+    VERIFY_IS_EQUAL(result(0, cols - 1), expected);
+    Dense scaled = (alpha == 0 ? 1.0 : alpha) * product;
+    for (Index i = 1; i < rows; ++i)
+      VERIFY_IS_EQUAL(result(i, cols - 1), subtract ? reference(i, cols - 1) - scaled(i, cols - 1)
+                                                    : reference(i, cols - 1) + scaled(i, cols - 1));
+  };
+  std::vector<Index> none, dense, scattered;
+  for (Index k = 1; k <= 30; ++k) dense.push_back(k);
+  for (Index k = 1; k <= 30; ++k) scattered.push_back(k * 3000);
+  struct Path {
+    Index rows;
+    const std::vector<Index>* pad;
+    bool marked;
+  };
+  // network: 3 entries; direct: 33 entries in a range of 31, which a held dst of 31 entries takes in place; appended:
+  // 33 entries in a range of 90001; marked: the vector after one of a single entry.
+  for (const Path& path : {Path{4, &none, false}, Path{31, &dense, false}, Path{100000, &scattered, false},
+                           Path{100000, &scattered, true}}) {
+    for (bool held : {false, true}) {
+      // c after the terms: (e + 1) + e = 1, and e - (e + 1) = e - 1, as negated terms in order give.
+      run(path.rows, *path.pad, path.marked, held, e, 1, e, 0, false);
+      run(path.rows, *path.pad, path.marked, held, e, 1, e, 0, true);
+      // alpha scales the finished sum: 3 (1 + e) = 3, not 3 + 3e.
+      run(path.rows, *path.pad, path.marked, held, 1, e, 0, 3, false);
+      run(path.rows, *path.pad, path.marked, held, 1, e, 0, 3, true);
+    }
+  }
+  // A 1 x 1 dst, which holds the product in place once it has its entry.
+  for (bool subtract : {false, true}) {
+    run(1, none, false, true, e, 1, e, 0, subtract);
+    run(1, none, false, true, 1, e, 0, 3, subtract);
+  }
+
+  // alpha * (x * y) where alpha * y overflows or underflows, in place and out of place. A held c is an explicit 0, so
+  // that c + alpha p = 1e-100 differs from the c + x (alpha y) = 0 of scaling each rhs value.
+  for (bool held : {false, true}) {
+    for (double x : {1e-200, 1e300}) {
+      double y = x < 1 ? 1e200 : 1e-200, alpha = y;
+      SparseMatrix<double> lhs(1, 1), rhs(1, 1);
+      lhs.insert(0, 0) = x;
+      rhs.insert(0, 0) = y;
+      Dst sum(1, 1);
+      if (held) sum.insert(0, 0) = 0.0;
+      sum.makeCompressed();
+      Dst expected = sum + alpha * Dst(lhs * rhs);
+      sum += alpha * (lhs * rhs);
+      VERIFY_IS_EQUAL(sum.coeff(0, 0), expected.coeff(0, 0));
+      VERIFY((numext::isfinite)(sum.coeff(0, 0)) && sum.coeff(0, 0) != 0.0);
+    }
+  }
+
+  // A merged sum takes the signs of zeros from c + p, c + 0 and 0 + p, as the sum through a temporary product does:
+  // c = -0 at an index the product does not reach, and p = +0 by cancellation where c = -0.
+  {
+    SparseMatrix<double> lhs(3, 2), rhs(2, 1);
+    lhs.insert(0, 0) = 1;
+    lhs.insert(0, 1) = 1;
+    lhs.insert(1, 0) = -0.0;
+    rhs.insert(0, 0) = 1;
+    rhs.insert(1, 0) = -1;
+    for (bool held : {false, true}) {
+      Dst c(3, 1);
+      c.insert(0, 0) = -0.0;
+      c.insert(2, 0) = -0.0;
+      if (held) c.insert(1, 0) = -0.0;
+      c.makeCompressed();
+      Dst product = lhs * rhs, pruned = (lhs * rhs).pruned(1.0, -1.0);
+      auto check = [](const Dst& result, const Dst& expected) {
+        VERIFY_IS_EQUAL(result.nonZeros(), expected.nonZeros());
+        for (Index i = 0; i < 3; ++i) {
+          VERIFY_IS_EQUAL(result.coeff(i, 0), expected.coeff(i, 0));
+          VERIFY_IS_EQUAL(bool(std::signbit(result.coeff(i, 0))), bool(std::signbit(expected.coeff(i, 0))));
+        }
+      };
+      Dst sum = c;
+      sum += 1.0 * (lhs * rhs);
+      check(sum, Dst(c + 1.0 * product));
+      sum = c;
+      sum -= (lhs * rhs) * 1.0;
+      check(sum, Dst(c - product * 1.0));
+      sum = c;
+      sum += (lhs * rhs).pruned(1.0, -1.0);
+      check(sum, Dst(c + pruned));
+      sum = c;
+      sum -= (lhs * rhs).pruned(1.0, -1.0);
+      check(sum, Dst(c - pruned));
+    }
+  }
+
+  // A compressed dst whose later vector is unsorted: the leading vectors are added in place, once, and the rest out
+  // of place, to sorted vectors.
+  {
+    SparseMatrix<double> lhs(4, 4), rhs(4, 3);
+    for (Index k = 0; k < 4; ++k) {
+      lhs.insert(k, k) = double(k + 1);
+      lhs.insert((k + 1) % 4, k) = 1;
+    }
+    for (Index j = 0; j < 3; ++j) rhs.insert(j, j) = 2;
+    Dst dst = (lhs * rhs).pruned(1.0, -1.0);
+    for (Index k = 0; k < 4; ++k) dst.coeffRef(k, 1) += 1;  // vector 1 of a column-major dst gains entries
+    dst.coeffRef(3, 2) = 5;
+    dst.makeCompressed();
+    Index v = 1;
+    Index begin = dst.outerIndexPtr()[v], end = dst.outerIndexPtr()[v + 1];
+    VERIFY(end - begin >= 2);
+    std::reverse(dst.innerIndexPtr() + begin, dst.innerIndexPtr() + end);
+    VERIFY(dst.nonZeros() >= dst.innerSize());
+    Dense reference = dst.toDense();
+    Dst sum = dst;
+    sum += lhs * rhs;
+    VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+    VERIFY_IS_EQUAL(Dense(sum.toDense()), Dense(reference + lhs.toDense() * rhs.toDense()));
+  }
+}
+
+// Which compound assignments take dst as an addend: those into a SparseMatrix, a SparseVector or an inner panel of
+// one, from a sparse product of the scalar of dst. The difference negates the rhs values only for signed
+// floating-point and complex scalars, and otherwise subtracts the finished product.
+template <typename = void>
+void test_sparse_product_add_assign_selection() {
+  using SpMat = SparseMatrix<double>;
+  using Prod = Product<SpMat, SpMat, AliasFreeProduct>;
+  STATIC_CHECK((internal::sparse_product_moves_negation<SpMat, SpMat>::value));
+  using CSpMat = SparseMatrix<std::complex<float>>;
+  STATIC_CHECK((internal::sparse_product_moves_negation<CSpMat, SpMat>::value));
+  STATIC_CHECK(
+      !(internal::sparse_product_moves_negation<SparseMatrix<AnnoyingScalar>, SparseMatrix<AnnoyingScalar>>::value));
+  STATIC_CHECK(!(internal::sparse_product_moves_negation<SparseMatrix<unsigned>, SparseMatrix<unsigned>>::value));
+  STATIC_CHECK(!(internal::sparse_product_moves_negation<SparseMatrix<int>, SparseMatrix<int>>::value));
+  using CISpMat = SparseMatrix<std::complex<int>>;
+  STATIC_CHECK(!(internal::sparse_product_moves_negation<CISpMat, CISpMat>::value));
+  using QSpMat = SparseMatrix<noncommutative_scalar::Quaternion>;
+  STATIC_CHECK(!(internal::sparse_product_moves_negation<QSpMat, QSpMat>::value));
+  STATIC_CHECK((internal::sparse_product_takes_addend<SpMat, SpMat, SpMat>::value));
+  STATIC_CHECK((internal::sparse_product_takes_addend<SpMat, SpMat, Transpose<SpMat>>::value));
+  STATIC_CHECK((internal::sparse_product_takes_addend<SpMat, TriangularView<SpMat, Lower>,
+                                                      SparseMatrix<double, RowMajor>>::value));
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<SparseMatrix<float>, SpMat, SpMat>::value));
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<SpMat, SpMat, PermutationMatrix<Dynamic>>::value));
+  STATIC_CHECK((internal::sparse_product_takes_addend<SparseVector<double>, SpMat, SparseVector<double>>::value));
+  STATIC_CHECK((internal::sparse_product_takes_addend<Block<SpMat, Dynamic, Dynamic, true>, SpMat, SpMat>::value));
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<Block<SpMat, Dynamic, Dynamic, false>, SpMat, SpMat>::value));
+  STATIC_CHECK(
+      !(internal::sparse_product_takes_addend<Block<const SpMat, Dynamic, Dynamic, true>, SpMat, SpMat>::value));
+  using VecBlock = Block<SparseVector<double>, Dynamic, 1, true>;
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<VecBlock, SpMat, SparseVector<double>>::value));
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<Ref<SpMat>, SpMat, SpMat>::value));
+  STATIC_CHECK(!(internal::sparse_product_takes_addend<Map<SpMat>, SpMat, SpMat>::value));
+  STATIC_CHECK((internal::sparse_takes_scaled_product<SpMat, SpMat, SpMat, double>::value));
+  STATIC_CHECK(!(internal::sparse_takes_scaled_product<SpMat, SpMat, SpMat, float>::value));
+  // The specializations match the expressions that operator+= receives.
+  SpMat a(2, 2);
+  using Scaled = std::decay_t<decltype(2.0 * (a * a))>;
+  using ScaledRight = std::decay_t<decltype((a * a) * 2.0)>;
+  STATIC_CHECK((std::is_same<std::decay_t<decltype(a * a)>, Prod>::value));
+  STATIC_CHECK((std::is_same<Scaled, CwiseBinaryOp<internal::scalar_product_op<double, double>,
+                                                   const CwiseNullaryOp<internal::scalar_constant_op<double>,
+                                                                        const Matrix<double, Dynamic, Dynamic>>,
+                                                   const Prod>>::value));
+  STATIC_CHECK(
+      (std::is_same<ScaledRight, CwiseBinaryOp<internal::scalar_product_op<double, double>, const Prod,
+                                               const CwiseNullaryOp<internal::scalar_constant_op<double>,
+                                                                    const Matrix<double, Dynamic, Dynamic>>>>::value));
 }
 
 template <typename = void>
@@ -1392,6 +2274,203 @@ void test_selfadjoint_diagonal_narrow_index() {
   VERIFY_IS_EQUAL(right.nonZeros(), 2);
   VERIFY_IS_EQUAL(right.coeff(1, 1), 9.0);
   VERIFY_IS_EQUAL(farCoeff(right), SpMat::IsRowMajor ? 6.0 : 0.0);
+}
+
+// Checks the expressions that nest the sparse product xpr against the dense reference ref. A lazily evaluated
+// sparse product is iterated in the storage order of its evaluator, which its traits have to report.
+template <typename Xpr, typename DenseMat>
+void check_nested_lazy_sparse_product(const Xpr& xpr, const DenseMat& ref) {
+  using Scalar = typename Xpr::Scalar;
+  const bool rowMajor = (int(internal::evaluator<Xpr>::Flags) & RowMajorBit) != 0;
+  VERIFY_IS_EQUAL((int(internal::traits<Xpr>::Flags) & RowMajorBit) != 0, rowMajor);
+  VERIFY_IS_EQUAL(bool(xpr.eval().IsRowMajor), rowMajor);
+  VERIFY_IS_APPROX(xpr.eval().toDense(), ref);
+
+  const Scalar factor = internal::random<Scalar>();
+  SparseMatrix<Scalar, ColMajor> colRes;
+  SparseMatrix<Scalar, RowMajor> rowRes;
+  DenseMat denseRes;
+  VERIFY_IS_APPROX(colRes = xpr, ref);
+  VERIFY_IS_APPROX(rowRes = xpr, ref);
+  VERIFY_IS_APPROX(denseRes = xpr, ref);
+  VERIFY_IS_APPROX(colRes = xpr.transpose(), ref.transpose());
+  VERIFY_IS_APPROX(rowRes = xpr.transpose(), ref.transpose());
+  VERIFY_IS_APPROX(colRes = xpr.adjoint(), ref.adjoint());
+  VERIFY_IS_APPROX(colRes = xpr + xpr, ref + ref);
+  VERIFY_IS_APPROX(rowRes = xpr - xpr * factor, ref - ref * factor);
+  VERIFY_IS_APPROX(colRes = -xpr, -ref);
+  VERIFY_IS_APPROX(colRes = xpr.cwiseProduct(xpr), ref.cwiseProduct(ref));
+  VERIFY_IS_APPROX(colRes = xpr.template triangularView<Upper>(), DenseMat(ref.template triangularView<Upper>()));
+  VERIFY_IS_APPROX(rowRes = xpr.block(1, 0, ref.rows() - 1, ref.cols()), ref.block(1, 0, ref.rows() - 1, ref.cols()));
+  const DenseMat x = DenseMat::Random(ref.cols(), 2);
+  VERIFY_IS_APPROX(denseRes = xpr * x, ref * x);
+  VERIFY_IS_APPROX(colRes = xpr * factor, ref * factor);
+  // factor * (a * b) is evaluated as (factor * a) * b, a product that does not outlive the evaluator's construction.
+  VERIFY_IS_APPROX(colRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(rowRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(denseRes = factor * xpr, factor * ref);
+  VERIFY_IS_APPROX(colRes = (factor * xpr).transpose(), factor * ref.transpose());
+  VERIFY_IS_APPROX(rowRes = factor * xpr + factor * xpr, factor * ref + factor * ref);
+}
+
+// The operands are expressions whose evaluators refer to them: blocks, a sparse view and a triangular view.
+template <typename Scalar, int Order>
+void test_sparse_diagonal_product_nesting() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  const Index rows = internal::random<Index>(4, 12), cols = internal::random<Index>(4, 12);
+  DenseMat refS = DenseMat::Zero(rows, cols);
+  SparseMat s(rows, cols);
+  initSparse<Scalar>(0.5, refS, s);
+  const DenseVec dr = DenseVec::Random(rows), dc = DenseVec::Random(cols);
+  const DiagonalMatrix<Scalar, Dynamic> diagRows(dr), diagCols(dc);
+  const Index r0 = internal::random<Index>(0, rows - 2), nr = internal::random<Index>(1, rows - r0);
+  const Index c0 = internal::random<Index>(0, cols - 2), nc = internal::random<Index>(1, cols - c0);
+  const Index n = (std::min)(rows, cols);
+
+  check_nested_lazy_sparse_product(diagRows * s, DenseMat(diagRows * refS));
+  check_nested_lazy_sparse_product(s * diagCols, DenseMat(refS * diagCols));
+  check_nested_lazy_sparse_product(dc.asDiagonal() * s.transpose(), DenseMat(dc.asDiagonal() * refS.transpose()));
+  check_nested_lazy_sparse_product(s.adjoint() * dr.asDiagonal(), DenseMat(refS.adjoint() * dr.asDiagonal()));
+  check_nested_lazy_sparse_product(diagRows * s.middleCols(c0, nc), DenseMat(diagRows * refS.middleCols(c0, nc)));
+  check_nested_lazy_sparse_product(s.middleRows(r0, nr) * diagCols, DenseMat(refS.middleRows(r0, nr) * diagCols));
+  check_nested_lazy_sparse_product(dr.segment(r0, nr).asDiagonal() * s.middleRows(r0, nr),
+                                   DenseMat(dr.segment(r0, nr).asDiagonal() * refS.middleRows(r0, nr)));
+  check_nested_lazy_sparse_product(s.middleCols(c0, nc) * dc.segment(c0, nc).asDiagonal(),
+                                   DenseMat(refS.middleCols(c0, nc) * dc.segment(c0, nc).asDiagonal()));
+  check_nested_lazy_sparse_product(s.block(r0, c0, nr, nc) * dc.segment(c0, nc).asDiagonal(),
+                                   DenseMat(refS.block(r0, c0, nr, nc) * dc.segment(c0, nc).asDiagonal()));
+  check_nested_lazy_sparse_product((dr + dr).asDiagonal() * (s + s), DenseMat((dr + dr).asDiagonal() * (refS + refS)));
+  const Scalar factor = internal::random<Scalar>();
+  SparseMat res;
+  VERIFY_IS_APPROX(res = factor * (diagRows * refS.sparseView()), factor * (diagRows * refS));
+  VERIFY_IS_APPROX(res = factor * (refS.sparseView() * diagCols), factor * (refS * diagCols));
+  const DenseMat refUpper = refS.topLeftCorner(n, n).template triangularView<Upper>();
+  check_nested_lazy_sparse_product(dr.head(n).asDiagonal() * s.topLeftCorner(n, n).template triangularView<Upper>(),
+                                   DenseMat(dr.head(n).asDiagonal() * refUpper));
+  check_nested_lazy_sparse_product(s.topLeftCorner(n, n).template triangularView<Upper>() * dc.head(n).asDiagonal(),
+                                   DenseMat(refUpper * dc.head(n).asDiagonal()));
+}
+
+// A sparse selfadjoint view is assigned to a sparse matrix of another StorageIndex, and multiplied by one. The
+// scaled product is such a product: (factor * t) has the StorageIndex of the dense constant.
+template <typename Scalar, int Order>
+void test_sparse_selfadjoint_other_index() {
+  using SparseMat = SparseMatrix<Scalar, Order, int>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index size = internal::random<Index>(2, 12);
+  DenseMat refT = DenseMat::Zero(size, size), refUp = DenseMat::Zero(size, size);
+  SparseMat t(size, size), up(size, size);
+  initSparse<Scalar>(0.5, refT, t);
+  initSparse<Scalar>(0.5, refUp, up, ForceRealDiag | MakeUpperTriangular);
+  const DenseMat refA = refUp.template selfadjointView<Upper>();
+  const Scalar factor = internal::random<Scalar>();
+
+  SparseMatrix<Scalar, Order, long long> wide = up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(wide.toDense(), refA);
+  SparseMatrix<Scalar, Order, short> narrow = up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(narrow.toDense(), refA);
+  wide += up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(wide.toDense(), refA + refA);
+  narrow -= up.template selfadjointView<Upper>();
+  VERIFY_IS_APPROX(narrow.toDense(), DenseMat::Zero(size, size));
+
+  const SparseMatrix<Scalar, Order, long long> wideT = t;
+  VERIFY_IS_APPROX(wide = wideT * up.template selfadjointView<Upper>(), refT * refA);
+  VERIFY_IS_APPROX(wide = up.template selfadjointView<Upper>() * wideT, refA * refT);
+
+  SparseMat res;
+  VERIFY_IS_APPROX(res = factor * (t * up.template selfadjointView<Upper>()), factor * (refT * refA));
+  VERIFY_IS_APPROX(res = factor * (up.template selfadjointView<Upper>() * t), factor * (refA * refT));
+  VERIFY_IS_APPROX(res = (factor * (t * up.template selfadjointView<Upper>())).transpose(),
+                   (factor * (refT * refA)).transpose());
+  VERIFY_IS_APPROX(
+      res = factor * (t * up.template selfadjointView<Upper>()) + factor * (up.template selfadjointView<Upper>() * t),
+      factor * (refT * refA) + factor * (refA * refT));
+  VERIFY_IS_APPROX(res = factor * (t.adjoint() * up.template selfadjointView<Upper>()),
+                   factor * (refT.adjoint() * refA));
+}
+
+// The full matrix has up to twice the entries of the stored triangle. With short indices, the 19900 entries above the
+// diagonal of a 200 by 200 matrix make 39800, which fit a long long index and not a short one: a short destination
+// throws std::bad_alloc.
+template <int Order>
+void test_sparse_selfadjoint_index_limit() {
+  using ShortMat = SparseMatrix<double, Order, short>;
+  const Index size = 200;
+  ShortMat up(size, size);
+  Matrix<double, Dynamic, Dynamic> ref = Matrix<double, Dynamic, Dynamic>::Zero(size, size);
+  std::vector<Triplet<double, short>> triplets;
+  for (Index j = 0; j < size; ++j)
+    for (Index i = 0; i < j; ++i) {
+      const double value = double(1 + i + size * j);
+      triplets.emplace_back(short(i), short(j), value);
+      ref(i, j) = ref(j, i) = value;
+    }
+  up.setFromTriplets(triplets.begin(), triplets.end());
+  VERIFY_IS_EQUAL(up.nonZeros(), size * (size - 1) / 2);
+  const Matrix<double, Dynamic, Dynamic> refSym = ref.template selfadjointView<Upper>();
+
+  SparseMatrix<double, Order, long long> wide;
+  wide = up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(wide.nonZeros(), size * (size - 1));
+  VERIFY_IS_EQUAL(wide.toDense(), refSym);
+  wide.setZero();
+  wide += up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(wide.toDense(), refSym);
+
+  SparseMatrix<double, Order, int> mid;
+  mid = up.template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(mid.toDense(), refSym);
+
+#ifdef EIGEN_EXCEPTIONS
+  ShortMat narrow;
+  VERIFY(throws_bad_alloc([&] { narrow = up.template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow += up.template selfadjointView<Upper>(); }));
+#endif
+}
+
+// A 257 by 257 matrix fits a signed char destination when its stored inner indices do; one that would need inner index
+// 256 throws std::bad_alloc and leaves the destination as it was.
+template <int Order>
+void test_sparse_selfadjoint_narrow_coordinates() {
+  using IntMat = SparseMatrix<double, Order, int>;
+  using CharMat = SparseMatrix<double, Order, signed char>;
+  using DenseMat = Matrix<double, Dynamic, Dynamic>;
+  const Index size = 257;
+  const auto makeMatrix = [&](const std::vector<Triplet<double, int>>& triplets) {
+    IntMat m(size, size);
+    m.setFromTriplets(triplets.begin(), triplets.end());
+    return m;
+  };
+
+  const IntMat fits = makeMatrix({{2, 2, 1.0}, {10, 2, 2.0}, {100, 50, 3.0}});
+  DenseMat ref = DenseMat::Zero(size, size);
+  ref(2, 2) = 1.0;
+  ref(10, 2) = ref(2, 10) = 2.0;
+  ref(100, 50) = ref(50, 100) = 3.0;
+  CharMat narrow = fits.template selfadjointView<Lower>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+  narrow = fits.transpose().template selfadjointView<Upper>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+  const IntMat full = ref.sparseView();
+  narrow = full.template selfadjointView<Upper | Lower>();
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+
+#ifdef EIGEN_EXCEPTIONS
+  // A diagonal entry at inner index 256, and an off-diagonal entry at (200, 1), one of whose two mirror images needs
+  // inner index 200.
+  const IntMat diagonal = makeMatrix({{256, 256, 1.0}});
+  const IntMat offDiagonal = makeMatrix({{200, 1, 1.0}});
+  VERIFY(throws_bad_alloc([&] { narrow = diagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = diagonal.template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = offDiagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = offDiagonal.transpose().template selfadjointView<Upper>(); }));
+  const IntMat fullOffDiagonal = DenseMat(offDiagonal.toDense().template selfadjointView<Lower>()).sparseView();
+  VERIFY(throws_bad_alloc([&] { narrow = fullOffDiagonal.template selfadjointView<Upper | Lower>(); }));
+  VERIFY_IS_EQUAL(narrow.toDense(), ref);
+#endif
 }
 
 // Pruned selects the pruned product and drops the entries whose product row or column is empty.
@@ -1638,6 +2717,90 @@ void test_sparse_outer_operand_types() {
   }
 }
 
+template <typename Scalar, int Order>
+void test_sparse_dense_outer_product_nesting() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  using RowDenseVec = Matrix<Scalar, 1, Dynamic>;
+  const Index rows = internal::random<Index>(2, 12), cols = internal::random<Index>(2, 12);
+  const Index r = internal::random<Index>(0, rows - 1), c = internal::random<Index>(0, cols - 1);
+  DenseMat refS = DenseMat::Zero(rows, cols);
+  SparseMat s(rows, cols);
+  initSparse<Scalar>(0.5, refS, s);
+  const DenseVec v = DenseVec::Random(rows);
+  const RowDenseVec w = RowDenseVec::Random(cols);
+  const SparseVector<Scalar> sparseCol = s.col(c);
+  const SparseVector<Scalar, RowMajor> sparseRow = s.row(r);
+
+  // dense column * sparse row
+  check_nested_lazy_sparse_product(v * s.row(r), DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * s.middleRows(r, 1), DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * sparseRow, DenseMat(v * refS.row(r)));
+  check_nested_lazy_sparse_product(v * s.col(c).transpose(), DenseMat(v * refS.col(c).transpose()));
+  check_nested_lazy_sparse_product(v * sparseCol.adjoint(), DenseMat(v * refS.col(c).adjoint()));
+  check_nested_lazy_sparse_product((v + v) * (s.row(r) + sparseRow), DenseMat((v + v) * (refS.row(r) + refS.row(r))));
+  // sparse column * dense row
+  check_nested_lazy_sparse_product(s.col(c) * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(s.middleCols(c, 1) * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(sparseCol * w, DenseMat(refS.col(c) * w));
+  check_nested_lazy_sparse_product(s.row(r).transpose() * w, DenseMat(refS.row(r).transpose() * w));
+  check_nested_lazy_sparse_product(sparseRow.adjoint() * w, DenseMat(refS.row(r).adjoint() * w));
+  check_nested_lazy_sparse_product((s.col(c) + sparseCol) * (w + w), DenseMat((refS.col(c) + refS.col(c)) * (w + w)));
+}
+
+// An outer product has size1 * size2 entries; the product with a dense operand takes its threaded path (OpenMP) above
+// 20000 of them, and has to estimate the count from the evaluator.
+template <typename Scalar, int Order>
+void test_sparse_dense_outer_product_estimate() {
+  using SparseMat = SparseMatrix<Scalar, Order>;
+  using DenseMat = Matrix<Scalar, Dynamic, Dynamic>;
+  using DenseVec = Matrix<Scalar, Dynamic, 1>;
+  using RowDenseVec = Matrix<Scalar, 1, Dynamic>;
+  const Index n = 160;
+  DenseMat refS = DenseMat::Zero(n, n);
+  SparseMat s(n, n);
+  initSparse<Scalar>(0.99, refS, s);
+  const DenseVec v = DenseVec::Random(n);
+  const RowDenseVec w = RowDenseVec::Random(n);
+  const DenseMat x = DenseMat::Random(n, 2);
+  const DenseMat refRow = v * refS.row(3), refCol = refS.col(3) * w;
+  DenseMat res;
+  VERIFY_IS_APPROX(res = (v * s.row(3)) * x, refRow * x);
+  VERIFY_IS_APPROX(res = (v * s.row(3)) * x.col(0), refRow * x.col(0));
+  VERIFY_IS_APPROX(res = (s.col(3) * w) * x, refCol * x);
+  VERIFY_IS_APPROX(res = (s.col(3) * w) * x.col(0), refCol * x.col(0));
+  const SparseMatrix<Scalar, RowMajor> rowS = s;
+  VERIFY_IS_APPROX(res = (v * s.row(3) + rowS) * x, (refRow + refS) * x);
+
+  // The evaluator of a sparse view of a dense vector need not have an estimate: every coefficient counts as an entry.
+  const auto viewRow = v * w.sparseView();
+  const auto viewCol = v.sparseView() * w;
+  VERIFY_IS_EQUAL(nonzeros_estimate(viewRow), n * n);
+  VERIFY_IS_EQUAL(nonzeros_estimate(viewCol), n * n);
+  const DenseMat refOuter = v * w;
+  VERIFY_IS_APPROX(res = viewRow * x, refOuter * x);
+  VERIFY_IS_APPROX(res = viewRow * x.col(0), refOuter * x.col(0));
+  VERIFY_IS_APPROX(res = viewCol * x, refOuter * x);
+  VERIFY_IS_APPROX(res = viewCol * x.col(0), refOuter * x.col(0));
+}
+
+// The estimate of an outer product is the product of the entry counts of its factors, which need not fit Index. It
+// saturates at the largest Index. The dense factor is a constant expression, which allocates nothing.
+template <typename = void>
+void test_sparse_dense_outer_product_estimate_saturates() {
+  const Index huge = NumTraits<Index>::highest() / 2 + 1;
+  SparseVector<double> sparseCol(3);
+  SparseVector<double, RowMajor> sparseRow(3);
+  for (Index i = 0; i < 3; ++i) sparseCol.insert(i) = sparseRow.insert(i) = 1.0;
+  const auto rowOuter = VectorXd::Ones(huge) * sparseRow;
+  const auto colOuter = sparseCol * RowVectorXd::Ones(huge);
+  VERIFY_IS_EQUAL(nonzeros_estimate(rowOuter), NumTraits<Index>::highest());
+  VERIFY_IS_EQUAL(nonzeros_estimate(colOuter), NumTraits<Index>::highest());
+  const auto small = VectorXd::Ones(4) * sparseRow;
+  VERIFY_IS_EQUAL(nonzeros_estimate(small), 12);
+}
+
 template <typename = void>
 void test_sparse_outer_quaternion_order() {
   using Scalar = noncommutative_scalar::Quaternion;
@@ -1723,7 +2886,7 @@ void check_sparse_triangular_view_products(Index n) {
   using SM = SparseMatrix<double, Order>;
   using DenseMat = Matrix<double, Dynamic, Dynamic>;
   using View = TriangularView<const SM, Mode>;
-  DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
   SM A = D.sparseView();
   A.makeCompressed();
   const DenseMat T = D.template triangularView<Mode>();
@@ -1877,6 +3040,60 @@ void test_selfadjoint_view_product_nesting() {
   VERIFY_IS_APPROX(sparseRes.toDense(), refS * refLo);
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// Applies a compound assignment of a product to a Dst that holds entries at (0, 0) and (10, 1). With throws, it must
+// throw std::bad_alloc and leave dst as it was; otherwise dst must change by the dense term.
+template <typename Dst, typename Apply>
+void verify_sparse_compound_assignment(bool throws, const MatrixXd& term, Apply apply) {
+  Dst dst(term.rows(), term.cols());
+  dst.insert(0, 0) = -1.0;
+  dst.insert(10, 1) = 7.0;
+  dst.makeCompressed();
+  if (throws) {
+    verify_bad_alloc_keeps(dst, [&] { apply(dst); });
+  } else {
+    const MatrixXd start(dst);
+    VERIFY(!throws_bad_alloc([&] { apply(dst); }));
+    VERIFY_IS_EQUAL(MatrixXd(dst), MatrixXd(start + term));
+  }
+}
+#endif
+
+// A product into signed char indices with 300 rows. An entry in row 200 is an inner index of a column-major result,
+// which throws std::bad_alloc, plain or pruned, and leaves the destination as it was; an outer index of a row-major
+// one. An lhs entry in row 200 that no term reads is never stored. The same holds where the destination is the addend
+// of the product: +=, -=, with a scalar factor, and pruned.
+template <int LhsOrder, int RhsOrder, int ResOrder>
+void sparse_product_narrow_result() {
+#ifdef EIGEN_EXCEPTIONS
+  using Narrow = SparseMatrix<double, ResOrder, signed char>;
+  SparseMatrix<double, LhsOrder, int> a(300, 4);
+  SparseMatrix<double, RhsOrder, int> b(4, 3);
+  a.insert(10, 2) = 1.0;
+  a.insert(200, 3) = 5.0;
+  b.insert(1, 0) = 3.0;
+  b.insert(2, 1) = 1.0;
+  a.makeCompressed();
+  b.makeCompressed();
+  verify_sparse_assignment<Narrow>(false, a * b, MatrixXd(a) * MatrixXd(b));
+  verify_sparse_assignment<Narrow>(false, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
+  // Every value is a small integer, so the sums below are exact.
+  for (int stored = 0; stored < 2; ++stored) {
+    if (stored) a.coeffRef(200, 1) = 2.0;
+    const bool throws = stored && ResOrder == ColMajor;
+    const MatrixXd product = MatrixXd(a) * MatrixXd(b);
+    verify_sparse_compound_assignment<Narrow>(throws, product, [&](Narrow& c) { c += a * b; });
+    verify_sparse_compound_assignment<Narrow>(throws, -product, [&](Narrow& c) { c -= a * b; });
+    verify_sparse_compound_assignment<Narrow>(throws, 2.0 * product, [&](Narrow& c) { c += 2.0 * (a * b); });
+    verify_sparse_compound_assignment<Narrow>(throws, -2.0 * product, [&](Narrow& c) { c -= (a * b) * 2.0; });
+    verify_sparse_compound_assignment<Narrow>(throws, product, [&](Narrow& c) { c += (a * b).pruned(); });
+    verify_sparse_compound_assignment<Narrow>(throws, -product, [&](Narrow& c) { c -= (a * b).pruned(); });
+  }
+  verify_sparse_assignment<Narrow>(ResOrder == ColMajor, a * b, MatrixXd(a) * MatrixXd(b));
+  verify_sparse_assignment<Narrow>(ResOrder == ColMajor, (a * b).pruned(), MatrixXd(a) * MatrixXd(b));
+#endif
+}
+
 // Products large enough that the kernel takes each of its ways of building a vector. Long vectors whose indices
 // rarely repeat go through a direct table if they are dense in their range, and are otherwise appended to buckets.
 // A bucket is sorted by insertion; one that a cluster overfills goes through a direct table or is split again. The
@@ -1885,7 +3102,7 @@ void test_selfadjoint_view_product_nesting() {
 // the pruned product must drop exactly those at or below its tolerance on each of the paths.
 template <int LhsOrder, int RhsOrder, int ResOrder>
 void sparse_product_large() {
-  using Triplets = std::vector<Triplet<double>>;
+  using Triplets = std::vector<Triplet<double, Index>>;
   enum Pattern { Scattered, Run, Window, Pooled };
   // perColumn entries per column: at random rows, in one contiguous run from a random row, at random rows among the
   // 3000 that follow a random row, or 100 of the 300 scattered rows of one of three pools, so that columns of a pool
@@ -1923,6 +3140,7 @@ void sparse_product_large() {
       {60000, 200, 200, 300, 2, Scattered},  // two scattered vectors of 300: merged
       {20000, 300, 100, 40, 1, Run},         // one run of 40: copied; few rhs entries
   };
+  Index inPlaceShapes = 0;
   for (const Shape& shape : shapes) {
     SparseMatrix<double> a = random_matrix(shape.rows, shape.mid, shape.lhsPerColumn, shape.pattern);
     SparseMatrix<double> b = random_matrix(shape.mid, shape.cols, shape.rhsPerColumn, Scattered);
@@ -1954,7 +3172,45 @@ void sparse_product_large() {
       VERIFY_IS_EQUAL((pruned - prunedRef).norm(), 0.0);
       if (tolerance > 0.0) VERIFY(pruned.nonZeros() < res.nonZeros());
     }
+
+    // dst ?= lhs * rhs sums each vector of dst after the products, on each of the paths. The pattern is the union of
+    // the two, with the cancelled sums kept.
+    SparseMatrix<double, ResOrder> addend = random_matrix(shape.rows, shape.cols, 3, Scattered);
+    SparseMatrix<double, ResOrder> sum = addend;
+    auto check = [&sum](const SparseMatrix<double, ResOrder>& expected) {
+      VERIFY(sum.isCompressed());
+      VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+      VERIFY_IS_EQUAL(sum.nonZeros(), expected.nonZeros());
+      VERIFY_IS_EQUAL((sum - expected).norm(), 0.0);
+    };
+    sum += lhs * rhs;
+    check(SparseMatrix<double, ResOrder>(addend + ref));
+    // sum now holds the pattern of the product, so the rest add in place if sum has at least as many entries as its
+    // inner size, to the same sums as out of place.
+    const double* values = sum.valuePtr();
+    bool inPlace = sum.nonZeros() >= sum.innerSize();
+    inPlaceShapes += inPlace;
+    sum -= 2.0 * (lhs * rhs);
+    check(SparseMatrix<double, ResOrder>(addend - ref));
+    sum += (lhs * rhs) * 2.0;
+    check(SparseMatrix<double, ResOrder>(addend + ref));
+    sum -= lhs * rhs;
+    check(SparseMatrix<double, ResOrder>(addend + 0.0 * ref));
+    VERIFY(!inPlace || sum.valuePtr() == values);
+
+    // dst ?= (lhs * rhs).pruned() prunes the product, not the sum: every entry of dst stays.
+    for (double tolerance : {0.0, 2.5}) {
+      SparseMatrix<double, ResOrder> prunedRef = ref;
+      prunedRef.prune([tolerance](Index, Index, double v) { return numext::abs(v) > tolerance; });
+      sum = addend;
+      sum += (lhs * rhs).pruned(1.0, tolerance);
+      check(SparseMatrix<double, ResOrder>(addend + prunedRef));
+      sum = addend;
+      sum -= (lhs * rhs).pruned(1.0, tolerance);
+      check(SparseMatrix<double, ResOrder>(addend - prunedRef));
+    }
   }
+  VERIFY(inPlaceShapes > 0);
 }
 
 // Long inner vectors of the sorted product, for a scalar type, an index type and each storage order of the operands
@@ -1976,6 +3232,140 @@ std::complex<Real> sparse_product_test_value(Index v, std::complex<Real>*) {
 }
 inline noncommutative_scalar::Quaternion sparse_product_test_value(Index v, noncommutative_scalar::Quaternion*) {
   return noncommutative_scalar::Quaternion(double(v), double(v % 3 - 1), double(v % 2), double(v % 5 - 2));
+}
+
+// Custom scalars, in both storage orders of dst, which add through the kernel as one more term and subtract and scale
+// by merging dst with the finished product: AnnoyingScalar, and Quaternion, whose product does not commute.
+template <typename Scalar, int DstOrder>
+void test_sparse_product_add_assign_custom_scalar() {
+  using SpMat = SparseMatrix<Scalar>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  SpMat a(3, 3), b(3, 3);
+  Dst c(3, 3);
+  for (Index k = 0; k < 3; ++k) {
+    a.insert(k, k) = sparse_product_test_value(k + 1, static_cast<Scalar*>(nullptr));
+    a.insert((k + 1) % 3, k) = sparse_product_test_value(k + 4, static_cast<Scalar*>(nullptr));
+    b.insert(k, (k + 2) % 3) = sparse_product_test_value(k + 2, static_cast<Scalar*>(nullptr));
+    c.insert((k + 2) % 3, k) = sparse_product_test_value(k + 3, static_cast<Scalar*>(nullptr));
+  }
+  Scalar alpha = sparse_product_test_value(2, static_cast<Scalar*>(nullptr));
+  Dense ad = a.toDense(), bd = b.toDense(), cd = c.toDense();
+  Index mismatches = 0;
+  auto check = [&mismatches](const Dst& result, const Dense& expected) {
+    for (Index j = 0; j < 3; ++j)
+      for (Index i = 0; i < 3; ++i) mismatches += !(result.coeff(i, j) == expected(i, j));
+  };
+  Dst sum = c;
+  sum += a * b;
+  check(sum, cd + ad * bd);
+  sum = c;
+  sum -= a * b;
+  check(sum, cd - ad * bd);
+  sum = c;
+  sum += alpha * (a * b);
+  check(sum, cd + alpha * (ad * bd));
+  sum = c;
+  sum -= (a * b) * alpha;
+  check(sum, cd - (ad * bd) * alpha);
+  // A compressed dst that holds the pattern of the product takes it in place, through the flags that mark the entries
+  // a term reached, since the scalar's zero need not be an identity of its sum.
+  Dst held = c;
+  held += a * b;
+  held.makeCompressed();
+  Dense heldd = held.toDense();
+  const Scalar* heldValues = held.valuePtr();
+  held += a * b;
+  VERIFY(held.valuePtr() == heldValues);
+  check(held, heldd + ad * bd);
+  held -= (a * b) * alpha;
+  VERIFY(held.valuePtr() == heldValues);
+  check(held, heldd + ad * bd - (ad * bd) * alpha);
+  VERIFY_IS_EQUAL(mismatches, Index(0));
+}
+
+// A scalar whose sum does not commute: a + b = 100 a + b. dst += lhs * rhs must sum c + p, as dst + product does, and
+// not p + c, also for a custom type that declares IsComplex, for which functor_is_commutative holds.
+template <int IsComplex_>
+struct ordered_sum_scalar {
+  long v;
+  ordered_sum_scalar(long x = 0) : v(x) {}
+  ordered_sum_scalar<IsComplex_> operator+(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(100 * v + b.v);
+  }
+  ordered_sum_scalar<IsComplex_>& operator+=(const ordered_sum_scalar<IsComplex_>& b) { return *this = *this + b; }
+  ordered_sum_scalar<IsComplex_> operator-(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(100 * v - b.v);
+  }
+  ordered_sum_scalar<IsComplex_>& operator-=(const ordered_sum_scalar<IsComplex_>& b) { return *this = *this - b; }
+  ordered_sum_scalar<IsComplex_> operator-() const { return ordered_sum_scalar<IsComplex_>(-v); }
+  ordered_sum_scalar<IsComplex_> operator*(const ordered_sum_scalar<IsComplex_>& b) const {
+    return ordered_sum_scalar<IsComplex_>(v * b.v);
+  }
+  bool operator==(const ordered_sum_scalar<IsComplex_>& b) const { return v == b.v; }
+  bool operator!=(const ordered_sum_scalar<IsComplex_>& b) const { return v != b.v; }
+};
+
+namespace Eigen {
+template <int IsComplex_>
+struct NumTraits<ordered_sum_scalar<IsComplex_>> : GenericNumTraits<ordered_sum_scalar<IsComplex_>> {
+  using Real = ordered_sum_scalar<0>;
+  using NonInteger = ordered_sum_scalar<IsComplex_>;
+  using Nested = NonInteger;
+  using Literal = NonInteger;
+  static constexpr int IsComplex = IsComplex_;
+  static constexpr int IsInteger = 0;
+  static constexpr int IsSigned = 1;
+  static constexpr int RequireInitialization = 1;
+  static constexpr int ReadCost = 1;
+  static constexpr int AddCost = 1;
+  static constexpr int MulCost = 1;
+};
+}  // namespace Eigen
+
+// dst += lhs * rhs and dst -= lhs * rhs give dst + product and dst - product entry by entry, for entries of dst
+// alone, of the product alone, and of both, out of place and in place.
+template <int IsComplex, int DstOrder>
+void test_sparse_product_add_assign_sum_order() {
+  using Scalar = ordered_sum_scalar<IsComplex>;
+  using SpMat = SparseMatrix<Scalar>;
+  using Dst = SparseMatrix<Scalar, DstOrder>;
+  SpMat a(2, 2), b(2, 2);
+  a.insert(0, 0) = Scalar(2);
+  a.insert(1, 0) = Scalar(5);
+  b.insert(0, 0) = Scalar(3);
+  // The product has entries (0, 0) and (1, 0); c has (0, 0) and (1, 1), and then also (1, 0).
+  Dst c(2, 2);
+  c.insert(0, 0) = Scalar(4);
+  c.insert(1, 1) = Scalar(7);
+  Index mismatches = 0;
+  auto check = [&mismatches](const Dst& result, const Dst& expected) {
+    for (Index j = 0; j < 2; ++j)
+      for (Index i = 0; i < 2; ++i) mismatches += !(result.coeff(i, j) == expected.coeff(i, j));
+  };
+  for (bool holdsProduct : {false, true}) {
+    if (holdsProduct) c.insert(1, 0) = Scalar(6);
+    c.makeCompressed();
+    Dst product(a * b);
+    Dst sum = c;
+    const Scalar* values = sum.valuePtr();
+    sum += a * b;
+    check(sum, Dst(c + product));
+    if (holdsProduct) VERIFY(sum.valuePtr() == values);
+    sum = c;
+    sum -= a * b;
+    check(sum, Dst(c - product));
+  }
+  VERIFY_IS_EQUAL(mismatches, Index(0));
+  // 4 + 2 * 3 = 406, where the product summed first gives 604.
+  Dst one(1, 1);
+  SpMat x(1, 1), y(1, 1);
+  one.insert(0, 0) = Scalar(4);
+  x.insert(0, 0) = Scalar(2);
+  y.insert(0, 0) = Scalar(3);
+  one.makeCompressed();
+  one += x * y;
+  VERIFY_IS_EQUAL(one.coeff(0, 0).v, 406L);
 }
 
 template <typename Scalar, typename StorageIndex, int LhsOrder, int RhsOrder, int ResOrder>
@@ -2023,7 +3413,7 @@ void sparse_product_long_vectors(bool unsortedOperands) {
     matrix.setFromTriplets(triplets.begin(), triplets.end());
     if (unsortedOperands)
       for (Index j = 0; j < matrix.outerSize(); ++j) {
-        Index begin = matrix.outerIndexPtr()[j], end = matrix.outerIndexPtr()[j + 1];
+        auto begin = matrix.outerIndexPtr()[j], end = matrix.outerIndexPtr()[j + 1];
         std::reverse(matrix.innerIndexPtr() + begin, matrix.innerIndexPtr() + end);
         std::reverse(matrix.valuePtr() + begin, matrix.valuePtr() + end);
       }
@@ -2074,6 +3464,59 @@ void sparse_product_long_vectors(bool unsortedOperands) {
       mismatches += found == ref.end() || !(found->second == it.value()) || numext::abs(it.value()) <= tolerance;
     }
   VERIFY_IS_EQUAL(mismatches, Index(0));
+
+  // dst ?= lhs * rhs with dst as the addend of the product. dst has an entry at every third index of the product and
+  // at indices of its own, and is unsorted if the operands are; the first sum sorts it.
+  Entries addend;
+  Index q = 0;
+  for (const auto& e : ref)
+    if (q++ % 3 == 0) addend[e.first] = sparse_product_test_value(q % 4 + 1, static_cast<Scalar*>(nullptr));
+  for (Index k = 0; k < 40; ++k) {
+    Entry at((k * 7919) % rows, (k * 13) % cols);
+    if (ref.find(at) == ref.end()) addend[at] = sparse_product_test_value(k % 5 + 1, static_cast<Scalar*>(nullptr));
+  }
+  // expected + scaled(e) for each entry e of ref, on the union of the two patterns.
+  auto combine = [&ref](Entries expected, const auto& scaled) {
+    for (const auto& e : ref) {
+      auto found = expected.find(e.first);
+      if (found == expected.end())
+        expected[e.first] = scaled(e.second);
+      else
+        found->second = found->second + scaled(e.second);
+    }
+    return expected;
+  };
+  SparseMatrix<Scalar, ResOrder, StorageIndex> sum;
+  build(addend, rows, cols, sum);
+  auto check = [&sum](const Entries& expected) {
+    VERIFY(sum.isCompressed());
+    VERIFY_IS_EQUAL(sum.innerIndicesAreSorted(), sum.outerSize());
+    VERIFY_IS_EQUAL(sum.nonZeros(), Index(expected.size()));
+    Index wrong = 0;
+    for (Index j = 0; j < sum.outerSize(); ++j)
+      for (typename SparseMatrix<Scalar, ResOrder, StorageIndex>::InnerIterator it(sum, j); it; ++it) {
+        auto found = expected.find(Entry(it.row(), it.col()));
+        wrong += found == expected.end() || !(found->second == it.value());
+      }
+    VERIFY_IS_EQUAL(wrong, Index(0));
+  };
+  Scalar two = sparse_product_test_value(2, static_cast<Scalar*>(nullptr));
+  Entries sumRef = combine(addend, [](const Scalar& p) { return p; });
+  // A scalar whose sum may not commute or lack 0 as its identity merges dst with the product, as a scaled one does.
+  if (!internal::sparse_sum_has_identity<Scalar>::value) sum.sortInnerIndices();
+  sum += lhs * rhs;
+  check(sumRef);
+  sum -= lhs * rhs;
+  check(combine(sumRef, [](const Scalar& p) { return -p; }));
+  sum = SparseMatrix<Scalar, ResOrder, StorageIndex>();
+  build(addend, rows, cols, sum);
+  // A scaled product is merged with dst, which needs sorted vectors, as dst + alpha * product does.
+  sum.sortInnerIndices();
+  sum += two * (lhs * rhs);
+  Entries scaledRef = combine(addend, [&two](const Scalar& p) { return two * p; });
+  check(scaledRef);
+  sum -= (lhs * rhs) * two;
+  check(combine(scaledRef, [&two](const Scalar& p) { return -(p * two); }));
 }
 
 template <typename Scalar, typename StorageIndex>
@@ -2204,19 +3647,17 @@ void test_sparse_product_index_limit() {
     VERIFY_IS_EQUAL(pruned.coeff(i, full), i < 5 ? 3.0 : 0.0);
   }
 #ifdef EIGEN_EXCEPTIONS
-  bool threw = false;
-  try {
-    SpMat conservative = a * b;
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
+  VERIFY(throws_bad_alloc([&] { SpMat conservative = a * b; }));
 #endif
 }
 
 EIGEN_DECLARE_TEST(sparse_product) {
   sparse_structured_view_product_sfinae<SparseMatrix<double, ColMajor>>();
   sparse_structured_view_product_sfinae<SparseMatrix<double, RowMajor>>();
+  sparse_product_with_storage_order_traits<signed char>();
+  sparse_product_with_storage_order_traits<short>();
+  sparse_product_with_storage_order_traits<int>();
+  sparse_product_with_storage_order_traits<long long>();
 
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1((test_sparse_vector_dense_product<>()));
@@ -2236,6 +3677,7 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_2((sparse_product<SparseMatrix<std::complex<double>, ColMajor>>()));
     CALL_SUBTEST_2((sparse_product<SparseMatrix<std::complex<double>, RowMajor>>()));
     CALL_SUBTEST_3((sparse_product<SparseMatrix<float, ColMajor, long int>>()));
+    CALL_SUBTEST_3((sparse_product_add_assign_random<SparseMatrix<float, ColMajor, long int>>()));
     CALL_SUBTEST_4(
         (sparse_product_regression_test<SparseMatrix<double, RowMajor>, Matrix<double, Dynamic, Dynamic, RowMajor>>()));
 
@@ -2251,6 +3693,18 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_selfadjoint_diagonal_narrow_index<RowMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_product_evaluates_diagonal_once<ColMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_product_evaluates_diagonal_once<RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<double, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<double, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_diagonal_product_nesting<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<double, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<double, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_other_index<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_index_limit<RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_narrow_coordinates<ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_selfadjoint_narrow_coordinates<RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, ColMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, ColMajor, RowMajor>()));
     CALL_SUBTEST_9((test_sparse_product_operand_order<false, ColMajor, RowMajor, ColMajor>()));
@@ -2276,9 +3730,25 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_9((test_sparse_product_narrow_index<RowMajor, RowMajor, ColMajor, int>()));
     CALL_SUBTEST_9((test_sparse_product_narrow_index<RowMajor, RowMajor, RowMajor, int>()));
     CALL_SUBTEST_10((test_sparse_outer_operand_types<>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<double, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<double, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_nesting<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, ColMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<double, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_10((test_sparse_dense_outer_product_estimate_saturates<>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<ColMajor>()));
     CALL_SUBTEST_10((test_dense_sparse_array_destination<RowMajor>()));
     CALL_SUBTEST_12((test_sparse_outer_quaternion_order<>()));
+    CALL_SUBTEST_12((test_sparse_view_dense_product<ColMajor>()));
+    CALL_SUBTEST_12((test_sparse_view_dense_product<RowMajor>()));
+    CALL_SUBTEST_12((test_sparse_unary_view_dense_product<ColMajor>()));
+    CALL_SUBTEST_12((test_sparse_unary_view_dense_product<RowMajor>()));
+    CALL_SUBTEST_12((test_sparse_expression_panel_dense_product<ColMajor>()));
+    CALL_SUBTEST_12((test_sparse_expression_panel_dense_product<RowMajor>()));
+    CALL_SUBTEST_12((test_sparse_view_sparse_product<ColMajor>()));
+    CALL_SUBTEST_12((test_sparse_view_sparse_product<RowMajor>()));
     CALL_SUBTEST_14((test_dense_sparse_quaternion_order<ColMajor>()));
     CALL_SUBTEST_14((test_dense_sparse_quaternion_order<RowMajor>()));
     CALL_SUBTEST_11((test_sparse_product_operand_order<true, ColMajor, ColMajor, ColMajor>()));
@@ -2313,6 +3783,33 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_6((test_sparse_product_bitmap_sort<std::complex<double>>()));
     CALL_SUBTEST_6((test_pruned_product_unsorted_lhs<>()));
     CALL_SUBTEST_6((test_sparse_scratch_allocator_alignment<>()));
+    CALL_SUBTEST_7((sparse_product_add_assign_random<SparseMatrix<double, ColMajor>>()));
+    CALL_SUBTEST_7((sparse_product_add_assign_random<SparseMatrix<double, RowMajor>>()));
+    CALL_SUBTEST_7((sparse_product_add_assign_random<SparseMatrix<std::complex<double>, ColMajor>>()));
+    CALL_SUBTEST_7((sparse_product_add_assign_random<SparseMatrix<std::complex<double>, RowMajor>>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign<double, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign<double, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_selection<>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_in_place_edges<>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_throw_guarantee<>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<bool>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<half>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_narrow<bfloat16>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<double, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_rounding<ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_rounding<RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign<int, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_pruned<std::complex<double>, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<AnnoyingScalar, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<AnnoyingScalar, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<noncommutative_scalar::Quaternion, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_custom_scalar<noncommutative_scalar::Quaternion, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<0, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<0, RowMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<1, ColMajor>()));
+    CALL_SUBTEST_7((test_sparse_product_add_assign_sum_order<1, RowMajor>()));
   }
   CALL_SUBTEST_3((sparse_product_long_vectors_all_orders<double, int>()));
   CALL_SUBTEST_4((sparse_product_long_vectors_all_orders<double, short>()));
@@ -2329,4 +3826,12 @@ EIGEN_DECLARE_TEST(sparse_product) {
   CALL_SUBTEST_3((sparse_product_large<RowMajor, RowMajor, RowMajor>()));
   CALL_SUBTEST_3((sparse_product_large<RowMajor, ColMajor, ColMajor>()));
   CALL_SUBTEST_3((sparse_product_large<ColMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, ColMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, RowMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<ColMajor, RowMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, ColMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, ColMajor, RowMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, RowMajor, ColMajor>()));
+  CALL_SUBTEST_3((sparse_product_narrow_result<RowMajor, RowMajor, RowMajor>()));
 }

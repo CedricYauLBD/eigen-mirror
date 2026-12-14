@@ -152,11 +152,11 @@ struct promote_index_type {
 template <typename T, int Value>
 class variable_if_dynamic {
  public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit variable_if_dynamic(T v) noexcept {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic(T v) noexcept {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
     eigen_plain_assert(v == T(Value));
   }
-  EIGEN_DEVICE_FUNC static constexpr T value() { return T(Value); }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE T value() { return T(Value); }
   EIGEN_DEVICE_FUNC constexpr operator T() const { return T(Value); }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T v) const {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
@@ -169,8 +169,8 @@ class variable_if_dynamic<T, Dynamic> {
   T m_value;
 
  public:
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit variable_if_dynamic(T value = 0) noexcept : m_value(value) {}
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE T value() const { return m_value; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic(T value = 0) noexcept : m_value(value) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T value() const { return m_value; }
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE operator T() const { return m_value; }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T value) { m_value = value; }
 };
@@ -857,18 +857,6 @@ struct is_lvalue : bool_constant<(!bool(std::is_const<ExpressionType>::value)) &
                                  bool((traits<ExpressionType>::Flags & LvalueBit))> {};
 
 template <typename T>
-struct is_diagonal : std::false_type {};
-
-template <typename T>
-struct is_diagonal<DiagonalBase<T>> : std::true_type {};
-
-template <typename T>
-struct is_diagonal<DiagonalWrapper<T>> : std::true_type {};
-
-template <typename T, int S>
-struct is_diagonal<DiagonalMatrix<T, S>> : std::true_type {};
-
-template <typename T>
 struct is_identity : std::false_type {};
 
 template <typename T>
@@ -885,10 +873,16 @@ template <typename T1, typename T2>
 struct possibly_same_dense : bool_constant<has_direct_access<T1>::value && has_direct_access<T2>::value &&
                                            std::is_same<typename T1::Scalar, typename T2::Scalar>::value> {};
 
+// Whether mat1 and mat2 are the same dense object: the same data() and sizes, and coefficient (i, j) of both at one
+// address, data() + i * rowStride() + j * colStride(). Row and column strides are compared, not inner and outer ones,
+// which a matrix shares with its transpose. The stride of a dimension of length <= 1 never moves an address, so it is
+// not compared.
 template <typename T1, typename T2, std::enable_if_t<possibly_same_dense<T1, T2>::value, int> = 0>
 EIGEN_DEVICE_FUNC bool is_same_dense(const T1& mat1, const T2& mat2) {
-  return (mat1.data() == mat2.data()) && (mat1.innerStride() == mat2.innerStride()) &&
-         (mat1.outerStride() == mat2.outerStride());
+  return (mat1.data() == mat2.data()) && (mat1.rows() == mat2.rows()) && (mat1.cols() == mat2.cols()) &&
+         (mat1.rows() == 0 || mat1.cols() == 0 ||
+          ((mat1.rows() == 1 || mat1.rowStride() == mat2.rowStride()) &&
+           (mat1.cols() == 1 || mat1.colStride() == mat2.colStride())));
 }
 
 template <typename T1, typename T2, std::enable_if_t<!possibly_same_dense<T1, T2>::value, int> = 0>
@@ -942,15 +936,6 @@ std::string demangle_flags(int f) {
   return res;
 }
 #endif
-
-template <typename XprType>
-struct is_block_xpr : std::false_type {};
-
-template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
-struct is_block_xpr<Block<XprType, BlockRows, BlockCols, InnerPanel>> : std::true_type {};
-
-template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
-struct is_block_xpr<const Block<XprType, BlockRows, BlockCols, InnerPanel>> : std::true_type {};
 
 // Helper utility for constructing non-recursive block expressions.
 template <typename XprType>

@@ -376,22 +376,6 @@ EIGEN_DEVICE_FUNC inline T* default_construct_elements_of_array(T* ptr, std::siz
   return ptr;
 }
 
-/** \internal Copy-constructs the elements of an array.
- * The \a size parameter tells on how many objects to copy.
- */
-template <typename T>
-EIGEN_DEVICE_FUNC inline T* copy_construct_elements_of_array(T* ptr, const T* src, std::size_t size) {
-  std::size_t i = 0;
-  EIGEN_TRY {
-    for (i = 0; i < size; ++i) ::new (ptr + i) T(*(src + i));
-  }
-  EIGEN_CATCH(...) {
-    destruct_elements_of_array(ptr, i);
-    EIGEN_THROW;
-  }
-  return ptr;
-}
-
 /** \internal Move-constructs the elements of an array.
  * The \a size parameter tells on how many objects to move.
  */
@@ -434,18 +418,6 @@ EIGEN_DEVICE_FUNC inline T* aligned_new(std::size_t size) {
   return result;
 }
 
-template <typename T, bool Align>
-EIGEN_DEVICE_FUNC inline T* conditional_aligned_new(std::size_t size) {
-  check_size_for_overflow<T>(size);
-  T* result = static_cast<T*>(conditional_aligned_malloc<Align>(sizeof(T) * size));
-  EIGEN_TRY { default_construct_elements_of_array(result, size); }
-  EIGEN_CATCH(...) {
-    conditional_aligned_free<Align>(result);
-    EIGEN_THROW;
-  }
-  return result;
-}
-
 /** \internal Deletes objects constructed with aligned_new
  * The \a size parameters tells on how many objects to call the destructor of T.
  */
@@ -455,9 +427,6 @@ EIGEN_DEVICE_FUNC inline void aligned_delete(T* ptr, std::size_t size) {
   aligned_free(ptr);
 }
 
-/** \internal Deletes objects constructed with conditional_aligned_new
- * The \a size parameters tells on how many objects to call the destructor of T.
- */
 template <typename T, bool Align>
 EIGEN_DEVICE_FUNC inline void conditional_aligned_delete(T* ptr, std::size_t size) {
   destruct_elements_of_array<T>(ptr, size);
@@ -516,28 +485,28 @@ template <typename T, bool Align>
 EIGEN_DEVICE_FUNC inline T* conditional_aligned_realloc_new_auto(T* pts, std::size_t new_size, std::size_t old_size) {
   EIGEN_IF_CONSTEXPR (NumTraits<T>::RequireInitialization) {
     return conditional_aligned_realloc_new<T, Align>(pts, new_size, old_size);
+  } else {
+    check_size_for_overflow<T>(new_size);
+    check_size_for_overflow<T>(old_size);
+    EIGEN_IF_CONSTEXPR (std::is_trivially_copyable<T>::value) {
+      return static_cast<T*>(
+          conditional_aligned_realloc<Align>(static_cast<void*>(pts), sizeof(T) * new_size, sizeof(T) * old_size));
+    } else {
+      // realloc relocates bytes, which only a trivially copyable T allows: move the elements instead. As in
+      // conditional_aligned_new_auto and conditional_aligned_delete_auto, T gets no default constructor or destructor
+      // call. Eigen's own callers do not reach this: dense conservativeResize() copies such a T into a new object, and
+      // CompressedStorage relocates only its stored entries, since old_size counts its uninitialized capacity too.
+      if (new_size == old_size) return pts;
+      T* result = static_cast<T*>(conditional_aligned_malloc<Align>(sizeof(T) * new_size));
+      EIGEN_TRY { move_construct_elements_of_array(result, pts, (std::min)(old_size, new_size)); }
+      EIGEN_CATCH(...) {
+        conditional_aligned_free<Align>(result);
+        EIGEN_THROW;
+      }
+      conditional_aligned_free<Align>(pts);
+      return result;
+    }
   }
-
-  check_size_for_overflow<T>(new_size);
-  check_size_for_overflow<T>(old_size);
-  EIGEN_IF_CONSTEXPR (std::is_trivially_copyable<T>::value) {
-    return static_cast<T*>(
-        conditional_aligned_realloc<Align>(static_cast<void*>(pts), sizeof(T) * new_size, sizeof(T) * old_size));
-  }
-
-  // realloc relocates bytes, which only a trivially copyable T allows: move the elements instead. As in
-  // conditional_aligned_new_auto and conditional_aligned_delete_auto, T gets no default constructor or destructor call.
-  // Eigen's own callers do not reach this: dense conservativeResize() copies such a T into a new object, and
-  // CompressedStorage relocates only its stored entries, since old_size counts its uninitialized capacity too.
-  if (new_size == old_size) return pts;
-  T* result = static_cast<T*>(conditional_aligned_malloc<Align>(sizeof(T) * new_size));
-  EIGEN_TRY { move_construct_elements_of_array(result, pts, (std::min)(old_size, new_size)); }
-  EIGEN_CATCH(...) {
-    conditional_aligned_free<Align>(result);
-    EIGEN_THROW;
-  }
-  conditional_aligned_free<Align>(pts);
-  return result;
 }
 
 template <typename T, bool Align>
@@ -658,8 +627,12 @@ struct move_or_copy_helper<T, false> {
 };
 
 template <typename T>
-inline void move_or_copy(T* start, T* end, T* target) {
+EIGEN_DEVICE_FUNC inline void move_or_copy(T* start, T* end, T* target) {
+#ifdef EIGEN_GPU_COMPILE_PHASE
+  for (; start != end; ++start, ++target) *target = move_if_assignable(*start);
+#else
   move_or_copy_helper<T>::run(start, end, target);
+#endif
 }
 
 template <typename T>
@@ -1686,29 +1659,6 @@ inline void queryCacheSizes(std::ptrdiff_t& l1, std::ptrdiff_t& l2, std::ptrdiff
   if (l3 <= 0) l3 = topology.l3;
   l3_per_cpu = topology.l3_per_cpu;
 #endif
-}
-
-/** \internal
- * Queries and returns the cache sizes in Bytes of the L1, L2, and L3 data caches respectively */
-inline void queryCacheSizes(std::ptrdiff_t& l1, std::ptrdiff_t& l2, std::ptrdiff_t& l3) {
-  std::ptrdiff_t l3_per_cpu;
-  queryCacheSizes(l1, l2, l3, l3_per_cpu);
-}
-
-/** \internal
- * \returns the size in Bytes of the L1 data cache */
-inline std::ptrdiff_t queryL1CacheSize() {
-  std::ptrdiff_t l1(-1), l2, l3;
-  queryCacheSizes(l1, l2, l3);
-  return l1;
-}
-
-/** \internal
- * \returns the size in Bytes of the L2 or L3 cache if this later is present */
-inline std::ptrdiff_t queryTopLevelCacheSize() {
-  std::ptrdiff_t l1, l2(-1), l3(-1);
-  queryCacheSizes(l1, l2, l3);
-  return (std::max)(l2, l3);
 }
 
 /** \internal

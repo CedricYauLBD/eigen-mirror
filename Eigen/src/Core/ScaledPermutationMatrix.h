@@ -34,12 +34,20 @@ struct traits<ScaledPermutationMatrix<Scalar_, SizeAtCompileTime, MaxSizeAtCompi
   static constexpr unsigned int Flags = NestByRefBit;
 };
 
-/** \internal The scaled permutation produced by a permutation-like and a diagonal-like operand. */
+/** \internal The scaled permutation produced by a permutation-like and a diagonal-like operand. A fixed bound that
+ * fits the indices of one operand can still put the scales over the stack allocation limit, and then the result is
+ * dynamic. */
 template <typename Scalar, typename Lhs, typename Rhs, typename StorageIndex>
 struct scaled_permutation_result {
-  static constexpr int Size = size_prefer_fixed(traits<Lhs>::RowsAtCompileTime, traits<Rhs>::RowsAtCompileTime);
-  static constexpr int MaxSize =
+  static constexpr int FixedSize = size_prefer_fixed(traits<Lhs>::RowsAtCompileTime, traits<Rhs>::RowsAtCompileTime);
+  static constexpr int FixedMaxSize =
       min_size_prefer_fixed(traits<Lhs>::MaxRowsAtCompileTime, traits<Rhs>::MaxRowsAtCompileTime);
+  static constexpr std::size_t LargestCoefficient = sizeof(Scalar) > sizeof(StorageIndex) ? sizeof(Scalar)
+                                                                                          : sizeof(StorageIndex);
+  static constexpr bool FitsStack = FixedMaxSize == Dynamic || EIGEN_STACK_ALLOCATION_LIMIT == 0 ||
+                                    std::size_t(FixedMaxSize) <= EIGEN_STACK_ALLOCATION_LIMIT / LargestCoefficient;
+  static constexpr int Size = FitsStack ? FixedSize : Dynamic;
+  static constexpr int MaxSize = FitsStack ? FixedMaxSize : Dynamic;
   using type = ScaledPermutationMatrix<Scalar, Size, MaxSize, StorageIndex>;
 };
 
@@ -56,7 +64,7 @@ struct scaled_permutation_product_result {
 template <typename IndicesType, typename Result>
 EIGEN_DEVICE_FUNC void invert_permutation_indices(const IndicesType& indices, Result& result) {
   using StorageIndex = typename Result::Scalar;
-  for (Index k = 0; k < indices.size(); ++k) result.coeffRef(indices.coeff(k)) = StorageIndex(k);
+  for (Index k = 0; k < indices.size(); ++k) result.coeffRef(Index(indices.coeff(k))) = StorageIndex(k);
 }
 
 }  // namespace internal
@@ -133,7 +141,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
   template <typename DenseDerived>
   EIGEN_DEVICE_FUNC void evalTo(MatrixBase<DenseDerived>& other) const {
     other.setZero();
-    for (Index k = 0; k < rows(); ++k) other.coeffRef(indices().coeff(k), k) = scales().coeff(k);
+    for (Index k = 0; k < rows(); ++k) other.coeffRef(Index(indices().coeff(k)), k) = scales().coeff(k);
   }
 #endif
 
@@ -142,7 +150,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
   PlainObject inverse() const {
     PlainObject result(rows());
     for (Index k = 0; k < rows(); ++k) {
-      const Index image = indices().coeff(k);
+      const Index image = Index(indices().coeff(k));
       result.indices().coeffRef(image) = StorageIndex(k);
       result.scales().coeffRef(image) = Scalar(1) / scales().coeff(k);
     }
@@ -153,7 +161,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
   PlainObject transpose() const {
     PlainObject result(rows());
     for (Index k = 0; k < rows(); ++k) {
-      const Index image = indices().coeff(k);
+      const Index image = Index(indices().coeff(k));
       result.indices().coeffRef(image) = StorageIndex(k);
       result.scales().coeffRef(image) = scales().coeff(k);
     }
@@ -227,7 +235,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     Result result(scaled.rows());
     result.indices() = scaled.indices();
     for (Index k = 0; k < scaled.rows(); ++k)
-      result.scales().coeffRef(k) = other.diagonal().coeff(scaled.indices().coeff(k)) * scaled.scales().coeff(k);
+      result.scales().coeffRef(k) = other.diagonal().coeff(Index(scaled.indices().coeff(k))) * scaled.scales().coeff(k);
     return result;
   }
 
@@ -237,7 +245,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(*this, other);
     PlainObject result(rows());
     for (Index k = 0; k < rows(); ++k) {
-      const Index source = other.indices().coeff(k);
+      const Index source = Index(other.indices().coeff(k));
       result.indices().coeffRef(k) = indices().coeff(source);
       result.scales().coeffRef(k) = scales().coeff(source);
     }
@@ -250,7 +258,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(other, scaled);
     PlainObject result(scaled.rows());
     for (Index k = 0; k < scaled.rows(); ++k)
-      result.indices().coeffRef(k) = StorageIndex(other.indices().coeff(scaled.indices().coeff(k)));
+      result.indices().coeffRef(k) = StorageIndex(other.indices().coeff(Index(scaled.indices().coeff(k))));
     result.scales() = scaled.scales();
     return result;
   }
@@ -263,7 +271,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     internal::invert_permutation_indices(other.derived().nestedExpression().indices(), inverse);
     PlainObject result(rows());
     for (Index k = 0; k < rows(); ++k) {
-      const Index source = inverse.coeff(k);
+      const Index source = Index(inverse.coeff(k));
       result.indices().coeffRef(k) = indices().coeff(source);
       result.scales().coeffRef(k) = scales().coeff(source);
     }
@@ -278,7 +286,8 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     IndicesType inverse(scaled.rows());
     internal::invert_permutation_indices(other.derived().nestedExpression().indices(), inverse);
     PlainObject result(scaled.rows());
-    for (Index k = 0; k < scaled.rows(); ++k) result.indices().coeffRef(k) = inverse.coeff(scaled.indices().coeff(k));
+    for (Index k = 0; k < scaled.rows(); ++k)
+      result.indices().coeffRef(k) = inverse.coeff(Index(scaled.indices().coeff(k)));
     result.scales() = scaled.scales();
     return result;
   }
@@ -291,7 +300,7 @@ class ScaledPermutationBase : public EigenBase<Derived> {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(*this, other);
     Result result(rows());
     for (Index k = 0; k < rows(); ++k) {
-      const Index source = other.indices().coeff(k);
+      const Index source = Index(other.indices().coeff(k));
       result.indices().coeffRef(k) = indices().coeff(source);
       result.scales().coeffRef(k) = scales().coeff(source) * other.scales().coeff(k);
     }
@@ -487,7 +496,7 @@ operator*(const DiagonalBase<DiagonalDerived>& diagonal, const PermutationBase<P
   Result result(permutation.rows());
   result.indices() = permutation.indices();
   for (Index k = 0; k < permutation.rows(); ++k)
-    result.scales().coeffRef(k) = diagonal.diagonal().coeff(permutation.indices().coeff(k));
+    result.scales().coeffRef(k) = diagonal.diagonal().coeff(Index(permutation.indices().coeff(k)));
   return result;
 }
 
@@ -522,7 +531,7 @@ operator*(const DiagonalBase<DiagonalDerived>& diagonal,
   Result result(inverse.rows());
   internal::invert_permutation_indices(inverse.derived().nestedExpression().indices(), result.indices());
   for (Index k = 0; k < inverse.rows(); ++k)
-    result.scales().coeffRef(k) = diagonal.diagonal().coeff(result.indices().coeff(k));
+    result.scales().coeffRef(k) = diagonal.diagonal().coeff(Index(result.indices().coeff(k)));
   return result;
 }
 
@@ -580,21 +589,21 @@ struct Assignment<DstXprType, SrcXprType, Functor, ScaledPermutation2Dense> {
       const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     if (dst.rows() != src.rows() || dst.cols() != src.cols()) dst.resize(src.rows(), src.cols());
     dst.setZero();
-    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(src.indices().coeff(k), k) = src.scales().coeff(k);
+    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(Index(src.indices().coeff(k)), k) = src.scales().coeff(k);
   }
 
   static EIGEN_DEVICE_FUNC void run(
       DstXprType& dst, const SrcXprType& src,
       const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(src.indices().coeff(k), k) += src.scales().coeff(k);
+    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(Index(src.indices().coeff(k)), k) += src.scales().coeff(k);
   }
 
   static EIGEN_DEVICE_FUNC void run(
       DstXprType& dst, const SrcXprType& src,
       const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(src.indices().coeff(k), k) -= src.scales().coeff(k);
+    for (Index k = 0; k < src.rows(); ++k) dst.coeffRef(Index(src.indices().coeff(k)), k) -= src.scales().coeff(k);
   }
 };
 
@@ -618,7 +627,7 @@ struct generic_product_impl<Lhs, Rhs, ScaledPermutationShape, DenseShape, Produc
   static EIGEN_DEVICE_FUNC void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     permutation_matrix_product<Rhs, OnTheLeft, false, DenseShape>::run(dst, lhs.permutation(), rhs);
     for (Index k = 0; k < lhs.rows(); ++k) {
-      auto row = dst.row(lhs.indices().coeff(k));
+      auto row = dst.row(Index(lhs.indices().coeff(k)));
       row = lhs.scales().coeff(k) * row;
     }
   }
@@ -627,7 +636,7 @@ struct generic_product_impl<Lhs, Rhs, ScaledPermutationShape, DenseShape, Produc
   static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     typename nested_eval<Rhs, 1>::type rhsNested(rhs);
     for (Index k = 0; k < lhs.rows(); ++k)
-      dst.row(lhs.indices().coeff(k)) += (alpha * lhs.scales().coeff(k)) * rhsNested.row(k);
+      dst.row(Index(lhs.indices().coeff(k))) += (alpha * lhs.scales().coeff(k)) * rhsNested.row(k);
   }
 };
 
@@ -647,7 +656,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, ScaledPermutationShape, Produc
   static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     typename nested_eval<Lhs, 1>::type lhsNested(lhs);
     for (Index k = 0; k < rhs.rows(); ++k)
-      dst.col(k) += alpha * (lhsNested.col(rhs.indices().coeff(k)) * rhs.scales().coeff(k));
+      dst.col(k) += alpha * (lhsNested.col(Index(rhs.indices().coeff(k))) * rhs.scales().coeff(k));
   }
 };
 

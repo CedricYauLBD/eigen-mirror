@@ -7,6 +7,7 @@
 #endif
 #define EIGEN_DEFAULT_DENSE_INDEX_TYPE int
 #include "main.h"
+#include "exception_test_helpers.h"
 
 #include <Eigen/SparseCore>
 #include <Eigen/SparseLU>
@@ -120,6 +121,36 @@ void sparse_triplet_count_limit() {
 #endif
 }
 
+// With a 32-bit Index on a 64-bit host, highest() + 1 entries of the outer index array fit PTRDIFF_MAX bytes, so the
+// allocation alone does not refuse an outer size of highest(); m_outerSize + 1 then overflowed Index, and resize()
+// returned with an uninitialized outer index array. Both resizes must throw std::bad_alloc and keep the matrix.
+template <typename StorageIndex, int Options>
+void sparse_resize_highest_outer_size() {
+#ifdef EIGEN_EXCEPTIONS
+  using SpMat = SparseMatrix<double, Options, StorageIndex>;
+  Index highest = NumTraits<Index>::highest();
+  Index rows = SpMat::IsRowMajor ? highest : 4, cols = SpMat::IsRowMajor ? 4 : highest;
+  for (bool compressed : {true, false}) {
+    for (bool conservative : {false, true}) {
+      SpMat m(3, 3);
+      m.insert(1, 1) = 2.0;
+      if (compressed) m.makeCompressed();
+      VERIFY(throws_bad_alloc([&] {
+        if (conservative)
+          m.conservativeResize(rows, cols);
+        else
+          m.resize(rows, cols);
+      }));
+      VERIFY_IS_EQUAL(m.rows(), 3);
+      VERIFY_IS_EQUAL(m.cols(), 3);
+      VERIFY_IS_EQUAL(m.isCompressed(), compressed);
+      VERIFY_IS_EQUAL(m.nonZeros(), 1);
+      VERIFY_IS_EQUAL(m.coeff(1, 1), 2.0);
+    }
+  }
+#endif
+}
+
 #ifdef EIGEN_HAS_OPENMP
 // The OpenMP kernel for column-major sparse * vector gives each thread a scratch stripe of rows() scalars at offset
 // t * rows(), and runs only if nonZeros() >= threads * rows(). That product used to be formed in Index. Here it is
@@ -155,6 +186,15 @@ void sparse_dense_product_openmp_scratch_gate() {
 }
 #endif
 
+void sparse_wide_assembly_count() {
+#ifdef EIGEN_EXCEPTIONS
+  SparseMatrix<double, ColMajor, long long> matrix(2, 2);
+  VectorX<Index> counts(2);
+  counts << NumTraits<Index>::highest(), 1;
+  VERIFY(throws_bad_alloc([&] { internal::sparse_allocate_counted_entries(matrix, counts); }));
+#endif
+}
+
 EIGEN_DECLARE_TEST(sparse_int_index) {
   STATIC_CHECK(sizeof(Index) == sizeof(int));
   for (int i = 0; i < g_repeat; ++i) {
@@ -163,6 +203,11 @@ EIGEN_DECLARE_TEST(sparse_int_index) {
   }
   CALL_SUBTEST_3(sparselu_buffer_sizes::run());
   CALL_SUBTEST_3(sparse_triplet_count_limit());
+  CALL_SUBTEST_3(sparse_wide_assembly_count());
+  CALL_SUBTEST_3((sparse_resize_highest_outer_size<signed char, ColMajor>()));
+  CALL_SUBTEST_3((sparse_resize_highest_outer_size<signed char, RowMajor>()));
+  CALL_SUBTEST_3((sparse_resize_highest_outer_size<int, ColMajor>()));
+  CALL_SUBTEST_3((sparse_resize_highest_outer_size<int, RowMajor>()));
 #ifdef EIGEN_HAS_OPENMP
   CALL_SUBTEST_2(sparse_dense_product_openmp_scratch_gate<double>());
 #endif

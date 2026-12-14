@@ -55,6 +55,20 @@ struct PermHelper<PermDerived, false> {
   const type& m_perm;
 };
 
+// The matrix the sparse permutation kernel builds for a destination Dest: Dest itself when it is a sparse matrix of the
+// kernel's scalar type and storage order, whatever its index type, so that the result moves into it. A converting copy
+// would require sorted inner vectors, and a permutation of the outer index keeps the operand's order, sorted or not.
+template <typename Dest, typename ReturnType>
+struct sparse_permutation_result {
+  using type = ReturnType;
+};
+template <typename Scalar, int Options, typename DestIndex, typename ReturnType>
+struct sparse_permutation_result<SparseMatrix<Scalar, Options, DestIndex>, ReturnType> {
+  static constexpr bool kSameLayout = std::is_same<Scalar, typename ReturnType::Scalar>::value &&
+                                      ((Options & RowMajorBit) != 0) == bool(ReturnType::IsRowMajor);
+  using type = std::conditional_t<kSameLayout, SparseMatrix<Scalar, Options, DestIndex>, ReturnType>;
+};
+
 template <typename ExpressionType, int Side, bool Transposed>
 struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape> {
   using MatrixType = typename nested_eval<ExpressionType, 1>::type;
@@ -72,6 +86,14 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
   static constexpr bool NeedOuterPermutation = ReturnType::IsRowMajor ? Side == OnTheLeft : Side == OnTheRight;
   static constexpr bool NeedInversePermutation = Transposed ? Side == OnTheLeft : Side == OnTheRight;
 
+  // A permutation keeps the entry count, which the result's offsets must hold in its index type. The stored
+  // coordinates are checked one by one, so a dimension beyond that type's range is fine when they all fit; dst is
+  // assigned only after the last.
+  template <typename ResultIndex>
+  static void check_entry_count(const ReturnType& tmp) {
+    if (tmp.nonZeros() > sparse_max_stored_entries<ResultIndex>()) throw_std_bad_alloc();
+  }
+
   template <typename Dest, typename PermutationType>
   static inline void permute_outer(Dest& dst, const PermutationType& perm, const ExpressionType& xpr) {
     // if ExpressionType is not ReturnType, evaluate `xpr` (allocation)
@@ -80,14 +102,18 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
     const TmpHelper tmpHelper(xpr);
     const ReturnType& tmp = tmpHelper.xpr();
 
-    ReturnType result(tmp.rows(), tmp.cols());
+    using ResultType = typename sparse_permutation_result<Dest, ReturnType>::type;
+    using ResultIndex = typename ResultType::StorageIndex;
+    check_entry_count<ResultIndex>(tmp);
+    ResultType result(tmp.rows(), tmp.cols());
 
     for (Index j = 0; j < tmp.outerSize(); j++) {
-      Index jp = perm.indices().coeff(j);
+      Index jp = convert_index<Index>(perm.indices().coeff(j));
       Index jsrc = NeedInversePermutation ? jp : j;
       Index jdst = NeedInversePermutation ? j : jp;
-      Index begin = tmp.outerIndexPtr()[jsrc];
-      Index end = tmp.isCompressed() ? tmp.outerIndexPtr()[jsrc + 1] : begin + tmp.innerNonZeroPtr()[jsrc];
+      Index begin = convert_index<Index>(tmp.outerIndexPtr()[jsrc]);
+      Index end = convert_index<Index>(tmp.isCompressed() ? tmp.outerIndexPtr()[jsrc + 1]
+                                                          : tmp.outerIndexPtr()[jsrc] + tmp.innerNonZeroPtr()[jsrc]);
       result.outerIndexPtr()[jdst + 1] += end - begin;
     }
 
@@ -95,13 +121,15 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
     result.resizeNonZeros(result.nonZeros());
 
     for (Index j = 0; j < tmp.outerSize(); j++) {
-      Index jp = perm.indices().coeff(j);
+      Index jp = convert_index<Index>(perm.indices().coeff(j));
       Index jsrc = NeedInversePermutation ? jp : j;
       Index jdst = NeedInversePermutation ? j : jp;
-      Index begin = tmp.outerIndexPtr()[jsrc];
-      Index end = tmp.isCompressed() ? tmp.outerIndexPtr()[jsrc + 1] : begin + tmp.innerNonZeroPtr()[jsrc];
-      Index target = result.outerIndexPtr()[jdst];
-      smart_copy(tmp.innerIndexPtr() + begin, tmp.innerIndexPtr() + end, result.innerIndexPtr() + target);
+      Index begin = convert_index<Index>(tmp.outerIndexPtr()[jsrc]);
+      Index end = convert_index<Index>(tmp.isCompressed() ? tmp.outerIndexPtr()[jsrc + 1]
+                                                          : tmp.outerIndexPtr()[jsrc] + tmp.innerNonZeroPtr()[jsrc]);
+      Index target = convert_index<Index>(result.outerIndexPtr()[jdst]);
+      std::transform(tmp.innerIndexPtr() + begin, tmp.innerIndexPtr() + end, result.innerIndexPtr() + target,
+                     [](StorageIndex i) { return sparse_stored_index<ResultIndex>(i); });
       smart_copy(tmp.valuePtr() + begin, tmp.valuePtr() + end, result.valuePtr() + target);
     }
     dst = std::move(result);
@@ -123,11 +151,15 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
     const InnerPermHelper permHelper(perm);
     const InnerPermType& innerPerm = permHelper.perm();
 
-    ReturnType result(tmp.rows(), tmp.cols());
+    using ResultType = typename sparse_permutation_result<Dest, ReturnType>::type;
+    using ResultIndex = typename ResultType::StorageIndex;
+    check_entry_count<ResultIndex>(tmp);
+    ResultType result(tmp.rows(), tmp.cols());
 
     for (Index j = 0; j < tmp.outerSize(); j++) {
-      Index begin = tmp.outerIndexPtr()[j];
-      Index end = tmp.isCompressed() ? tmp.outerIndexPtr()[j + 1] : begin + tmp.innerNonZeroPtr()[j];
+      Index begin = convert_index<Index>(tmp.outerIndexPtr()[j]);
+      Index end = convert_index<Index>(tmp.isCompressed() ? tmp.outerIndexPtr()[j + 1]
+                                                          : tmp.outerIndexPtr()[j] + tmp.innerNonZeroPtr()[j]);
       result.outerIndexPtr()[j + 1] += end - begin;
     }
 
@@ -135,11 +167,14 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, SparseShape>
     result.resizeNonZeros(result.nonZeros());
 
     for (Index j = 0; j < tmp.outerSize(); j++) {
-      Index begin = tmp.outerIndexPtr()[j];
-      Index end = tmp.isCompressed() ? tmp.outerIndexPtr()[j + 1] : begin + tmp.innerNonZeroPtr()[j];
-      Index target = result.outerIndexPtr()[j];
+      Index begin = convert_index<Index>(tmp.outerIndexPtr()[j]);
+      Index end = convert_index<Index>(tmp.isCompressed() ? tmp.outerIndexPtr()[j + 1]
+                                                          : tmp.outerIndexPtr()[j] + tmp.innerNonZeroPtr()[j]);
+      Index target = convert_index<Index>(result.outerIndexPtr()[j]);
       std::transform(tmp.innerIndexPtr() + begin, tmp.innerIndexPtr() + end, result.innerIndexPtr() + target,
-                     [&innerPerm](StorageIndex i) { return innerPerm.indices().coeff(i); });
+                     [&innerPerm](StorageIndex i) {
+                       return sparse_stored_index<ResultIndex>(innerPerm.indices().coeff(convert_index<Index>(i)));
+                     });
       smart_copy(tmp.valuePtr() + begin, tmp.valuePtr() + end, result.valuePtr() + target);
     }
     // the inner indices were permuted, and must be sorted
@@ -264,6 +299,36 @@ typename internal::sparse_scaled_permutation_product<SparseDerived, ScaledDerive
   // Row tau(k) of the permuted matrix is row k of S.
   const typename ScaledDerived::ScalesType rowScales = scaled.derived().permutation() * scaled.derived().scales();
   return typename Types::ReturnType(rowScales.asDiagonal() * permuted);
+}
+
+/** \returns the sparse matrix \a matrix with \a transpositions, a transposition sequence or its transpose,
+ * applied to the columns as it is to those of a dense matrix.
+ * \relates Transpositions */
+template <typename SparseDerived, typename TranspositionsFactor,
+          std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
+typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, SparseShape>::ReturnType operator*(
+    const SparseMatrixBase<SparseDerived>& matrix, const TranspositionsFactor& transpositions) {
+  EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(matrix, transpositions);
+  using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
+  typename internal::permutation_matrix_product<SparseDerived, OnTheRight, false, SparseShape>::ReturnType result;
+  internal::transposition_matrix_product<SparseDerived, OnTheRight, FactorTraits::Transposed, SparseShape>::run(
+      result, FactorTraits::sequence(transpositions), matrix.derived());
+  return result;
+}
+
+/** \returns the sparse matrix \a matrix with \a transpositions, a transposition sequence or its transpose,
+ * applied to the rows as it is to those of a dense matrix.
+ * \relates Transpositions */
+template <typename TranspositionsFactor, typename SparseDerived,
+          std::enable_if_t<internal::transpositions_factor_traits<TranspositionsFactor>::value, int> = 0>
+typename internal::permutation_matrix_product<SparseDerived, OnTheLeft, false, SparseShape>::ReturnType operator*(
+    const TranspositionsFactor& transpositions, const SparseMatrixBase<SparseDerived>& matrix) {
+  EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(transpositions, matrix);
+  using FactorTraits = internal::transpositions_factor_traits<TranspositionsFactor>;
+  typename internal::permutation_matrix_product<SparseDerived, OnTheLeft, false, SparseShape>::ReturnType result;
+  internal::transposition_matrix_product<SparseDerived, OnTheLeft, FactorTraits::Transposed, SparseShape>::run(
+      result, FactorTraits::sequence(transpositions), matrix.derived());
+  return result;
 }
 
 }  // end namespace Eigen

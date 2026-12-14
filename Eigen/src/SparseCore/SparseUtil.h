@@ -29,14 +29,6 @@ namespace Eigen {
   }                                                                                              \
   EIGEN_STRONG_INLINE Derived& operator Op(const Derived & other) { return Base::operator Op(other); }
 
-#define EIGEN_SPARSE_INHERIT_SCALAR_ASSIGNMENT_OPERATOR(Derived, Op) \
-  template <typename Other>                                          \
-  EIGEN_STRONG_INLINE Derived& operator Op(const Other & scalar) {   \
-    return Base::operator Op(scalar);                                \
-  }
-
-#define EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATORS(Derived) EIGEN_SPARSE_INHERIT_ASSIGNMENT_OPERATOR(Derived, =)
-
 #define EIGEN_SPARSE_PUBLIC_INTERFACE(Derived) EIGEN_GENERIC_PUBLIC_INTERFACE(Derived)
 
 const int CoherentAccessPattern = 0x1;
@@ -90,9 +82,45 @@ struct sparse_scalar_product_op<LhsScalar, RhsScalar, true, false> {
  * (the \ref CompressedAccessBit contract: SparseMatrix, SparseVector,
  * Ref<Sparse>, Map<SparseMatrix>, ...). Such expressions can drive raw-pointer
  * fast paths; anything else must be walked via InnerIterator.
+ * Deriving from SparseCompressedBase does not imply this: the generic inner-panel
+ * BlockImpl derives from it for any XprType, so (A + B).middleCols(j, n) does and
+ * has no arrays. Test this trait, not std::is_base_of<SparseCompressedBase<T>, T>.
  */
 template <typename Derived>
 struct has_compressed_access : bool_constant<(int(traits<Derived>::Flags) & CompressedAccessBit) != 0> {};
+
+// The largest entry count or position: computed in Index and stored as StorageIndex, so both must hold it.
+// StorageIndex can be wider than Index (long long with a 32-bit Index).
+template <typename StorageIndex>
+inline Index sparse_max_stored_entries() {
+  using WideIndex = typename std::common_type<Index, StorageIndex>::type;
+  return static_cast<Index>(numext::mini<WideIndex>(NumTraits<StorageIndex>::highest(), NumTraits<Index>::highest()));
+}
+
+// A stored inner index or entry count as StorageIndex. A dimension may exceed the range of StorageIndex, but a value
+// that is stored may not: it throws std::bad_alloc.
+template <typename StorageIndex>
+EIGEN_STRONG_INLINE StorageIndex sparse_stored_index(Index i) {
+  if (EIGEN_PREDICT_FALSE(i > sparse_max_stored_entries<StorageIndex>())) throw_std_bad_alloc();
+  return static_cast<StorageIndex>(i);
+}
+
+// The index type of a copy in the other storage order, which stores the outer positions of its source as inner
+// indices. StorageIndex bounds the stored indices of the source, not its outer dimension, so a type narrower than int
+// becomes Index. Wider types are kept: outgrowing them takes an outer index array of 8 GiB or more, and a stored
+// position beyond them throws.
+template <typename StorageIndex>
+using transposed_storage_index_t = std::conditional_t<(sizeof(StorageIndex) < sizeof(int)), Index, StorageIndex>;
+
+// The SparseMatrix that holds a copy of Source in storage order Order. A class template, not an alias template: an
+// alias template that names the internal-linkage RowMajorBit breaks Clang header-module builds.
+template <typename Source, int Order>
+struct sparse_product_with_storage_order {
+  using StorageIndex = typename Source::StorageIndex;
+  using type = SparseMatrix<typename Source::Scalar, Order,
+                            std::conditional_t<(((traits<Source>::Flags & RowMajorBit) ? RowMajor : ColMajor) != Order),
+                                               transposed_storage_index_t<StorageIndex>, StorageIndex>>;
+};
 
 // Defined in SparseApproxComparisons.h; BlockSparseMatrix.h uses it before that.
 template <typename Scalar, bool = use_scaled_comparison<Scalar>::value>
