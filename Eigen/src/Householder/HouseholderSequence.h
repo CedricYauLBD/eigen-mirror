@@ -467,10 +467,12 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     if (Dest::MaxSizeAtCompileTime != Dynamic && m_length <= Index(BlockSize)) return 0;
 #ifdef EIGEN_NO_MALLOC
     return 0;
-#elif defined(EIGEN_RUNTIME_NO_MALLOC)
+#else
+#ifdef EIGEN_RUNTIME_NO_MALLOC
     if (!internal::is_malloc_allowed() || !internal::is_free_allowed()) return 0;
 #endif
     return numext::mini(m_length, internal::block_householder_width_on_the_left<Scalar>(cols));
+#endif
   }
 
   // On an identity destination the individual reflectors reach dstRows - bs + 1, ..., dstRows columns.
