@@ -69,9 +69,17 @@ using DimensionIndex = unsigned;
 template <int id, DimensionIndex dim>
 struct BoundTensorIndex {};
 
+template <typename... Ts>
+constexpr std::common_type_t<int, Ts...> indexed_sum(Ts... values) {
+  const std::common_type_t<int, Ts...> terms[] = {0, values...};
+  std::common_type_t<int, Ts...> sum = 0;
+  for (auto term : terms) sum += term;
+  return sum;
+}
+
 // True when any of the arguments is a TensorIndex.
 template <typename... Types>
-struct has_tensor_index : bool_constant<(arg_sum(int(std::is_base_of<TensorIndexBase, Types>::value)...) > 0)> {};
+struct has_tensor_index : bool_constant<(indexed_sum(int(std::is_base_of<TensorIndexBase, Types>::value)...) > 0)> {};
 
 // A tool to keep a list of indices sorted at compile time
 template <typename... Indices>
@@ -316,12 +324,12 @@ namespace internal {
 /** Whether id is one of the ids of the list. */
 template <int... IndexIds, DimensionIndex... BoundDims>
 constexpr bool indexed_has(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int id) {
-  return arg_sum(int(IndexIds == id)...) > 0;
+  return indexed_sum(int(IndexIds == id)...) > 0;
 }
 /** The dimension bound to id, which must be one of the ids of the list. */
 template <int... IndexIds, DimensionIndex... BoundDims>
 constexpr DimensionIndex indexed_dim(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int id) {
-  return DimensionIndex(arg_sum((IndexIds == id ? BoundDims : 0u)...));
+  return DimensionIndex(indexed_sum((IndexIds == id ? BoundDims : 0u)...));
 }
 
 /** \brief Calculates new dimension indices after a contraction.
@@ -333,7 +341,7 @@ constexpr DimensionIndex indexed_dim(sorted_indices_t<BoundTensorIndex<IndexIds,
 template <int... IndexIds, DimensionIndex... BoundDims, typename Other>
 constexpr DimensionIndex update_dim_index(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, Other,
                                           DimensionIndex dim) {
-  return dim - DimensionIndex(arg_sum(int(indexed_has(Other{}, IndexIds) && BoundDims < dim)...));
+  return dim - DimensionIndex(indexed_sum(int(indexed_has(Other{}, IndexIds) && BoundDims < dim)...));
 }
 
 /** std::tuple<T> if Keep, else std::tuple<>: std::tuple_cat of these over a pack keeps the T for which Keep holds. */
@@ -358,7 +366,7 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
                               sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>) {
   using List1 = sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>;
   using List2 = sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>;
-  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(arg_sum(int(!indexed_has(List2{}, IndexIds1))...));
+  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(indexed_sum(int(!indexed_has(List2{}, IndexIds1))...));
   using Contracted = decltype(indexed_as_pairs(
       std::tuple_cat(indexed_keep_if<indexed_has(List2{}, IndexIds1),
                                      type2indexpair<BoundDims1, indexed_dim(List2{}, IndexIds1)>>{}...)));
@@ -495,29 +503,30 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
 
   // The factors in [l,r) that have id.
   static constexpr int factors_with(int id, int l, int r) {
-    return arg_sum(int(int(Fs) >= l && int(Fs) < r && indexed_has(typename indexed_list<Factors>::Indices{}, id))...);
+    return indexed_sum(
+        int(int(Fs) >= l && int(Fs) < r && indexed_has(typename indexed_list<Factors>::Indices{}, id))...);
   }
   template <int... IndexIds, DimensionIndex... BoundDims>
   static constexpr int num_uncontracted(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int l, int r) {
-    return arg_sum(int(factors_with(IndexIds, l, r) == 1)...);
+    return indexed_sum(int(factors_with(IndexIds, l, r) == 1)...);
   }
   // Whether [l,r), once contracted, keeps an index.
   static constexpr bool has_uncontracted(int l, int r) {
-    return arg_sum((int(Fs) >= l && int(Fs) < r ? num_uncontracted(typename indexed_list<Factors>::Indices{}, l, r)
-                                                : 0)...) > 0;
+    return indexed_sum((int(Fs) >= l && int(Fs) < r ? num_uncontracted(typename indexed_list<Factors>::Indices{}, l, r)
+                                                    : 0)...) > 0;
   }
   static constexpr bool allowed(int l, int s, int r) { return has_uncontracted(l, s) && has_uncontracted(s, r); }
   template <int... IndexIds, DimensionIndex... BoundDims>
   static constexpr bool in_at_most_two(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>) {
-    return arg_sum(int(factors_with(IndexIds, 0, n) > 2)...) == 0;
+    return indexed_sum(int(factors_with(IndexIds, 0, n) > 2)...) == 0;
   }
   static constexpr bool bracketable() {
-    return n >= 3 && arg_sum(int(!in_at_most_two(typename indexed_list<Factors>::Indices{}))...) == 0;
+    return n >= 3 && indexed_sum(int(!in_at_most_two(typename indexed_list<Factors>::Indices{}))...) == 0;
   }
 
   static Split plan(const std::tuple<Factors...>& factors) {
     // (id, extent), the extent 1 at the second factor of id, so that each index counts once.
-    std::array<std::pair<int, Index>, arg_sum(int(indexed_list<Factors>::ids().size())...)> extents;
+    std::array<std::pair<int, Index>, indexed_sum(int(indexed_list<Factors>::ids().size())...)> extents;
     auto next = extents.begin();
     const auto add_factor = [&](auto f) {
       const auto& t = std::get<decltype(f)::value>(factors);
