@@ -224,7 +224,7 @@ void entry_points_reach_kernel(std::true_type) {
   // Shapes are in kernel order. Transpose the public product for a row-major result.
   const Index full = numext::maxi(Index(Kernel::kFull), Index(Kernel::kCols)), block = Kernel::kCols;
   const std::array<Index, 3> shapes[] = {
-      {17, 24, 31}, {2 * full + 1, Index(Kernel::kMinCols), 40}, {5 * full - 1, block + 1, 7}};
+      {17, 24, 31}, {17, 24, 1}, {2 * full + 1, Index(Kernel::kMinCols), 40}, {5 * full - 1, block + 1, 7}};
   for (const auto& shape : shapes) {
     const Index rows = numext::maxi(shape[0], Index(Kernel::kMinRows));
     const Index m = transposed ? shape[1] : rows, n = transposed ? rows : shape[1], k = shape[2];
@@ -250,6 +250,11 @@ void entry_points_reach_kernel(std::true_type) {
                                     /*alpha=*/Scalar(-0.75)};
     VERIFY((internal::gemm_unpacked_wins<Scalar, Index>(op.rows, op.cols, op.depth, op.lhsStride, op.rhsDepthStride,
                                                         op.rhsColStride, op.resStride)));
+    // With a single depth step, the unused strides need not be valid pointer offsets.
+    if (op.depth == 1) {
+      op.lhsStride = NumTraits<Index>::highest();
+      if (!rhs_col_major) op.rhsDepthStride = NumTraits<Index>::highest();
+    }
     for (bool overwrite : {false, true}) {
       op.overwrite = overwrite;
       op.alpha = overwrite ? Scalar(1) : Scalar(-0.75);
