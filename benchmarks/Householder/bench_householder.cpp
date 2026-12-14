@@ -323,7 +323,9 @@ static void BM_HouseholderSequence_AdjointApplyLeftMulti(benchmark::State& state
 
 // Tall with few columns: thin Q of a least-squares or thin-SVD problem (m_length = cols, dst is rows x cols).
 #define THIN_Q_SIZES \
-  RECT_SIZES \
+  RECT_SIZES TALL_THIN_Q_SIZES
+
+#define TALL_THIN_Q_SIZES \
   ->Args({8000, 8})->Args({160, 16})->Args({1600, 16})->Args({16000, 16}) \
   ->Args({240, 24})->Args({2400, 24})->Args({3200, 32})->Args({32000, 32}) \
   ->Args({470, 47})->Args({4700, 47})->Args({47000, 47})->Args({4800, 48})
@@ -336,7 +338,17 @@ static void BM_HouseholderSequence_AdjointApplyLeftMulti(benchmark::State& state
 #define MULTI_RHS_SIZES \
   ->ArgsProduct({{256}, {256}, {2, 4, 8, 16, 32}}) \
   ->ArgsProduct({{1024}, {256}, {2, 4, 8, 16, 32}}) \
-  ->ArgsProduct({{12800}, {128}, {2, 4, 8, 16, 32}})
+  ->ArgsProduct({{12800}, {128}, {2, 4, 8, 16, 32}}) \
+  SHORT_WIDE_RHS_SIZES TALL_NARROW_RHS_SIZES
+
+// Reflectors of at most `rows` coefficients on 48 columns or more: the three triangular products of a block
+// reflector are a large share of its work.
+#define SHORT_WIDE_RHS_SIZES \
+  ->ArgsProduct({{8, 16, 32}, {32}, {64, 256}})
+
+// Eight long reflectors on a few columns, on both sides of the size at which a block reflector starts to pay.
+#define TALL_NARROW_RHS_SIZES \
+  ->ArgsProduct({{1024, 4096}, {8}, {8, 16}})
 
 #define BLOCK_SIZES \
   ->Args({64, 64})->Args({64, 32}) \
@@ -394,6 +406,8 @@ BENCHMARK(BM_MakeHouseholderInPlace<std::complex<double>>) VECTOR_SIZES->Name("M
 BENCHMARK(BM_ApplyHouseholderOnTheLeft<std::complex<double>>)
 RECT_SIZES->Name("ApplyHouseholderOnTheLeft_complexdouble");
 BENCHMARK(BM_HouseholderSequence_EvalTo<std::complex<double>>)
-SQUARE_SIZES->Name("HouseholderSequence_EvalTo_complexdouble");
+SQUARE_SIZES TALL_FULL_Q_SIZES->Name("HouseholderSequence_EvalTo_complexdouble");
 BENCHMARK(BM_HouseholderSequence_ApplyLeft<std::complex<double>>)
-SQUARE_SIZES->Name("HouseholderSequence_ApplyLeft_complexdouble");
+SQUARE_SIZES TALL_THIN_Q_SIZES->Name("HouseholderSequence_ApplyLeft_complexdouble");
+BENCHMARK(BM_HouseholderSequence_AdjointApplyLeftMulti<std::complex<double>>)
+MULTI_RHS_SIZES->Name("HouseholderSequence_AdjointApplyLeftMulti_complexdouble");
