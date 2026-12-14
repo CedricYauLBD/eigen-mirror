@@ -89,6 +89,40 @@ EIGEN_DEVICE_FUNC bool use_block_householder_on_the_left(Index nbVecs, Index row
 }
 
 /** \internal
+ * The last \a size entries of a column of the Householder vectors, and their bottom right corner. With direct access
+ * these are maps of the storage. A block holds a copy of the expression it nests, and for a block of a block, built
+ * for every reflector, those copies cost more than the arithmetic of a narrow panel.
+ */
+template <typename VectorsType, bool HasDirectAccess = has_direct_access<VectorsType>::value>
+struct householder_vectors_view {
+  static auto columnTail(const VectorsType& vectors, Index col, Index size) { return vectors.col(col).tail(size); }
+  static auto bottomRightCorner(const VectorsType& vectors, Index rows, Index cols) {
+    return vectors.bottomRightCorner(rows, cols);
+  }
+};
+
+template <typename VectorsType>
+struct householder_vectors_view<VectorsType, true> {
+  using Scalar = typename VectorsType::Scalar;
+  using ColumnStride = InnerStride<VectorsType::IsRowMajor ? int(outer_stride_at_compile_time<VectorsType>::value)
+                                                           : int(inner_stride_at_compile_time<VectorsType>::value)>;
+  using CornerStride =
+      Stride<outer_stride_at_compile_time<VectorsType>::value, inner_stride_at_compile_time<VectorsType>::value>;
+  using ColumnTail = Map<const Matrix<Scalar, Dynamic, 1>, 0, ColumnStride>;
+  using Corner =
+      Map<const Matrix<Scalar, Dynamic, Dynamic, VectorsType::IsRowMajor ? RowMajor : ColMajor>, 0, CornerStride>;
+
+  static ColumnTail columnTail(const VectorsType& vectors, Index col, Index size) {
+    return ColumnTail(&vectors.coeffRef(vectors.rows() - size, col), size,
+                      ColumnStride(VectorsType::IsRowMajor ? vectors.outerStride() : vectors.innerStride()));
+  }
+  static Corner bottomRightCorner(const VectorsType& vectors, Index rows, Index cols) {
+    return Corner(&vectors.coeffRef(vectors.rows() - rows, vectors.cols() - cols), rows, cols,
+                  CornerStride(vectors.outerStride(), vectors.innerStride()));
+  }
+};
+
+/** \internal
  * Forms the upper triangular factor T of the block reflector I - V T V^* without modifying the reflectors in
  * \a vectors. \a workspace holds vectors.cols() scalars.
  */
@@ -97,20 +131,33 @@ void make_block_householder_triangular_factor(TriangularFactorType& triFactor, c
                                               const CoeffsType& hCoeffs,
                                               typename TriangularFactorType::Scalar* workspace) {
   using Scalar = typename TriangularFactorType::Scalar;
+  using RowVector = Matrix<Scalar, 1, Dynamic>;
+  using VectorsView = householder_vectors_view<VectorsType>;
+  static_assert(has_direct_access<TriangularFactorType>::value, "the triangular factor must have direct access");
+  // The row and the trailing corner of triFactor are maps too, for the reason given at householder_vectors_view.
+  constexpr bool kRowMajor = bool(TriangularFactorType::IsRowMajor);
+  constexpr int kInnerStride = inner_stride_at_compile_time<TriangularFactorType>::value;
+  constexpr int kOuterStride = outer_stride_at_compile_time<TriangularFactorType>::value;
+  using RowStride = InnerStride<kRowMajor ? kInnerStride : kOuterStride>;
+  using CornerStride = Stride<kOuterStride, kInnerStride>;
+  using Corner = Matrix<Scalar, Dynamic, Dynamic, kRowMajor ? RowMajor : ColMajor>;
   const Index nbVecs = vectors.cols();
   eigen_assert(triFactor.rows() == nbVecs && triFactor.cols() == nbVecs && vectors.rows() >= nbVecs);
+  const RowStride rowStride(kRowMajor ? triFactor.innerStride() : triFactor.outerStride());
+  const CornerStride cornerStride(triFactor.outerStride(), triFactor.innerStride());
 
   for (Index i = nbVecs - 1; i >= 0; --i) {
     Index rs = vectors.rows() - i - 1;
     Index rt = nbVecs - i - 1;
 
     if (rt > 0) {
-      triFactor.row(i).tail(rt).noalias() = -hCoeffs(i) * vectors.col(i).tail(rs).adjoint() *
-                                            vectors.bottomRightCorner(rs, rt).template triangularView<UnitLower>();
+      Map<RowVector> workRow(workspace, rt);
+      workRow.noalias() = -hCoeffs(i) * VectorsView::columnTail(vectors, i, rs).adjoint() *
+                          VectorsView::bottomRightCorner(vectors, rs, rt).template triangularView<UnitLower>();
 
-      Map<Matrix<Scalar, 1, Dynamic>> row(workspace, rt);
-      row.noalias() = triFactor.row(i).tail(rt) * triFactor.bottomRightCorner(rt, rt).template triangularView<Upper>();
-      triFactor.row(i).tail(rt) = row;
+      Map<RowVector, 0, RowStride> factorRow(&triFactor.coeffRef(i, i + 1), rt, rowStride);
+      Map<const Corner, 0, CornerStride> factorCorner(&triFactor.coeffRef(i + 1, i + 1), rt, rt, cornerStride);
+      factorRow.noalias() = workRow * factorCorner.template triangularView<Upper>();
     }
     triFactor(i, i) = hCoeffs(i);
   }
