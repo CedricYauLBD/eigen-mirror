@@ -372,8 +372,6 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
                                             Index rhsColStride, Index resStride) {
   using Kernel = gemm_unpacked_kernel<Scalar, Index>;
   if (rows < Kernel::kMinRows || cols < Kernel::kMinCols) return false;
-  // The complex block covers only whole packets and whole groups of four columns.
-  if (NumTraits<Scalar>::IsComplex && (rows % Kernel::kMinRows != 0 || cols % Kernel::kMinCols != 0)) return false;
   // Spans are formed in 64 bits, where the product of two sizes at most kMaxSize does not overflow, so that the rule
   // is the same for every Index.
   using Size = std::int64_t;

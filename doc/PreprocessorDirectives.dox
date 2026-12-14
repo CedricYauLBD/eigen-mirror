@@ -128,10 +128,9 @@ run time. However, these assertions do cost time and can thus be turned off.
    For a column-major result the left factor must be column-major. On x86-64 the result needs at least 4 rows
    for \c float or 2 for \c double, and 4 columns. On AArch64 NEON both types need at least
    2 rows and 4 columns. For a row-major result, exchange rows and columns and use a row-major right factor.
-   On x86-64 with AVX2 and FMA (without AVX-512) and on AArch64 NEON, this also applies to products of two
-   matrices of the same complex type, including conjugated operands. Each operand and the result must fit in L1.
-   In column-major result order, the column count must be a multiple of 4 and the row count a multiple of 4 for
-   \c std::complex<float> or 2 for \c std::complex<double>. The same transposition rule applies to row-major results.
+   This also applies to products of two matrices of the same complex type, including conjugated operands. Each
+   operand and the result must fit in L1. For a column-major result the result needs at least 4 columns, and on
+   x86-64 at least 2 rows for \c std::complex<float>. The same transposition rule applies to row-major results.
    A product that runs on several threads always packs.
    The unpacked kernel sums each dot product in depth order. The packed kernel can split it into partial sums.
    For long dot products, the unpacked kernel can accumulate more rounding error as the inner dimension grows.
