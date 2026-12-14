@@ -201,6 +201,7 @@ EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, cons
              VectorsType::MaxColsAtCompileTime, MatrixType::MaxColsAtCompileTime>;
   const Index nbVecs = vectors.cols();
   const Index nbBelow = vectors.rows() - nbVecs;
+  eigen_assert(mat.rows() == vectors.rows());
 
   // buffer = [T, row workspace | V^* mat | T V^* mat], each part starting on a multiple of kAlign scalars. It is on
   // the stack up to EIGEN_STACK_ALLOCATION_LIMIT.

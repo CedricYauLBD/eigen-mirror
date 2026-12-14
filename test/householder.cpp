@@ -2109,12 +2109,15 @@ void householder_sequence_empty_destination() {
 #endif
 }
 
-// Checks I - V T V^* against expected, with T computed into factor.
+// Checks I - V T V^* against expected, with T computed into factor. The factor starts as NaN, so an entry of T that
+// the routine does not write fails the check.
 template <typename FactorType, typename VectorsType, typename CoeffsType, typename MatrixType>
 void verify_block_householder_triangular_factor(FactorType& factor, const VectorsType& vectors,
                                                 const CoeffsType& hCoeffs, const MatrixType& expected) {
+  using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
   const Index rows = vectors.rows(), nbVecs = vectors.cols();
+  factor.setConstant(Scalar(std::numeric_limits<RealScalar>::quiet_NaN()));
   internal::make_block_householder_triangular_factor(factor, vectors, hCoeffs);
   const MatrixType V = vectors.template triangularView<UnitLower>();
   const MatrixType T = factor.template triangularView<Upper>();
@@ -2124,8 +2127,9 @@ void verify_block_householder_triangular_factor(FactorType& factor, const Vector
 }
 
 // The T factor of a block reflector, I - V T V^* = H_0 ... H_{nbVecs-1}, in every layout of T: row- and column-major,
-// fixed size, and a map with unused entries after each row. The routine addresses T through its strides, and V too
-// when V has direct access: stored by column, stored by row, and as an expression without direct access.
+// fixed size, and maps with unused entries after each row or column. The routine addresses T through its strides, and
+// V too when V has direct access: stored by column, stored by row with and without unused entries after each row,
+// with an inner stride of 2, and as an expression without direct access.
 template <typename Scalar>
 void block_householder_triangular_factor_layouts() {
   using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
@@ -2164,6 +2168,21 @@ void block_householder_triangular_factor_layouts() {
     verify_block_householder_triangular_factor(padded, vectors, hCoeffs, expected);
     for (Index i = 0; i < nbVecs; ++i)
       VERIFY((buffer.segment(i * stride + nbVecs, kPadding).array() == Scalar(77)).all());
+    buffer.setConstant(Scalar(77));
+    Map<MatrixX, 0, OuterStride<>> paddedByColumn(buffer.data(), nbVecs, nbVecs, OuterStride<>(stride));
+    verify_block_householder_triangular_factor(paddedByColumn, vectors, hCoeffs, expected);
+    for (Index j = 0; j < nbVecs; ++j)
+      VERIFY((buffer.segment(j * stride + nbVecs, kPadding).array() == Scalar(77)).all());
+
+    VectorX vectorsBuffer = VectorX::Constant(rows * stride, Scalar(77));
+    Map<RowMajorMatrixX, 0, OuterStride<>> vectorsByRow(vectorsBuffer.data(), rows, nbVecs, OuterStride<>(stride));
+    vectorsByRow = vectors;
+    verify_block_householder_triangular_factor(rowMajor, vectorsByRow, hCoeffs, expected);
+    VectorX stridedBuffer = VectorX::Constant(2 * rows * nbVecs, Scalar(77));
+    Map<MatrixX, 0, Stride<Dynamic, Dynamic>> stridedVectors(stridedBuffer.data(), rows, nbVecs,
+                                                             Stride<Dynamic, Dynamic>(2 * rows, 2));
+    stridedVectors = vectors;
+    verify_block_householder_triangular_factor(colMajor, stridedVectors, hCoeffs, expected);
   }
 }
 
