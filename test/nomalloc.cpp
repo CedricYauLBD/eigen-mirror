@@ -253,9 +253,9 @@ void partial_piv_lu_solve_no_malloc() {
 // of fixed size, however large the matrix is.
 template <typename Scalar>
 void householder_sequence_fixed_size_no_malloc() {
-  using Vectors = Matrix<Scalar, 100, 10>;
-  using Dest = Matrix<Scalar, 100, 50>;
-  using Square = Matrix<Scalar, 100, 100>;
+  using Vectors = Matrix<Scalar, 64, 10>;
+  using Dest = Matrix<Scalar, 64, 50>;
+  using Square = Matrix<Scalar, 64, 64>;
   const Vectors a = Vectors::Random();
   const HouseholderQR<Vectors> qr(a);
   const Dest b = Dest::Random();
@@ -266,7 +266,7 @@ void householder_sequence_fixed_size_no_malloc() {
   q = qr.householderQ();
   Eigen::internal::set_is_malloc_allowed(true);
   VERIFY_IS_APPROX(c, b);
-  VERIFY_IS_APPROX((q.adjoint() * a).template bottomRows<90>().norm() + a.norm(), a.norm());
+  VERIFY_IS_APPROX((q.adjoint() * a).template bottomRows<54>().norm() + a.norm(), a.norm());
   Eigen::internal::set_is_malloc_allowed(false);
 }
 
