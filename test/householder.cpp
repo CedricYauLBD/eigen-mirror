@@ -2096,7 +2096,8 @@ void householder_sequence_empty_destination() {
 // and eight are one for most packet sizes, which selects between the two forms of V^* * mat.
 template <typename Scalar>
 void block_householder_stack_buffer() {
-#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA) && EIGEN_STACK_ALLOCATION_LIMIT >= 65536
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA) && EIGEN_STACK_ALLOCATION_LIMIT >= 65536 && \
+    !defined(EIGEN_USE_BLAS)
   using RealScalar = typename NumTraits<Scalar>::Real;
   using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
   const Index rows = 64, cols = 20;
