@@ -18,7 +18,7 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   set(EIGEN_GPU_TEST_CXX_FLAGS "-Werror=exceptions")
 endif()
 
-# ei_add_gpu_test(<name> [MAY_SKIP] [EXTRA_LIBS <lib>...] [EXTRA_INCLUDES <dir>...] [EXTRA_DEFINES <def>...]
+# ei_add_gpu_test(<name> [EXTRA_LIBS <lib>...] [EXTRA_INCLUDES <dir>...] [EXTRA_DEFINES <def>...]
 #                 [EXTRA_FLAGS <flag>...])
 #
 # Thin wrapper around ei_add_test for GPU module tests. Delegates to
@@ -27,11 +27,6 @@ endif()
 # GPU-specific properties (EXTRA_{LIBS,INCLUDES,DEFINES,FLAGS}, the
 # "Official;gpu" labels, buildtests_gpu dependency).
 #
-# A GPU test fails when its device or library is unusable; a skip would report a
-# runner whose device is missing, or was lost mid-run, as a pass. MAY_SKIP maps
-# exit code 77 to "skipped" for a test that skips when the toolkit predates the
-# feature it covers.
-#
 # GPU module tests are plain .cpp (host-compiled) by design: they
 # orchestrate NVIDIA library calls and never launch kernels themselves,
 # which avoids NVCC instantiating Eigen CPU packet ops for CUDA vector
@@ -39,7 +34,7 @@ endif()
 # triggers on EIGEN_ADD_TEST_FILENAME_EXTENSION=cu), so we set the labels
 # ourselves.
 function(ei_add_gpu_test test_name)
-  cmake_parse_arguments(ARG "MAY_SKIP" "" "EXTRA_LIBS;EXTRA_INCLUDES;EXTRA_DEFINES;EXTRA_FLAGS" ${ARGN})
+  cmake_parse_arguments(ARG "" "" "EXTRA_LIBS;EXTRA_INCLUDES;EXTRA_DEFINES;EXTRA_FLAGS" ${ARGN})
 
   # The GPU headers call cuBLASLt directly (GpuContext::cublasLtHandle), so a
   # test that links cuBLAS needs cuBLASLt too. CMake 3.23 and later make
@@ -86,9 +81,6 @@ function(ei_add_gpu_test test_name)
     endif()
     add_dependencies(buildtests_gpu ${t})
     set_property(TEST ${t} APPEND PROPERTY LABELS "Official;gpu")
-    if(ARG_MAY_SKIP)
-      set_property(TEST ${t} PROPERTY SKIP_RETURN_CODE 77)
-    endif()
   endforeach()
 endfunction()
 
@@ -127,13 +119,13 @@ if(TARGET CUDA::cufft)
   ei_add_gpu_test(cufft EXTRA_LIBS CUDA::cufft CUDA::cublas)
 endif()
 
-# cuSPARSE SpMV (part of the CUDA toolkit), its BSR counterpart (skips itself
-# below cuSPARSE 12.6.3), and the end-to-end CG test that exercises
+# cuSPARSE SpMV (part of the CUDA toolkit), its BSR counterpart (empty below
+# cuSPARSE 12.6.3), and the end-to-end CG test that exercises
 # Eigen::ConjugateGradient with DeviceMatrix + device-resident SpMV.
 if(TARGET CUDA::cusparse)
   ei_add_gpu_test(cusparse_spmv
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver)
-  ei_add_gpu_test(cusparse_bsr MAY_SKIP
+  ei_add_gpu_test(cusparse_bsr
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver)
   ei_add_gpu_test(cg
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::npps CUDA::nppc)
