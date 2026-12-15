@@ -218,12 +218,26 @@ static void test_slicing_index_type() {
     TensorMap<TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout>> map(mat1.data(), 2, 3, 4, 1);
     result(i, j) = map(one, i, j, zero);
     VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
+
+    const auto& const_mat1 = mat1;
+    result.setZero();
+    result(i, j) = const_mat1(one, i, j, zero);
+    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
+    const auto& const_map = map;
+    result.setZero();
+    result(i, j) = const_map(one, i, j, zero);
+    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
   }
   {
     Tensor<float, 3, DataLayout> mat1(2, 3, 4);
     mat1.setRandom();
     Tensor<float, 1, DataLayout> result(4);
     result(k) = mat1(one, zero, k);
+    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
+
+    const auto& const_mat1 = mat1;
+    result.setZero();
+    result(k) = const_mat1(one, zero, k);
     VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
   }
   // Index is int: the literals need no conversion.
