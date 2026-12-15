@@ -171,8 +171,8 @@ class IndexedTensor {
   const ExpressionType& expression() const { return m_tensor_expr; }
   ExpressionType& expression() { return m_tensor_expr; }
 
-  IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::move(t)) {}
-  IndexedTensor(TensorExpr& t) : m_tensor_expr(t) {}
+  explicit IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::move(t)) {}
+  explicit IndexedTensor(TensorExpr& t) : m_tensor_expr(t) {}
   IndexedTensor(const IndexedTensor&) = default;
 
   void operator=(const typename TensorExpr::Scalar& other) { this->expression().setConstant(other); }
@@ -202,7 +202,7 @@ class IndexedTensor<TensorExpr> {
  public:
   using ExpressionType = internal::const_ref_to_ref_t<typename TensorExpr::Nested>;
 
-  IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::forward<TensorExpr>(t)) {}
+  explicit IndexedTensor(TensorExpr&& t) : m_tensor_expr(std::forward<TensorExpr>(t)) {}
 
   using Scalar = typename TensorExpr::Scalar;
   static const int DataLayout = internal::traits<TensorExpr>::Layout;
