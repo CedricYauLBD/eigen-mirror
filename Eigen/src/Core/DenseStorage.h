@@ -90,6 +90,17 @@ using swap_whole_plain_array = whole_plain_array<T, Size, 64>;
 template <typename T, int Size>
 using copy_whole_plain_array = whole_plain_array<T, Size, (EIGEN_IDEAL_MAX_ALIGN_BYTES >= 32 ? 128 : 64)>;
 
+// GCC can diagnose the unused tail as uninitialized in memcpy or in a later reduction on the copy.
+// Keep the source opaque only for whole-buffer transfers. The plain_array pointer retains its alignment.
+template <typename T, int Size, int Options, int Alignment>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const T* whole_array_data(const plain_array<T, Size, Options, Alignment>& src) {
+  const auto* buffer = &src;
+#if EIGEN_COMP_GNUC_STRICT && !defined(EIGEN_GPU_COMPILE_PHASE)
+  EIGEN_OPTIMIZATION_BARRIER(buffer);
+#endif
+  return buffer->array;
+}
+
 template <typename T, int Size, int Options, int Alignment>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void swap_plain_array(plain_array<T, Size, Options, Alignment>& a,
                                                                       plain_array<T, Size, Options, Alignment>& b,
@@ -99,8 +110,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void swap_plain_array(plain_arra
       if (&a == &b) return;
       unsigned char tmp[sizeof(a.array)] = {};
       EIGEN_USING_STD(memcpy)
-      memcpy(tmp, static_cast<const void*>(a.array), sizeof(tmp));
-      memcpy(static_cast<void*>(a.array), static_cast<const void*>(b.array), sizeof(tmp));
+      memcpy(tmp, whole_array_data(a), sizeof(tmp));
+      memcpy(static_cast<void*>(a.array), whole_array_data(b), sizeof(tmp));
       memcpy(static_cast<void*>(b.array), tmp, sizeof(tmp));
       return;
     }
@@ -119,7 +130,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void copy_plain_array(
     const plain_array<T, Size, Options, Alignment>& src, plain_array<T, Size, Options, Alignment>& dst, Index size) {
   EIGEN_IF_CONSTEXPR (copy_whole_plain_array<T, Size>::value) {
     if (!is_constant_evaluated()) {
-      smart_copy(src.array, src.array + Size, dst.array);
+      const T* data = whole_array_data(src);
+      smart_copy(data, data + Size, dst.array);
       return;
     }
   }
@@ -133,7 +145,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void move_plain_array(plain_arra
                                                                       Index size) {
   EIGEN_IF_CONSTEXPR (copy_whole_plain_array<T, Size>::value) {
     if (!is_constant_evaluated()) {
-      smart_copy(src.array, src.array + Size, dst.array);
+      const T* data = whole_array_data(src);
+      smart_copy(data, data + Size, dst.array);
       return;
     }
   }
