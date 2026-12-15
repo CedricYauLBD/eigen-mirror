@@ -790,6 +790,12 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
 #endif
   }
 
+  // std::complex takes its real component by value. Make the arithmetic conversion explicit
+  // while forwarding all other constructor arguments with their original type.
+  template <typename T>
+  using ScalarArg =
+      std::conditional_t<std::is_arithmetic<T>::value && std::is_same<Scalar, std::complex<RealScalar>>::value,
+                         RealScalar, const T&>;
   template <typename T>
   using AssignmentArg =
       std::conditional_t<std::is_arithmetic<T>::value && std::is_arithmetic<Scalar>::value, Scalar, const T&>;
@@ -797,8 +803,8 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
   template <typename T0, typename T1, std::enable_if_t<Base::SizeAtCompileTime == 2, T0>* = nullptr>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init2(const T0& val0, const T1& val1) {
     EIGEN_STATIC_ASSERT_VECTOR_SPECIFIC_SIZE(PlainObjectBase, 2)
-    m_storage.data()[0] = Scalar(val0);
-    m_storage.data()[1] = Scalar(val1);
+    m_storage.data()[0] = Scalar(static_cast<ScalarArg<T0>>(val0));
+    m_storage.data()[1] = Scalar(static_cast<ScalarArg<T1>>(val1));
   }
 
   template <typename T0, typename T1,
@@ -807,8 +813,8 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
                              int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init2(const Index& val0, const Index& val1) {
     EIGEN_STATIC_ASSERT_VECTOR_SPECIFIC_SIZE(PlainObjectBase, 2)
-    m_storage.data()[0] = Scalar(val0);
-    m_storage.data()[1] = Scalar(val1);
+    m_storage.data()[0] = Scalar(static_cast<ScalarArg<Index>>(val0));
+    m_storage.data()[1] = Scalar(static_cast<ScalarArg<Index>>(val1));
   }
 
   // The argument is convertible to the Index type and we either have a non 1x1 Matrix, or a dynamic-sized Array,
@@ -836,15 +842,18 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
     m_storage.data()[0] = val0;
   }
 
-  // Convert an index or an integer coefficient explicitly when the scalar type differs.
-  template <typename T, std::enable_if_t<Base::SizeAtCompileTime == 1 && !std::is_same<T, Scalar>::value &&
-                                             (std::is_same<Index, T>::value ||
-                                              (std::is_integral<T>::value && std::is_integral<Scalar>::value)) &&
-                                             std::is_convertible<T, Scalar>::value,
-                                         int> = 0>
+  // Convert arithmetic coefficients explicitly without changing overload resolution for expressions.
+  template <typename T>
+  using ExplicitScalarConversion =
+      internal::bool_constant<!std::is_same<T, Scalar>::value &&
+                              (std::is_same<T, Index>::value ||
+                               (std::is_arithmetic<T>::value && std::is_arithmetic<Scalar>::value)) &&
+                              std::is_convertible<T, Scalar>::value>;
+
+  template <typename T, std::enable_if_t<Base::SizeAtCompileTime == 1 && ExplicitScalarConversion<T>::value, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init1(const T& val0) {
     EIGEN_STATIC_ASSERT_VECTOR_SPECIFIC_SIZE(PlainObjectBase, 1)
-    m_storage.data()[0] = Scalar(val0);
+    m_storage.data()[0] = Scalar(static_cast<ScalarArg<T>>(val0));
   }
 
   // Initialize a fixed size matrix from a pointer to raw data
@@ -891,14 +900,12 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
     Base::setConstant(val0);
   }
 
-  // For fixed-size Array<Index,...>
-  template <typename T, std::enable_if_t<(!std::is_same<Index, Scalar>::value) && (std::is_same<Index, T>::value) &&
-                                             Base::SizeAtCompileTime != Dynamic && Base::SizeAtCompileTime != 1 &&
-                                             std::is_convertible<T, Scalar>::value &&
+  template <typename T, std::enable_if_t<ExplicitScalarConversion<T>::value && Base::SizeAtCompileTime != Dynamic &&
+                                             Base::SizeAtCompileTime != 1 &&
                                              std::is_same<typename internal::traits<Derived>::XprKind, ArrayXpr>::value,
                                          int> = 0>
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init1(const Index& val0) {
-    Base::setConstant(val0);
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init1(const T& val0) {
+    Base::setConstant(Scalar(static_cast<ScalarArg<T>>(val0)));
   }
 
   template <typename MatrixTypeA, typename MatrixTypeB, bool SwapPointers>

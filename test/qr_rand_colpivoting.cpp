@@ -118,7 +118,7 @@ void rqr_kahan_matrix() {
 
   MatrixType m1;
   m1.setZero(rows, cols);
-  RealScalar s = std::pow(NumTraits<RealScalar>::epsilon(), 1.0 / rows);
+  RealScalar s = static_cast<RealScalar>(std::pow(NumTraits<RealScalar>::epsilon(), 1.0 / static_cast<double>(rows)));
   RealScalar c_kahan = std::sqrt(1 - s * s);
   RealScalar pow_s_i(1.0);
   for (Index i = 0; i < rows; ++i) {
