@@ -206,6 +206,36 @@ static void test_slicing2() {
   }
 }
 
+template <int DataLayout>
+static void test_slicing_index_type() {
+  const Index one = 1, zero = 0;
+  {
+    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
+    mat1.setRandom();
+    TensorFixedSize<float, Sizes<3, 4>, DataLayout> result;
+    result(i, j) = mat1(one, i, j, zero);
+    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
+    TensorMap<TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout>> map(mat1.data(), 2, 3, 4, 1);
+    result(i, j) = map(one, i, j, zero);
+    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
+  }
+  {
+    Tensor<float, 3, DataLayout> mat1(2, 3, 4);
+    mat1.setRandom();
+    Tensor<float, 1, DataLayout> result(4);
+    result(k) = mat1(one, zero, k);
+    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
+  }
+  // Index is int: the literals need no conversion.
+  {
+    Tensor<float, 3, DataLayout, int> mat1(2, 3, 4);
+    mat1.setRandom();
+    Tensor<float, 1, DataLayout, int> result(4);
+    result(k) = mat1(1, 0, k);
+    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
+  }
+}
+
 void test_chip_offset() {
   float data[8] = {};
   TensorMap<Tensor<float, 2>> map(data, 2, 4);
@@ -1046,6 +1076,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_4(test_slicing<RowMajor>());
   CALL_SUBTEST_5(test_slicing2<ColMajor>());
   CALL_SUBTEST_5(test_slicing2<RowMajor>());
+  CALL_SUBTEST_5(test_slicing_index_type<ColMajor>());
+  CALL_SUBTEST_5(test_slicing_index_type<RowMajor>());
   CALL_SUBTEST_5(test_chip_offset());
   CALL_SUBTEST_6(test_addition<ColMajor>());
   CALL_SUBTEST_6(test_addition<RowMajor>());

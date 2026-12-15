@@ -134,7 +134,7 @@ class TensorMap : public TensorBase<TensorMap<PlainObjectType, Options_, MakePoi
     return m_data[index];
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE StorageRefType operator()(Index firstIndex, Index secondIndex,
                                                                   IndexTypes... otherIndices) const {
     EIGEN_STATIC_ASSERT(sizeof...(otherIndices) + 2 == NumIndices, YOU_MADE_A_PROGRAMMING_MISTAKE)
@@ -170,7 +170,7 @@ class TensorMap : public TensorBase<TensorMap<PlainObjectType, Options_, MakePoi
     return m_data[index];
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE StorageRefType operator()(Index firstIndex, Index secondIndex,
                                                                   IndexTypes... otherIndices) {
     static_assert(sizeof...(otherIndices) + 2 == NumIndices || NumIndices == Dynamic,
