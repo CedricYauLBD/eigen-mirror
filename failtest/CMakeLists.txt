@@ -132,6 +132,7 @@ ei_add_failtest("tensor_contraction_unsigned_index")
 ei_add_failtest("tensor_indexed_bare_tensor")
 ei_add_failtest("tensor_indexed_rank")
 ei_add_failtest("tensor_indexed_rank_too_many")
+ei_add_failtest("tensor_indexed_three_factors")
 ei_add_failtest("resize_like_vector_shape")
 
 ei_add_failtest("shape_size_rows")
