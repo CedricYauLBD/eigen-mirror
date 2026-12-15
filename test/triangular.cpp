@@ -946,19 +946,15 @@ void triangular_solve_singular_zero_rhs_mode(const Matrix<Scalar, Dynamic, Dynam
   };
 
   // OnTheLeft: Vector, 1-column dynamic Matrix, and multi-column dynamic Matrix reference.
-  const Vec zero_vec = Vec::Zero(n);
-  const Mat zero_mat1 = Mat::Zero(n, 1);
-  const Mat zero_mat2 = Mat::Zero(n, 2);
-
-  const Vec v_out = tri.template triangularView<Mode>().solve(zero_vec);
-  Vec v_in = zero_vec;
+  const Vec v_out = tri.template triangularView<Mode>().solve(Vec::Zero(n));
+  Vec v_in = Vec::Zero(n);
   tri.template triangularView<Mode>().solveInPlace(v_in);
 
-  const Mat m1_out = tri.template triangularView<Mode>().solve(zero_mat1);
-  Mat m1_in = zero_mat1;
+  const Mat m1_out = tri.template triangularView<Mode>().solve(Mat::Zero(n, 1));
+  Mat m1_in = Mat::Zero(n, 1);
   tri.template triangularView<Mode>().solveInPlace(m1_in);
 
-  const Mat m2_out = tri.template triangularView<Mode>().solve(zero_mat2);
+  const Mat m2_out = tri.template triangularView<Mode>().solve(Mat::Zero(n, 2));
 
   for (Index i = 0; i < n; ++i) {
     VERIFY_IS_EQUAL(has_nan(m2_out(i, 0)), expect_nan(i, false));
