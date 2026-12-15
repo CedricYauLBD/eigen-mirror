@@ -293,7 +293,11 @@ void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDi
   };
   if (dest.first && apart(memory(other.expression().lhsExpression())) &&
       apart(memory(other.expression().rhsExpression()))) {
-    this_->expression() = other.expression();
+    // Not operator=: that of a Tensor resizes it.
+    using Assign =
+        TensorAssignOp<remove_all_t<decltype(this_->expression())>, const TensorContractionOp<Dims, Lhs, Rhs, Kernel>>;
+    const Assign assign(this_->expression(), other.expression());
+    TensorExecutor<const Assign, DefaultDevice>::run(assign, DefaultDevice());
   } else {
     indexed_tensor_assign(this_, other);
   }
