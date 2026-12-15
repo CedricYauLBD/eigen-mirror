@@ -90,15 +90,15 @@ using swap_whole_plain_array = whole_plain_array<T, Size, 64>;
 template <typename T, int Size>
 using copy_whole_plain_array = whole_plain_array<T, Size, (EIGEN_IDEAL_MAX_ALIGN_BYTES >= 32 ? 128 : 64)>;
 
-// GCC can diagnose the unused tail as uninitialized in memcpy or in a later reduction on the copy.
-// Keep the source opaque only for whole-buffer transfers. The plain_array pointer retains its alignment.
-template <typename T, int Size, int Options, int Alignment>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const T* whole_array_data(const plain_array<T, Size, Options, Alignment>& src) {
-  const auto* buffer = &src;
-#if EIGEN_COMP_GNUC_STRICT && !defined(EIGEN_GPU_COMPILE_PHASE)
-  EIGEN_OPTIMIZATION_BARRIER(buffer);
+// GCC can trace the unused tail through memcpy and warn even in a later reduction. Launder both
+// pointers so GCC can still forward the temporary through the three moves in std::swap.
+template <typename PlainArray>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto whole_array_data(PlainArray& buffer) {
+#if EIGEN_COMP_GNUC_STRICT && EIGEN_HAS_BUILTIN(__builtin_launder) && !defined(EIGEN_GPU_COMPILE_PHASE)
+  return __builtin_launder(&buffer)->array;
+#else
+  return buffer.array;
 #endif
-  return buffer->array;
 }
 
 template <typename T, int Size, int Options, int Alignment>
@@ -131,7 +131,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void copy_plain_array(
   EIGEN_IF_CONSTEXPR (copy_whole_plain_array<T, Size>::value) {
     if (!is_constant_evaluated()) {
       const T* data = whole_array_data(src);
-      smart_copy(data, data + Size, dst.array);
+      smart_copy(data, data + Size, whole_array_data(dst));
       return;
     }
   }
@@ -146,7 +146,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void move_plain_array(plain_arra
   EIGEN_IF_CONSTEXPR (copy_whole_plain_array<T, Size>::value) {
     if (!is_constant_evaluated()) {
       const T* data = whole_array_data(src);
-      smart_copy(data, data + Size, dst.array);
+      smart_copy(data, data + Size, whole_array_data(dst));
       return;
     }
   }
