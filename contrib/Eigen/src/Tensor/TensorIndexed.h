@@ -26,7 +26,7 @@
 namespace Eigen {
 
 /** \file
- * \ingroup CXX11_Tensor_Module
+ * \ingroup Tensor_Module
  *
  * The following example shows how and why to use the indexed notation :
  * \include TensorIndexed.cpp
