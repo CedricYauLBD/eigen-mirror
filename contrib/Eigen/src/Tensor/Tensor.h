@@ -180,7 +180,7 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     return m_storage.data()[index];
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   inline const Scalar& operator()(Index firstIndex, Index secondIndex, IndexTypes... otherIndices) const {
     // The number of indices used to access a tensor coefficient must be equal to the rank of the tensor.
     EIGEN_STATIC_ASSERT(sizeof...(otherIndices) + 2 == NumIndices, YOU_MADE_A_PROGRAMMING_MISTAKE)
@@ -215,7 +215,7 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     return coeff(index);
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   inline Scalar& operator()(Index firstIndex, Index secondIndex, IndexTypes... otherIndices) {
     // The number of indices used to access a tensor coefficient must be equal to the rank of the tensor.
     EIGEN_STATIC_ASSERT(sizeof...(otherIndices) + 2 == NumIndices, YOU_MADE_A_PROGRAMMING_MISTAKE)
