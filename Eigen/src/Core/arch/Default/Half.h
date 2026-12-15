@@ -910,7 +910,7 @@ EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC float half_to_float(__half_raw h) {
 #else
   const float magic = Eigen::numext::bit_cast<float>(static_cast<uint32_t>(113 << 23));
   const uint32_t shifted_exp = 0x7c00 << 13;  // exponent mask after shift
-  uint32_t o_bits = (h.x & 0x7fff) << 13;     // exponent/mantissa bits
+  uint32_t o_bits = (h.x & 0x7fffu) << 13;    // exponent/mantissa bits
   const uint32_t exp = shifted_exp & o_bits;  // just the exponent
   o_bits += (127 - 15) << 23;                 // exponent adjust
 

@@ -1741,7 +1741,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE double log2(double x) {
 /** Log base 2 for 32 bits positive integers.
  * Conveniently returns 0 for x==0. */
 constexpr int log2(int x) {
-  unsigned int v(x);
+  unsigned int v = static_cast<unsigned int>(x);
   constexpr int table[32] = {0, 9,  1,  10, 13, 21, 2,  29, 11, 14, 16, 18, 22, 25, 3, 30,
                              8, 12, 20, 28, 15, 17, 24, 7,  19, 27, 23, 6,  26, 5,  4, 31};
   v |= v >> 1;
