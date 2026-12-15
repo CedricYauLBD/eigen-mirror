@@ -570,6 +570,10 @@ void stable_norm_power_of_two_ftz() {
 
 template <typename Scalar>
 void stable_norm_low_precision() {
+  // The cube fits, but rounding 1/3 to the input precision changes the root.
+  const Scalar x(std::is_same<Scalar, half>::value ? 40 : 64);
+  VERIFY_IS_EQUAL((Matrix<Scalar, 1, 1>::Constant(x).template lpNorm<3>()), x);
+
   using VectorX = Matrix<Scalar, Dynamic, 1>;
   using std::abs;
   using std::sqrt;
