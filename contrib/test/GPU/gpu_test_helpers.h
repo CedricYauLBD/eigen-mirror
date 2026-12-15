@@ -45,7 +45,7 @@ inline std::enable_if_t<!Eigen::NumTraits<Scalar>::IsComplex, Scalar> make_test_
 inline void require_cuda_device() {
   int count = 0;
   cudaError_t status = cudaGetDeviceCount(&count);
-  if (status == cudaSuccess && count == 0) status = cudaErrorNoDevice;
+  if (status == cudaSuccess && count <= 0) status = cudaErrorNoDevice;
   if (status == cudaSuccess) status = cudaFree(nullptr);
   if (status != cudaSuccess) {
     std::cerr << "ERROR: GPU tests need a usable CUDA device: " << cudaGetErrorString(status) << std::endl;
