@@ -425,13 +425,13 @@ class FFT {
   inline void inv(Complex* dst, const Complex* src, Index nfft) {
     if (nfft <= 0) return;
     m_impl.inv(dst, src, static_cast<int>(internal::fft_length(nfft)));
-    if (HasFlag(Unscaled) == false) scale(dst, Scalar(1. / nfft), nfft);  // scale the time series
+    if (HasFlag(Unscaled) == false) scale(dst, Scalar(1. / static_cast<double>(nfft)), nfft);  // scale the time series
   }
 
   inline void inv(Scalar* dst, const Complex* src, Index nfft) {
     if (nfft <= 0) return;
     m_impl.inv(dst, src, static_cast<int>(internal::fft_length(nfft)));
-    if (HasFlag(Unscaled) == false) scale(dst, Scalar(1. / nfft), nfft);  // scale the time series
+    if (HasFlag(Unscaled) == false) scale(dst, Scalar(1. / static_cast<double>(nfft)), nfft);  // scale the time series
   }
 
   /** Inverse transform of the vector \a src into \a dst, of length \a nfft (default: the length implied by \a src).
@@ -530,7 +530,7 @@ class FFT {
   inline void inv(std::vector<Output_>& dst, const std::vector<Complex>& src, Index nfft = -1) {
     nfft = nfft < 1 ? internal::fft_length(src.size(), NumTraits<Output_>::IsComplex == 0 && HasFlag(HalfSpectrum))
                     : internal::fft_length(nfft);
-    dst.resize(nfft);
+    dst.resize(static_cast<std::size_t>(nfft));
     inv(dst.data(), src.data(), nfft);
   }
 
