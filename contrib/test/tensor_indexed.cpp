@@ -1053,6 +1053,20 @@ void test_product_mixed_scalars() {
 }
 
 template <int DataLayout>
+static void test_destination_size() {
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 a = random_tensor<Tensor2>(3, 4), b = random_tensor<Tensor2>(4, 5), bt = random_tensor<Tensor2>(5, 4);
+  Tensor2 wrong(2, 2), empty;
+  VERIFY_RAISES_ASSERT(wrong(i, k) = a(i, j) * b(j, k));
+  VERIFY_RAISES_ASSERT(wrong(k, i) = a(i, j) * b(j, k));
+  VERIFY_RAISES_ASSERT(wrong(i, j) = bt(j, i));
+  VERIFY_RAISES_ASSERT(empty(i, k) = a(i, j) * b(j, k));
+  VERIFY_IS_EQUAL(wrong.dimension(0), 2);
+  VERIFY_IS_EQUAL(wrong.dimension(1), 2);
+  VERIFY_IS_EQUAL(empty.size(), 0);
+}
+
+template <int DataLayout>
 static void test_bracketing() {
   const auto all = [](int, int, int) { return true; };
   const std::array<Index, 7> p = {{30, 35, 15, 5, 10, 20, 25}};
@@ -1130,4 +1144,6 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_const_scalar<ColMajor>());
   CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
+  CALL_SUBTEST_16(test_destination_size<ColMajor>());
+  CALL_SUBTEST_16(test_destination_size<RowMajor>());
 }

@@ -373,6 +373,9 @@ inside nested for loops:
 In a product, an index that two factors share is summed over. An index may
 appear in at most two factors of a product.
 
+The tensor assigned to must already have the dimensions of the right-hand
+side. It is not resized.
+
 In future an index in more than two factors should also be supported, summed
 once over the product of all of them as NumPy's `einsum` does:
 
