@@ -18,23 +18,28 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   set(EIGEN_GPU_TEST_CXX_FLAGS "-Werror=exceptions")
 endif()
 
-# ei_add_gpu_test(<name> [EXTRA_LIBS <lib>...] [EXTRA_INCLUDES <dir>...] [EXTRA_DEFINES <def>...]
+# ei_add_gpu_test(<name> [MAY_SKIP] [EXTRA_LIBS <lib>...] [EXTRA_INCLUDES <dir>...] [EXTRA_DEFINES <def>...]
 #                 [EXTRA_FLAGS <flag>...])
 #
 # Thin wrapper around ei_add_test for GPU module tests. Delegates to
 # ei_add_test so CALL_SUBTEST_N splitting and EIGEN_TEST_MAX_SIZE handling
 # work the same way as the rest of the test suite, then layers on the
 # GPU-specific properties (EXTRA_{LIBS,INCLUDES,DEFINES,FLAGS}, the
-# "Official;gpu" labels, SKIP_RETURN_CODE=77, buildtests_gpu dependency).
+# "Official;gpu" labels, buildtests_gpu dependency).
+#
+# A GPU test fails when its device or library is unusable; a skip would report a
+# runner whose device is missing, or was lost mid-run, as a pass. MAY_SKIP maps
+# exit code 77 to "skipped" for a test that skips when the toolkit predates the
+# feature it covers.
 #
 # GPU module tests are plain .cpp (host-compiled) by design: they
 # orchestrate NVIDIA library calls and never launch kernels themselves,
 # which avoids NVCC instantiating Eigen CPU packet ops for CUDA vector
 # types. That keeps them outside ei_add_test's "is_gpu_test" path (which
-# triggers on EIGEN_ADD_TEST_FILENAME_EXTENSION=cu), so we set the
-# SKIP_RETURN_CODE and labels ourselves.
+# triggers on EIGEN_ADD_TEST_FILENAME_EXTENSION=cu), so we set the labels
+# ourselves.
 function(ei_add_gpu_test test_name)
-  cmake_parse_arguments(ARG "" "" "EXTRA_LIBS;EXTRA_INCLUDES;EXTRA_DEFINES;EXTRA_FLAGS" ${ARGN})
+  cmake_parse_arguments(ARG "MAY_SKIP" "" "EXTRA_LIBS;EXTRA_INCLUDES;EXTRA_DEFINES;EXTRA_FLAGS" ${ARGN})
 
   # The GPU headers call cuBLASLt directly (GpuContext::cublasLtHandle), so a
   # test that links cuBLAS needs cuBLASLt too. CMake 3.23 and later make
@@ -81,7 +86,9 @@ function(ei_add_gpu_test test_name)
     endif()
     add_dependencies(buildtests_gpu ${t})
     set_property(TEST ${t} APPEND PROPERTY LABELS "Official;gpu")
-    set_property(TEST ${t} PROPERTY SKIP_RETURN_CODE 77)
+    if(ARG_MAY_SKIP)
+      set_property(TEST ${t} PROPERTY SKIP_RETURN_CODE 77)
+    endif()
   endforeach()
 endfunction()
 
@@ -126,7 +133,7 @@ endif()
 if(TARGET CUDA::cusparse)
   ei_add_gpu_test(cusparse_spmv
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver)
-  ei_add_gpu_test(cusparse_bsr
+  ei_add_gpu_test(cusparse_bsr MAY_SKIP
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver)
   ei_add_gpu_test(cg
     EXTRA_LIBS CUDA::cusparse CUDA::cublas CUDA::cusolver CUDA::npps CUDA::nppc)
