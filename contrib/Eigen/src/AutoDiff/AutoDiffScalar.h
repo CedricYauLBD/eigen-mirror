@@ -401,16 +401,12 @@ struct auto_diff_special_op<DerivativeType, true> {
     return derived();
   }
 
-  inline AutoDiffScalar<typename CwiseUnaryOp<bind2nd_op<scalar_product_op<Scalar, Real>>, DerType>::Type> operator*(
-      const Real& other) const {
-    return AutoDiffScalar<typename CwiseUnaryOp<bind2nd_op<scalar_product_op<Scalar, Real>>, DerType>::Type>(
-        derived().value() * other, derived().derivatives() * other);
+  inline auto operator*(const Real& other) const {
+    return MakeAutoDiffScalar(derived().value() * other, derived().derivatives() * other);
   }
 
-  friend inline AutoDiffScalar<typename CwiseUnaryOp<bind1st_op<scalar_product_op<Real, Scalar>>, DerType>::Type>
-  operator*(const Real& other, const AutoDiffScalar<DerivativeType>& a) {
-    return AutoDiffScalar<typename CwiseUnaryOp<bind1st_op<scalar_product_op<Real, Scalar>>, DerType>::Type>(
-        a.value() * other, a.derivatives() * other);
+  friend inline auto operator*(const Real& other, const AutoDiffScalar<DerivativeType>& a) {
+    return MakeAutoDiffScalar(other * a.value(), other * a.derivatives());
   }
 
   inline AutoDiffScalar<DerivativeType>& operator*=(const Scalar& other) {

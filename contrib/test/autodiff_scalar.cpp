@@ -443,7 +443,21 @@ void check_additional_math() {
   check_subnormal_math_derivatives<Derivatives>();
 }
 
+void check_complex_derivative_scaling() {
+  AutoDiffScalar<VectorXcd> y(2);
+  VERIFY_IS_EQUAL(y.derivatives().size(), 0);
+  y.derivatives() = VectorXcd::Constant(2, std::complex<double>(1, -3));
+  const AutoDiffScalar<VectorXcd> left = 3.0 * y;
+  const AutoDiffScalar<VectorXcd> right = y * 3.0;
+  VERIFY_IS_EQUAL(left.value(), std::complex<double>(6, 0));
+  VERIFY_IS_EQUAL(right.value(), left.value());
+  VERIFY_IS_EQUAL(left.derivatives(), VectorXcd::Constant(2, std::complex<double>(3, -9)));
+  VERIFY_IS_EQUAL(right.derivatives(), left.derivatives());
+  VERIFY_IS_EQUAL(y.value(), std::complex<double>(2, 0));
+}
+
 EIGEN_DECLARE_TEST(autodiff_scalar) {
+  CALL_SUBTEST_1(check_complex_derivative_scaling());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_atan2<float>());
     CALL_SUBTEST_2(check_atan2<double>());
