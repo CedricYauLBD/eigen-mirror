@@ -224,9 +224,8 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
                          Map<const Matrix<RhsScalar, Dynamic, 1> >(rhs + s, k)))
                         .sum();
 
-        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) {
-          if (!is_identically_zero(rhs[i])) rhs[i] /= cjLhs(i, i);
-        }
+        // Divide unconditionally so 0 / 0 and 0 / NaN produce NaN, matching triangular_solve_matrix.
+        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs(i, i);
       }
     }
   }
@@ -254,9 +253,9 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
       if (!trsv_try_panel_in_registers<Mode, PanelWidth, SafeDiagonal>(actualPanelWidth, cjLhs, startBlock, rhs)) {
         for (Index k = 0; k < actualPanelWidth; ++k) {
           Index i = IsLower ? pi + k : pi - k - 1;
+          // Divide before the zero-skip guard so 0 / 0 and 0 / NaN produce NaN and propagate.
+          EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs.coeff(i, i);
           if (!is_identically_zero(rhs[i])) {
-            EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs.coeff(i, i);
-
             Index r = actualPanelWidth - k - 1;  // remaining size
             Index s = IsLower ? i + 1 : i - r;
             if (r > 0) Map<Matrix<RhsScalar, Dynamic, 1>>(rhs + s, r) -= rhs[i] * cjLhs.col(i).segment(s, r);
