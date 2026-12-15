@@ -3,6 +3,9 @@
 
 // The size bound under test is the real one, not the one scaled to the test suite's cache model.
 #define EIGEN_NO_DEBUG_SMALL_PRODUCT_BLOCKS
+// Counts the products that run on the unpacked kernel.
+long g_unpacked_runs = 0;
+#define EIGEN_GEMM_UNPACKED_KERNEL_PLUGIN ++g_unpacked_runs;
 #include "main.h"
 #include "product_test_helpers.h"
 
@@ -297,45 +300,73 @@ void entry_points() {
   entry_points_reach_kernel<Scalar, ColMajor, RowMajor, RowMajor>(Reached());
 }
 
+// The complex kernel against the lazy product, directly and through the public products, which must reach it: the
+// packed kernel rounds these shapes alike. A NaN row of A and column of B reach only their row and column of C, and
+// overwriting a NaN C does not read it.
 template <typename Scalar, int RhsOrder, bool ConjugateLhs, bool ConjugateRhs>
 void complex_block() {
   using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Rhs = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
   using Kernel = internal::gemm_unpacked_kernel<Scalar, Index, ConjugateLhs, ConjugateRhs>;
+  using Real = typename NumTraits<Scalar>::Real;
   const Scalar alpha(-0.75, 0.5);
+  const Scalar nan(NumTraits<Real>::quiet_NaN(), NumTraits<Real>::quiet_NaN());
   for (Index m : {Index(Kernel::kMinRows), Index(3 * Kernel::kMinRows)}) {
     for (Index n : {4, 12}) {
-      for (Index k : {15, 32}) {
+      for (Index k : {1, 2, 15, 32}) {
         const Mat lhs = Mat::Random(m + 3, k);
         const Rhs rhs = Rhs::Random(k + 2, n + 1);
         const auto a = lhs.middleRows(1, m);
         const auto b = rhs.block(1, 1, k, n);
         const auto& x = a.template conjugateIf<ConjugateLhs>();
         const auto& y = b.template conjugateIf<ConjugateRhs>();
+        Mat lhs_nan = lhs;
+        Rhs rhs_nan = rhs;
+        lhs_nan.row(m).setConstant(nan);
+        rhs_nan.col(n - 1).setConstant(nan);
         const Mat original = Mat::Random(m + 3, n);
         for (bool overwrite : {false, true}) {
           Mat storage = original;
           auto c = storage.middleRows(1, m);
-          Mat direct = c;
-          const Mat initial = overwrite ? Mat::Zero(m, n).eval() : direct;
+          const Mat initial = overwrite ? Mat::Zero(m, n).eval() : Mat(c);
           const Mat expected = initial + alpha * x.lazyProduct(y);
-          VERIFY((internal::gemm_run_unpacked<RhsOrder, ConjugateLhs, ConjugateRhs>(
-              std::true_type(), overwrite, m, n, k, a.data(), a.outerStride(), b.data(), b.outerStride(), direct.data(),
-              direct.outerStride(), alpha)));
+          auto run = [&](const Scalar* lhs_data, const Scalar* rhs_data, Mat& res) {
+            return internal::gemm_run_unpacked<RhsOrder, ConjugateLhs, ConjugateRhs>(
+                std::true_type(), overwrite, m, n, k, lhs_data, lhs.outerStride(), rhs_data, rhs.outerStride(),
+                res.data(), res.outerStride(), alpha);
+          };
+          Mat direct = overwrite ? Mat::Constant(m, n, nan).eval() : initial;
+          VERIFY(run(a.data(), b.data(), direct));
           VERIFY(verifyProductUpdateCoeffwise(direct, expected, alpha, x, y, initial));
+          // Row m - 1 of A and column n - 2 of B are NaN.
+          Mat poisoned = overwrite ? Mat::Constant(m, n, nan).eval() : initial;
+          VERIFY(run(&lhs_nan(1, 0), &rhs_nan(1, 1), poisoned));
+          for (Index j = 0; j < n; ++j)
+            for (Index i = 0; i < m; ++i)
+              VERIFY(i == m - 1 || j == n - 2
+                         ? (numext::isnan)(poisoned(i, j).real()) && (numext::isnan)(poisoned(i, j).imag())
+                         : test::biteq(poisoned(i, j), direct(i, j)));
+
+          // Public products this shallow can be coefficient-based.
+          if (k <= 2) continue;
+          VERIFY(m + n + k >= EIGEN_GEMM_TO_COEFFBASED_THRESHOLD);
+          const long runs = g_unpacked_runs;
           if (overwrite)
             c.noalias() = alpha * x * y;
           else
             c.noalias() += alpha * x * y;
           VERIFY(verifyProductUpdateCoeffwise(c, expected, alpha, x, y, initial));
           VERIFY(strided_block_gaps_untouched(storage, original, 1, m, n, 1, storage.outerStride()));
-#ifndef EIGEN_USE_BLAS
-          VERIFY(bitwise_equal(c, direct));
-#endif
           // The transposed product swaps the operands and their conjugation flags.
           Matrix<Scalar, Dynamic, Dynamic, RowMajor> transposed = initial.transpose();
           transposed.noalias() += alpha * y.transpose() * x.transpose();
           VERIFY(verifyProductUpdateCoeffwise(transposed.transpose(), expected, alpha, x, y, initial));
+#ifdef EIGEN_USE_BLAS
+          VERIFY_IS_EQUAL(g_unpacked_runs, runs);
+#else
+          VERIFY_IS_EQUAL(g_unpacked_runs, runs + 2);
+          VERIFY(bitwise_equal(c, direct));
+#endif
         }
       }
     }

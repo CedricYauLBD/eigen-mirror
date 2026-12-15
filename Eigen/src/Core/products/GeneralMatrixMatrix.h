@@ -424,6 +424,10 @@ EIGEN_ALWAYS_INLINE bool gemm_run_unpacked(std::true_type, bool overwrite, Index
   const Index rhsDepthStride = RhsOrder == ColMajor ? Index(1) : rhsStride;
   const Index rhsColStride = RhsOrder == ColMajor ? rhsStride : Index(1);
   if (!gemm_unpacked_wins<Scalar>(rows, cols, depth, lhsStride, rhsDepthStride, rhsColStride, resStride)) return false;
+#ifdef EIGEN_GEMM_UNPACKED_KERNEL_PLUGIN
+  // Lets a test count these products, whose result can have the packed kernel's bits.
+  EIGEN_GEMM_UNPACKED_KERNEL_PLUGIN
+#endif
   using Kernel = gemm_unpacked_kernel<Scalar, Index, ConjugateLhs, ConjugateRhs>;
   Kernel::run({/*overwrite=*/overwrite, /*rows=*/rows, /*cols=*/cols, /*depth=*/depth,
                /*lhs=*/lhs, /*lhsStride=*/lhsStride, /*rhs=*/rhs,
