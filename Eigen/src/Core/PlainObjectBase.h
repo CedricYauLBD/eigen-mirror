@@ -486,7 +486,7 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
     m_storage.data()[2] = a2;
     m_storage.data()[3] = a3;
     Index i = 4;
-    auto x = {(m_storage.data()[i++] = args, 0)...};
+    auto x = {(m_storage.data()[i++] = static_cast<AssignmentArg<ArgTypes>>(args), 0)...};
     static_cast<void>(x);
   }
 
@@ -500,11 +500,14 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
       list_size = list.begin()->size();
     }
 
+    constexpr auto maxSize = static_cast<std::size_t>((std::numeric_limits<Index>::max)());
+    if (list.size() > maxSize || list_size > maxSize) internal::throw_std_bad_alloc();
+
     // This is to allow syntax like VectorXi {{1, 2, 3, 4}}
     EIGEN_IF_CONSTEXPR (ColsAtCompileTime == 1) {
       if (list.size() == 1) {
         eigen_assert(list_size == static_cast<size_t>(RowsAtCompileTime) || RowsAtCompileTime == Dynamic);
-        resize(list_size, ColsAtCompileTime);
+        resize(static_cast<Index>(list_size), ColsAtCompileTime);
         if (list.begin()->begin() != nullptr) {
           Index index = 0;
           for (const Scalar& e : *list.begin()) {
@@ -517,7 +520,7 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
 
     eigen_assert(list.size() == static_cast<size_t>(RowsAtCompileTime) || RowsAtCompileTime == Dynamic);
     eigen_assert(list_size == static_cast<size_t>(ColsAtCompileTime) || ColsAtCompileTime == Dynamic);
-    resize(list.size(), list_size);
+    resize(static_cast<Index>(list.size()), static_cast<Index>(list_size));
 
     Index row_index = 0;
     for (const std::initializer_list<Scalar>& row : list) {
@@ -786,6 +789,10 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
     EIGEN_IF_CONSTEXPR (SizeAtCompileTime != Dynamic) EIGEN_INITIALIZE_COEFFS_IF_THAT_OPTION_IS_ENABLED
 #endif
   }
+
+  template <typename T>
+  using AssignmentArg =
+      std::conditional_t<std::is_arithmetic<T>::value && std::is_arithmetic<Scalar>::value, Scalar, const T&>;
 
   template <typename T0, typename T1, std::enable_if_t<Base::SizeAtCompileTime == 2, T0>* = nullptr>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init2(const T0& val0, const T1& val1) {
