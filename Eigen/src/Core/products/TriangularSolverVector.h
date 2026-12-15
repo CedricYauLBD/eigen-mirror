@@ -226,7 +226,7 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
 
         // Divide unconditionally so 0 / 0 and 0 / NaN produce NaN, matching triangular_solve_matrix for diagonal
         // division only (off-diagonal column updates for zero entries are still skipped in trsv_panel_solve::run).
-        EIGEN_IF_CONSTEXPR ((unsigned(Mode) & unsigned(UnitDiag)) == 0) rhs[i] /= cjLhs(i, i);
+        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs(i, i);
       }
     }
   }
@@ -258,7 +258,7 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
           // division only. Keep the column update when a nonzero entry divides to zero (infinite diagonal or
           // underflow), while still skipping off-diagonal updates when an initially zero entry remains zero.
           bool update = !is_identically_zero(rhs[i]);
-          EIGEN_IF_CONSTEXPR ((unsigned(Mode) & unsigned(UnitDiag)) == 0) {
+          EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) {
             rhs[i] /= cjLhs.coeff(i, i);
             update = update || !is_identically_zero(rhs[i]);
           }

@@ -915,219 +915,140 @@ void triangular_empty_extents() {
   }
 }
 
-// Non-unit triangular solves must divide zero right-hand sides by 0 or NaN diagonals so that 0/0 and 0/NaN yield NaN
-// consistently across vector, 1-column dynamic matrix, multi-column matrix, and fixed-size unrolled paths.
-template <typename Scalar, int StorageOrder, unsigned int Mode>
-void triangular_solve_singular_zero_rhs_mode(const Matrix<Scalar, Dynamic, Dynamic, StorageOrder>& tri, bool all_bad,
-                                             Index bad_index) {
 #if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
-  using Vec = Matrix<Scalar, Dynamic, 1>;
+template <unsigned int Mode, typename Tri, typename Vec>
+void verify_triangular_solve_left_paths(const Tri& tri, const Vec& rhs, const Vec& expected) {
+  using Scalar = typename Vec::Scalar;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const auto view = tri.template triangularView<Mode>();
+
+  const Vec v_out = view.solve(rhs);
+  Vec v_in = rhs;
+  view.solveInPlace(v_in);
+
+  const Mat m1_out = view.solve(Mat(rhs));
+  Mat m1_in = rhs;
+  view.solveInPlace(m1_in);
+
+  const Mat m2_out = view.solve(Mat(rhs.replicate(1, 2)));
+
+  VERIFY_IS_CWISE_EQUAL(m2_out.col(0), expected);
+  VERIFY_IS_CWISE_EQUAL(v_out, m2_out.col(0));
+  VERIFY_IS_CWISE_EQUAL(v_in, m2_out.col(0));
+  VERIFY_IS_CWISE_EQUAL(m1_out.col(0), m2_out.col(0));
+  VERIFY_IS_CWISE_EQUAL(m1_in.col(0), m2_out.col(0));
+}
+
+template <unsigned int Mode, typename Tri, typename Vec>
+void verify_triangular_solve_right_paths(const Tri& tri, const Vec& rhs, const Vec& expected) {
+  using Scalar = typename Vec::Scalar;
   using RowVec = Matrix<Scalar, 1, Dynamic>;
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const auto view = tri.template triangularView<Mode>();
 
-  const Index n = tri.rows();
-  const auto has_nan = [](const Scalar& x) {
-    return (numext::isnan)(numext::real(x)) || (numext::isnan)(numext::imag(x));
-  };
-  const auto expect_nan = [&](Index i, bool on_right) {
-    if ((Mode & UnitDiag) != 0) return false;
-    if (all_bad) return true;
-    const bool forward = ((Mode & Lower) == Lower) != on_right;
-    return forward ? i >= bad_index : i <= bad_index;
-  };
-  const auto verify_same_pattern = [&](const auto& actual, const auto& expected) {
-    VERIFY_IS_EQUAL(actual.size(), expected.size());
-    for (Index i = 0; i < actual.size(); ++i) {
-      const bool actual_nan = has_nan(actual(i));
-      const bool expected_nan = has_nan(expected(i));
-      VERIFY_IS_EQUAL(actual_nan, expected_nan);
-      if (!actual_nan) VERIFY_IS_EQUAL(actual(i), expected(i));
-    }
-  };
+  RowVec rv_in = rhs.transpose();
+  view.template solveInPlace<OnTheRight>(rv_in);
 
-  // OnTheLeft: Vector, 1-column dynamic Matrix, and multi-column dynamic Matrix reference.
-  const Vec v_out = tri.template triangularView<Mode>().solve(Vec::Zero(n));
-  Vec v_in = Vec::Zero(n);
-  tri.template triangularView<Mode>().solveInPlace(v_in);
+  Mat r1_in = rhs.transpose();
+  view.template solveInPlace<OnTheRight>(r1_in);
 
-  const Mat m1_out = tri.template triangularView<Mode>().solve(Mat::Zero(n, 1));
-  Mat m1_in = Mat::Zero(n, 1);
-  tri.template triangularView<Mode>().solveInPlace(m1_in);
+  Mat r2_in = rhs.transpose().replicate(2, 1);
+  view.template solveInPlace<OnTheRight>(r2_in);
 
-  const Mat m2_out = tri.template triangularView<Mode>().solve(Mat::Zero(n, 2));
-
-  for (Index i = 0; i < n; ++i) {
-    VERIFY_IS_EQUAL(has_nan(m2_out(i, 0)), expect_nan(i, false));
-  }
-  verify_same_pattern(v_out, m2_out.col(0));
-  verify_same_pattern(v_in, m2_out.col(0));
-  verify_same_pattern(m1_out.col(0), m2_out.col(0));
-  verify_same_pattern(m1_in.col(0), m2_out.col(0));
-
-  // OnTheRight: RowVector, 1-row dynamic Matrix, and multi-row dynamic Matrix reference.
-  RowVec rv_in = RowVec::Zero(n);
-  tri.template triangularView<Mode>().template solveInPlace<OnTheRight>(rv_in);
-
-  Mat r1_in = Mat::Zero(1, n);
-  tri.template triangularView<Mode>().template solveInPlace<OnTheRight>(r1_in);
-
-  Mat r2_in = Mat::Zero(2, n);
-  tri.template triangularView<Mode>().template solveInPlace<OnTheRight>(r2_in);
-
-  for (Index i = 0; i < n; ++i) {
-    VERIFY_IS_EQUAL(has_nan(r2_in(0, i)), expect_nan(i, true));
-  }
-  verify_same_pattern(rv_in.transpose(), r2_in.row(0).transpose());
-  verify_same_pattern(r1_in.row(0).transpose(), r2_in.row(0).transpose());
-#else
-  EIGEN_UNUSED_VARIABLE(tri);
-  EIGEN_UNUSED_VARIABLE(all_bad);
-  EIGEN_UNUSED_VARIABLE(bad_index);
-#endif
+  VERIFY_IS_CWISE_EQUAL(r2_in.row(0), expected.transpose());
+  VERIFY_IS_CWISE_EQUAL(rv_in, r2_in.row(0));
+  VERIFY_IS_CWISE_EQUAL(r1_in.row(0), r2_in.row(0));
 }
+
+// Non-unit triangular solves must divide zero right-hand sides by 0 or NaN diagonals so that 0/0 and 0/NaN yield NaN
+// consistently across vector, 1-column dynamic matrix, multi-column matrix, and fixed-size unrolled paths.
+template <unsigned int Mode, typename Tri>
+void triangular_solve_singular_zero_rhs_mode(const Tri& tri, bool all_bad, Index bad_index) {
+  using Scalar = typename Tri::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Index n = tri.rows();
+  const Scalar nan((std::numeric_limits<RealScalar>::quiet_NaN)());
+  const auto make_expected = [&](bool on_right) {
+    Vec expected = Vec::Zero(n);
+    if ((Mode & UnitDiag) != 0) return expected;
+    const bool forward = ((Mode & Lower) == Lower) != on_right;
+    for (Index i = 0; i < n; ++i) {
+      if (all_bad || (forward ? i >= bad_index : i <= bad_index)) expected(i) = nan;
+    }
+    return expected;
+  };
+
+  const Vec zero = Vec::Zero(n);
+  verify_triangular_solve_left_paths<Mode>(tri, zero, make_expected(false));
+  verify_triangular_solve_right_paths<Mode>(tri, zero, make_expected(true));
+}
+
+// Nonzero right-hand sides that divide to zero against an infinite diagonal or a diagonal above 1 / min must still
+// update the remaining entries of the column so off-diagonal NaN/Inf propagate as in the matrix and unrolled solvers.
+template <unsigned int Mode, typename Tri>
+void triangular_solve_nonzero_rhs_zero_quotient_mode(const Tri& tri, Index diag_index,
+                                                     const typename Tri::Scalar& rhs_val) {
+  using Scalar = typename Tri::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Index n = tri.rows();
+  const Scalar nan((std::numeric_limits<RealScalar>::quiet_NaN)());
+  Vec rhs = Vec::Ones(n);
+  rhs(diag_index) = rhs_val;
+  Vec expected = Vec::Ones(n);
+  expected(diag_index) = Scalar(0);
+  if ((Mode & Lower) == Lower)
+    expected.tail(n - diag_index - 1).setConstant(nan);
+  else
+    expected.head(diag_index).setConstant(nan);
+
+  verify_triangular_solve_left_paths<Mode>(tri, rhs, expected);
+
+  // OnTheRight: transpose both the triangle and the mode so the solved system is identical.
+  constexpr unsigned int RightMode = ((Mode & Lower) == Lower ? Upper : Lower) | (Mode & UnitDiag);
+  const Tri tri_right = tri.transpose();
+  verify_triangular_solve_right_paths<RightMode>(tri_right, rhs, expected);
+}
+#endif
 
 template <typename Scalar, int StorageOrder>
 void triangular_solve_singular_zero_rhs() {
 #if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
-  if (!std::numeric_limits<RealScalar>::has_quiet_NaN) return;
+  const Scalar nan((std::numeric_limits<RealScalar>::quiet_NaN)());
 
-  const Scalar bad_diagonals[] = {Scalar(RealScalar(0)), Scalar((std::numeric_limits<RealScalar>::quiet_NaN)())};
-  for (const Scalar& bad : bad_diagonals) {
+  for (const Scalar& bad : {Scalar(0), nan}) {
     // n = 2 stays within one panel; n = 10 spans two panels.
     for (Index n : {Index(2), Index(10)}) {
       Tri all_bad = Tri::Zero(n, n);
       all_bad.diagonal().setConstant(bad);
-      triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, Lower>(all_bad, true, 0);
-      triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, Upper>(all_bad, true, 0);
-      triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, UnitLower>(all_bad, true, 0);
-      triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, UnitUpper>(all_bad, true, 0);
+      triangular_solve_singular_zero_rhs_mode<Lower>(all_bad, true, 0);
+      triangular_solve_singular_zero_rhs_mode<Upper>(all_bad, true, 0);
+      triangular_solve_singular_zero_rhs_mode<UnitLower>(all_bad, true, 0);
+      triangular_solve_singular_zero_rhs_mode<UnitUpper>(all_bad, true, 0);
 
       for (Index k : {Index(0), n - 1}) {
         Tri single_bad = Tri::Identity(n, n);
         single_bad(k, k) = bad;
-        triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, Lower>(single_bad, false, k);
-        triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, Upper>(single_bad, false, k);
-        triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, UnitLower>(single_bad, false, k);
-        triangular_solve_singular_zero_rhs_mode<Scalar, StorageOrder, UnitUpper>(single_bad, false, k);
+        triangular_solve_singular_zero_rhs_mode<Lower>(single_bad, false, k);
+        triangular_solve_singular_zero_rhs_mode<Upper>(single_bad, false, k);
+        triangular_solve_singular_zero_rhs_mode<UnitLower>(single_bad, false, k);
+        triangular_solve_singular_zero_rhs_mode<UnitUpper>(single_bad, false, k);
       }
     }
 
     // Fixed-size 2x2 triangle: 1-column dynamic Matrix RHS must match both fixed-size unrolled Vector and 2-column RHS.
     using FixedTri = Matrix<Scalar, 2, 2, StorageOrder>;
     using FixedVec = Matrix<Scalar, 2, 1>;
-    using DynMat = Matrix<Scalar, Dynamic, Dynamic>;
     FixedTri fixed_tri = FixedTri::Zero();
     fixed_tri.diagonal().setConstant(bad);
-    const auto check_fixed = [&](const auto& fixed_view) {
-      const FixedVec v_fixed = fixed_view.solve(FixedVec::Zero());
-      const DynMat m1 = fixed_view.solve(DynMat::Zero(2, 1));
-      const DynMat m2 = fixed_view.solve(DynMat::Zero(2, 2));
-      for (Index i = 0; i < 2; ++i) {
-        VERIFY((numext::isnan)(numext::real(v_fixed(i))) || (numext::isnan)(numext::imag(v_fixed(i))));
-        VERIFY((numext::isnan)(numext::real(m1(i, 0))) || (numext::isnan)(numext::imag(m1(i, 0))));
-        VERIFY((numext::isnan)(numext::real(m2(i, 0))) || (numext::isnan)(numext::imag(m2(i, 0))));
-      }
-    };
-    check_fixed(fixed_tri.template triangularView<Lower>());
-    check_fixed(fixed_tri.template triangularView<Upper>());
+    const FixedVec fixed_zero = FixedVec::Zero();
+    const FixedVec fixed_expected = FixedVec::Constant(nan);
+    verify_triangular_solve_left_paths<Lower>(fixed_tri, fixed_zero, fixed_expected);
+    verify_triangular_solve_left_paths<Upper>(fixed_tri, fixed_zero, fixed_expected);
   }
-#endif
-}
-
-// Nonzero right-hand sides that divide to zero against an infinite diagonal or a diagonal above 1 / min must still
-// update the remaining entries of the column so off-diagonal NaN/Inf propagate as in the matrix and unrolled solvers.
-template <typename Scalar, int StorageOrder, unsigned int Mode>
-void triangular_solve_nonzero_rhs_zero_quotient_mode(const Matrix<Scalar, Dynamic, Dynamic, StorageOrder>& tri,
-                                                     Index diag_index, const Scalar& rhs_val) {
-#if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
-  using Vec = Matrix<Scalar, Dynamic, 1>;
-  using RowVec = Matrix<Scalar, 1, Dynamic>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
-
-  const Index n = tri.rows();
-  const auto has_nan = [](const Scalar& x) {
-    return (numext::isnan)(numext::real(x)) || (numext::isnan)(numext::imag(x));
-  };
-  const auto make_vec = [&]() {
-    Vec v = Vec::Ones(n);
-    v(diag_index) = rhs_val;
-    return v;
-  };
-  const auto make_mat = [&](Index cols) {
-    Mat m = Mat::Ones(n, cols);
-    m.row(diag_index).setConstant(rhs_val);
-    return m;
-  };
-  const auto verify_same_pattern = [&](const auto& actual, const auto& expected) {
-    VERIFY_IS_EQUAL(actual.size(), expected.size());
-    for (Index i = 0; i < actual.size(); ++i) {
-      const bool actual_nan = has_nan(actual(i));
-      const bool expected_nan = has_nan(expected(i));
-      VERIFY_IS_EQUAL(actual_nan, expected_nan);
-      if (!actual_nan) VERIFY_IS_EQUAL(actual(i), expected(i));
-    }
-  };
-
-  // OnTheLeft: Vector, 1-column dynamic Matrix, and multi-column dynamic Matrix reference.
-  const Vec v_out = tri.template triangularView<Mode>().solve(make_vec());
-  Vec v_in = make_vec();
-  tri.template triangularView<Mode>().solveInPlace(v_in);
-
-  const Mat m1_out = tri.template triangularView<Mode>().solve(make_mat(1));
-  Mat m1_in = make_mat(1);
-  tri.template triangularView<Mode>().solveInPlace(m1_in);
-
-  const Mat m2_out = tri.template triangularView<Mode>().solve(make_mat(2));
-
-  const bool is_lower = (Mode & Lower) == Lower;
-  for (Index i = 0; i < n; ++i) {
-    if (i == diag_index) {
-      VERIFY(!has_nan(m2_out(i, 0)));
-      VERIFY_IS_EQUAL(m2_out(i, 0), Scalar(0));
-    } else if (is_lower ? i > diag_index : i < diag_index) {
-      VERIFY(has_nan(m2_out(i, 0)));
-    } else {
-      VERIFY(!has_nan(m2_out(i, 0)));
-      VERIFY_IS_EQUAL(m2_out(i, 0), Scalar(1));
-    }
-  }
-  verify_same_pattern(v_out, m2_out.col(0));
-  verify_same_pattern(v_in, m2_out.col(0));
-  verify_same_pattern(m1_out.col(0), m2_out.col(0));
-  verify_same_pattern(m1_in.col(0), m2_out.col(0));
-
-  // OnTheRight: transpose both the triangle and the mode so the solved system is identical.
-  constexpr unsigned int RightMode = ((Mode & Lower) == Lower ? Upper : Lower) | (Mode & UnitDiag);
-  const Matrix<Scalar, Dynamic, Dynamic, StorageOrder> tri_right = tri.transpose();
-  const auto make_row = [&]() {
-    RowVec r = RowVec::Ones(n);
-    r(diag_index) = rhs_val;
-    return r;
-  };
-  const auto make_right_mat = [&](Index rows) {
-    Mat m = Mat::Ones(rows, n);
-    m.col(diag_index).setConstant(rhs_val);
-    return m;
-  };
-
-  RowVec rv_in = make_row();
-  tri_right.template triangularView<RightMode>().template solveInPlace<OnTheRight>(rv_in);
-
-  Mat r1_in = make_right_mat(1);
-  tri_right.template triangularView<RightMode>().template solveInPlace<OnTheRight>(r1_in);
-
-  Mat r2_in = make_right_mat(2);
-  tri_right.template triangularView<RightMode>().template solveInPlace<OnTheRight>(r2_in);
-
-  verify_same_pattern(r2_in.row(0).transpose(), m2_out.col(0));
-  verify_same_pattern(rv_in.transpose(), r2_in.row(0).transpose());
-  verify_same_pattern(r1_in.row(0).transpose(), r2_in.row(0).transpose());
-#else
-  EIGEN_UNUSED_VARIABLE(tri);
-  EIGEN_UNUSED_VARIABLE(diag_index);
-  EIGEN_UNUSED_VARIABLE(rhs_val);
 #endif
 }
 
@@ -1136,9 +1057,8 @@ void triangular_solve_nonzero_rhs_zero_quotient() {
 #if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
-  if (!std::numeric_limits<RealScalar>::has_quiet_NaN) return;
-
-  const RealScalar nan = (std::numeric_limits<RealScalar>::quiet_NaN)();
+  const Scalar nan((std::numeric_limits<RealScalar>::quiet_NaN)());
+  const Scalar inf((std::numeric_limits<RealScalar>::infinity)());
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   const RealScalar huge = (std::numeric_limits<RealScalar>::max)() / RealScalar(2);
 
@@ -1146,24 +1066,11 @@ void triangular_solve_nonzero_rhs_zero_quotient() {
     Scalar diag;
     Scalar rhs;
   };
-  Case cases[2] = {{Scalar(huge), Scalar(smallest)}, {Scalar(0), Scalar(0)}};
-  int num_cases = 1;
-  if (std::numeric_limits<RealScalar>::has_infinity) {
-    cases[num_cases++] = {Scalar((std::numeric_limits<RealScalar>::infinity)()), Scalar(RealScalar(1))};
-  }
+  const Case cases[] = {{Scalar(huge), Scalar(smallest)}, {inf, Scalar(1)}};
 
-  Scalar offdiags[2] = {Scalar(nan), Scalar(0)};
-  int num_offdiags = 1;
-  if (std::numeric_limits<RealScalar>::has_infinity) {
-    offdiags[num_offdiags++] = Scalar((std::numeric_limits<RealScalar>::infinity)());
-  }
-
-  for (int ci = 0; ci < num_cases; ++ci) {
-    const Scalar diag_val = cases[ci].diag;
-    const Scalar rhs_val = cases[ci].rhs;
-    VERIFY(!internal::has_safe_reciprocal(diag_val));
-    for (int oi = 0; oi < num_offdiags; ++oi) {
-      const Scalar offdiag_val = offdiags[oi];
+  for (const Case& c : cases) {
+    VERIFY(!internal::has_safe_reciprocal(c.diag));
+    for (const Scalar& offdiag_val : {nan, inf}) {
       // n = 2 stays within one panel; n = 10 spans two panels (testing both the first and second panels).
       for (Index n : {Index(2), Index(10)}) {
         const Index lower_indices[2] = {Index(0), n - 2};
@@ -1171,55 +1078,30 @@ void triangular_solve_nonzero_rhs_zero_quotient() {
         for (int idx = 0; idx < num_idx; ++idx) {
           const Index k_low = lower_indices[idx];
           Tri lower = Tri::Identity(n, n);
-          lower(k_low, k_low) = diag_val;
+          lower(k_low, k_low) = c.diag;
           lower(k_low + 1, k_low) = offdiag_val;
-          triangular_solve_nonzero_rhs_zero_quotient_mode<Scalar, StorageOrder, Lower>(lower, k_low, rhs_val);
+          triangular_solve_nonzero_rhs_zero_quotient_mode<Lower>(lower, k_low, c.rhs);
 
           const Index k_up = n - 1 - k_low;
           Tri upper = Tri::Identity(n, n);
-          upper(k_up, k_up) = diag_val;
+          upper(k_up, k_up) = c.diag;
           upper(k_up - 1, k_up) = offdiag_val;
-          triangular_solve_nonzero_rhs_zero_quotient_mode<Scalar, StorageOrder, Upper>(upper, k_up, rhs_val);
+          triangular_solve_nonzero_rhs_zero_quotient_mode<Upper>(upper, k_up, c.rhs);
         }
       }
 
       // Fixed-size 2x2 triangle: 1-column dynamic Matrix RHS must match fixed-size unrolled Vector and 2-column RHS.
       using FixedTri = Matrix<Scalar, 2, 2, StorageOrder>;
       using FixedVec = Matrix<Scalar, 2, 1>;
-      using DynMat = Matrix<Scalar, Dynamic, Dynamic>;
-      const auto has_nan = [](const Scalar& x) {
-        return (numext::isnan)(numext::real(x)) || (numext::isnan)(numext::imag(x));
-      };
-      const auto check_fixed = [&](const auto& fixed_view, Index diag_idx) {
-        FixedVec b_fixed = FixedVec::Ones();
-        b_fixed(diag_idx) = rhs_val;
-        DynMat b1 = DynMat::Ones(2, 1);
-        b1(diag_idx, 0) = rhs_val;
-        DynMat b2 = DynMat::Ones(2, 2);
-        b2.row(diag_idx).setConstant(rhs_val);
-        const FixedVec v_fixed = fixed_view.solve(b_fixed);
-        const DynMat m1 = fixed_view.solve(b1);
-        const DynMat m2 = fixed_view.solve(b2);
-        const Index other_idx = 1 - diag_idx;
-        VERIFY(!has_nan(v_fixed(diag_idx)));
-        VERIFY_IS_EQUAL(v_fixed(diag_idx), Scalar(0));
-        VERIFY(!has_nan(m1(diag_idx, 0)));
-        VERIFY_IS_EQUAL(m1(diag_idx, 0), Scalar(0));
-        VERIFY(!has_nan(m2(diag_idx, 0)));
-        VERIFY_IS_EQUAL(m2(diag_idx, 0), Scalar(0));
-        VERIFY(has_nan(v_fixed(other_idx)));
-        VERIFY(has_nan(m1(other_idx, 0)));
-        VERIFY(has_nan(m2(other_idx, 0)));
-      };
       FixedTri fixed_lower = FixedTri::Identity();
-      fixed_lower(0, 0) = diag_val;
+      fixed_lower(0, 0) = c.diag;
       fixed_lower(1, 0) = offdiag_val;
-      check_fixed(fixed_lower.template triangularView<Lower>(), 0);
+      verify_triangular_solve_left_paths<Lower>(fixed_lower, FixedVec(c.rhs, Scalar(1)), FixedVec(Scalar(0), nan));
 
       FixedTri fixed_upper = FixedTri::Identity();
-      fixed_upper(1, 1) = diag_val;
+      fixed_upper(1, 1) = c.diag;
       fixed_upper(0, 1) = offdiag_val;
-      check_fixed(fixed_upper.template triangularView<Upper>(), 1);
+      verify_triangular_solve_left_paths<Upper>(fixed_upper, FixedVec(Scalar(1), c.rhs), FixedVec(nan, Scalar(0)));
     }
   }
 #endif
