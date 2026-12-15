@@ -341,7 +341,7 @@ Using `IndexedTensor`'s, the above expression can be equivalently rewritten as
     R1(i, j, k) = A(j, l) * B(l, i, 1, k) + C(k, i, j);
 
 A bunch of single letter indices can be imported with
-`using namespace Eigen::tensor_indices;` or one can defined his own indices
+`using namespace Eigen::tensor_indices;` or one can define his own indices
 with `TensorIndex<some_letter_or_number> some_index_name;`.
 
     Eigen::TensorIndex<'i'> ii;
@@ -370,13 +370,13 @@ inside nested for loops:
         }
     }
 
-Let's brake down all possible features of the implemented index notation.
+Let's break down all possible features of the implemented index notation.
 Note for convenience we only use `TensorFixedSize` here. But the very same
 operations also work for dynamic sized `Tensor`'s.
 
 #### Assignment to a scalar
 
-For convenicene it is possible to directly assign a zeroth order
+For convenience it is possible to directly assign a zeroth order
 `TensorIndexed`, i.e., a scalar:
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3>> A;
@@ -386,15 +386,16 @@ For convenicene it is possible to directly assign a zeroth order
     using namespace Eigen::tensor_indices;
     float result = A(i, j) * B(i, j);
 
-In future the assignment of scalars to indexed tensors should also be
-implemented:
+A scalar can also be assigned to an indexed tensor:
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 3>> A;
     A.setZero();
     using namespace Eigen::tensor_indices;
     A(i, 1) = 2.0f; // second column should be 2
     A(0, j) = 3.0f; // first row should be 3
-    A(i, i) = 4.0f; // diagonals should be 4
+
+An index may be bound to only one dimension of a tensor, so `A(i, i) = 4.0f`
+does not compile.
 
 #### Shuffling
 
@@ -453,7 +454,7 @@ Using indexed notation this gets really verbose and easy to read
     using namespace Eigen::tensor_indices;
     C1(j) = A(i, j, k) * B(i, k);
 
-The very same applies for tensor pruducts. For computing the [dyadic product](https://en.wikipedia.org/wiki/Dyadics) of two first order tensors we currently have to write
+The very same applies for tensor products. For computing the [dyadic product](https://en.wikipedia.org/wiki/Dyadics) of two first order tensors we currently have to write
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3>> a;
     Eigen::TensorFixedSize<float, Eigen::Sizes<3>> b;
@@ -487,7 +488,7 @@ Obviously, simple addition and subtraction is also supported which is only usefu
 
 #### Assignment to a `TensorMap`
 
-All the shown features also work with tensor maps, e.g., we can assign a shuffled expression to a `TensorMap'
+All the shown features also work with tensor maps, e.g., we can assign a shuffled expression to a `TensorMap`
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<2, 3, 4, 1>> A;
     A.setRandom();
