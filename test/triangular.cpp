@@ -1037,7 +1037,7 @@ void triangular_solve_singular_zero_rhs() {
 }
 
 // Nonzero right-hand sides that divide to zero against an infinite diagonal or a diagonal above 1 / min must still
-// update the remaining entries of the column so off-diagonal NaN/Inf propagate consistently across all solve paths.
+// update the remaining entries of the column so off-diagonal NaN/Inf propagate as in the matrix and unrolled solvers.
 template <typename Scalar, int StorageOrder, unsigned int Mode>
 void triangular_solve_nonzero_rhs_zero_quotient_mode(const Matrix<Scalar, Dynamic, Dynamic, StorageOrder>& tri,
                                                      Index diag_index, const Scalar& rhs_val) {
