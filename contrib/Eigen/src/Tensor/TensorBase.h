@@ -1025,10 +1025,14 @@ class TensorBase<Derived, ReadOnlyAccessors>
     // Einstein notation
     template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
     inline auto operator()(IndexTypes... indices) {
+      EIGEN_STATIC_ASSERT(sizeof...(IndexTypes) == internal::traits<Derived>::NumDimensions,
+                          AN_INDEXED_TENSOR_TAKES_ONE_ARGUMENT_PER_DIMENSION)
       return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
     }
     template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
     inline auto operator()(IndexTypes... indices) const {
+      EIGEN_STATIC_ASSERT(sizeof...(IndexTypes) == internal::traits<Derived>::NumDimensions,
+                          AN_INDEXED_TENSOR_TAKES_ONE_ARGUMENT_PER_DIMENSION)
       return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
     }
 
@@ -1265,10 +1269,14 @@ class TensorBase : public TensorBase<Derived, ReadOnlyAccessors> {
     // Einstein notation
     template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
     inline auto operator()(IndexTypes... indices) {
+      EIGEN_STATIC_ASSERT(sizeof...(IndexTypes) == internal::traits<Derived>::NumDimensions,
+                          AN_INDEXED_TENSOR_TAKES_ONE_ARGUMENT_PER_DIMENSION)
       return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
     }
     template <typename... IndexTypes, typename = std::enable_if_t<internal::has_tensor_index<IndexTypes...>::value>>
     inline auto operator()(IndexTypes... indices) const {
+      EIGEN_STATIC_ASSERT(sizeof...(IndexTypes) == internal::traits<Derived>::NumDimensions,
+                          AN_INDEXED_TENSOR_TAKES_ONE_ARGUMENT_PER_DIMENSION)
       return internal::make_indexed_tensor(derived(), internal::sorted_indices_t<>{}, indices...);
     }
 
