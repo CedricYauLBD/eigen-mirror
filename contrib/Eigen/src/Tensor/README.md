@@ -370,6 +370,14 @@ inside nested for loops:
         }
     }
 
+In a product, an index that two factors share is summed over. An index may
+appear in at most two factors of a product.
+
+In future an index in more than two factors should also be supported, summed
+once over the product of all of them as NumPy's `einsum` does:
+
+    R(i) = A(i, j) * v(j) * w(j); // einsum('ij,j,j->i', A, v, w)
+
 Let's break down all possible features of the implemented index notation.
 Note for convenience we only use `TensorFixedSize` here. But the very same
 operations also work for dynamic sized `Tensor`'s.

@@ -531,8 +531,8 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   static constexpr bool in_at_most_two(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>) {
     return indexed_sum(int(factors_with(IndexIds, 0, n) > 2)...) == 0;
   }
-  static constexpr bool bracketable() {
-    return n >= 3 && indexed_sum(int(!in_at_most_two(typename indexed_list<Factors>::Indices{}))...) == 0;
+  static constexpr bool in_at_most_two() {
+    return indexed_sum(int(!in_at_most_two(typename indexed_list<Factors>::Indices{}))...) == 0;
   }
 
   static Split plan(const std::tuple<Factors...>& factors) {
@@ -640,9 +640,9 @@ auto indexed_scale(const Scalar& s, const Factors& fs, std::index_sequence<Is...
 
 /** \brief The product a * b of indexed tensors or products, such as A(i,j)*B(j,k)*C(k,l).
  *
- * Assigned, or converted to a scalar, a product of three or more factors whose indices are each in at most two of
- * them is contracted in the bracketing with the fewest multiply-adds for its extents. Otherwise, as in a sum, it is
- * contracted as written.
+ * An index may be in at most two factors. Assigned, or converted to a scalar, a product of three or more factors is
+ * contracted in the bracketing with the fewest multiply-adds for its extents. Otherwise, as in a sum, it is contracted
+ * as written.
  */
 template <typename A, typename B>
 class IndexedProduct : public decltype(internal::indexed_contract(std::declval<const A&>(), std::declval<const B&>())) {
@@ -651,6 +651,8 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
  public:
   using Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
                                           internal::indexed_factors(std::declval<const B&>())));
+  EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
+                      AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
 
   IndexedProduct(const A& a, const B& b)
       : Base(internal::indexed_contract(a, b)),
@@ -668,7 +670,7 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
                                                  std::make_index_sequence<Chain::n - 1>{});
     };
     const auto as_written = [&sink, this](const auto&) { sink(static_cast<const Base&>(*this)); };
-    internal::indexed_if(internal::bool_constant<Chain::bracketable()>{}, planned, as_written, m_factors);
+    internal::indexed_if(internal::bool_constant<(Chain::n >= 3)>{}, planned, as_written, m_factors);
   }
 
   operator typename internal::indexed_scalar<Base>::type() const {

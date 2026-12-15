@@ -913,7 +913,7 @@ static void test_products() {
   const Tensor1 v = random_tensor<Tensor1>(6), v2 = random_tensor<Tensor1>(6), v4 = random_tensor<Tensor1>(4);
   const Tensor2 a = random_tensor<Tensor2>(3, 4), at = random_tensor<Tensor2>(4, 3), b = random_tensor<Tensor2>(4, 5),
                 bt = random_tensor<Tensor2>(5, 4), c = random_tensor<Tensor2>(5, 2), ct = random_tensor<Tensor2>(2, 3),
-                d = random_tensor<Tensor2>(6, 2), dj = random_tensor<Tensor2>(4, 2), e = random_tensor<Tensor2>(3, 2);
+                d = random_tensor<Tensor2>(6, 2), e = random_tensor<Tensor2>(3, 2);
   const Tensor3 t = random_tensor<Tensor3>(3, 4, 5), p = random_tensor<Tensor3>(5, 3, 4),
                 u = random_tensor<Tensor3>(5, 6, 4), s = random_tensor<Tensor3>(2, 3, 7),
                 b3 = random_tensor<Tensor3>(4, 3, 5);
@@ -966,15 +966,6 @@ static void test_products() {
   verify_indexed(r3, contract(contract(abc, d, P(1, 1)), v, P(1, 0)));
   const Scalar trace = a(i, j) * b(j, k) * c(k, l) * ct(l, i);
   verify_indexed(trace, contract(abc, ct, P(0, 1), P(1, 0)));
-
-  // j is summed by the first product only: dj(j,l) then multiplies the result as an outer product.
-  Tensor4 r3542(3, 5, 4, 2);
-  r3542(i, k, j, l) = a(i, j) * b(j, k) * dj(j, l);
-  verify_indexed(r3542, contract(contract(a, b, P(1, 0)), dj));
-  // With parentheses, b(j,k) * dj(j,l) sums j first; a(i,j) then multiplies it as an outer product.
-  Tensor4 r3442(3, 4, 5, 2);
-  r3442(i, j, k, l) = a(i, j) * (b(j, k) * dj(j, l));
-  verify_indexed(r3442, contract(a, contract(b, dj, P(0, 0))));
 
   // Scalars, sums, expression and chipped factors.
   r32(i, l) = Scalar(2) * a(i, j) * b(j, k) * c(k, l);
@@ -1080,15 +1071,12 @@ static void test_bracketing() {
                 z = random_tensor<Tensor2>(16, 2);
   const auto product = x(i, j) * y(j, k) * z(k, l);
   using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
-  VERIFY(Chain::bracketable());
   VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
   const auto plan = [](const auto& expr) {
     return internal::indexed_chain<std::decay_t<decltype(expr.factors())>>::plan(expr.factors());
   };
   VERIFY_IS_EQUAL(plan(2.f * product)[0][3], 1);
   VERIFY_IS_EQUAL(plan(product * 2.f)[0][3], 1);
-  // j in three factors: contracted left to right, as written.
-  VERIFY(!internal::indexed_chain<std::decay_t<decltype((x(i, j) * y(j, k) * z(j, l)).factors())>>::bracketable());
 
   // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
   constexpr Index top = NumTraits<Index>::highest();
