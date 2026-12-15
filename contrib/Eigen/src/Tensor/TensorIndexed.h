@@ -238,7 +238,7 @@ auto make_indexed_tensor(TensorExpr&& tensor_expr,
  */
 template <typename TensorExpr, typename... PrevIndices, typename... Indices>
 inline auto make_indexed_tensor(TensorExpr&& tensor_expr, internal::sorted_indices_t<PrevIndices...> prev_indices,
-                                DimensionIndex current_index, Indices... indices) {
+                                typename std::remove_reference_t<TensorExpr>::Index current_index, Indices... indices) {
   return make_indexed_tensor(tensor_expr.template chip<sizeof...(PrevIndices)>(current_index), prev_indices,
                              indices...);
 }

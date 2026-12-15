@@ -206,6 +206,13 @@ static void test_slicing2() {
   }
 }
 
+void test_chip_offset() {
+  float data[8] = {};
+  TensorMap<Tensor<float, 2>> map(data, 2, 4);
+  const Index offset = NumTraits<Index>::highest();
+  VERIFY_IS_EQUAL(map(i, offset).expression().offset(), offset);
+}
+
 template <int DataLayout>
 static void test_addition() {
   // fixed size
@@ -1039,6 +1046,7 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_4(test_slicing<RowMajor>());
   CALL_SUBTEST_5(test_slicing2<ColMajor>());
   CALL_SUBTEST_5(test_slicing2<RowMajor>());
+  CALL_SUBTEST_5(test_chip_offset());
   CALL_SUBTEST_6(test_addition<ColMajor>());
   CALL_SUBTEST_6(test_addition<RowMajor>());
   CALL_SUBTEST_7(test_substraction<ColMajor>());
