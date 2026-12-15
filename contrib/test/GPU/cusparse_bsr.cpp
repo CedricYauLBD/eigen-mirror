@@ -283,9 +283,10 @@ void test_scalar() {
 #endif  // EIGEN_HAS_CUSPARSE_BSR
 
 EIGEN_DECLARE_TEST(gpu_cusparse_bsr) {
-#if EIGEN_HAS_CUSPARSE_BSR
+  // Before the gate, so the empty test below cuSPARSE 12.6.3 also fails without a usable device.
   gpu_test::require_cusparse_context();
 
+#if EIGEN_HAS_CUSPARSE_BSR
   // Split by scalar so each part compiles in parallel.
   CALL_SUBTEST_1(test_scalar<float>());
   CALL_SUBTEST_2(test_scalar<double>());
