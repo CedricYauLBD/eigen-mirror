@@ -1961,6 +1961,19 @@ void householder_eval_into_vectors(Index n) {
         rseqInDst.setShift(shift).setLength(length);
         w = rseqInDst;
         VERIFY_IS_APPROX(w, expectedRight);
+
+        // Transposed views of dst: reflectors in its rows for a sequence on the left, and in its columns for one on
+        // the right.
+        w = wCopy;
+        auto seqInRows = householderSequence(w.topRows(c).transpose(), hc);
+        seqInRows.setShift(shift).setLength(length);
+        w = seqInRows;
+        VERIFY_IS_APPROX(w, expected);
+        w = wCopy.transpose();
+        auto rseqInColumns = rightHouseholderSequence(w.leftCols(c).transpose(), hc);
+        rseqInColumns.setShift(shift).setLength(length);
+        w = rseqInColumns;
+        VERIFY_IS_APPROX(w, expectedRight);
       }
     }
   }

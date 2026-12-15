@@ -317,7 +317,12 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     const bool vectorsInDst = vecs > 0 && dst.rows() == rows() && dst.cols() == cols() &&
                               (Side == OnTheLeft ? internal::is_same_dense(dst.leftCols(vecs), m_vectors.leftCols(vecs))
                                                  : internal::is_same_dense(dst.topRows(vecs), m_vectors.topRows(vecs)));
-    if (vectorsInDst && (Side == OnTheRight || m_shift == 0)) {
+    // Whether the vectors are another view of dst, such as its transpose, whose coefficients are overwritten before
+    // they are read. This detects views that start at the same coefficient as dst, not every overlap.
+    const Scalar* dstData = internal::extract_data(dst);
+    const bool vectorsAliasDst =
+        vecs > 0 && !vectorsInDst && dstData != nullptr && dstData == internal::extract_data(m_vectors);
+    if (vectorsAliasDst || (vectorsInDst && (Side == OnTheRight || m_shift == 0))) {
       // With no shift, step k of the in-place loop updates column k, which holds reflector k. The in-place loop
       // also takes the reflectors from columns, and a sequence on the right stores them in rows.
       typename Dest::PlainObject tmp;
