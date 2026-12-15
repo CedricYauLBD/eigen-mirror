@@ -1021,6 +1021,32 @@ static void test_products() {
 
 // The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
 // is (A0 (A1 A2)) ((A3 A4) A5).
+// The temporaries of a chain take the scalar of the contraction they hold.
+template <int DataLayout>
+static void test_product_const_scalar() {
+  using P = IndexPair<int>;
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 a = random_tensor<Tensor2>(3, 4), b = random_tensor<Tensor2>(4, 5), c = random_tensor<Tensor2>(5, 2);
+  const TensorMap<Tensor<const float, 2, DataLayout>> a_map(a.data(), 3, 4);
+  Tensor2 r(3, 2);
+  r(i, l) = a_map(i, j) * b(j, k) * c(k, l);
+  verify_indexed(r, contract(contract(a, b, P(1, 0)), c, P(1, 0)));
+}
+
+// ColMajor with the real factors first: contract() compiles a real by complex product in that order only.
+void test_product_mixed_scalars() {
+  using P = IndexPair<int>;
+  using Real2 = Tensor<float, 2>;
+  using Complex2 = Tensor<std::complex<float>, 2>;
+  const Real2 a = random_tensor<Real2>(3, 4), b = random_tensor<Real2>(4, 5);
+  const Complex2 y = random_tensor<Complex2>(4, 5), z = random_tensor<Complex2>(5, 2);
+  Complex2 out(3, 2);
+  out(i, l) = a(i, j) * y(j, k) * z(k, l);
+  verify_indexed(out, contract(contract(a, y, P(1, 0)), z, P(1, 0)));
+  out(i, l) = a(i, j) * b(j, k) * z(k, l);
+  verify_indexed(out, contract(contract(a, b, P(1, 0)), z, P(1, 0)));
+}
+
 template <int DataLayout>
 static void test_bracketing() {
   const auto all = [](int, int, int) { return true; };
@@ -1099,4 +1125,7 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_14((test_products<std::complex<float>, RowMajor>()));
   CALL_SUBTEST_15(test_bracketing<ColMajor>());
   CALL_SUBTEST_15(test_bracketing<RowMajor>());
+  CALL_SUBTEST_16(test_product_const_scalar<ColMajor>());
+  CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
+  CALL_SUBTEST_16(test_product_mixed_scalars());
 }

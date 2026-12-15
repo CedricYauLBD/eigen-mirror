@@ -416,7 +416,7 @@ struct indexed_list;
 template <typename Expr, int... IndexIds, DimensionIndex... BoundDims>
 struct indexed_list<IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...>> {
   using Indices = sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>;
-  using Scalar = typename remove_all_t<Expr>::Scalar;
+  using Scalar = std::remove_const_t<typename remove_all_t<Expr>::Scalar>;
   static constexpr int DataLayout = traits<remove_all_t<Expr>>::Layout;
   static constexpr std::array<int, sizeof...(IndexIds)> ids() { return {{IndexIds...}}; }
   static constexpr std::array<DimensionIndex, sizeof...(IndexIds)> dims() { return {{BoundDims...}}; }
@@ -431,6 +431,17 @@ template <typename Expr>
 struct indexed_scalar<IndexedTensor<Expr>> {
   using type = typename Expr::Scalar;
 };
+
+// The scalar of a contraction of tensors of these scalars.
+template <typename Scalars>
+struct indexed_product_scalar;
+template <typename Scalar>
+struct indexed_product_scalar<std::tuple<Scalar>> {
+  using type = Scalar;
+};
+template <typename Scalar1, typename Scalar2, typename... Scalars>
+struct indexed_product_scalar<std::tuple<Scalar1, Scalar2, Scalars...>>
+    : indexed_product_scalar<std::tuple<typename gebp_traits<Scalar1, Scalar2>::ResScalar, Scalars...>> {};
 
 template <typename... Indices>
 constexpr int indexed_size(sorted_indices_t<Indices...>) {
@@ -558,7 +569,10 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   using First = indexed_list<typename std::tuple_element<0, std::tuple<Factors...>>::type>;
   template <int L, int R>
   static auto make_interval() -> TensorIndexInterval<
-      typename First::Scalar, First::DataLayout,
+      typename indexed_product_scalar<decltype(std::tuple_cat(
+          std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...))>::
+          type,
+      First::DataLayout,
       decltype(indexed_merge(uncontracted_of<Fs, L, R>(typename indexed_list<Factors>::Indices{})...))>;
   template <int L, int R>
   using Interval = decltype(make_interval<L, R>());
