@@ -412,6 +412,17 @@ if [[ -n "${deps}" ]]; then
     { h=0
       for(i=1;i<=length($0);i++) h=(h+ord[substr($0,i,1)])*2654435761%2147483647
       printf "%010d %s\n",h,$0 }' | sort | sed 's/^[^ ]* //')
+  # A `parallel:` build job builds one share of the list: line i goes to shard
+  # (i - 1) mod CI_NODE_TOTAL + 1.  Every shard configures the same tree and so
+  # computes the same list, which makes the shares a partition of it.  A test
+  # job that `needs:` the build job downloads the artifacts of every shard into
+  # one build directory.  This exists because one artifact of the instrumented
+  # sanitizer executables exceeds GitLab's 1 GB upload limit.
+  if (( ${CI_NODE_TOTAL:-1} > 1 )); then
+    shuffled_deps=$(echo "$shuffled_deps" \
+      | awk -v n="${CI_NODE_TOTAL}" -v k="${CI_NODE_INDEX}" '(NR - 1) % n == k - 1')
+    echo "Shard ${CI_NODE_INDEX} of ${CI_NODE_TOTAL}."
+  fi
   if [[ -n "$shuffled_deps" ]]; then
     ndeps=$(echo "$shuffled_deps" | wc -l)
     echo "Building ${ndeps} targets in batches of ${batch_size} (njobs=${njobs})"
@@ -443,6 +454,13 @@ if [[ -n "${deps}" ]]; then
 fi
 
 if [[ "$shuffled" != "true" ]]; then
+  # The fallback below builds the whole target.  In a `parallel:` job every
+  # shard would then build and upload everything, so fail instead.
+  if (( ${CI_NODE_TOTAL:-1} > 1 )); then
+    echo "A parallel build job needs a target list to split, and found none for '${EIGEN_CI_BUILD_TARGET}'." >&2
+    cd ${rootdir}
+    exit 1
+  fi
   build_failed=false
   halving_build cmake_target || recache_build ${EIGEN_CI_BUILD_TARGET} || build_failed=true
   if [[ "$build_failed" == "true" ]]; then
