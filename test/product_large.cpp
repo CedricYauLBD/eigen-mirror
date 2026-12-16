@@ -140,6 +140,71 @@ void gemv_bfloat16_col_major_tail() {
     }
   }
 }
+
+// GEBP on bfloat16 with packed blocks in panel mode (stride > offset + depth), as triangular products and solves
+// pack them. The kernel must read exactly the packed data: the blocks end at a guard page, and the unwritten gaps
+// between panels hold NaN.
+template <int>
+void gebp_bfloat16_panel_mode() {
+  using Traits = internal::gebp_traits<bfloat16, bfloat16>;
+  using ResMapper = internal::blas_data_mapper<bfloat16, Index, ColMajor>;
+  using Mapper = internal::const_blas_data_mapper<bfloat16, Index, ColMajor>;
+  using FloatMatrix = Matrix<float, Dynamic, Dynamic>;
+  using BfMatrix = Matrix<bfloat16, Dynamic, Dynamic>;
+  internal::gemm_pack_lhs<bfloat16, Index, Mapper, Traits::mr, Traits::LhsProgress, typename Traits::LhsPacket4Packing,
+                          ColMajor, false, true>
+      pack_lhs;
+  internal::gemm_pack_rhs<bfloat16, Index, Mapper, Traits::nr, ColMajor, false, true> pack_rhs;
+  internal::gebp_kernel<bfloat16, bfloat16, Index, ResMapper, Traits::mr, Traits::nr, false, false> gebp;
+
+  const bfloat16 poison = numext::bit_cast<bfloat16>(uint16_t(0x7fc1));
+  const Index maxSize = 40 * 24;
+  const test::GuardPageBuffer arenaA(maxSize * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaB(maxSize * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaC(40 * 16 * sizeof(bfloat16));
+
+  // Copies the written prefix of a poisoned scratch block to the end of an arena and returns its start.
+  auto place = [&](const test::GuardPageBuffer& arena, const BfMatrix& scratch) {
+    Index used = scratch.size();
+    while (used > 0 && (numext::isnan)(float(scratch.data()[used - 1]))) --used;
+    bfloat16* block = arena.place_at_end<bfloat16>(used, EIGEN_DEFAULT_ALIGN_BYTES);
+    std::copy_n(scratch.data(), used, block);
+    return block;
+  };
+
+  for (Index m : {1, 3, 4, 5, 8, 9, 12, 16, 17, 24, 33}) {
+    for (Index n : {1, 2, 3, 4, 5, 9}) {
+      for (Index k : {1, 2, 3, 8, 9}) {
+        for (Index offset : {0, 3}) {
+          for (Index pad : {0, 2}) {
+            const Index stride = offset + k + pad;
+            const FloatMatrix A = FloatMatrix::Random(m, k);
+            const FloatMatrix B = FloatMatrix::Random(k, n);
+            const FloatMatrix C0 = FloatMatrix::Random(m, n);
+            const BfMatrix Ab = A.cast<bfloat16>(), Bb = B.cast<bfloat16>();
+
+            BfMatrix scratchA = BfMatrix::Constant(m * stride + 1, 1, poison);
+            BfMatrix scratchB = BfMatrix::Constant(n * stride + 1, 1, poison);
+            pack_lhs(scratchA.data(), Mapper(Ab.data(), Ab.outerStride()), k, m, stride, offset);
+            pack_rhs(scratchB.data(), Mapper(Bb.data(), Bb.outerStride()), k, n, stride, offset);
+            const bfloat16* blockA = place(arenaA, scratchA);
+            const bfloat16* blockB = place(arenaB, scratchB);
+
+            bfloat16* C = arenaC.place_at_end<bfloat16>(m * n);
+            Map<BfMatrix>(C, m, n) = C0.cast<bfloat16>();
+            const bfloat16 alpha(2);
+            gebp(ResMapper(C, m), blockA, blockB, m, k, n, alpha, stride, stride, offset, offset);
+
+            const FloatMatrix expected =
+                FloatMatrix(C0.cast<bfloat16>().cast<float>()) + 2.0f * (Ab.cast<float>() * Bb.cast<float>());
+            const FloatMatrix actual = Map<BfMatrix>(C, m, n).cast<float>();
+            VERIFY((actual - expected).cwiseAbs().maxCoeff() <= 0.02f * (1.0f + expected.cwiseAbs().maxCoeff()));
+          }
+        }
+      }
+    }
+  }
+}
 #endif
 
 template <typename T>
@@ -486,6 +551,7 @@ EIGEN_DECLARE_TEST(product_large) {
 #endif
 #if defined(__unix__)
   CALL_SUBTEST_11(gemv_bfloat16_col_major_tail<0>());
+  CALL_SUBTEST_11(gebp_bfloat16_panel_mode<0>());
 #endif
   CALL_SUBTEST_1(gemm_padded_scaled_product<float>());
   CALL_SUBTEST_2(gemm_padded_scaled_product<double>());

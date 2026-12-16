@@ -14,9 +14,10 @@ namespace Eigen {
 
 namespace internal {
 
+// Loads the first `count` coefficients of a packed group, and no more than that: the last group ends the packed block.
 template <bool zero>
-EIGEN_ALWAYS_INLINE Packet8bf loadBfloat16(const bfloat16* indexA) {
-  Packet8bf lhs1 = ploadu<Packet8bf>(indexA);
+EIGEN_ALWAYS_INLINE Packet8bf loadBfloat16(const bfloat16* indexA, Index count) {
+  Packet8bf lhs1 = (count < 8) ? ploadu_partial<Packet8bf>(indexA, count) : ploadu<Packet8bf>(indexA);
   if (zero) {
     Packet8bf lhs2 = pset1<Packet8bf>(Eigen::bfloat16(0));
     return vec_mergeh(lhs1.m_val, lhs2.m_val);
@@ -26,8 +27,8 @@ EIGEN_ALWAYS_INLINE Packet8bf loadBfloat16(const bfloat16* indexA) {
 }
 
 template <bool zero>
-EIGEN_ALWAYS_INLINE Packet8bf loadRhsBfloat16(const bfloat16* blockB, Index strideB, Index i) {
-  return loadBfloat16<zero>(blockB + strideB * i);
+EIGEN_ALWAYS_INLINE Packet8bf loadRhsBfloat16(const bfloat16* blockB, Index strideB, Index i, Index count) {
+  return loadBfloat16<zero>(blockB + strideB * i, count);
 }
 
 template <Index num_acc, Index num_packets, bool zero, bool rhsExtraCols, bool lhsExtraRows, Index num_rhs,
@@ -38,15 +39,18 @@ EIGEN_ALWAYS_INLINE void KLoop(const bfloat16* indexA, const bfloat16* indexB, _
 
   BFLOAT16_UNROLL
   for (Index i = 0; i < (num_rhs - (rhsExtraCols ? 1 : 0)); i++) {
-    rhs[i] = loadRhsBfloat16<zero>(indexB + k * 4, strideB, i);
+    rhs[i] = loadRhsBfloat16<zero>(indexB + k * 4, strideB, i, zero ? 4 : 8);
   }
   if (rhsExtraCols) {
-    rhs[num_rhs - 1] = loadRhsBfloat16<zero>(indexB + k * extra_cols - offsetB, strideB, num_rhs - 1);
+    // The extra columns' panel starts extra_cols * offsetB past the panel start, and indexB is 4 * offsetB past it.
+    rhs[num_rhs - 1] = loadRhsBfloat16<zero>(indexB + k * extra_cols - (4 - extra_cols) * offsetB, strideB, num_rhs - 1,
+                                             zero ? extra_cols : 2 * extra_cols);
   }
 
   indexA += k * (lhsExtraRows ? extra_rows : num_packets);
   if (num_lhs == 1) {
-    lhs[0] = loadBfloat16<zero>(indexA);
+    const Index lhs_rows = lhsExtraRows ? extra_rows : 4;
+    lhs[0] = loadBfloat16<zero>(indexA, zero ? lhs_rows : 2 * lhs_rows);
   } else {
     BFLOAT16_UNROLL
     for (Index j = 0; j < num_lhs; j += 2) {
@@ -345,7 +349,6 @@ void gemmMMAbfloat16(const DataMapper& res, const bfloat16* indexA, const bfloat
   Index bigSuffix = (2 * 8) * (strideA - offsetA);
   indexB += 4 * offsetB;
   strideB *= 4;
-  offsetB *= 3;
 
   Index row = 0;
   while (row + 16 <= rows) {
@@ -357,8 +360,8 @@ void gemmMMAbfloat16(const DataMapper& res, const bfloat16* indexA, const bfloat
   calcColLoops<4>(indexA, row, depth, cols, rows, pAlpha, indexB, strideB, offsetA, offsetB, bigSuffix, result);
   // extra rows
   if (rows & 3) {
-    // This index is the beginning of remaining block.
-    colLoops<4, true>(depth, cols, rows, pAlpha, indexA, indexB, strideB, offsetB, result + row);
+    // The remaining block starts after an offset of offsetA coefficients per row.
+    colLoops<4, true>(depth, cols, rows, pAlpha, indexA + (rows & 3) * offsetA, indexB, strideB, offsetB, result + row);
   }
 
   // Convert back to bfloat16
@@ -423,11 +426,11 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
                        float* result) {
   constexpr Index step = (num_acc * 4);
   const Index extra_rows = (extraRows) ? (rows & 3) : 0;
+  // The last accumulator holds only extra_rows rows when extraRows is set.
+  const Index valid_rows = extraRows ? step - 4 + extra_rows : step;
   constexpr bool multiIters = !extraRows && (num_acc == MAX_BFLOAT16_VEC_ACC);
 
   do {
-  // The last accumulator holds only extra_rows rows when extraRows is set.
-  const Index valid_rows = extraRows ? step - 4 + extra_rows : step;
     Packet4f acc[num_acc][4];
     __vector_quad quad_acc[num_acc];
 
