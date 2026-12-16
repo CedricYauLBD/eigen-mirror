@@ -136,12 +136,13 @@ void gemv_bfloat16_col_major_tail() {
   using VectorType = Matrix<bfloat16, Dynamic, 1>;
   using FloatMatrix = Matrix<float, Dynamic, Dynamic>;
   using FloatVector = Matrix<float, Dynamic, 1>;
-  const test::GuardPageBuffer arenaA(40 * 20 * sizeof(bfloat16));
-  const test::GuardPageBuffer arenaX(40 * 2 * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaA(40 * 140 * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaX(140 * 2 * sizeof(bfloat16));
   const test::GuardPageBuffer arenaY(40 * sizeof(bfloat16));
 
   for (Index rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33}) {
-    for (Index cols : {1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17}) {
+    // From 128 columns on, x is split in blocks of 16 or 8 columns, and the last block ends where x does.
+    for (Index cols : {1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17, 128, 131, 137}) {
       for (Index incr : {1, 2}) {
         const FloatMatrix A = FloatMatrix::Random(rows, cols);
         const FloatVector x = FloatVector::Random(cols);
@@ -184,7 +185,7 @@ void gebp_bfloat16_panel_mode() {
   const Index maxSize = 40 * 24;
   const test::GuardPageBuffer arenaA(maxSize * sizeof(bfloat16));
   const test::GuardPageBuffer arenaB(maxSize * sizeof(bfloat16));
-  const test::GuardPageBuffer arenaC(40 * 16 * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaC(40 * 40 * sizeof(bfloat16));
 
   // Copies the written prefix of a poisoned scratch block to the end of an arena and returns its start.
   auto place = [&](const test::GuardPageBuffer& arena, const BfMatrix& scratch) {
@@ -196,7 +197,9 @@ void gebp_bfloat16_panel_mode() {
   };
 
   for (Index m : {1, 3, 4, 5, 8, 9, 12, 16, 17, 24, 33}) {
-    for (Index n : {1, 2, 3, 4, 5, 9}) {
+    // The loop over several column panels followed by the extra-columns panel needs at least 16 (VSX) or 32 (MMA)
+    // columns.
+    for (Index n : {1, 2, 3, 4, 5, 9, 17, 19, 35}) {
       for (Index k : {1, 2, 3, 8, 9}) {
         for (Index offset : {0, 3}) {
           for (Index pad : {0, 2}) {
