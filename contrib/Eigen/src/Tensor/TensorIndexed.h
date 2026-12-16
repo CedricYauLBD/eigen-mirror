@@ -760,15 +760,41 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   B m_b;
 };
 
+namespace internal {
+// Whether T is a product whose indices are all summed, which is a number as an operand.
+template <typename T>
+struct indexed_is_number : std::false_type {};
+template <typename A, typename B>
+struct indexed_is_number<IndexedProduct<A, B>>
+    : std::is_convertible<IndexedProduct<A, B>, typename IndexedProduct<A, B>::Scalar> {};
+// The scalar of t if it is a number, else t.
+template <typename T>
+std::conditional_t<indexed_is_number<T>::value,
+                   std::remove_const_t<typename remove_all_t<typename T::ExpressionType>::Scalar>, const T&>
+indexed_operand(const T& t) {
+  return t;
+}
+}  // namespace internal
+
 /** \brief This is the operator* between two indexed tensors, or their products.
  *
  * It can be any combination of tensor contractions and tensor products, evaluated as an IndexedProduct.
  */
 template <typename A, typename B,
           typename = decltype(internal::indexed_factors(std::declval<const A&>()),
-                              internal::indexed_factors(std::declval<const B&>()))>
+                              internal::indexed_factors(std::declval<const B&>())),
+          std::enable_if_t<!internal::indexed_is_number<A>::value && !internal::indexed_is_number<B>::value, int> = 0>
 IndexedProduct<A, B> operator*(const A& a, const B& b) {
   return IndexedProduct<A, B>(a, b);
+}
+template <typename A, typename B,
+          typename Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
+                                                     internal::indexed_factors(std::declval<const B&>()))),
+          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+auto operator*(const A& a, const B& b) {
+  EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
+                      AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
+  return internal::indexed_operand(a) * internal::indexed_operand(b);
 }
 
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.
@@ -825,6 +851,22 @@ template <typename Expr1, int... IndexIds, internal::DimensionIndex... BoundDims
 auto operator-(IndexedTensor<Expr1, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& a) {
   return internal::make_indexed_tensor(
       -a.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
+}
+
+/** Sums of products whose indices are all summed, which are numbers. */
+template <typename A, std::enable_if_t<internal::indexed_is_number<A>::value, int> = 0>
+auto operator-(const A& a) {
+  return -internal::indexed_operand(a);
+}
+template <typename A, typename B,
+          std::enable_if_t<internal::indexed_is_number<A>::value && internal::indexed_is_number<B>::value, int> = 0>
+auto operator+(const A& a, const B& b) {
+  return internal::indexed_operand(a) + internal::indexed_operand(b);
+}
+template <typename A, typename B,
+          std::enable_if_t<internal::indexed_is_number<A>::value && internal::indexed_is_number<B>::value, int> = 0>
+auto operator-(const A& a, const B& b) {
+  return internal::indexed_operand(a) - internal::indexed_operand(b);
 }
 
 /** This is the binary operator- for indexed tensor notation. */

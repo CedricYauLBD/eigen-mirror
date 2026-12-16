@@ -1121,6 +1121,44 @@ static void test_scaled_full_contraction() {
   VERIFY_IS_APPROX(right, 2.f * yz);
 }
 
+template <typename Scalar, int DataLayout>
+static void test_full_contraction_operand() {
+  using Tensor1 = Tensor<Scalar, 1, DataLayout>;
+  using Tensor2 = Tensor<Scalar, 2, DataLayout>;
+  const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5), c = random_tensor<Tensor1>(4),
+                d = random_tensor<Tensor1>(4);
+  const Tensor2 m = random_tensor<Tensor2>(5, 4);
+  const Scalar ab = a(i) * b(i), cd = c(i) * d(i), amc = a(i) * m(i, j) * c(j);
+  const Scalar sum = a(i) * b(i) + c(i) * d(i), difference = a(i) * b(i) - c(i) * d(i), negated = -(a(i) * b(i)),
+               product = a(i) * b(i) * c(j) * d(j), chain = a(i) * m(i, j) * c(j) + a(i) * b(i);
+  VERIFY_IS_APPROX(sum, Scalar(ab + cd));
+  VERIFY_IS_APPROX(difference, Scalar(ab - cd));
+  VERIFY_IS_APPROX(negated, Scalar(-ab));
+  VERIFY_IS_APPROX(product, Scalar(ab * cd));
+  VERIFY_IS_APPROX(chain, Scalar(amc + ab));
+
+  Tensor1 r(4);
+  r(j) = a(i) * b(i) * c(j);
+  verify_indexed(r, Tensor1(ab * c));
+  r(j) = c(j) * (a(i) * b(i));
+  verify_indexed(r, Tensor1(ab * c));
+  r(j) = a(i) * b(i) * (a(k) * m(k, j));
+  Tensor1 am(4);
+  am(j) = a(i) * m(i, j);
+  verify_indexed(r, Tensor1(ab * am));
+}
+
+// The scaled product is a number, so its index may be used again.
+template <int DataLayout>
+static void test_scaled_number_operand() {
+  using Tensor1 = Tensor<float, 1, DataLayout>;
+  const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5), c = random_tensor<Tensor1>(5);
+  const float ab = a(i) * b(i);
+  Tensor1 r(5);
+  r(i) = a(i) * b(i) * 2.f * c(i);
+  verify_indexed(r, Tensor1((2.f * ab) * c));
+}
+
 // a(i,j) * b(i,j) alone is a scalar, so the product compiles only in the parentheses given.
 template <int DataLayout>
 static void test_scaled_parentheses() {
@@ -1299,6 +1337,12 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_mixed_order<RowMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<ColMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<RowMajor>());
+  CALL_SUBTEST_16((test_full_contraction_operand<float, ColMajor>()));
+  CALL_SUBTEST_16((test_full_contraction_operand<float, RowMajor>()));
+  CALL_SUBTEST_16((test_full_contraction_operand<std::complex<float>, ColMajor>()));
+  CALL_SUBTEST_16((test_full_contraction_operand<std::complex<float>, RowMajor>()));
+  CALL_SUBTEST_16(test_scaled_number_operand<ColMajor>());
+  CALL_SUBTEST_16(test_scaled_number_operand<RowMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());

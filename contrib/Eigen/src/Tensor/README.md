@@ -398,6 +398,16 @@ For convenience it is possible to directly assign a zeroth order
     using namespace Eigen::tensor_indices;
     float result = A(i, j) * B(i, j);
 
+A product whose indices are all summed is a number in a larger expression too:
+
+    float sum = a(i) * b(i) + c(i) * d(i);
+    r(j) = a(i) * b(i) * c(j);
+
+Scaling such a product also gives a number, whose indices no longer count
+towards the limit of two factors. `r(i) = a(i) * b(i) * c(i)` does not compile,
+but `r(i) = a(i) * b(i) * 2.0f * c(i)` does, and scales `c` by twice the dot
+product of `a` and `b`.
+
 A scalar can also be assigned to an indexed tensor:
 
     Eigen::TensorFixedSize<float, Eigen::Sizes<3, 3>> A;
