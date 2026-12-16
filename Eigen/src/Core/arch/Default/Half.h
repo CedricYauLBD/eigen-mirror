@@ -683,7 +683,7 @@ EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC int16_t mapToSigned(uint16_t a) {
 #endif
   constexpr uint16_t kAbsMask = (1 << 15) - 1;
   // If the sign bit is set, clear the sign bit and return the (integer) negation. Otherwise, return the input.
-  return (a >> 15) ? -(a & kAbsMask) : a;
+  return static_cast<int16_t>((a >> 15) ? -(a & kAbsMask) : a);
 }
 EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC bool isOrdered(const half& a, const half& b) {
   constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
