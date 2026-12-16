@@ -780,7 +780,26 @@ void check_cref_temporary_alignment(const Arg &arg, const typename PlainObject::
   // Moving a Ref that owns its copy re-establishes the alignment in the destination.
   R moved(std::move(p8.ref));
   check(moved);
+  // A Ref on the heap is as aligned as its copy needs, also before C++17.
+  // Neighboring allocations make a misaligned block likely if the operators ignore alignof(R).
+  std::vector<std::unique_ptr<R>> heap;
+  for (int i = 0; i < 4; ++i) {
+    heap.emplace_back(new R(arg));
+    VERIFY_IS_EQUAL(std::uintptr_t(heap.back().get()) % alignof(R), std::uintptr_t(0));
+    check(*heap.back());
+  }
 }
+
+// A Ref whose copy lives on the heap does not depend on where the Ref sits, so AlignedN does not change its layout.
+static_assert(sizeof(Ref<const VectorXf, Aligned16>) == sizeof(Ref<const VectorXf>) &&
+                  alignof(Ref<const VectorXf, Aligned16>) == alignof(Ref<const VectorXf>),
+              "a heap copy does not enlarge the Ref");
+static_assert(sizeof(Ref<const MatrixXf, Aligned32>) == sizeof(Ref<const MatrixXf>) &&
+                  alignof(Ref<const MatrixXf, Aligned32>) == alignof(Ref<const MatrixXf>),
+              "a heap copy does not enlarge the Ref");
+static_assert(sizeof(Ref<const MatrixXd, Aligned64>) == sizeof(Ref<const MatrixXd>) &&
+                  alignof(Ref<const MatrixXd, Aligned64>) == alignof(Ref<const MatrixXd>),
+              "a heap copy does not enlarge the Ref");
 
 template <typename PlainObject, int Alignment>
 void test_cref_temporary_alignment() {
