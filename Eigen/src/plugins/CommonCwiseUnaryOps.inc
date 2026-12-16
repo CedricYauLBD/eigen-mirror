@@ -135,7 +135,7 @@ EIGEN_DEVICE_FUNC constexpr inline const CwiseUnaryOp<CustomUnaryOp, const Deriv
 /// Output: \verbinclude class_CwiseUnaryOp.out
 ///
 /// The result has direct access (\c data() and strides) only if the functor declares
-/// `using IsFixedOffsetView = std::true_type;`; see class CwiseUnaryView.
+/// `using IsFixedOffsetView = std::true_type;` or is wrapped by fixedOffsetView(); see class CwiseUnaryView.
 ///
 EIGEN_DOC_UNARY_ADDONS(unaryViewExpr, unary function)
 ///
@@ -153,7 +153,7 @@ EIGEN_DEVICE_FUNC constexpr inline const CwiseUnaryView<CustomViewOp, const Deri
 /// of the custom unary operator.
 ///
 /// The result has direct access (\c data() and strides) only if the functor declares
-/// `using IsFixedOffsetView = std::true_type;`; see class CwiseUnaryView.
+/// `using IsFixedOffsetView = std::true_type;` or is wrapped by fixedOffsetView(); see class CwiseUnaryView.
 ///
 EIGEN_DOC_UNARY_ADDONS(unaryViewExpr, unary function)
 ///

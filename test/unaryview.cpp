@@ -375,6 +375,77 @@ void test_unaryview_gather() {
   VERIFY(!(view_functor_has_direct_access<decltype(gather)>::value));
 }
 
+template <typename View, typename = void>
+struct unaryview_has_data : std::false_type {};
+template <typename View>
+struct unaryview_has_data<View, internal::void_t<decltype(std::declval<View&>().data())>> : std::true_type {};
+
+// A lambda cannot declare IsFixedOffsetView; fixedOffsetView() opts it in to direct access.
+void test_unaryview_fixed_offset_wrapper() {
+  using Cd = std::complex<double>;
+  // Reads reach the functor through a const reference, so it takes one and casts it away, like unaryview_box_ref_op.
+  auto imag_of = [](const Cd& c) -> double& { return numext::imag_ref(const_cast<Cd&>(c)); };
+
+  MatrixXcd Z = MatrixXcd::Random(4, 3);
+  const MatrixXcd Z0 = Z;
+
+  // Without the wrapper the view has no direct access.
+  using Plain = decltype(Z.unaryViewExpr(imag_of));
+  static_assert(!unaryview_has_data<Plain>::value, "a lambda view must not have data()");
+  VERIFY(!(internal::traits<Plain>::Flags & DirectAccessBit));
+
+  auto view = Z.unaryViewExpr(fixedOffsetView(imag_of));
+  using Wrapped = decltype(view);
+  static_assert(unaryview_has_data<Wrapped>::value, "a fixedOffsetView() view must have data()");
+  VERIFY(internal::traits<Wrapped>::Flags & DirectAccessBit);
+  VERIFY(internal::evaluator<Wrapped>::Flags & DirectAccessBit);
+  VERIFY_IS_EQUAL(view.innerStride(), 2);
+  VERIFY_IS_EQUAL(view.outerStride(), 8);
+  VERIFY_IS_EQUAL(view.data(), reinterpret_cast<double*>(Z.data()) + 1);
+
+  // Same strides and coefficients as imag().
+  VERIFY_IS_EQUAL(view.innerStride(), Z.imag().innerStride());
+  VERIFY_IS_EQUAL(view.outerStride(), Z.imag().outerStride());
+  VERIFY_IS_EQUAL(MatrixXd(view), MatrixXd(Z.imag()));
+
+  // A writable Ref binds to the view and writes through it.
+  Ref<MatrixXd, 0, Stride<Dynamic, Dynamic>> ref(view);
+  VERIFY_IS_EQUAL(ref.data(), view.data());
+  VERIFY_IS_EQUAL(ref.innerStride(), 2);
+  VERIFY_IS_EQUAL(ref.outerStride(), 8);
+  ref.setConstant(3.);
+  VERIFY_IS_EQUAL(Z.imag(), MatrixXd::Constant(4, 3, 3.));
+  VERIFY_IS_EQUAL(Z.real(), Z0.real());
+
+  // A Ref to a const view does not copy.
+  Ref<const MatrixXd, 0, Stride<Dynamic, Dynamic>> cref(view);
+  VERIFY_IS_EQUAL(cref.data(), view.data());
+
+  // Vectors: Ref<Vector4d, 0, InnerStride<>>.
+  Matrix<Cd, 4, 1> z = Matrix<Cd, 4, 1>::Random();
+  const Matrix<Cd, 4, 1> z0 = z;
+  auto zview = z.unaryViewExpr(fixedOffsetView(imag_of));
+  VERIFY_IS_EQUAL(zview.innerStride(), 2);
+  Ref<Vector4d, 0, InnerStride<>> zref(zview);
+  VERIFY_IS_EQUAL(zref.innerStride(), 2);
+  VERIFY_IS_EQUAL(zref.data(), reinterpret_cast<double*>(z.data()) + 1);
+  zref.setOnes();
+  VERIFY_IS_EQUAL(z.imag(), Vector4d::Ones());
+  VERIFY_IS_EQUAL(z.real(), z0.real());
+
+  // Products with the view go through direct access and agree with the coefficient path.
+  MatrixXd A = MatrixXd::Random(5, 4);
+  VectorXd b = VectorXd::Random(3);
+  MatrixXd B = MatrixXd::Random(3, 4);
+  VERIFY_IS_APPROX(MatrixXd(Z.imag() * B), MatrixXd(view * B));
+  VERIFY_IS_APPROX(VectorXd(A * view * b), VectorXd(A * Z.imag() * b));
+  const MatrixXd C = MatrixXd::Random(4, 4);
+  const MatrixXd D = MatrixXd::Random(4, 3);
+  view.noalias() = C * D;
+  VERIFY_IS_APPROX(MatrixXd(Z.imag()), MatrixXd(C * D));
+  VERIFY_IS_EQUAL(Z.real(), Z0.real());
+}
+
 EIGEN_DECLARE_TEST(unaryviewstride) {
   CALL_SUBTEST_1((unaryview_stride<1, 2>(MatrixXf())));
   CALL_SUBTEST_1((unaryview_stride<0, 0>(MatrixXf())));
@@ -391,4 +462,5 @@ EIGEN_DECLARE_TEST(unaryviewstride) {
   CALL_SUBTEST_4(test_unaryview_fractional_size_ratio());
   CALL_SUBTEST_4(test_unaryview_empty());
   CALL_SUBTEST_4(test_unaryview_gather());
+  CALL_SUBTEST_4(test_unaryview_fixed_offset_wrapper());
 }
