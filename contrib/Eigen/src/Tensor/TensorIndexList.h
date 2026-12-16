@@ -330,7 +330,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index array_prod(const IndexList<FirstType
   Index result = 1;
   EIGEN_UNROLL_LOOP
   for (size_t i = 0; i < array_size<IndexList<FirstType, OtherTypes...>>::value; ++i) {
-    result *= sizes[i];
+    result *= dimension_at(sizes, i);
   }
   return result;
 }

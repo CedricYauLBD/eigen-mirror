@@ -251,14 +251,14 @@ struct DSizes : array<DenseIndex, NumDims> {
       return internal::checked_array_prod(static_cast<const Base&>(*this));
     }
     // A later zero can make the tensor empty even when an earlier partial product would overflow.
-    for (int i = 2; i < NumDims; ++i) {
+    for (std::size_t i = 2; i < NumDims; ++i) {
       if ((*this)[i] == 0) return 0;
     }
     return static_cast<DenseIndex>(internal::array_prod(static_cast<const Base&>(*this)));
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DSizes() {
-    for (int i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i < NumDims; ++i) {
       (*this)[i] = 0;
     }
   }
@@ -286,7 +286,7 @@ struct DSizes : array<DenseIndex, NumDims> {
                 std::is_same<DenseIndex, typename internal::promote_index_type<DenseIndex, OtherIndex>::type>::value,
                 int> = 0>
   EIGEN_DEVICE_FUNC explicit DSizes(const array<OtherIndex, NumDims>& other) {
-    for (int i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i < NumDims; ++i) {
       (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(other[i]);
     }
   }
@@ -316,8 +316,8 @@ struct DSizes : array<DenseIndex, NumDims> {
 
   template <std::ptrdiff_t... Indices>
   EIGEN_DEVICE_FUNC DSizes(const Sizes<Indices...>& a) {
-    for (int i = 0; i < NumDims; ++i) {
-      (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(a[i]);
+    for (std::size_t i = 0; i < NumDims; ++i) {
+      (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(internal::dimension_at(a, i));
     }
   }
 
