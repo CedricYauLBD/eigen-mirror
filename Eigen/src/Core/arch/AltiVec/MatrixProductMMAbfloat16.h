@@ -400,13 +400,13 @@ EIGEN_ALWAYS_INLINE void multVec(__vector_quad (&quad_acc)[num_acc], const Packe
 }
 
 template <Index num_acc, typename LhsMapper, typename RhsMapper, bool zero, bool linear>
-EIGEN_ALWAYS_INLINE void vecColLoop(Index j, Index cend, LhsMapper& lhs, RhsMapper& rhs,
+EIGEN_ALWAYS_INLINE void vecColLoop(Index j, Index xend, LhsMapper& lhs, RhsMapper& rhs,
                                     __vector_quad (&quad_acc)[num_acc], Index valid_rows) {
   Packet8bf a0[num_acc];
   Packet8bf b1 = pset1<Packet8bf>(Eigen::bfloat16(0));
   const auto col = convert_index<mapper_index_t<LhsMapper>>(j);
   Packet8bf b0 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2),
-                                                convert_index<mapper_index_t<LhsMapper>>(cend - j));
+                                                convert_index<mapper_index_t<LhsMapper>>(xend - j));
 
   if (zero) {
     b0 = vec_mergeh(b0.m_val, b1.m_val);
@@ -426,8 +426,8 @@ EIGEN_ALWAYS_INLINE void vecColLoop(Index j, Index cend, LhsMapper& lhs, RhsMapp
 #define MAX_BFLOAT16_VEC_ACC 8
 
 template <const Index num_acc, typename LhsMapper, typename RhsMapper, bool extraRows, bool linear>
-void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMapper& rhs, const Packet4f& pAlpha,
-                       float* result) {
+void colVecColLoopBody(Index& row, Index cend, Index xend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
+                       const Packet4f& pAlpha, float* result) {
   constexpr Index step = (num_acc * 4);
   const Index extra_rows = (extraRows) ? (rows & 3) : 0;
   // The last accumulator holds only extra_rows rows when extraRows is set.
@@ -444,10 +444,10 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
 
     LhsSubMapper lhs2 = lhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(row), 0);
     for (Index j = 0; j + 2 <= cend; j += 2) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, cend, lhs2, rhs, quad_acc, valid_rows);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, xend, lhs2, rhs, quad_acc, valid_rows);
     }
     if (cend & 1) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, cend, lhs2, rhs, quad_acc, valid_rows);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, xend, lhs2, rhs, quad_acc, valid_rows);
     }
 
     disassembleAccumulators<num_acc>(quad_acc, acc);
@@ -459,71 +459,78 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
 }
 
 template <const Index num_acc, typename LhsMapper, typename RhsMapper, bool extraRows, bool linear>
-EIGEN_ALWAYS_INLINE void colVecColLoopBodyExtraN(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
-                                                 const Packet4f& pAlpha, float* result) {
+EIGEN_ALWAYS_INLINE void colVecColLoopBodyExtraN(Index& row, Index cend, Index xend, Index rows, LhsMapper& lhs,
+                                                 RhsMapper& rhs, const Packet4f& pAlpha, float* result) {
   if (MAX_BFLOAT16_VEC_ACC > num_acc) {
-    colVecColLoopBody<num_acc + (extraRows ? 1 : 0), LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs,
-                                                                                              pAlpha, result);
+    colVecColLoopBody<num_acc + (extraRows ? 1 : 0), LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows,
+                                                                                              lhs, rhs, pAlpha, result);
   }
 }
 
 template <typename LhsMapper, typename RhsMapper, bool extraRows, bool linear>
-EIGEN_ALWAYS_INLINE void colVecColLoopBodyExtra(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
-                                                const Packet4f& pAlpha, float* result) {
+EIGEN_ALWAYS_INLINE void colVecColLoopBodyExtra(Index& row, Index cend, Index xend, Index rows, LhsMapper& lhs,
+                                                RhsMapper& rhs, const Packet4f& pAlpha, float* result) {
   switch ((rows - row) >> 2) {
     case 7:
-      colVecColLoopBodyExtraN<7, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<7, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 6:
-      colVecColLoopBodyExtraN<6, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<6, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 5:
-      colVecColLoopBodyExtraN<5, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<5, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 4:
-      colVecColLoopBodyExtraN<4, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<4, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 3:
-      colVecColLoopBodyExtraN<3, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<3, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 2:
-      colVecColLoopBodyExtraN<2, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<2, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     case 1:
-      colVecColLoopBodyExtraN<1, LhsMapper, RhsMapper, extraRows, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+      colVecColLoopBodyExtraN<1, LhsMapper, RhsMapper, extraRows, linear>(row, cend, xend, rows, lhs, rhs, pAlpha,
+                                                                          result);
       break;
     default:
       if (extraRows) {
-        colVecColLoopBody<1, LhsMapper, RhsMapper, true, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+        colVecColLoopBody<1, LhsMapper, RhsMapper, true, linear>(row, cend, xend, rows, lhs, rhs, pAlpha, result);
       }
       break;
   }
 }
 
 template <typename LhsMapper, typename RhsMapper, bool linear>
-EIGEN_ALWAYS_INLINE void calcVecColLoops(Index cend, Index rows, LhsMapper& lhs, RhsMapper& rhs, const Packet4f& pAlpha,
-                                         float* result) {
+EIGEN_ALWAYS_INLINE void calcVecColLoops(Index cend, Index xend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
+                                         const Packet4f& pAlpha, float* result) {
   Index row = 0;
   if (rows >= (MAX_BFLOAT16_VEC_ACC * 4)) {
-    colVecColLoopBody<MAX_BFLOAT16_VEC_ACC, LhsMapper, RhsMapper, false, linear>(row, cend, rows, lhs, rhs, pAlpha,
-                                                                                 result);
+    colVecColLoopBody<MAX_BFLOAT16_VEC_ACC, LhsMapper, RhsMapper, false, linear>(row, cend, xend, rows, lhs, rhs,
+                                                                                 pAlpha, result);
     result += row;
   }
   if (rows & 3) {
-    colVecColLoopBodyExtra<LhsMapper, RhsMapper, true, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+    colVecColLoopBodyExtra<LhsMapper, RhsMapper, true, linear>(row, cend, xend, rows, lhs, rhs, pAlpha, result);
   } else {
-    colVecColLoopBodyExtra<LhsMapper, RhsMapper, false, linear>(row, cend, rows, lhs, rhs, pAlpha, result);
+    colVecColLoopBodyExtra<LhsMapper, RhsMapper, false, linear>(row, cend, xend, rows, lhs, rhs, pAlpha, result);
   }
 }
 
 template <typename RhsMapper, typename LhsMapper, typename = void>
 struct UseMMAStride : std::false_type {
-  static EIGEN_ALWAYS_INLINE void run(Index j2, Index jend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
+  static EIGEN_ALWAYS_INLINE void run(Index j2, Index jend, Index cols, Index rows, LhsMapper& lhs, RhsMapper& rhs,
                                       const Packet4f& pAlpha, float* result) {
     using RhsSubMapper = typename RhsMapper::SubMapper;
 
     RhsSubMapper rhs2 = rhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(j2), 0);
-    calcVecColLoops<LhsMapper, RhsSubMapper, false>(jend - j2, rows, lhs, rhs2, pAlpha, result);
+    calcVecColLoops<LhsMapper, RhsSubMapper, false>(jend - j2, cols - j2, rows, lhs, rhs2, pAlpha, result);
   }
 };
 
@@ -531,15 +538,15 @@ template <typename RhsMapper, typename LhsMapper>
 struct UseMMAStride<RhsMapper, LhsMapper,
                     std::enable_if_t<std::is_member_function_pointer<decltype(&RhsMapper::stride)>::value>>
     : std::true_type {
-  static EIGEN_ALWAYS_INLINE void run(Index j2, Index jend, Index rows, LhsMapper& lhs, RhsMapper& rhs,
+  static EIGEN_ALWAYS_INLINE void run(Index j2, Index jend, Index cols, Index rows, LhsMapper& lhs, RhsMapper& rhs,
                                       const Packet4f& pAlpha, float* result) {
     using RhsSubMapper = typename RhsMapper::SubMapper;
 
     RhsSubMapper rhs2 = rhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(j2), 0);
     if (rhs.stride() == 1) {
-      calcVecColLoops<LhsMapper, RhsSubMapper, true>(jend - j2, rows, lhs, rhs2, pAlpha, result);
+      calcVecColLoops<LhsMapper, RhsSubMapper, true>(jend - j2, cols - j2, rows, lhs, rhs2, pAlpha, result);
     } else {
-      calcVecColLoops<LhsMapper, RhsSubMapper, false>(jend - j2, rows, lhs, rhs2, pAlpha, result);
+      calcVecColLoops<LhsMapper, RhsSubMapper, false>(jend - j2, cols - j2, rows, lhs, rhs2, pAlpha, result);
     }
   }
 };
@@ -575,7 +582,7 @@ void gemvMMA_bfloat16_col(Index rows, Index cols, const LhsMapper& alhs, const R
     using LhsSubMapper = typename LhsMapper::SubMapper;
 
     LhsSubMapper lhs2 = lhs.getSubMapper(0, convert_index<mapper_index_t<LhsMapper>>(j2));
-    UseMMAStride<RhsMapper, LhsSubMapper>::run(j2, jend, rows, lhs2, rhs2, pAlpha, result);
+    UseMMAStride<RhsMapper, LhsSubMapper>::run(j2, jend, cols, rows, lhs2, rhs2, pAlpha, result);
   }
 
   convertArrayPointerF32toBF16(result, rows, res);
