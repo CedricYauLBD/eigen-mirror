@@ -303,7 +303,9 @@ template <typename Scalar>
 struct sqrt_impl {
   EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE Scalar run(const Scalar& x) {
     EIGEN_USING_STD(sqrt);
-    return sqrt(x);
+    using Result =
+        std::conditional_t<std::is_integral<Scalar>::value, Scalar, forwarded_result_t<Scalar, decltype(sqrt(x))>>;
+    return static_cast<Result>(sqrt(x));
   }
 };
 
@@ -1909,7 +1911,8 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE static constexpr Scalar signbit(const Scal
 template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T exp(const T& x) {
   EIGEN_USING_STD(exp);
-  return exp(x);
+  using Result = std::conditional_t<std::is_integral<T>::value, T, internal::forwarded_result_t<T, decltype(exp(x))>>;
+  return static_cast<Result>(exp(x));
 }
 
 // MSVC through at least 19.51 mishandles some finite-real, non-finite-imaginary inputs to std::exp(complex).
