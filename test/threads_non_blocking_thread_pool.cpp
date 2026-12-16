@@ -372,6 +372,94 @@ static void test_thread_count_limit() {
   VERIFY_RAISES_ASSERT(ThreadPoolTempl<NoThreadEnvironment>(EventCount::kMaxWaiters + 1));
 }
 
+// A chain of tasks that each schedule their successor must not recurse once per link when the queue is full and
+// the tasks therefore run in place. Without a bound on the nesting, 200000 links overflow the stack.
+static constexpr int kQueueSize = 1024;  // Capacity of a worker's queue.
+static constexpr int kFillers = kQueueSize + 76;
+static constexpr int kLinks = 200000;
+
+struct InPlaceChain {
+  explicit InPlaceChain(ThreadPool* pool) : tp(pool) {
+    link = [this]() {
+      const int d = ++depth;
+      int seen = max_depth.load();
+      while (d > seen && !max_depth.compare_exchange_weak(seen, d)) {
+      }
+      if (++links < kLinks) tp->Schedule(link);
+      --depth;
+    };
+  }
+
+  // Fills the calling thread's target queue, then starts the chain with the queue still full.
+  void Run() {
+    for (int i = 0; i < kFillers; ++i) tp->Schedule([this]() { ++fillers; });
+    tp->Schedule(link);
+  }
+
+  ThreadPool* tp;
+  std::function<void()> link;
+  std::atomic<int> links{0}, depth{0}, max_depth{0}, fillers{0};
+};
+
+static void test_inline_chain_from_worker() {
+  ThreadPool tp(1);
+  InPlaceChain chain(&tp);
+  std::atomic<bool> done(false);
+  tp.Schedule([&]() {
+    chain.Run();
+    done = true;
+  });
+  VERIFY(spin_wait([&] { return done.load(); }));
+  VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
+  VERIFY_IS_EQUAL(chain.links.load(), kLinks);
+  VERIFY_IS_EQUAL(chain.depth.load(), 0);
+  VERIFY_LE(chain.max_depth.load(), 64);
+}
+
+// Beyond the nesting limit a task goes to another queue with room, not to the parking list, so a caller that blocks
+// on it is not stranded. The second worker is held busy, so its queue keeps what is pushed to it.
+static void test_inline_chain_overflows_to_other_queue() {
+  ThreadPool tp(2);
+  InPlaceChain chain(&tp);
+  std::atomic<bool> started(false), release(false), done(false);
+  tp.Schedule([&]() {
+    started = true;
+    spin_wait([&] { return release.load(); });
+  });
+  VERIFY(spin_wait([&] { return started.load(); }));
+  tp.Schedule([&]() {
+    chain.Run();
+    done = true;
+  });
+  VERIFY(spin_wait([&] { return done.load(); }));
+  // Parking would have run the whole chain before the outermost task returned.
+  VERIFY_LE(chain.links.load(), 17);
+  release = true;
+  VERIFY(spin_wait([&] { return chain.links.load() == kLinks; }));
+  VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
+  VERIFY_LE(chain.max_depth.load(), 64);
+}
+
+#ifdef EIGEN_THREAD_LOCAL
+// The same from a thread that is not a worker, whose push goes to a queue held full by a busy worker.
+static void test_inline_chain_from_external_thread() {
+  ThreadPool tp(1);
+  InPlaceChain chain(&tp);
+  std::atomic<bool> started(false), release(false);
+  tp.Schedule([&]() {
+    started = true;
+    spin_wait([&] { return release.load(); });
+  });
+  VERIFY(spin_wait([&] { return started.load(); }));
+  chain.Run();
+  VERIFY_IS_EQUAL(chain.links.load(), kLinks);
+  VERIFY_IS_EQUAL(chain.depth.load(), 0);
+  VERIFY_LE(chain.max_depth.load(), 64);
+  release = true;
+  VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
+}
+#endif
+
 EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_parallelism<DelayingThreadEnvironment>(true, 4));
   CALL_SUBTEST(test_create_destroy_empty_pool());
@@ -386,4 +474,9 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_pool_partitions());
   CALL_SUBTEST(test_maybe_get_task_from_other_pool());
   CALL_SUBTEST(test_thread_count_limit());
+  CALL_SUBTEST(test_inline_chain_from_worker());
+  CALL_SUBTEST(test_inline_chain_overflows_to_other_queue());
+#ifdef EIGEN_THREAD_LOCAL
+  CALL_SUBTEST(test_inline_chain_from_external_thread());
+#endif
 }
