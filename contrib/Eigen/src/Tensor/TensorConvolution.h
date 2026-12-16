@@ -509,7 +509,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       m_kernel = in_place;
       m_local_kernel = false;
     } else {
-      size_t kernel_sz = m_kernelImpl.dimensions().TotalSize() * sizeof(Scalar);
+      size_t kernel_sz = internal::allocation_bytes<Scalar>(m_kernelImpl.dimensions().TotalSize());
       Scalar* local = (Scalar*)m_device.allocate_temp(kernel_sz);
       using EvalTo = TensorEvalToOp<const KernelArgType>;
       EvalTo evalToTmp(local, m_kernelArg);
@@ -851,7 +851,8 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       executeEval(data);
       return false;
     } else {
-      m_buf = (Scalar*)m_device.allocate(dimensions().TotalSize() * sizeof(Scalar));
+      m_buf =
+          (Scalar*)m_device.allocate(internal::allocation_bytes<Scalar>(internal::checked_array_prod(dimensions())));
       executeEval(m_buf);
       return true;
     }
@@ -878,7 +879,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       m_kernel = in_place;
       m_local_kernel = false;
     } else {
-      size_t kernel_sz = m_kernelImpl.dimensions().TotalSize() * sizeof(Scalar);
+      size_t kernel_sz = internal::allocation_bytes<Scalar>(m_kernelImpl.dimensions().TotalSize());
       Scalar* local = (Scalar*)m_device.allocate(kernel_sz);
       using EvalTo = TensorEvalToOp<const KernelArgType>;
       EvalTo evalToTmp(local, m_kernelArg);

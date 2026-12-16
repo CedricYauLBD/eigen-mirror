@@ -966,10 +966,10 @@ struct TensorEvaluator<const TensorBroadcastingOp<Broadcast, ArgType>, Device> {
 
       // Maybe reuse previously allocated buffer, or allocate a new one with a
       // scratch allocator.
-      const size_t input_total_size = input_block_sizes.TotalSize();
+      const auto input_total_size = internal::allocation_count(internal::checked_array_prod(input_block_sizes));
       if (*materialized_input == nullptr || *materialized_input_size < input_total_size) {
         *materialized_input_size = input_total_size;
-        void* mem = scratch.allocate(*materialized_input_size * sizeof(Scalar));
+        void* mem = scratch.allocate(internal::allocation_bytes<Scalar>(*materialized_input_size));
         *materialized_input = static_cast<ScalarNoConst*>(mem);
       }
 

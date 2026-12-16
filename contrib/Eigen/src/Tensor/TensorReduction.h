@@ -758,9 +758,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
                             ((RunningOnGPU && (m_device.majorDeviceVersion() >= 3)) || !RunningOnGPU))) {
         bool need_assign = false;
         if (!data) {
-          m_result = static_cast<EvaluatorPointerType>(
-              m_device.get((CoeffReturnType*)m_device.allocate_temp(sizeof(CoeffReturnType))));
-          data = m_result;
+          data = allocateResult(1);
           need_assign = true;
         }
         Op reducer(m_reducer);
@@ -788,9 +786,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
               if ((num_coeffs_to_preserve < 1024 && num_values_to_reduce > num_coeffs_to_preserve &&
                    num_values_to_reduce > 128) ||
                   (RunningOnSycl)) {
-                data = static_cast<EvaluatorPointerType>(m_device.get(
-                    (CoeffReturnType*)m_device.allocate_temp(sizeof(CoeffReturnType) * num_coeffs_to_preserve)));
-                m_result = data;
+                data = allocateResult(num_coeffs_to_preserve);
               } else {
                 return true;
               }
@@ -826,9 +822,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
               if ((num_coeffs_to_preserve < 1024 && num_values_to_reduce > num_coeffs_to_preserve &&
                    num_values_to_reduce > 32) ||
                   (RunningOnSycl)) {
-                data = static_cast<EvaluatorPointerType>(m_device.get(
-                    (CoeffReturnType*)m_device.allocate_temp(sizeof(CoeffReturnType) * num_coeffs_to_preserve)));
-                m_result = data;
+                data = allocateResult(num_coeffs_to_preserve);
               } else {
                 return true;
               }
@@ -854,9 +848,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
           const Index num_values_to_reduce = internal::array_prod(m_reducedDims);
           const Index num_coeffs_to_preserve = static_cast<Index>(internal::array_prod(m_dimensions));
           if (!data) {
-            data = static_cast<EvaluatorPointerType>(m_device.get(
-                (CoeffReturnType*)m_device.allocate_temp(sizeof(CoeffReturnType) * num_coeffs_to_preserve)));
-            m_result = data;
+            data = allocateResult(num_coeffs_to_preserve);
           }
           Op reducer(m_reducer);
           internal::GenericReducer<Self, Op, Device>::run(*this, reducer, m_device, data, num_values_to_reduce,
@@ -988,6 +980,11 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
   EIGEN_DEVICE_FUNC const Device& device() const { return m_device; }
 
  private:
+  EIGEN_STRONG_INLINE EvaluatorPointerType allocateResult(Index count) {
+    m_result = static_cast<EvaluatorPointerType>(internal::allocate_tensor_result<CoeffReturnType>(m_device, count));
+    return m_result;
+  }
+
   template <int, typename, typename>
   friend struct internal::GenericDimReducer;
   template <typename, typename, bool, bool>

@@ -74,9 +74,9 @@ struct TensorContractionBlockMemAllocator {
     eigen_assert(lhs_block);
     eigen_assert(rhs_block);
     BlockSizes sz = ComputeLhsRhsBlockSizes(bm, bk, bn);
-    char* block_mem = static_cast<char*>(d.allocate(sz.lhs_size + sz.rhs_size));
-    *lhs_block = static_cast<LhsScalar*>(static_cast<void*>(block_mem));
-    *rhs_block = static_cast<RhsScalar*>(static_cast<void*>(block_mem + sz.lhs_size));
+    char* block_mem = static_cast<char*>(d.allocate(combinedBytes(sz.lhs_size, sz.rhs_size)));
+    *lhs_block = reinterpret_cast<LhsScalar*>(block_mem);
+    *rhs_block = reinterpret_cast<RhsScalar*>(block_mem + sz.lhs_size);
     return block_mem;
   }
 
@@ -90,20 +90,27 @@ struct TensorContractionBlockMemAllocator {
     eigen_assert(num_lhs == 0 || lhs_blocks);
     eigen_assert(num_rhs == 0 || rhs_blocks);
     BlockSizes sz = ComputeLhsRhsBlockSizes(bm, bk, bn);
-    void* block_mem = d.allocate((num_lhs * sz.lhs_size + num_rhs * sz.rhs_size) * num_slices);
+    const auto lhs_bytes = checked_extent_product<std::size_t>(num_lhs, sz.lhs_size);
+    const auto rhs_bytes = checked_extent_product<std::size_t>(num_rhs, sz.rhs_size);
+    const auto bytes = checked_extent_product<std::size_t>(combinedBytes(lhs_bytes, rhs_bytes), num_slices);
+    void* block_mem = d.allocate(allocation_bytes<char>(bytes));
     eigen_assert(block_mem);
     char* mem = static_cast<char*>(block_mem);
 
     for (Index x = 0; x < num_slices; x++) {
-      if (num_lhs > 0) lhs_blocks[x].resize(num_lhs);
-      for (Index m = 0; m < num_lhs; m++) {
-        lhs_blocks[x][m] = static_cast<LhsScalar*>(static_cast<void*>(mem));
-        mem += sz.lhs_size;
+      if (num_lhs > 0) {
+        lhs_blocks[x].resize(static_cast<std::size_t>(num_lhs));
+        for (auto& block : lhs_blocks[x]) {
+          block = reinterpret_cast<LhsScalar*>(mem);
+          mem += sz.lhs_size;
+        }
       }
-      if (num_rhs > 0) rhs_blocks[x].resize(num_rhs);
-      for (Index n = 0; n < num_rhs; n++) {
-        rhs_blocks[x][n] = static_cast<RhsScalar*>(static_cast<void*>(mem));
-        mem += sz.rhs_size;
+      if (num_rhs > 0) {
+        rhs_blocks[x].resize(static_cast<std::size_t>(num_rhs));
+        for (auto& block : rhs_blocks[x]) {
+          block = reinterpret_cast<RhsScalar*>(mem);
+          mem += sz.rhs_size;
+        }
       }
     }
 
@@ -116,15 +123,25 @@ struct TensorContractionBlockMemAllocator {
   }
 
  private:
+  EIGEN_DEVICE_FUNC static std::size_t combinedBytes(std::size_t lhs, std::size_t rhs) {
+    constexpr auto limit = static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)());
+    if (lhs > limit || rhs > limit - lhs) throw_std_bad_alloc();
+    return lhs + rhs;
+  }
+
   struct BlockSizes {
-    Index lhs_size;
-    Index rhs_size;
+    std::size_t lhs_size;
+    std::size_t rhs_size;
   };
   EIGEN_DEVICE_FUNC static BlockSizes ComputeLhsRhsBlockSizes(const Index bm, const Index bk, const Index bn) {
-    Index align = numext::maxi(EIGEN_MAX_ALIGN_BYTES, 1);
+    const std::size_t align = numext::maxi(EIGEN_MAX_ALIGN_BYTES, 1);
     BlockSizes sz;
-    sz.lhs_size = numext::div_ceil<Index>(bm * bk * sizeof(LhsScalar), align) * align;
-    sz.rhs_size = numext::div_ceil<Index>(bn * bk * sizeof(RhsScalar), align) * align;
+    sz.lhs_size =
+        numext::div_ceil<std::size_t>(allocation_bytes<LhsScalar>(checked_extent_product<Index>(bm, bk)), align) *
+        align;
+    sz.rhs_size =
+        numext::div_ceil<std::size_t>(allocation_bytes<RhsScalar>(checked_extent_product<Index>(bn, bk)), align) *
+        align;
     return sz;
   }
 };
@@ -137,8 +154,8 @@ struct TensorContractionBlockMemAllocator<LhsScalar, RhsScalar, true> {
 
   struct BlockMemHandle {
     void* mem = nullptr;
-    Index lhs_block_size = 0;
-    Index rhs_block_size = 0;
+    std::size_t lhs_block_size = 0;
+    std::size_t rhs_block_size = 0;
     std::vector<LhsScalar*> lhs_blocks;
     std::vector<RhsScalar*> rhs_blocks;
   };
@@ -151,7 +168,7 @@ struct TensorContractionBlockMemAllocator<LhsScalar, RhsScalar, true> {
     EIGEN_TRY {
       handle.lhs_blocks.push_back(*lhs_block);
       handle.rhs_blocks.push_back(*rhs_block);
-      construct(handle, bm * bk, bn * bk);
+      construct(handle, bm, bk, bn);
     }
     EIGEN_CATCH(...) {
       RawAllocator::deallocate(d, handle.mem);
@@ -171,7 +188,7 @@ struct TensorContractionBlockMemAllocator<LhsScalar, RhsScalar, true> {
         if (num_lhs > 0) handle.lhs_blocks.insert(handle.lhs_blocks.end(), lhs_blocks[x].begin(), lhs_blocks[x].end());
         if (num_rhs > 0) handle.rhs_blocks.insert(handle.rhs_blocks.end(), rhs_blocks[x].begin(), rhs_blocks[x].end());
       }
-      construct(handle, bm * bk, bn * bk);
+      construct(handle, bm, bk, bn);
     }
     EIGEN_CATCH(...) {
       RawAllocator::deallocate(d, handle.mem);
@@ -189,7 +206,10 @@ struct TensorContractionBlockMemAllocator<LhsScalar, RhsScalar, true> {
 
  private:
   // If a constructor throws, the blocks constructed so far are destructed before the exception propagates.
-  static void construct(BlockMemHandle& handle, const Index lhs_block_size, const Index rhs_block_size) {
+  static void construct(BlockMemHandle& handle, Index bm, Index bk, Index bn) {
+    // RawAllocator has already checked both products in Index and their byte counts.
+    const auto lhs_block_size = static_cast<std::size_t>(bm * bk);
+    const auto rhs_block_size = static_cast<std::size_t>(bn * bk);
     std::size_t lhs_done = 0;
     std::size_t rhs_done = 0;
     EIGEN_TRY {
@@ -692,15 +712,7 @@ struct TensorContractionEvaluatorBase {
       m_leftImpl.cleanup();
       EIGEN_THROW;
     }
-    EIGEN_TRY {
-      if (data) {
-        evalTo(data);
-      } else {
-        m_result = static_cast<EvaluatorPointerType>(m_device.allocate(dimensions().TotalSize() * sizeof(Scalar)));
-        constructResult();
-        evalTo(m_result);
-      }
-    }
+    EIGEN_TRY { evalTo(data ? data : allocateResult()); }
     EIGEN_CATCH(...) {
       cleanup();
       EIGEN_THROW;
@@ -714,12 +726,7 @@ struct TensorContractionEvaluatorBase {
     m_leftImpl.evalSubExprsIfNeededAsync(nullptr, [this, done, dest](bool) {
       m_rightImpl.evalSubExprsIfNeededAsync(nullptr, [this, done, dest](bool) {
         const bool need_assign = (dest == nullptr);
-        EvaluatorPointerType buffer = dest;
-        if (need_assign) {
-          m_result = static_cast<EvaluatorPointerType>(m_device.allocate(dimensions().TotalSize() * sizeof(Scalar)));
-          constructResult();
-          buffer = m_result;
-        }
+        EvaluatorPointerType buffer = need_assign ? allocateResult() : dest;
         // One callback type for both branches: each distinct closure type instantiates the whole evalProductAsync tree.
         evalToAsync(buffer, [done, need_assign]() { done(need_assign); });
       });
@@ -1083,9 +1090,11 @@ struct TensorContractionEvaluatorBase {
   // The temporary result is written by assignment (fill, gebp), so scalars that require initialization must be
   // constructed first. The GPU evaluator allocates m_result itself without constructing it, so cleanup() destructs only
   // what was constructed here.
-  EIGEN_STRONG_INLINE void constructResult() {
+  EIGEN_STRONG_INLINE EvaluatorPointerType allocateResult() {
+    const Index count = internal::checked_array_prod(dimensions());
+    m_result = static_cast<EvaluatorPointerType>(m_device.allocate(internal::allocation_bytes<Scalar>(count)));
     EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-      EIGEN_TRY { internal::default_construct_elements_of_array(m_result, dimensions().TotalSize()); }
+      EIGEN_TRY { internal::default_construct_elements_of_array(m_result, static_cast<std::size_t>(count)); }
       EIGEN_CATCH(...) {
         m_device.deallocate(m_result);
         m_result = nullptr;
@@ -1093,12 +1102,14 @@ struct TensorContractionEvaluatorBase {
       }
       m_result_constructed = true;
     }
+    return m_result;
   }
 
   EIGEN_STRONG_INLINE void releaseResult() {
     if (m_result != nullptr) {
       EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-        if (m_result_constructed) internal::destruct_elements_of_array(m_result, dimensions().TotalSize());
+        if (m_result_constructed)
+          internal::destruct_elements_of_array(m_result, static_cast<std::size_t>(dimensions().TotalSize()));
         m_result_constructed = false;
       }
       m_device.deallocate(m_result);

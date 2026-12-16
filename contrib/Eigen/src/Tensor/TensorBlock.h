@@ -874,7 +874,7 @@ class TensorMaterializedBlock {
                      /*materialized_in_output=*/true, /*strided_storage=*/true);
 
     } else {
-      void* mem = scratch.allocate(desc.size() * sizeof(Scalar));
+      void* mem = scratch.allocate(internal::allocation_bytes<Scalar>(desc.size()));
       return Storage(static_cast<Scalar*>(mem), desc.dimensions(), internal::strides<Layout>(desc.dimensions()),
                      /*materialized_in_output=*/false,
                      /*strided_storage=*/false);

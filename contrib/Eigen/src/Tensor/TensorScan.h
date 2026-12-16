@@ -437,7 +437,7 @@ struct TensorEvaluator<const TensorScanOp<Op, ArgType>, Device> {
       } else {
         const Index total_size = internal::array_prod(dimensions());
         m_output = static_cast<EvaluatorPointerType>(
-            m_device.get((Scalar*)m_device.allocate_temp(total_size * sizeof(Scalar))));
+            m_device.get((Scalar*)m_device.allocate_temp(internal::allocation_bytes<Scalar>(total_size))));
         // The launcher writes the temporary by assignment, so scalars that require initialization must be constructed
         // first. cleanup() destructs them.
         EIGEN_IF_CONSTEXPR (internal::temporaries_need_construction<Scalar, Device>::value) {

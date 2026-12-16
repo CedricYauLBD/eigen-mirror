@@ -120,8 +120,8 @@ struct TensorEvaluator<const TensorCustomUnaryOp<CustomUnaryFunc, XprType>, Devi
       evalTo(data);
       return false;
     } else {
-      m_result = static_cast<EvaluatorPointerType>(
-          m_device.get((CoeffReturnType*)m_device.allocate_temp(dimensions().TotalSize() * sizeof(CoeffReturnType))));
+      m_result = static_cast<EvaluatorPointerType>(m_device.get((CoeffReturnType*)m_device.allocate_temp(
+          internal::allocation_bytes<CoeffReturnType>(internal::checked_array_prod(dimensions())))));
       // The functor writes the temporary by assignment, so scalars that require initialization must be constructed
       // first. cleanup() destructs them.
       EIGEN_IF_CONSTEXPR (internal::temporaries_need_construction<CoeffReturnType, Device>::value) {
@@ -312,8 +312,8 @@ struct TensorEvaluator<const TensorCustomBinaryOp<CustomBinaryFunc, LhsXprType, 
       evalTo(data);
       return false;
     } else {
-      m_result = static_cast<EvaluatorPointerType>(
-          m_device.get((CoeffReturnType*)m_device.allocate_temp(dimensions().TotalSize() * sizeof(CoeffReturnType))));
+      m_result = static_cast<EvaluatorPointerType>(m_device.get((CoeffReturnType*)m_device.allocate_temp(
+          internal::allocation_bytes<CoeffReturnType>(internal::checked_array_prod(dimensions())))));
       // The functor writes the temporary by assignment, so scalars that require initialization must be constructed
       // first. cleanup() destructs them.
       EIGEN_IF_CONSTEXPR (internal::temporaries_need_construction<CoeffReturnType, Device>::value) {

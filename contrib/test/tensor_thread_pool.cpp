@@ -1003,10 +1003,12 @@ void test_memcpy() {
 template <bool Async>
 void test_multithread_forced_eval_non_pod() {
   PoolDevice pool(4);
-  Tensor<std::string, 1> in(64), out(64);
+  Tensor<std::string, 1, ColMajor, int> in(64);
+  Tensor<std::string, 2, ColMajor, int> out(8, 8);
   for (int i = 0; i < 64; ++i) in(i) = std::string(40, static_cast<char>('a' + i % 26));
-  pool.assign<Async>(out, in.eval());
-  for (int i = 0; i < 64; ++i) VERIFY_IS_EQUAL(out(i), in(i));
+  const array<std::int64_t, 2> shape{{8, 8}};
+  pool.assign<Async>(out, in.reshape(shape).eval());
+  for (int i = 0; i < 64; ++i) VERIFY_IS_EQUAL(out(i % 8, i / 8), in(i));
 }
 
 // A scalar that requires initialization: its constructors set a magic value that operator= checks, and it counts

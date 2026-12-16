@@ -372,7 +372,7 @@ struct TensorEvaluator<TensorRollOp<RollDimensions, ArgType>, Device>
     const ScalarNoConst* block_buffer = block.data();
     void* mem = nullptr;
     if (block_buffer == nullptr) {
-      mem = this->m_device.allocate(desc.size() * sizeof(Scalar));
+      mem = this->m_device.allocate(internal::allocation_bytes<Scalar>(desc.size()));
       ScalarNoConst* buf = static_cast<ScalarNoConst*>(mem);
 
       using TensorBlockAssignment =

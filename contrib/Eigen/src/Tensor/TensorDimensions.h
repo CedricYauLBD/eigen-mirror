@@ -409,19 +409,26 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Ext
 
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,
  * throws std::bad_alloc if the product overflows \c Index, so that storage is never allocated for a wrapped size. */
-template <typename Index, std::size_t NumDims>
-EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions) {
+template <typename Index, typename Dimensions>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod_as(const Dimensions& dimensions) {
+  constexpr std::size_t NumDims = array_size<Dimensions>::value;
   bool empty = false;
-  for (int i = 0; i < int(NumDims); ++i) {
-    if (dimensions[i] < 0) throw_std_bad_alloc();
-    empty |= dimensions[i] == 0;
+  for (std::size_t i = 0; i < NumDims; ++i) {
+    const auto extent = dimension_at(dimensions, i);
+    if (extent < 0) throw_std_bad_alloc();
+    empty |= extent == 0;
   }
   if (empty) return Index(0);
   Index size = Index(1);
-  for (int i = 0; i < int(NumDims); ++i) {
-    size = checked_extent_product<Index>(size, dimensions[i]);
+  for (std::size_t i = 0; i < NumDims; ++i) {
+    size = checked_extent_product<Index>(size, dimension_at(dimensions, i));
   }
   return size;
+}
+
+template <typename Index, std::size_t NumDims>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions) {
+  return checked_array_prod_as<Index>(dimensions);
 }
 
 template <typename DenseIndex, int NumDims>

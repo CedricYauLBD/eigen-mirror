@@ -447,7 +447,7 @@ struct TensorEvaluator<TensorShufflingOp<Shuffle, ArgType>, Device>
     // expression with coefficient and packet access as `src`.
     void* mem = nullptr;
     if (block_buffer == nullptr) {
-      mem = this->m_device.allocate(desc.size() * sizeof(Scalar));
+      mem = this->m_device.allocate(internal::allocation_bytes<Scalar>(desc.size()));
       ScalarNoConst* buf = static_cast<ScalarNoConst*>(mem);
 
       using TensorBlockAssignment =

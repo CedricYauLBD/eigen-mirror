@@ -1074,7 +1074,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
           n(n_size),
           k(k_size),
           done(std::move(done_callback)),
-          buffer_size_bytes(m * n * sizeof(Scalar)),
+          buffer_size_bytes(internal::allocation_bytes<Scalar>(internal::checked_extent_product<Index>(m, n))),
           block_size(innerDimBlockSize(k, num_threads)),
           num_blocks(numext::div_ceil<Index>(k, block_size)),
           num_pending_blocks(internal::convert_index<int>(num_blocks)),
@@ -1104,7 +1104,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     Scalar* allocateBlockBuffer() const {
       Scalar* buf = static_cast<Scalar*>(evaluator->m_device.allocate(buffer_size_bytes));
       EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-        EIGEN_TRY { internal::default_construct_elements_of_array(buf, m * n); }
+        EIGEN_TRY { internal::default_construct_elements_of_array(buf, bufferElementCount()); }
         EIGEN_CATCH(...) {
           evaluator->m_device.deallocate(buf);
           EIGEN_THROW;
@@ -1116,7 +1116,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     void releaseBlockBuffers() {
       for (size_t i = 1; i < block_buffers.size(); ++i) {
         EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-          internal::destruct_elements_of_array(block_buffers[i], m * n);
+          internal::destruct_elements_of_array(block_buffers[i], bufferElementCount());
         }
         evaluator->m_device.deallocate(block_buffers[i]);
       }
@@ -1167,7 +1167,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     // Algorithm parameters.
 
     // We will compute partial results into the buffers of this size.
-    Index buffer_size_bytes;
+    std::size_t buffer_size_bytes;
+
+    EIGEN_STRONG_INLINE std::size_t bufferElementCount() const { return buffer_size_bytes / sizeof(Scalar); }
 
     Index block_size;
     Index num_blocks;
@@ -1220,10 +1222,10 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       // partial results into the first block of the range.
       if (v == 1) {
         const Index rng_size = actualRangeSize(l0_ranges, l0_size, l0_index);
-        const Index dst_block_idx = l0_index * l0_size;
+        const auto dst_block_idx = static_cast<std::size_t>(l0_index * l0_size);
 
         if (rng_size == l0_size) {
-          addAllToBuffer<Alignment>(m * n,
+          addAllToBuffer<Alignment>(bufferElementCount(),
                                     /*src_buf0=*/block_buffers[dst_block_idx + 1],
                                     /*src_buf1=*/block_buffers[dst_block_idx + 2],
                                     /*src_buf2=*/block_buffers[dst_block_idx + 3],
@@ -1231,8 +1233,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         } else {
           // Aggregate blocks of potentially incomplete last range.
           for (int i = 1; i < rng_size; ++i) {
-            addToBuffer<Alignment>(m * n,
-                                   /*src_buf=*/block_buffers[dst_block_idx + i],
+            addToBuffer<Alignment>(bufferElementCount(),
+                                   /*src_buf=*/block_buffers[dst_block_idx + static_cast<std::size_t>(i)],
                                    /*tgt_buf=*/block_buffers[dst_block_idx]);
           }
         }
@@ -1245,15 +1247,16 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       Index l0_index = 1;
 
       for (; l0_index + 2 < l0_ranges; l0_index += 3) {
-        addAllToBuffer<Alignment>(m * n,
-                                  /*src_buf0=*/block_buffers[(l0_index + 0) * l0_size],
-                                  /*src_buf1=*/block_buffers[(l0_index + 1) * l0_size],
-                                  /*src_buf2=*/block_buffers[(l0_index + 2) * l0_size],
+        addAllToBuffer<Alignment>(bufferElementCount(),
+                                  /*src_buf0=*/block_buffers[static_cast<std::size_t>((l0_index + 0) * l0_size)],
+                                  /*src_buf1=*/block_buffers[static_cast<std::size_t>((l0_index + 1) * l0_size)],
+                                  /*src_buf2=*/block_buffers[static_cast<std::size_t>((l0_index + 2) * l0_size)],
                                   /*dst_buf= */ block_buffers[0]);
       }
 
       for (; l0_index < l0_ranges; ++l0_index) {
-        addToBuffer<Alignment>(m * n, block_buffers[l0_index * l0_size], block_buffers[0]);
+        addToBuffer<Alignment>(bufferElementCount(), block_buffers[static_cast<std::size_t>(l0_index * l0_size)],
+                               block_buffers[0]);
       }
     }
 
@@ -1511,12 +1514,12 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
   // Decide whether we want to shard m x k x n contraction over the inner
   // (contraction) dimension (k).
   static bool shardByInnerDim(Index m, Index n, Index k, int num_threads, int num_threads_by_k) {
-    std::ptrdiff_t bufsize = m * n * sizeof(Scalar);
+    const std::size_t bufsize = internal::allocation_bytes<Scalar>(internal::checked_extent_product<Index>(m, n));
     bool shard_by_k = false;
-    if (n == 1 ||                                      // If mat*vec or...
-        num_threads_by_k < 2 ||                        // running single threaded or...
-        num_threads_by_k < num_threads ||              // sharding by k gives less parallelism or...
-        bufsize > l3CacheSize() / num_threads_by_k ||  // need more buffer space
+    if (n == 1 ||                          // If mat*vec or...
+        num_threads_by_k < 2 ||            // running single threaded or...
+        num_threads_by_k < num_threads ||  // sharding by k gives less parallelism or...
+        bufsize > static_cast<std::size_t>(l3CacheSize() / num_threads_by_k) ||  // need more buffer space
         // than L3 cache or...
         k / num_threads_by_k < 2 * Traits::nr) {  // k per thread is tiny.
       shard_by_k = false;
