@@ -1268,12 +1268,14 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
       : Base(xpr),
         m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())),
         m_outerStride(xpr.nestedExpression().outerStride()) {
-    // The packet paths address m_data + 2 * index + Component, with 2 * index formed in Index.
+    // The packet paths address m_data + 2 * index + Component, with 2 * index formed in Index. The doubled outer
+    // stride is never formed itself, so it is bounded only when more than one outer slice uses it.
     EIGEN_IF_CONSTEXPR (index_narrower_than_ptrdiff) {
       const auto& nested = xpr.nestedExpression();
-      check_strided_extent(XprType::IsRowMajor ? nested.cols() : nested.rows(),
-                           XprType::IsRowMajor ? nested.rows() : nested.cols(), 2,
-                           2 * std::ptrdiff_t(m_outerStride.value()), 1);
+      const std::ptrdiff_t innerCount = XprType::IsRowMajor ? nested.cols() : nested.rows();
+      const std::ptrdiff_t outerCount = XprType::IsRowMajor ? nested.rows() : nested.cols();
+      check_strided_extent(innerCount, outerCount, 2, outerCount > 1 ? 2 * std::ptrdiff_t(m_outerStride.value()) : 0,
+                           1);
     }
   }
 

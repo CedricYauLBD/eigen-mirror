@@ -77,7 +77,7 @@ class CwiseUnaryViewImpl<ViewOp, MatrixType, StrideType, Dense, false>
     const Index stride = (Base::Flags & DirectAccessBit) && nestedStride != Dynamic
                              ? nestedStride
                              : derived().nestedExpression().innerStride();
-    return stride * Index(sizeof(typename traits<MatrixType>::Scalar)) / Index(sizeof(Scalar));
+    return stride * Index(sizeof(typename traits<MatrixType>::Scalar) / sizeof(Scalar));
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
@@ -86,7 +86,7 @@ class CwiseUnaryViewImpl<ViewOp, MatrixType, StrideType, Dense, false>
     const Index stride = (Base::Flags & DirectAccessBit) && nestedStride != Dynamic
                              ? nestedStride
                              : derived().nestedExpression().outerStride();
-    return stride * Index(sizeof(typename traits<MatrixType>::Scalar)) / Index(sizeof(Scalar));
+    return stride * Index(sizeof(typename traits<MatrixType>::Scalar) / sizeof(Scalar));
   }
 
  protected:
@@ -186,10 +186,10 @@ class CwiseUnaryView : public internal::CwiseUnaryViewImpl<ViewOp, MatrixType, S
       const bool rowMajor = (int(internal::traits<CwiseUnaryView>::Flags) & RowMajorBit) != 0;
       const std::ptrdiff_t inner = StrideType::InnerStrideAtCompileTime != 0
                                        ? std::ptrdiff_t(StrideType::InnerStrideAtCompileTime)
-                                       : std::ptrdiff_t(m_matrix.innerStride()) * sizeNested / sizeView;
+                                       : std::ptrdiff_t(m_matrix.innerStride()) * (sizeNested / sizeView);
       const std::ptrdiff_t outer = StrideType::OuterStrideAtCompileTime != 0
                                        ? std::ptrdiff_t(StrideType::OuterStrideAtCompileTime)
-                                       : std::ptrdiff_t(m_matrix.outerStride()) * sizeNested / sizeView;
+                                       : std::ptrdiff_t(m_matrix.outerStride()) * (sizeNested / sizeView);
       internal::check_strided_extent(rowMajor ? cols() : rows(), rowMajor ? rows() : cols(), inner, outer);
     }
   }

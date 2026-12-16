@@ -149,22 +149,28 @@ EIGEN_DEVICE_FUNC inline void throw_std_bad_alloc() {
  * test this at compile time so that the checks below cost nothing when Index is as wide as std::ptrdiff_t. */
 constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff_t);
 
-/** \internal Throws std::bad_alloc unless the largest coefficient offset of a strided view,
- *    (innerCount - 1) * |innerStride| + (outerCount - 1) * |outerStride| + slack,
- * and both counts are representable in Index. Every in-range index i then gives an offset i * stride in Index.
- * The arithmetic is done in std::ptrdiff_t, which is exact for the 32-bit-or-narrower Index this is called with.
+/** \internal Throws std::bad_alloc unless a strided view with \a innerCount by \a outerCount coefficients can be
+ * addressed with Index arithmetic, which is when
+ *   - both strides satisfy |stride| <= kMax, the largest Index (a derived outer stride is one of them),
+ *   - the largest coefficient offset (innerCount - 1) * |innerStride| + (outerCount - 1) * |outerStride| + slack
+ *     is at most kMax, and
+ *   - the number of coefficients innerCount * outerCount is at most kMax.
+ * Every in-range index i then gives an offset i * stride in Index, and size() is an Index. The conditions are tested
+ * in that order, so that each product is at most kMax^2 < 2^62 and the arithmetic in std::ptrdiff_t, which is exact
+ * for the 32-bit-or-narrower Index this is called with, never overflows.
+ * An empty view has no offsets or size to bound, but its strides are, as outerStride() is evaluated for it.
  * \a slack is the extra offset of a component inside a coefficient, e.g. the imaginary part of a complex number. */
 EIGEN_DEVICE_FUNC constexpr void check_strided_extent(std::ptrdiff_t innerCount, std::ptrdiff_t outerCount,
                                                       std::ptrdiff_t innerStride, std::ptrdiff_t outerStride,
                                                       std::ptrdiff_t slack = 0) {
   constexpr std::ptrdiff_t kMax = (std::numeric_limits<Index>::max)();
+  const std::ptrdiff_t innerAbs = innerStride < 0 ? -innerStride : innerStride;
+  const std::ptrdiff_t outerAbs = outerStride < 0 ? -outerStride : outerStride;
+  if (innerAbs > kMax || outerAbs > kMax) throw_std_bad_alloc();
   if (innerCount <= 0 || outerCount <= 0) return;
-  const std::ptrdiff_t innerOffset = (innerCount - 1) * (innerStride < 0 ? -innerStride : innerStride);
-  const std::ptrdiff_t outerOffset = (outerCount - 1) * (outerStride < 0 ? -outerStride : outerStride);
-  if (innerCount > kMax || outerCount > kMax || innerOffset > kMax || outerOffset > kMax ||
-      innerOffset + outerOffset > kMax - slack) {
-    throw_std_bad_alloc();
-  }
+  if (innerCount > kMax || outerCount > kMax) throw_std_bad_alloc();
+  if ((innerCount - 1) * innerAbs + (outerCount - 1) * outerAbs > kMax - slack) throw_std_bad_alloc();
+  if (innerCount * outerCount > kMax) throw_std_bad_alloc();
 }
 
 /*****************************************************************************

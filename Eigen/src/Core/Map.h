@@ -160,7 +160,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
       const std::ptrdiff_t innerCount = rowMajor ? this->cols() : this->rows();
       const std::ptrdiff_t outerCount = rowMajor ? this->rows() : this->cols();
       const std::ptrdiff_t inner = innerStride();
-      // A default outer stride, innerCount * inner, is not an Index when the check fails.
+      // The derived outer stride, innerCount * inner, is what outerStride() returns, and it must be an Index too.
       const std::ptrdiff_t outer =
           (StrideType::OuterStrideAtCompileTime != 0 || Base::OuterStrideAtCompileTime != Dynamic)
               ? std::ptrdiff_t(outerStride())
