@@ -377,9 +377,12 @@ static void test_thread_count_limit() {
 static constexpr int kQueueSize = 1024;  // Capacity of a worker's queue.
 static constexpr int kFillers = kQueueSize + 76;
 static constexpr int kLinks = 200000;
+// Nesting of in-place runs per thread beyond which the pool pushes a task elsewhere (kMaxInlineDepth).
+static constexpr int kInlineLimit = 128;
 
+// The pool is declared after the chains it runs, so that the workers are joined before a chain's members go away.
 struct InPlaceChain {
-  explicit InPlaceChain(ThreadPool* pool) : tp(pool) {
+  InPlaceChain() {
     link = [this]() {
       const int d = ++depth;
       int seen = max_depth.load();
@@ -396,14 +399,15 @@ struct InPlaceChain {
     tp->Schedule(link);
   }
 
-  ThreadPool* tp;
+  ThreadPool* tp = nullptr;
   std::function<void()> link;
   std::atomic<int> links{0}, depth{0}, max_depth{0}, fillers{0};
 };
 
 static void test_inline_chain_from_worker() {
+  InPlaceChain chain;
   ThreadPool tp(1);
-  InPlaceChain chain(&tp);
+  chain.tp = &tp;
   std::atomic<bool> done(false);
   tp.Schedule([&]() {
     chain.Run();
@@ -411,17 +415,18 @@ static void test_inline_chain_from_worker() {
   });
   VERIFY(spin_wait([&] { return done.load(); }));
   VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
-  VERIFY_IS_EQUAL(chain.links.load(), kLinks);
-  VERIFY_IS_EQUAL(chain.depth.load(), 0);
-  VERIFY_LE(chain.max_depth.load(), 64);
+  VERIFY(spin_wait([&] { return chain.depth.load() == 0 && chain.links.load() == kLinks; }));
+  VERIFY_LE(chain.max_depth.load(), kInlineLimit + 1);
 }
 
 // Beyond the nesting limit a task goes to another queue with room, not to the parking list, so a caller that blocks
 // on it is not stranded. The second worker is held busy, so its queue keeps what is pushed to it.
 static void test_inline_chain_overflows_to_other_queue() {
+  InPlaceChain chain;
   ThreadPool tp(2);
-  InPlaceChain chain(&tp);
+  chain.tp = &tp;
   std::atomic<bool> started(false), release(false), done(false);
+  std::atomic<int> links_at_return(-1);
   tp.Schedule([&]() {
     started = true;
     spin_wait([&] { return release.load(); });
@@ -429,22 +434,26 @@ static void test_inline_chain_overflows_to_other_queue() {
   VERIFY(spin_wait([&] { return started.load(); }));
   tp.Schedule([&]() {
     chain.Run();
+    // Read before this task returns: afterwards the first worker drains its queue, steals the next link and goes on.
+    // Parking would have run the whole chain before this point.
+    links_at_return = chain.links.load();
     done = true;
   });
   VERIFY(spin_wait([&] { return done.load(); }));
-  // Parking would have run the whole chain before the outermost task returned.
-  VERIFY_LE(chain.links.load(), 17);
+  VERIFY_LE(links_at_return.load(), kInlineLimit + 1);
   release = true;
   VERIFY(spin_wait([&] { return chain.links.load() == kLinks; }));
   VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
-  VERIFY_LE(chain.max_depth.load(), 64);
+  VERIFY(spin_wait([&] { return chain.depth.load() == 0; }));
+  VERIFY_LE(chain.max_depth.load(), kInlineLimit + 1);
 }
 
 #ifdef EIGEN_THREAD_LOCAL
 // The same from a thread that is not a worker, whose push goes to a queue held full by a busy worker.
 static void test_inline_chain_from_external_thread() {
+  InPlaceChain chain;
   ThreadPool tp(1);
-  InPlaceChain chain(&tp);
+  chain.tp = &tp;
   std::atomic<bool> started(false), release(false);
   tp.Schedule([&]() {
     started = true;
@@ -454,9 +463,147 @@ static void test_inline_chain_from_external_thread() {
   chain.Run();
   VERIFY_IS_EQUAL(chain.links.load(), kLinks);
   VERIFY_IS_EQUAL(chain.depth.load(), 0);
-  VERIFY_LE(chain.max_depth.load(), 64);
+  VERIFY_LE(chain.max_depth.load(), kInlineLimit + 1);
   release = true;
   VERIFY(spin_wait([&] { return chain.fillers.load() == kFillers; }));
+}
+#endif
+
+// A one-worker pool whose worker is held busy and whose queue is full, so that every Schedule() from another thread
+// runs its task in place.
+struct FullPool {
+  FullPool() : tp(1) {
+    tp.Schedule([this]() {
+      started = true;
+      spin_wait([this] { return release.load(); });
+    });
+    VERIFY(spin_wait([&] { return started.load(); }));
+    for (int i = 0; i < kFillers; ++i) tp.Schedule([]() {});
+  }
+  ~FullPool() { release = true; }
+
+  std::atomic<bool> started{false}, release{false};
+  ThreadPool tp;
+};
+
+// Runs `body` on a thread of its own, so that a hang fails the test instead of blocking it.
+template <typename Body>
+static void run_with_watchdog(Body body) {
+  std::atomic<bool> finished(false);
+  std::thread th([&]() {
+    body();
+    finished = true;
+  });
+  const bool ok = spin_wait([&] { return finished.load(); }, 30);
+  if (!ok) {
+    // The body is stuck and holds references to this frame: abandoning it would be a use after free.
+    std::cerr << "watchdog: a nested wait never finished\n";
+    std::abort();
+  }
+  th.join();
+}
+
+// A task that waits for a child it scheduled must finish, however deep in place it runs below the limit.
+static void test_wait_for_child_at_depth(int depth) {
+  FullPool pool;
+  std::atomic<bool> child_done(false), waited(false);
+  std::function<void(int)> level = [&](int n) {
+    if (n > 0) {
+      pool.tp.Schedule([&, n]() { level(n - 1); });
+    } else {
+      pool.tp.Schedule([&]() { child_done = true; });
+      waited = spin_wait([&] { return child_done.load(); }, 10);
+    }
+  };
+  run_with_watchdog([&]() { level(depth); });
+  VERIFY(waited.load());
+}
+
+// Waits for `done` while running what MaybeGetTask() hands out, as ForkJoin does.
+static void help_until(ThreadPool* tp, const std::atomic<bool>& done) {
+  ThreadPool::Task task;
+  while (!done.load(std::memory_order_acquire)) {
+    tp->MaybeGetTask(&task);
+    if (task.f) task.f();
+  }
+}
+
+// Fork-join recursion: each level schedules the rest of the recursion, which runs in place on a full queue, and
+// waits for it by helping. Beyond the nesting limit the scheduled task is parked, and the waiter must get it from
+// MaybeGetTask().
+static void fork_join_recursion(ThreadPool* spawn, ThreadPool* help, int n, std::atomic<int>* leaves) {
+  if (n == 0) {
+    ++*leaves;
+    return;
+  }
+  std::atomic<bool> right_done(false);
+  spawn->Schedule([=, &right_done]() {
+    fork_join_recursion(help, spawn, n - 1, leaves);
+    right_done.store(true, std::memory_order_release);
+  });
+  help_until(help, right_done);
+}
+
+static void test_fork_join_recursion_beyond_inline_limit() {
+  for (int n : {kInlineLimit - 1, kInlineLimit, kInlineLimit + 1, 3 * kInlineLimit}) {
+    FullPool pool;
+    std::atomic<int> leaves(0);
+    run_with_watchdog([&]() { fork_join_recursion(&pool.tp, &pool.tp, n, &leaves); });
+    VERIFY_IS_EQUAL(leaves.load(), 1);
+  }
+}
+
+#ifdef EIGEN_THREAD_LOCAL
+// The nesting of in-place runs is a property of the thread, so it is shared by the pools of one environment type:
+// a task of one pool can be parked in a frame that another pool started, and the waiter gets it from either pool.
+static void test_fork_join_recursion_across_pools() {
+  FullPool a, b;
+  std::atomic<int> leaves(0);
+  run_with_watchdog([&]() { fork_join_recursion(&a.tp, &b.tp, 3 * kInlineLimit, &leaves); });
+  VERIFY_IS_EQUAL(leaves.load(), 1);
+}
+#endif
+
+// ParallelFor over a large range, from a thread outside the pool, nests the right halves 20 deep in place.
+static void test_parallel_for_on_full_queue() {
+  FullPool pool;
+  const Index n = Index(1) << 20;
+  std::atomic<Index> sum(0);
+  run_with_watchdog([&]() {
+    ForkJoinScheduler::ParallelFor(
+        0, n, 1, [&](Index start, Index end) { sum += end - start; }, &pool.tp);
+  });
+  VERIFY_IS_EQUAL(sum.load(), n);
+}
+
+#ifdef EIGEN_THREAD_LOCAL
+// A closure that signals from its destructor signals as soon as it has run, not when the chain that it started ends.
+// The parked task waits for that signal.
+static void test_closure_destroyed_before_parked_tasks_run() {
+  FullPool pool;
+  std::atomic<bool> destroyed(false), ran(false), signaled(false);
+  struct Signal {
+    explicit Signal(std::atomic<bool>* f) : flag(f) {}
+    ~Signal() { *flag = true; }
+    std::atomic<bool>* flag;
+  };
+  auto guard = std::make_shared<Signal>(&destroyed);
+  std::function<void(int)> deep = [&](int n) {
+    if (n > 0) {
+      pool.tp.Schedule([&, n]() { deep(n - 1); });
+    } else {
+      // Nested beyond the limit on a full queue: parked, and run after the outermost task.
+      pool.tp.Schedule([&]() {
+        signaled = spin_wait([&] { return destroyed.load(); }, 10);
+        ran = true;
+      });
+    }
+  };
+  run_with_watchdog([&]() {
+    pool.tp.Schedule([&, guard = std::move(guard)]() { deep(kInlineLimit + 2); });
+  });
+  VERIFY(ran.load());
+  VERIFY(signaled.load());
 }
 #endif
 
@@ -478,5 +625,14 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_inline_chain_overflows_to_other_queue());
 #ifdef EIGEN_THREAD_LOCAL
   CALL_SUBTEST(test_inline_chain_from_external_thread());
+#endif
+  CALL_SUBTEST(test_wait_for_child_at_depth(4));
+  CALL_SUBTEST(test_wait_for_child_at_depth(16));
+  CALL_SUBTEST(test_wait_for_child_at_depth(kInlineLimit - 1));
+  CALL_SUBTEST(test_fork_join_recursion_beyond_inline_limit());
+  CALL_SUBTEST(test_parallel_for_on_full_queue());
+#ifdef EIGEN_THREAD_LOCAL
+  CALL_SUBTEST(test_fork_join_recursion_across_pools());
+  CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run());
 #endif
 }
