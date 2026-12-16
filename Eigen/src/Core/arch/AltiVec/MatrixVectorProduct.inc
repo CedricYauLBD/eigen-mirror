@@ -1386,12 +1386,34 @@ EIGEN_ALWAYS_INLINE void pstoreu_pmadd_complex(const PResPacket& c0, const PResP
 #endif
 }
 
+/** \internal Whether `&lhs(i, j)` addresses the stored coefficient, which is followed in memory by the next one along
+ * the storage order. Mappers that compute their coefficients, such as the tensor contraction mappers, return them by
+ * value and are not contiguous in this sense. */
+template <typename LhsMapper>
+struct gemv_lhs_has_contiguous_coeffs : std::false_type {};
+
+template <typename Scalar, typename Index, int StorageOrder>
+struct gemv_lhs_has_contiguous_coeffs<const_blas_data_mapper<Scalar, Index, StorageOrder>> : std::true_type {};
+
+template <typename Scalar, typename Index, int StorageOrder, int AlignmentType>
+struct gemv_lhs_has_contiguous_coeffs<blas_data_mapper<Scalar, Index, StorageOrder, AlignmentType, 1>>
+    : std::true_type {};
+
 /** \internal load lhs packet */
 template <typename Scalar, typename LhsScalar, typename LhsMapper, typename LhsPacket, int StorageOrder>
 EIGEN_ALWAYS_INLINE LhsPacket loadLhsPacket(LhsMapper& lhs, mapper_index_t<LhsMapper> i, mapper_index_t<LhsMapper> j) {
   EIGEN_IF_CONSTEXPR (sizeof(Scalar) == sizeof(LhsScalar)) {
-    const LhsScalar& src = lhs(i + 0, j);
-    return LhsPacket(pload_real_full(const_cast<LhsScalar*>(&src)));
+    EIGEN_IF_CONSTEXPR (gemv_lhs_has_contiguous_coeffs<LhsMapper>::value) {
+      const LhsScalar& src = lhs(i + 0, j);
+      return LhsPacket(pload_real_full(const_cast<LhsScalar*>(&src)));
+    }
+    // The coefficients are not addressable: gather the 2 (float) or 1 (double) of them that a packet takes.
+    EIGEN_IF_CONSTEXPR (unpacket_traits<LhsPacket>::size > 2) {
+      LhsScalar src[2] = {lhs(i, j), StorageOrder == ColMajor ? lhs(i + 1, j) : lhs(i, j + 1)};
+      return LhsPacket(pload_real_full(src));
+    }
+    LhsScalar src = lhs(i, j);
+    return LhsPacket(pload_real_full(&src));
   }
   return lhs.template load<LhsPacket, Unaligned>(i + 0, j);
 }
@@ -1780,7 +1802,7 @@ EIGEN_ALWAYS_INLINE void disassembleResults(__vector_quad* c0, PacketBlock<Scala
 #define GEMV_GETN_COMPLEX(N) (((N) * ResPacketSize) >> 1)
 
 #define GEMV_LOADPACKET_COL_COMPLEX(iter) \
-  loadLhsPacket<Scalar, LhsScalar, LhsMapper, PLhsPacket>(lhs, i + ((iter) * ResPacketSize), j)
+  loadLhsPacket<Scalar, LhsScalar, LhsMapper, PLhsPacket, ColMajor>(lhs, i + ((iter) * ResPacketSize), j)
 
 #define GEMV_LOADPACKET_COL_COMPLEX_DATA(iter) convertReal(GEMV_LOADPACKET_COL_COMPLEX(iter))
 
@@ -2484,7 +2506,8 @@ EIGEN_ALWAYS_INLINE ScalarBlock<ResScalar, 2> predux_complex(PResPacket& a0, PRe
   return predux_complex<ResScalar, PResPacket>(a0, b0);
 }
 
-#define GEMV_LOADPACKET_ROW_COMPLEX(iter) loadLhsPacket<Scalar, LhsScalar, LhsMapper, PLhsPacket>(lhs, i + (iter), j)
+#define GEMV_LOADPACKET_ROW_COMPLEX(iter) \
+  loadLhsPacket<Scalar, LhsScalar, LhsMapper, PLhsPacket, RowMajor>(lhs, i + (iter), j)
 
 #define GEMV_LOADPACKET_ROW_COMPLEX_DATA(iter) convertReal(GEMV_LOADPACKET_ROW_COMPLEX(iter))
 
