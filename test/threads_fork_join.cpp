@@ -106,17 +106,18 @@ static void test_nested_parallel_for() {
 // then never complete. The second worker is kept busy, so no other thread can run the loop's right half or the
 // waiting task, and the thread running the loop would reach the waiting task in its queue.
 static void test_pool_task_waits_for_loop() {
-  ThreadPool tp(2);
+  // The pool is declared last, so its destructor joins the workers before the state their tasks use is destroyed.
   std::atomic<bool> blocker_started(false), release_blocker(false);
   std::atomic<bool> loop_done(false), waiter_finished(false);
   std::atomic<int> covered(0);
+  std::promise<void> finished;
+  std::future<void> finished_future = finished.get_future();
+  ThreadPool tp(2);
   tp.Schedule([&]() {
     blocker_started = true;
     while (!release_blocker) std::this_thread::yield();
   });
   while (!blocker_started) std::this_thread::yield();
-  std::promise<void> finished;
-  std::future<void> finished_future = finished.get_future();
   ForkJoinScheduler::ParallelForAsync(
       0, 2, /*granularity=*/1,
       [&](Index i, Index j) {
@@ -140,6 +141,37 @@ static void test_pool_task_waits_for_loop() {
   VERIFY_IS_EQUAL(covered.load(), 2);
 }
 
+// Forks that the owner claims itself leave no-op offers in its queue. They must not fill it: a task that a loop body
+// schedules would then run in place, inside the loop, and one that waits for the loop would deadlock it. The pool has
+// one worker, so nothing else drains the queue while the loop runs.
+static thread_local bool in_schedule_call = false;
+
+static void test_stale_offers_do_not_displace_tasks() {
+  const Index kLeaves = 20000;  // More forks than the 1024 slots of a queue.
+  const int kEvery = 1000;
+  std::atomic<int> scheduled(0), ran_in_place(0), ran(0);
+  ThreadPool tp(1);
+  ForkJoinScheduler::ParallelFor(
+      0, kLeaves, /*granularity=*/1,
+      [&](Index i, Index j) {
+        for (Index k = i; k < j; ++k) {
+          if (k % kEvery != 0) continue;
+          ++scheduled;
+          in_schedule_call = true;
+          tp.Schedule([&]() {
+            if (in_schedule_call) ++ran_in_place;
+            ++ran;
+          });
+          in_schedule_call = false;
+        }
+      },
+      &tp);
+  // The pool's destructor would run the queued tasks after the counters are gone, so wait for them here.
+  while (ran.load() < scheduled.load()) std::this_thread::yield();
+  VERIFY_IS_EQUAL(scheduled.load(), static_cast<int>(kLeaves / kEvery));
+  VERIFY_IS_EQUAL(ran_in_place.load(), 0);
+}
+
 EIGEN_DECLARE_TEST(fork_join) {
   // A granularity below 1 is treated as 1.
   CALL_SUBTEST(test_parallel_for(0));
@@ -150,4 +182,5 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_parallel_for_small_pools());
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_task_waits_for_loop());
+  CALL_SUBTEST(test_stale_offers_do_not_displace_tasks());
 }

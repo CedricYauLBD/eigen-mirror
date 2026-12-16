@@ -65,6 +65,11 @@ class ForkJoinScheduler {
   // Index)>`. `done()` is called exactly once after all tasks have been executed.
   //
   // Does not block the caller, so it may be called from a task of `thread_pool`.
+  //
+  // `do_func` must not wait for other tasks of `thread_pool`, such as one that it schedules itself. A thread that
+  // has finished its part of the loop waits for the threads still running the rest, and runs no other pool task
+  // meanwhile (one that waits for the loop to finish could never be released). If every other worker is busy, a task
+  // that `do_func` waits for may therefore never run.
   template <typename DoFnType, typename DoneFnType, typename ThreadPoolEnv>
   static void ParallelForAsync(Index start, Index end, Index granularity, DoFnType&& do_func, DoneFnType&& done,
                                ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
@@ -80,7 +85,8 @@ class ForkJoinScheduler {
     });
   }
 
-  // Synchronous variant of ParallelForAsync.
+  // Synchronous variant of ParallelForAsync. The same restriction applies to `do_func`: it must not wait for other
+  // tasks of `thread_pool`.
   // WARNING: Making nested calls to `ParallelFor`, e.g., calling `ParallelFor` inside a task passed into another
   // `ParallelFor` call, may lead to deadlocks: the calling worker blocks until the loop finishes, and when every worker
   // of the pool does so, none is left to run the loop's tasks.
@@ -110,15 +116,18 @@ class ForkJoinScheduler {
   // `left_thunk` the caller runs it unless another thread has claimed it, and then waits for that thread. It never
   // runs unrelated pool tasks meanwhile: one that blocks until this call returns could never be released. A waiting
   // thread waits only for a claimed, hence running, smaller subtree, wherever the offered task sits, so no pool size
-  // deadlocks. That task can outlive this call in a queue, so it names a pool-owned record and a generation, and
-  // touches this frame only after winning the claim.
+  // deadlocks, provided the loop body waits for no other pool task. A worker whose queue holds kMaxOutstandingForks
+  // offers that have not started runs both halves itself, so no-op offers cannot fill the queue and make later
+  // Schedule() calls run in place. That task can outlive this call in a queue, so it names a pool-owned record and a
+  // generation, and touches this frame only after winning the claim.
   template <typename LeftType, typename RightType, typename ThreadPoolEnv>
   static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     using Pool = ThreadPoolTempl<ThreadPoolEnv>;
     typename Pool::ForkStack* stack = nullptr;
     typename Pool::ForkRecord* record = thread_pool->EnterFork(&stack);
     if (record == nullptr) {
-      // Not a worker of this pool, which happens only when a full queue ran the enclosing task in place.
+      // Not a worker of this pool, which happens only when a full queue ran the enclosing task in place, or too many
+      // earlier offers of this worker still sit in its queue.
       std::forward<LeftType>(left_thunk)();
       std::forward<RightType>(right_thunk)();
       return;
@@ -144,8 +153,12 @@ class ForkJoinScheduler {
                                               std::memory_order_relaxed)) {
       std::forward<RightType>(right_thunk)();
     } else {
-      for (int spins = 0; !right.done.load(std::memory_order_acquire); ++spins) {
-        if (spins >= kSpinsBeforeYield) EIGEN_THREAD_YIELD();
+      for (int spins = 0; !right.done.load(std::memory_order_acquire);) {
+        if (spins < kSpinsBeforeYield) {
+          ++spins;
+        } else {
+          EIGEN_THREAD_YIELD();
+        }
       }
     }
     thread_pool->ExitFork(stack);
@@ -159,6 +172,7 @@ class ForkJoinScheduler {
     typename Pool::ForkRecord* record;
     uint64_t generation;
     void operator()() const {
+      Pool::StartForkTask(record);
       uint64_t unclaimed = generation << 1;
       if (record->state.compare_exchange_strong(unclaimed, (generation << 1) | 1, std::memory_order_acq_rel,
                                                 std::memory_order_relaxed)) {
