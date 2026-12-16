@@ -114,9 +114,12 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
  public:
   SparseQR()
       : m_analysisIsok(false),
+        m_factorizationIsok(false),
+        m_info(NumericalIssue),
         m_lastError(""),
         m_useDefaultThreshold(true),
         m_lastPivotLookAheadSkipped(false),
+        m_nonzeropivots(0),
         m_isQSorted(false),
         m_isEtreeOk(false) {}
 
@@ -128,9 +131,12 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
    */
   explicit SparseQR(const MatrixType& mat)
       : m_analysisIsok(false),
+        m_factorizationIsok(false),
+        m_info(NumericalIssue),
         m_lastError(""),
         m_useDefaultThreshold(true),
         m_lastPivotLookAheadSkipped(false),
+        m_nonzeropivots(0),
         m_isQSorted(false),
         m_isEtreeOk(false) {
     compute(mat);
@@ -177,7 +183,7 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
    * \sa setPivotThreshold()
    */
   Index rank() const {
-    eigen_assert(m_isInitialized && "The factorization should be called first, use compute()");
+    eigen_assert(m_factorizationIsok && "SparseQR holds no completed factorization: check info()");
     return m_nonzeropivots;
   }
 
@@ -230,7 +236,13 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   /** \internal */
   template <typename Rhs, typename Dest>
   bool _solve_impl(const MatrixBase<Rhs>& B, MatrixBase<Dest>& dest) const {
-    eigen_assert(m_isInitialized && "The factorization should be called first, use compute()");
+    // The factors of a factorization that did not complete, such as one left through an exception, can disagree in
+    // size. solve() asserts against this; where assertions are off, the solution is NaN and the factors go unread.
+    if (!m_factorizationIsok) {
+      using DestScalar = typename Dest::Scalar;
+      dest.setConstant(DestScalar(NumTraits<typename NumTraits<DestScalar>::Real>::quiet_NaN()));
+      return false;
+    }
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(*this, B, false,
                                          "SparseQR::solve() : invalid number of rows in the right hand side matrix");
 
@@ -253,7 +265,6 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
     else
       dest = y.topRows(cols());
 
-    m_info = Success;
     return true;
   }
 
@@ -271,18 +282,20 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
 
   /** \returns the solution X of \f$ A X = B \f$ using the current decomposition of A.
    *
+   * Check info() first: unless it reports \c Success, the solution is NaN.
+   *
    * \sa compute()
    */
   template <typename Rhs>
   inline Solve<SparseQR, Rhs> solve(const MatrixBase<Rhs>& B) const {
-    eigen_assert(m_isInitialized && "The factorization should be called first, use compute()");
+    eigen_assert(m_factorizationIsok && "SparseQR holds no completed factorization: check info()");
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(*this, B, false,
                                          "SparseQR::solve() : invalid number of rows in the right hand side matrix");
     return Solve<SparseQR, Rhs>(*this, B.derived());
   }
   template <typename Rhs>
   inline Solve<SparseQR, Rhs> solve(const SparseMatrixBase<Rhs>& B) const {
-    eigen_assert(m_isInitialized && "The factorization should be called first, use compute()");
+    eigen_assert(m_factorizationIsok && "SparseQR holds no completed factorization: check info()");
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(*this, B, false,
                                          "SparseQR::solve() : invalid number of rows in the right hand side matrix");
     return Solve<SparseQR, Rhs>(*this, B.derived());
@@ -293,6 +306,12 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
    * \returns \c Success if computation was successful,
    *          \c NumericalIssue if the QR factorization reports a numerical problem
    *          \c InvalidInput if the input matrix is invalid
+   *
+   * After analyzePattern() info() may be queried; it reports \c NumericalIssue until factorize() has run to completion.
+   * \c Success is reported only for a factorize() that ran to completion: not after analyzePattern() alone, and not
+   * when analyzePattern() or factorize() was left through an exception such as \c std::bad_alloc. Only the size check
+   * of analyzePattern() differs: for dimensions that \c StorageIndex cannot number, it throws \c std::bad_alloc before
+   * anything changes, and the previous factorization stays.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "Decomposition is not initialized.");
@@ -353,6 +372,14 @@ void SparseQR<MatrixType, OrderingType>::analyzePattern(const MatrixType& mat) {
       mat.isCompressed() &&
       "SparseQR requires a sparse matrix in compressed mode. Call .makeCompressed() before passing it to SparseQR");
   internal::check_sparse_solver_size_for_overflow<StorageIndex>(mat.rows(), mat.cols());
+  // The ordering, the etree and the factors are about to change and any allocation below may throw, so the previous
+  // analysis and factorization end here. info() may be queried from here on and reports NumericalIssue until
+  // factorize() completes. rows() and cols(), the size of a solution, describe the new matrix.
+  m_analysisIsok = false;
+  m_factorizationIsok = false;
+  m_info = NumericalIssue;
+  m_isInitialized = true;
+  m_pmat.resize(mat.rows(), mat.cols());
   // Copy to a column major matrix if the input is rowmajor
   std::conditional_t<MatrixType::IsRowMajor, QRMatrixType, const MatrixType&> matCpy(mat);
   // Compute the column fill reducing ordering
@@ -393,10 +420,16 @@ template <typename MatrixType, typename OrderingType>
 void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   eigen_assert(m_analysisIsok && "analyzePattern() should be called before this step");
 
-  // Reset state from any prior factorize() so info() and lastErrorMessage()
-  // describe this call's outcome, not the previous matrix's.
-  m_info = Success;
+  // Reset state from any prior factorize() so info() and lastErrorMessage() describe this call's outcome, not the
+  // previous matrix's. That outcome is a failure until the factors are complete: any allocation below may throw.
+  m_factorizationIsok = false;
+  m_info = NumericalIssue;
   m_lastError.clear();
+  // Where assertions are off: an analysis left through an exception has nothing consistent to factorize with.
+  if (!m_analysisIsok) {
+    m_info = InvalidInput;
+    return;
+  }
 
   StorageIndex m = StorageIndex(mat.rows());
   StorageIndex n = StorageIndex(mat.cols());
