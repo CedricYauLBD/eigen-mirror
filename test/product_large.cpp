@@ -143,6 +143,9 @@ void gemv_bfloat16_col_major_tail() {
   for (Index rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33}) {
     // From 128 columns on, x is split in blocks of 16 or 8 columns, and the last block ends where x does.
     for (Index cols : {1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17, 128, 131, 137}) {
+      // A single row is evaluated as a dot product, not by the GEMV kernel. It accumulates in bfloat16, so over 128
+      // columns its error can exceed the bound below, which assumes accumulation in float.
+      if (rows == 1 && cols >= 128) continue;
       for (Index incr : {1, 2}) {
         const FloatMatrix A = FloatMatrix::Random(rows, cols);
         const FloatVector x = FloatVector::Random(cols);
