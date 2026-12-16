@@ -242,8 +242,15 @@ struct simpl_chol_helper {
   // Finalizes the non-zero pattern of the L factor and allocates the memory for the factorization.
   static void init_matrix(const StorageIndex size, const StorageIndex* nonZerosPerCol, CholMatrixType& L) {
     eigen_assert(L.outerIndexPtr()[0] == 0);
-    std::partial_sum(nonZerosPerCol, nonZerosPerCol + size, L.outerIndexPtr() + 1);
-    L.resizeNonZeros(convert_index<Index>(L.outerIndexPtr()[size]));
+    // The entry count of L is not bounded by the dimension: the sum can exceed StorageIndex, so it is checked.
+    const Index maxStored = sparse_max_stored_entries<StorageIndex>();
+    Index total = 0;
+    for (StorageIndex j = 0; j < size; j++) {
+      if (Index(nonZerosPerCol[j]) > maxStored - total) throw_std_bad_alloc();
+      total += nonZerosPerCol[j];
+      L.outerIndexPtr()[j + 1] = static_cast<StorageIndex>(total);
+    }
+    L.resizeNonZeros(total);
   }
 
   // Driver routine for the symbolic sparse Cholesky factorization.

@@ -121,6 +121,10 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
    *
    * \returns \c Success if computation was successful,
    *          \c NumericalIssue if the matrix appears to be negative.
+   *
+   * After analyzePattern() or compute() was left through an exception, info() reports \c NumericalIssue and the solver
+   * holds neither an analysis nor a factorization. The exception is std::bad_alloc from the check of the dimension
+   * of the matrix and leaves the solver as it was.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "Decomposition is not initialized.");
@@ -434,7 +438,11 @@ class SimplicialLLT : public SimplicialCholeskyBase<SimplicialLLT<MatrixType_, U
     return Traits::getU(Base::m_matrix);
   }
 
-  /** Computes the sparse Cholesky decomposition of \a matrix */
+  /** Computes the sparse Cholesky decomposition of \a matrix
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
+   */
   SimplicialLLT& compute(const MatrixType& matrix) {
     Base::template compute<false, false>(matrix);
     return *this;
@@ -443,6 +451,9 @@ class SimplicialLLT : public SimplicialCholeskyBase<SimplicialLLT<MatrixType_, U
   /** Performs a symbolic decomposition on the sparsity of \a matrix.
    *
    * This function is particularly useful when solving for several problems having the same structure.
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
    *
    * \sa factorize()
    */
@@ -553,7 +564,11 @@ class SimplicialLDLT : public SimplicialCholeskyBase<SimplicialLDLT<MatrixType_,
     return Traits::getU(Base::m_matrix);
   }
 
-  /** Computes the sparse Cholesky decomposition of \a matrix */
+  /** Computes the sparse Cholesky decomposition of \a matrix
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
+   */
   SimplicialLDLT& compute(const MatrixType& matrix) {
     Base::template compute<true, false>(matrix);
     return *this;
@@ -562,6 +577,9 @@ class SimplicialLDLT : public SimplicialCholeskyBase<SimplicialLDLT<MatrixType_,
   /** Performs a symbolic decomposition on the sparsity of \a matrix.
    *
    * This function is particularly useful when solving for several problems having the same structure.
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
    *
    * \sa factorize()
    */
@@ -666,7 +684,11 @@ class SimplicialNonHermitianLLT
     return Traits::getU(Base::m_matrix);
   }
 
-  /** Computes the sparse Cholesky decomposition of \a matrix */
+  /** Computes the sparse Cholesky decomposition of \a matrix
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
+   */
   SimplicialNonHermitianLLT& compute(const MatrixType& matrix) {
     Base::template compute<false, true>(matrix);
     return *this;
@@ -675,6 +697,9 @@ class SimplicialNonHermitianLLT
   /** Performs a symbolic decomposition on the sparsity of \a matrix.
    *
    * This function is particularly useful when solving for several problems having the same structure.
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
    *
    * \sa factorize()
    */
@@ -783,7 +808,11 @@ class SimplicialNonHermitianLDLT
     return Traits::getU(Base::m_matrix);
   }
 
-  /** Computes the sparse Cholesky decomposition of \a matrix */
+  /** Computes the sparse Cholesky decomposition of \a matrix
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
+   */
   SimplicialNonHermitianLDLT& compute(const MatrixType& matrix) {
     Base::template compute<true, true>(matrix);
     return *this;
@@ -792,6 +821,9 @@ class SimplicialNonHermitianLDLT
   /** Performs a symbolic decomposition on the sparsity of \a matrix.
    *
    * This function is particularly useful when solving for several problems having the same structure.
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
    *
    * \sa factorize()
    */
@@ -888,7 +920,11 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
     return Base::m_matrix;
   }
 
-  /** Computes the sparse Cholesky decomposition of \a matrix */
+  /** Computes the sparse Cholesky decomposition of \a matrix
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
+   */
   SimplicialCholesky& compute(const MatrixType& matrix) {
     if (m_LDLT)
       Base::template compute<true, false>(matrix);
@@ -900,6 +936,9 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
   /** Performs a symbolic decomposition on the sparsity of \a matrix.
    *
    * This function is particularly useful when solving for several problems having the same structure.
+   *
+   * \throws std::bad_alloc if the matrix has more rows than StorageIndex can number, or if the factor has more
+   * entries than it can count. See info() for the state of the solver after the exception.
    *
    * \sa factorize()
    */
@@ -986,6 +1025,12 @@ void SimplicialCholeskyBase<Derived>::ordering(const MatrixType& a, ConstCholMat
   EIGEN_INTERNAL_ASSERT_SQUARE(a);
   const Index size = a.rows();
   internal::check_sparse_solver_size_for_overflow<StorageIndex>(size, size);
+  // The permutations are replaced here, and the factor and the elimination tree by the symbolic analysis. Any
+  // allocation or the count of the entries of the factor may throw, so the previous analysis and factorization end.
+  m_isInitialized = true;
+  m_info = NumericalIssue;
+  m_analysisIsOk = false;
+  m_factorizationIsOk = false;
   pmat = &ap;
   // Note that ordering methods compute the inverse permutation
   EIGEN_IF_CONSTEXPR ((!std::is_same<OrderingType, NaturalOrdering<StorageIndex> >::value)) {
