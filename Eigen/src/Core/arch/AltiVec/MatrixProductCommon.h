@@ -21,15 +21,14 @@ namespace internal {
 template <typename Mapper>
 using mapper_index_t = decltype(std::declval<const Mapper&>().stride());
 
-// The kernels convert scratch float arrays to bfloat16 in packets of 8 floats, so the arrays take a whole number of
-// packets.
-EIGEN_ALWAYS_INLINE Index roundUpToPacket8(Index size) { return (size + 7) & ~Index(7); }
+// The kernels convert their float scratch arrays back to bfloat16 in whole packets of 8 floats, column by column. The
+// last packet of a column of `rows` floats starts at row rows & ~7, so for the last column it reads up to
+// 8 - (rows & 7) <= 7 floats past the array: with rows = 9 and 2 columns, floats 17 to 24 of an 18-float array.
+// Allocate the array with paddedForPacket8(size) floats and zero the padding with zeroPacket8Padding().
+EIGEN_ALWAYS_INLINE Index paddedForPacket8(Index size) { return size + 7; }
 
-// Zeroes the floats between `size` and the next multiple of 8, so that the last packet is read with no indeterminate
-// lanes.
-EIGEN_ALWAYS_INLINE void zeroPacket8Padding(float* data, Index size) {
-  std::fill_n(data + size, roundUpToPacket8(size) - size, 0.0f);
-}
+// Zeroes the padding after `size` floats, so that the last packet is read with no indeterminate lanes.
+EIGEN_ALWAYS_INLINE void zeroPacket8Padding(float* data, Index size) { std::fill_n(data + size, 7, 0.0f); }
 
 template <typename Scalar, typename Packet, typename DataMapper, const Index accRows, const Index accCols>
 EIGEN_ALWAYS_INLINE void gemm_extra_row(const DataMapper& res, const Scalar* lhs_base, const Scalar* rhs_base,
