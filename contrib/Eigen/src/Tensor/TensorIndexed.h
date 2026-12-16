@@ -268,9 +268,84 @@ void indexed_tensor_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, 
   this_->expression().shuffle(Eigen::IndexList<Eigen::type2index<BoundDims>...>{}) =
       other.expression().shuffle(Eigen::IndexList<Eigen::type2index<OtherBoundDims>...>{});
 }
+
+// [begin, end) of the memory of t; begin is null if it is not known.
+using indexed_range = std::pair<const void*, const void*>;
+template <typename T, typename EnableIf = void>
+struct indexed_has_data : std::false_type {};
+template <typename T>
+struct indexed_has_data<T, void_t<decltype(std::declval<const T&>().data())>> : std::true_type {};
+template <typename T>
+indexed_range indexed_memory(const T& t, std::true_type) {
+  return {t.data(), t.data() + t.size()};
+}
+template <typename T>
+indexed_range indexed_memory(const T& t, std::false_type) {
+  const DefaultDevice device;
+  const TensorEvaluator<const T, DefaultDevice> e(t, device);
+  const void* begin = e.data();
+  return {begin, begin ? static_cast<const void*>(e.data() + e.dimensions().TotalSize()) : begin};
+}
+template <typename T>
+indexed_range indexed_memory(const T& t) {
+  return indexed_memory(t, indexed_has_data<T>());
+}
+// A chip that is not contiguous: the memory it is a chip of.
+template <DenseIndex DimId, typename Arg>
+indexed_range indexed_memory(const TensorChippingOp<DimId, Arg>& t) {
+  const indexed_range own = indexed_memory(t, std::false_type());
+  return own.first ? own : indexed_memory(t.expression());
+}
+
+// Whether evaluating an expression may read memory in dest that is already written; true for an expression that is
+// not one of those below. in_order: it is read in the order dest is written, so that dest itself is not such memory.
+struct indexed_may_alias {
+  indexed_range dest;
+  template <typename T>
+  bool operator()(const T& t, bool in_order) const {
+    const indexed_range m = indexed_memory(t);
+    const std::less<const void*> before;
+    if (in_order && indexed_has_data<T>::value && m == dest) return false;
+    return !m.first || !dest.first || (before(m.first, dest.second) && before(dest.first, m.second));
+  }
+  // A contraction is evaluated into its own buffer before the destination is written.
+  template <typename Dims, typename Lhs, typename Rhs, typename Kernel>
+  bool operator()(const TensorContractionOp<Dims, Lhs, Rhs, Kernel>&, bool) const {
+    return false;
+  }
+  template <typename Op, typename Arg>
+  bool operator()(const TensorCwiseUnaryOp<Op, Arg>& t, bool in_order) const {
+    return (*this)(t.nestedExpression(), in_order);
+  }
+  template <typename Op, typename Lhs, typename Rhs>
+  bool operator()(const TensorCwiseBinaryOp<Op, Lhs, Rhs>& t, bool in_order) const {
+    return (*this)(t.lhsExpression(), in_order) || (*this)(t.rhsExpression(), in_order);
+  }
+  template <Index... Dims, typename Arg>
+  bool operator()(const TensorShufflingOp<const IndexList<type2index<Dims>...>, Arg>& t, bool in_order) const {
+    const Index dims[] = {-1, Dims...};
+    return (*this)(t.expression(), in_order && std::is_sorted(std::begin(dims), std::end(dims)));
+  }
+};
+
+// f(other), or f of a copy of other if evaluating other may read the memory of dest.
+template <typename DestExpr, typename... DestIndices, typename Expr, typename... Indices, typename F>
+void indexed_without_alias(const IndexedTensor<DestExpr, DestIndices...>& dest,
+                           const IndexedTensor<Expr, Indices...>& other, const F& f) {
+  constexpr bool in_order = std::is_same<std::tuple<DestIndices...>, std::tuple<Indices...>>::value;
+  if (indexed_may_alias{indexed_memory(dest.expression())}(other.expression(), in_order)) {
+    using Plain = Tensor<std::remove_const_t<typename remove_all_t<Expr>::Scalar>, sizeof...(Indices),
+                         traits<remove_all_t<Expr>>::Layout, typename remove_all_t<Expr>::Index>;
+    const Plain copy = other.expression();
+    f(IndexedTensor<const Plain, Indices...>(copy));
+  } else {
+    f(other);
+  }
+}
+
 template <typename Dest, typename Other>
 void indexed_assign(Dest* this_, const Other& other) {
-  indexed_tensor_assign(this_, other);
+  indexed_without_alias(*this_, other, [this_](const auto& o) { indexed_tensor_assign(this_, o); });
 }
 // Both sides bound in the same order: the shuffles cancel, and the contraction is written straight into the
 // destination unless a factor may overlap it.
@@ -279,20 +354,8 @@ template <typename TensorExpr, int... IndexIds, DimensionIndex... BoundDims, typ
 void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDims>...>* this_,
                     IndexedTensor<const TensorContractionOp<Dims, Lhs, Rhs, Kernel>,
                                   BoundTensorIndex<IndexIds, BoundDims>...> const& other) {
-  // [begin, end) of the memory of t; empty if t is an expression.
-  const auto memory = [](const auto& t) {
-    const DefaultDevice device;
-    const TensorEvaluator<const remove_cvref_t<decltype(t)>, DefaultDevice> e(t, device);
-    const void* begin = e.data();
-    return std::make_pair(begin, begin ? static_cast<const void*>(e.data() + e.dimensions().TotalSize()) : begin);
-  };
-  const auto dest = memory(this_->expression());
-  const auto apart = [&](const auto& m) {
-    const std::less<const void*> before;
-    return m.first && !(before(m.first, dest.second) && before(dest.first, m.second));
-  };
-  if (dest.first && apart(memory(other.expression().lhsExpression())) &&
-      apart(memory(other.expression().rhsExpression()))) {
+  const indexed_may_alias alias{indexed_memory(this_->expression())};
+  if (!alias(other.expression().lhsExpression(), false) && !alias(other.expression().rhsExpression(), false)) {
     // Not operator=: that of a Tensor resizes it.
     using Assign =
         TensorAssignOp<remove_all_t<decltype(this_->expression())>, const TensorContractionOp<Dims, Lhs, Rhs, Kernel>>;
@@ -773,13 +836,15 @@ template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator+=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
-  *this = *this + other;
+  internal::indexed_without_alias(*this, other,
+                                  [this](const auto& o) { internal::indexed_tensor_assign(this, *this + o); });
 }
 template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator-=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
-  *this = *this - other;
+  internal::indexed_without_alias(*this, other,
+                                  [this](const auto& o) { internal::indexed_tensor_assign(this, *this - o); });
 }
 
 }  // namespace Eigen

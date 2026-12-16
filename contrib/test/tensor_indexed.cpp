@@ -1052,6 +1052,100 @@ void test_product_mixed_scalars() {
   verify_indexed(out, contract(contract(a, b, P(1, 0)), z, P(1, 0)));
 }
 
+// The destination on the right-hand side, in another index order.
+template <int DataLayout>
+static void test_aliasing() {
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  using Tensor3 = Tensor<float, 3, DataLayout>;
+  using Order2 = std::array<int, 2>;
+  const Index n = 128;
+  const Tensor2 a0 = random_tensor<Tensor2>(n, n), b = random_tensor<Tensor2>(n, n);
+  const Tensor2 at = a0.shuffle(Order2{{1, 0}});
+
+  Tensor2 a = a0;
+  a(i, j) = a(j, i);
+  verify_indexed(a, at);
+  a = a0;
+  a(i, j) += a(j, i);
+  verify_indexed(a, a0 + at);
+  a = a0;
+  a(i, j) -= a(j, i);
+  verify_indexed(a, a0 - at);
+  a = a0;
+  a(i, j) = a(j, i) + b(i, j);
+  verify_indexed(a, at + b);
+  a = a0;
+  a(i, j) = 2.f * a(j, i);
+  verify_indexed(a, 2.f * at);
+  a = a0;
+  a(i, j) = -a(j, i);
+  verify_indexed(a, -at);
+
+  a = a0;
+  a(i, j) = 2.f * a(i, j);
+  verify_indexed(a, 2.f * a0);
+  a = a0;
+  a(i, j) += a(i, j);
+  verify_indexed(a, a0 + a0);
+  a = a0;
+  a(i, j) = a(i, j) + a(j, i);
+  verify_indexed(a, a0 + at);
+  a = a0;
+  a(j, i) = a(j, i) - b(i, j);
+  verify_indexed(a, a0 - b.shuffle(Order2{{1, 0}}));
+
+  // The destination as a factor: the contraction must be evaluated before the destination is written.
+  const Eigen::array<IndexPair<int>, 1> pairs{{IndexPair<int>(1, 0)}};
+  const Tensor2 ab = a0.contract(b, pairs);
+  const Tensor2 abt = ab.shuffle(Order2{{1, 0}});
+  a = a0;
+  a(k, i) = a(i, j) * b(j, k);
+  verify_indexed(a, abt);
+  a = a0;
+  a(i, k) += a(i, j) * b(j, k);
+  verify_indexed(a, a0 + ab);
+  a = a0;
+  a(k, i) -= a(i, j) * b(j, k);
+  verify_indexed(a, a0 - abt);
+  a = a0;
+  a(i, k) = 2.f * (a(i, j) * b(j, k));
+  verify_indexed(a, 2.f * ab);
+
+  // Two maps that overlap without being the same memory.
+  std::vector<float> buffer(n * n + n);
+  TensorMap<Tensor2> low(buffer.data(), n, n), high(buffer.data() + n, n, n);
+  low = a0;
+  high(i, j) = low(i, j);
+  verify_indexed(Tensor2(high), a0);
+
+  a = a0;
+  TensorMap<Tensor2> map(a.data(), n, n);
+  a(i, j) = map(j, i);
+  verify_indexed(a, at);
+  a = a0;
+  map(i, j) = a(j, i);
+  verify_indexed(a, at);
+
+  const Tensor3 c0 = random_tensor<Tensor3>(2, n, n);
+  Tensor3 c = c0;
+  c(0, i, j) = c(0, j, i);
+  const Tensor2 chip0 = c0.chip(0, 0);
+  verify_indexed(Tensor2(c.chip(0, 0)), chip0.shuffle(Order2{{1, 0}}));
+  verify_indexed(Tensor2(c.chip(1, 0)), c0.chip(1, 0));
+
+  // Two chips of one tensor, along different dimensions.
+  const Tensor3 d0 = random_tensor<Tensor3>(n, n, n);
+  Tensor3 d = d0;
+  d(n - 1, i, j) = d(i, 0, j);
+  verify_indexed(Tensor2(d.chip(n - 1, 0)), d0.chip(0, 1));
+  d = d0;
+  d(i, n - 1, j) = d(i, j, 0);
+  verify_indexed(Tensor2(d.chip(n - 1, 1)), d0.chip(0, 2));
+  d = d0;
+  d(i, j, 0) = 2.f * d(i, j, 0);
+  verify_indexed(Tensor2(d.chip(0, 2)), 2.f * d0.chip(0, 2));
+}
+
 template <int DataLayout>
 static void test_destination_size() {
   using Tensor2 = Tensor<float, 2, DataLayout>;
@@ -1146,4 +1240,6 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_mixed_scalars());
   CALL_SUBTEST_16(test_destination_size<ColMajor>());
   CALL_SUBTEST_16(test_destination_size<RowMajor>());
+  CALL_SUBTEST_17(test_aliasing<ColMajor>());
+  CALL_SUBTEST_17(test_aliasing<RowMajor>());
 }

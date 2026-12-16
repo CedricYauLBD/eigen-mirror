@@ -374,7 +374,8 @@ In a product, an index that two factors share is summed over. An index may
 appear in at most two factors of a product.
 
 The tensor assigned to must already have the dimensions of the right-hand
-side. It is not resized.
+side. It is not resized. It may appear on the right-hand side: `A(i, j) = A(j, i)`
+transposes `A`, through a temporary.
 
 In future an index in more than two factors should also be supported, summed
 once over the product of all of them as NumPy's `einsum` does:
