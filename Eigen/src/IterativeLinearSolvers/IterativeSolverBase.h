@@ -306,9 +306,12 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
    */
   template <typename MatrixDerived>
   Derived& analyzePattern(const EigenBase<MatrixDerived>& A) {
+    // The matrix and the preconditioner are about to change and the preconditioner may throw, so the previous analysis
+    // and factorization end here. info() reports NumericalIssue until the preconditioner has returned.
+    invalidate();
+    m_isInitialized = true;
     grab(A.derived());
     m_preconditioner.analyzePattern(matrix());
-    m_isInitialized = true;
     m_analysisIsOk = true;
     m_info = m_preconditioner.info();
     return derived();
@@ -327,6 +330,9 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   template <typename MatrixDerived>
   Derived& factorize(const EigenBase<MatrixDerived>& A) {
     eigen_assert(m_analysisIsOk && "You must first call analyzePattern()");
+    // As in analyzePattern(), but the analysis stays: only the factorization is rebuilt.
+    m_factorizationIsOk = false;
+    m_info = NumericalIssue;
     grab(A.derived());
     m_preconditioner.factorize(matrix());
     m_factorizationIsOk = true;
@@ -346,9 +352,11 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
    */
   template <typename MatrixDerived>
   Derived& compute(const EigenBase<MatrixDerived>& A) {
+    // As in analyzePattern().
+    invalidate();
+    m_isInitialized = true;
     grab(A.derived());
     m_preconditioner.compute(matrix());
-    m_isInitialized = true;
     m_analysisIsOk = true;
     m_factorizationIsOk = true;
     m_info = m_preconditioner.info();
@@ -453,7 +461,10 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   /** \returns Success if the iterations converged, NumericalIssue if the solver broke down, and NoConvergence
    * otherwise. With several right-hand sides, it is the most severe status over the columns: NumericalIssue if any
    * column broke down, else NoConvergence if any did not converge, else Success. iterations() and error() then
-   * describe the last column. */
+   * describe the last column.
+   *
+   * After analyzePattern(), factorize() or compute() was left through an exception, such as one from the
+   * preconditioner, info() reports \c NumericalIssue until a call completes. */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "IterativeSolverBase is not initialized.");
     return m_info;
@@ -523,10 +534,17 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
  protected:
   void init() {
     m_isInitialized = false;
-    m_analysisIsOk = false;
-    m_factorizationIsOk = false;
+    invalidate();
     m_maxIterations = -1;
     m_tolerance = NumTraits<Scalar>::epsilon();
+  }
+
+  /** \internal Ends the analysis and the factorization: info() reports NumericalIssue until a call that sets the
+   * status completes, also if the call is left through an exception. */
+  void invalidate() {
+    m_analysisIsOk = false;
+    m_factorizationIsOk = false;
+    m_info = NumericalIssue;
   }
 
   using MatrixWrapper = internal::generic_matrix_wrapper<MatrixType>;

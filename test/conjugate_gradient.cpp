@@ -94,6 +94,90 @@ void test_conjugate_gradient_small_rhs() {
   check_sparse_tiny_rhs(solver_float);
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// A preconditioner that throws from the next analyzePattern(), factorize() or compute() once armed.
+struct ThrowingPreconditioner : DiagonalPreconditioner<double> {
+  using Base = DiagonalPreconditioner<double>;
+  bool armed = false;
+
+  void maybe_throw() {
+    if (armed) throw std::runtime_error("preconditioner failed");
+  }
+  template <typename MatType>
+  ThrowingPreconditioner& analyzePattern(const MatType& mat) {
+    maybe_throw();
+    Base::analyzePattern(mat);
+    return *this;
+  }
+  template <typename MatType>
+  ThrowingPreconditioner& factorize(const MatType& mat) {
+    maybe_throw();
+    Base::factorize(mat);
+    return *this;
+  }
+  template <typename MatType>
+  ThrowingPreconditioner& compute(const MatType& mat) {
+    maybe_throw();
+    Base::compute(mat);
+    return *this;
+  }
+};
+
+// analyzePattern(), factorize() and compute() ended with the status of the previous call if the preconditioner threw:
+// info() reported Success for a solver whose preconditioner and matrix had been replaced only in part.
+template <typename = void>
+void test_iterative_solver_status_after_preconditioner_throws() {
+  using Solver = ConjugateGradient<SparseMatrix<double>, Lower | Upper, ThrowingPreconditioner>;
+  const Index n = 20;
+  SparseMatrix<double> A(n, n);
+  for (Index j = 0; j < n; ++j) {
+    A.insert(j, j) = 4.0;
+    if (j > 0) {
+      A.insert(j - 1, j) = -1.0;
+      A.insert(j, j - 1) = -1.0;
+    }
+  }
+  A.makeCompressed();
+  const VectorXd x = VectorXd::LinSpaced(n, 1.0, 2.0), b = A * x;
+
+  const auto throws = [](auto&& f) {
+    try {
+      f();
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+    return false;
+  };
+
+  Solver solver;
+  for (int call = 0; call < 3; ++call) {
+    solver.preconditioner().armed = false;
+    solver.compute(A);
+    VERIFY_IS_EQUAL(solver.info(), Success);
+    VERIFY_IS_APPROX(solver.solve(b), x);
+
+    solver.preconditioner().armed = true;
+    if (call == 0) VERIFY(throws([&] { solver.analyzePattern(A); }));
+    if (call == 1) VERIFY(throws([&] { solver.factorize(A); }));
+    if (call == 2) VERIFY(throws([&] { solver.compute(A); }));
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+  }
+
+  // The solver recovers, with the status of its own call.
+  solver.preconditioner().armed = false;
+  solver.analyzePattern(A);
+  solver.factorize(A);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_APPROX(solver.solve(b), x);
+
+  // A throw in the first call leaves a solver whose info() can be queried.
+  Solver fresh;
+  fresh.preconditioner().armed = true;
+  VERIFY(throws([&] { fresh.compute(A); }));
+  VERIFY_IS_EQUAL(fresh.info(), NumericalIssue);
+}
+#endif
+
 EIGEN_DECLARE_TEST(conjugate_gradient) {
   CALL_SUBTEST_1((test_conjugate_gradient_T<double, int>()));
   CALL_SUBTEST_2((test_conjugate_gradient_T<std::complex<double>, int>()));
@@ -102,6 +186,9 @@ EIGEN_DECLARE_TEST(conjugate_gradient) {
   CALL_SUBTEST_5(test_conjugate_gradient_extreme_rhs<>());
   CALL_SUBTEST_6(test_solve_with_guess_in_place<>());
   CALL_SUBTEST_5(test_conjugate_gradient_small_rhs<>());
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_5(test_iterative_solver_status_after_preconditioner_throws<>());
+#endif
   CALL_SUBTEST_6(
       (check_matrix_free_accessors<ConjugateGradient<MatrixFreeOperator, Lower | Upper, IdentityPreconditioner>>()));
 }
