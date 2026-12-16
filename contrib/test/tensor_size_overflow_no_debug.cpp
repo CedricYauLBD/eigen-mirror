@@ -157,5 +157,15 @@ EIGEN_DECLARE_TEST(tensor_size_overflow_no_debug) {
   VERIFY(evaluator_rejects_extents(
       image.extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, 1 << 29, 1 << 29, 1 << 29, 1 << 29, 0.0f)));
   VERIFY(evaluator_rejects_extents(image.reshape(array<int, 4>{{1, 1 << 16, 1 << 16, 1}})));
+
+  // A crop larger than the extent would wrap to a huge extent instead of going negative.
+  using UnsignedVector = Tensor<float, 1, ColMajor, unsigned>;
+  using Crop = array<std::pair<int, int>, 1>;
+  const UnsignedVector unsigned_vector(2);
+  VERIFY(evaluator_rejects_extents(unsigned_vector.pad(Crop{{{-5, 0}}})));
+  VERIFY(evaluator_rejects_extents(unsigned_vector.pad(Crop{{{0, -5}}})));
+  VERIFY(evaluator_rejects_extents(unsigned_vector.pad(Crop{{{-4, 1}}})));
+  VERIFY(!evaluator_rejects_extents(unsigned_vector.pad(Crop{{{-2, 0}}})));
+  VERIFY(!evaluator_rejects_extents(unsigned_vector.pad(Crop{{{-1, 1}}})));
 #endif
 }

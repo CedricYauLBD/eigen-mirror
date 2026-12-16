@@ -1249,9 +1249,38 @@ static void test_patch_extent_overflow() {
 #endif
 }
 
+// A window count equal to the largest Index is representable, and one more is not.
+template <int DataLayout>
+static void test_patch_count_at_index_limit() {
+#ifdef EIGEN_EXCEPTIONS
+  float dummy = 0.0f;
+  constexpr bool col_major = DataLayout == ColMajor;
+  const auto check = [&](auto index_type_tag) {
+    using Idx = decltype(index_type_tag);
+    using Map = TensorMap<Tensor<float, 4, DataLayout, Idx>>;
+    const Idx highest = (std::numeric_limits<Idx>::max)();
+    const auto image = [&](Idx rows) { return col_major ? Map(&dummy, 1, rows, 1, 1) : Map(&dummy, 1, 1, rows, 1); };
+    // One patch per row, so the count is exactly rows.
+    VERIFY(!evaluator_rejects_extents(image(highest - 1).extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
+    VERIFY(!evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
+  };
+  check(short());
+  check(int());
+  // For a 64-bit Index the count is a double, and 2^63 - 1 rounds up to 2^63, which is rejected.
+  if (sizeof(Index) == 8) {
+    const Index highest = (std::numeric_limits<Index>::max)();
+    using Map = TensorMap<Tensor<float, 4, DataLayout, Index>>;
+    const Map map = col_major ? Map(&dummy, 1, highest, 1, 1) : Map(&dummy, 1, 1, highest, 1);
+    VERIFY(evaluator_rejects_extents(map.extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
+  }
+#endif
+}
+
 EIGEN_DECLARE_TEST(tensor_image_patch) {
   CALL_SUBTEST_13(test_patch_extent_overflow<ColMajor>());
   CALL_SUBTEST_13(test_patch_extent_overflow<RowMajor>());
+  CALL_SUBTEST_13(test_patch_count_at_index_limit<ColMajor>());
+  CALL_SUBTEST_13(test_patch_count_at_index_limit<RowMajor>());
   CALL_SUBTEST_1(test_simple_patch());
   CALL_SUBTEST_2(test_patch_no_extra_dim());
   CALL_SUBTEST_3(test_patch_padding_valid());
