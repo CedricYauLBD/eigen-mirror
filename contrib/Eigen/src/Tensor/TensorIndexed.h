@@ -271,41 +271,39 @@ void indexed_tensor_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, 
 
 // [begin, end) of the memory of t; begin is null if it is not known.
 using indexed_range = std::pair<const void*, const void*>;
-template <typename T, typename EnableIf = void>
-struct indexed_has_data : std::false_type {};
 template <typename T>
-struct indexed_has_data<T, void_t<decltype(std::declval<const T&>().data())>> : std::true_type {};
-template <typename T>
-indexed_range indexed_memory(const T& t, std::true_type) {
-  return {t.data(), t.data() + t.size()};
-}
-template <typename T>
-indexed_range indexed_memory(const T& t, std::false_type) {
+indexed_range indexed_memory(const T& t) {
   const DefaultDevice device;
   const TensorEvaluator<const T, DefaultDevice> e(t, device);
   const void* begin = e.data();
   return {begin, begin ? static_cast<const void*>(e.data() + e.dimensions().TotalSize()) : begin};
 }
-template <typename T>
-indexed_range indexed_memory(const T& t) {
-  return indexed_memory(t, indexed_has_data<T>());
-}
 // A chip that is not contiguous: the memory it is a chip of.
 template <DenseIndex DimId, typename Arg>
 indexed_range indexed_memory(const TensorChippingOp<DimId, Arg>& t) {
-  const indexed_range own = indexed_memory(t, std::false_type());
+  const indexed_range own = indexed_memory<TensorChippingOp<DimId, Arg>>(t);
   return own.first ? own : indexed_memory(t.expression());
 }
 
+// Whether T owns its memory, so that two objects of such types overlap only if they are the same object.
+template <typename T>
+struct indexed_owns_memory : std::false_type {};
+template <typename Scalar, int NumIndices, int Options, typename IndexType>
+struct indexed_owns_memory<Tensor<Scalar, NumIndices, Options, IndexType>> : std::true_type {};
+template <typename Scalar, typename Dimensions, int Options, typename IndexType>
+struct indexed_owns_memory<TensorFixedSize<Scalar, Dimensions, Options, IndexType>> : std::true_type {};
+
 // Whether evaluating an expression may read memory in dest that is already written; true for an expression that is
 // not one of those below. in_order: it is read in the order dest is written, so that dest itself is not such memory.
+template <typename Dest>
 struct indexed_may_alias {
   indexed_range dest;
   template <typename T>
   bool operator()(const T& t, bool in_order) const {
     const indexed_range m = indexed_memory(t);
+    if (indexed_owns_memory<T>::value && indexed_owns_memory<Dest>::value) return !in_order && m.first == dest.first;
     const std::less<const void*> before;
-    if (in_order && indexed_has_data<T>::value && m == dest) return false;
+    if (in_order && TensorEvaluator<const T, DefaultDevice>::RawAccess && m == dest) return false;
     return !m.first || !dest.first || (before(m.first, dest.second) && before(dest.first, m.second));
   }
   // A contraction is evaluated into its own buffer before the destination is written.
@@ -321,10 +319,9 @@ struct indexed_may_alias {
   bool operator()(const TensorCwiseBinaryOp<Op, Lhs, Rhs>& t, bool in_order) const {
     return (*this)(t.lhsExpression(), in_order) || (*this)(t.rhsExpression(), in_order);
   }
-  template <Index... Dims, typename Arg>
-  bool operator()(const TensorShufflingOp<const IndexList<type2index<Dims>...>, Arg>& t, bool in_order) const {
-    const Index dims[] = {-1, Dims...};
-    return (*this)(t.expression(), in_order && std::is_sorted(std::begin(dims), std::end(dims)));
+  template <typename Shuffle, typename Arg>
+  bool operator()(const TensorShufflingOp<Shuffle, Arg>& t, bool in_order) const {
+    return (*this)(t.expression(), in_order && indices_statically_known_to_increase<Shuffle>());
   }
 };
 
@@ -333,7 +330,7 @@ template <typename DestExpr, typename... DestIndices, typename Expr, typename...
 void indexed_without_alias(const IndexedTensor<DestExpr, DestIndices...>& dest,
                            const IndexedTensor<Expr, Indices...>& other, const F& f) {
   constexpr bool in_order = std::is_same<std::tuple<DestIndices...>, std::tuple<Indices...>>::value;
-  if (indexed_may_alias{indexed_memory(dest.expression())}(other.expression(), in_order)) {
+  if (indexed_may_alias<remove_all_t<DestExpr>>{indexed_memory(dest.expression())}(other.expression(), in_order)) {
     using Plain = Tensor<std::remove_const_t<typename remove_all_t<Expr>::Scalar>, sizeof...(Indices),
                          traits<remove_all_t<Expr>>::Layout, typename remove_all_t<Expr>::Index>;
     const Plain copy = other.expression();
@@ -354,13 +351,10 @@ template <typename TensorExpr, int... IndexIds, DimensionIndex... BoundDims, typ
 void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDims>...>* this_,
                     IndexedTensor<const TensorContractionOp<Dims, Lhs, Rhs, Kernel>,
                                   BoundTensorIndex<IndexIds, BoundDims>...> const& other) {
-  const indexed_may_alias alias{indexed_memory(this_->expression())};
+  const indexed_may_alias<remove_all_t<TensorExpr>> alias{indexed_memory(this_->expression())};
   if (!alias(other.expression().lhsExpression(), false) && !alias(other.expression().rhsExpression(), false)) {
     // Not operator=: that of a Tensor resizes it.
-    using Assign =
-        TensorAssignOp<remove_all_t<decltype(this_->expression())>, const TensorContractionOp<Dims, Lhs, Rhs, Kernel>>;
-    const Assign assign(this_->expression(), other.expression());
-    TensorExecutor<const Assign, DefaultDevice>::run(assign, DefaultDevice());
+    this_->expression().device(DefaultDevice()) = other.expression();
   } else {
     indexed_tensor_assign(this_, other);
   }
@@ -596,11 +590,9 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   static constexpr bool allowed(int l, int s, int r) { return has_uncontracted(l, s) && has_uncontracted(s, r); }
   template <int... IndexIds, DimensionIndex... BoundDims>
   static constexpr bool in_at_most_two(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>) {
-    return indexed_sum(int(factors_with(IndexIds, 0, n) > 2)...) == 0;
+    return all((factors_with(IndexIds, 0, n) <= 2)...);
   }
-  static constexpr bool in_at_most_two() {
-    return indexed_sum(int(!in_at_most_two(typename indexed_list<Factors>::Indices{}))...) == 0;
-  }
+  static constexpr bool in_at_most_two() { return all(in_at_most_two(typename indexed_list<Factors>::Indices{})...); }
 
   static Split plan(const std::tuple<Factors...>& factors) {
     // (id, extent), the extent 1 at the second factor of id, so that each index counts once.
