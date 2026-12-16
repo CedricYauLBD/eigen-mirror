@@ -9,7 +9,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "sparse_solver.h"
 #include <Eigen/SparseQR>
-#include <cstring>
 
 template <typename MatrixType, typename DenseMat>
 int generate_sparse_rectangular_problem(MatrixType& A, DenseMat& dA, int maxRows = 300, int maxCols = 150) {
@@ -444,21 +443,16 @@ void test_sparseqr_workspace_fill_in() {
   }
 }
 
-// A rejected column shifts every later column, so the columns accepted after it need a column elimination tree that
-// analyzePattern() did not build; factorize() builds it a position at a time (#3399). Refactorizing A * P, whose
-// rejected columns all come after the accepted ones, takes no rejection before rank() and uses the analysis tree. The
-// two runs do the same operations in the same order, so Q, the accepted columns of R, and the columns rejected after
-// the last accepted one agree bit for bit.
+// After a rejection, factorize() builds the column elimination tree a position at a time (#3399). Refactorizing A * P,
+// whose rejected columns all follow the accepted ones, rejects nothing before rank() and uses the analysis tree. Both
+// runs apply the same reflectors in the same order, so Q, the accepted columns of R, and the columns rejected after
+// the last accepted one agree to rounding and hold the same entries: a missing link drops a reflector and changes R by
+// O(1); an extra one stores an extra entry. Not bitwise: FMA contraction can depend on where the buffers lie.
 template <typename SpMat, typename Dense>
 void verify_sparseqr_rejected_columns(const Dense& dense, Index expectedRank) {
   using Scalar = typename SpMat::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Solver = SparseQR<SpMat, NaturalOrdering<typename SpMat::StorageIndex>>;
-  const auto same = [](const Dense& x, const Dense& y) {
-    // memcmp() requires non-null pointers even for zero bytes.
-    return x.rows() == y.rows() && x.cols() == y.cols() &&
-           (x.size() == 0 || std::memcmp(x.data(), y.data(), sizeof(Scalar) * std::size_t(x.size())) == 0);
-  };
   const Index cols = dense.cols();
   const SpMat a = dense.sparseView();
   const RealScalar threshold = numext::sqrt(NumTraits<RealScalar>::epsilon()) * dense.colwise().norm().maxCoeff();
@@ -490,16 +484,18 @@ void verify_sparseqr_rejected_columns(const Dense& dense, Index expectedRank) {
   Dense referenceQ;
   referenceQ = reference.matrixQ();
   const Dense referenceR = reference.matrixR();
-  VERIFY(same(q, referenceQ));
-  VERIFY(same(r.leftCols(rank), referenceR.leftCols(rank)));
-  VERIFY(same(r.rightCols(late), referenceR.rightCols(late)));
+  VERIFY_IS_APPROX(q, referenceQ);
+  VERIFY_IS_APPROX(r.leftCols(rank), referenceR.leftCols(rank));
+  if (late > 0) VERIFY_IS_APPROX(r.rightCols(late), referenceR.rightCols(late));
   VERIFY_IS_EQUAL(qr.matrixR().leftCols(rank).nonZeros(), reference.matrixR().leftCols(rank).nonZeros());
   VERIFY_IS_EQUAL(qr.matrixR().rightCols(late).nonZeros(), reference.matrixR().rightCols(late).nonZeros());
 
   // After a rejection, the next factorize() reruns coletree().
+  const Index nonZeros = qr.matrixR().nonZeros();
   qr.factorize(a);
   VERIFY_IS_EQUAL(qr.info(), Success);
-  VERIFY(same(Dense(qr.matrixR()), r));
+  VERIFY_IS_APPROX(Dense(qr.matrixR()), r);
+  VERIFY_IS_EQUAL(qr.matrixR().nonZeros(), nonZeros);
 }
 
 template <typename SpMat>
