@@ -768,7 +768,10 @@ void gemv_bfloat16_col(Index rows, Index cols, const LhsMapper& alhs, const RhsM
   float falpha = Eigen::bfloat16_impl::bfloat16_to_float(alpha);
   Packet4f pAlpha = pset1<Packet4f>(falpha);
 
-  ei_declare_aligned_stack_constructed_variable(float, result, rows, 0);
+  // The conversion back to bfloat16 loads whole packets of 8 floats: round the size up and zero the padding.
+  const Index result_size = rows;
+  ei_declare_aligned_stack_constructed_variable(float, result, roundUpToPacket8(result_size), 0);
+  zeroPacket8Padding(result, result_size);
 
   convertArrayPointerBF16toF32(result, 1, rows, res);
 
@@ -984,7 +987,10 @@ EIGEN_STRONG_INLINE void gemv_bfloat16_row(Index rows, Index cols, const LhsMapp
   float falpha = Eigen::bfloat16_impl::bfloat16_to_float(alpha);
   const Packet4f pAlpha = pset1<Packet4f>(falpha);
 
-  ei_declare_aligned_stack_constructed_variable(float, result, rows, 0);
+  // The conversion back to bfloat16 loads whole packets of 8 floats: round the size up and zero the padding.
+  const Index result_size = rows;
+  ei_declare_aligned_stack_constructed_variable(float, result, roundUpToPacket8(result_size), 0);
+  zeroPacket8Padding(result, result_size);
   if (resIncr == 1) {
     convertArrayPointerBF16toF32(result, 1, rows, res);
   } else {

@@ -3182,7 +3182,10 @@ void gemmbfloat16(const DataMapper& res, const bfloat16* indexA, const bfloat16*
   if (last_panel_cols == 0 && cols > 0) last_panel_cols = 4;
   const Index sizeB = (cols - last_panel_cols) * strideB + last_panel_cols * (offsetB + depth);
 
-  ei_declare_aligned_stack_constructed_variable(float, result, cols* rows, 0);
+  // The conversion back to bfloat16 loads whole packets of 8 floats: round the size up and zero the padding.
+  const Index result_size = cols * rows;
+  ei_declare_aligned_stack_constructed_variable(float, result, roundUpToPacket8(result_size), 0);
+  zeroPacket8Padding(result, result_size);
   // The kernel loads whole packets of the last panel: pad the converted copy of B by the longest overshoot.
   ei_declare_aligned_stack_constructed_variable(float, indexB2, sizeB + 8, 0);
   ei_declare_aligned_stack_constructed_variable(float, indexA2, ((depth + 1) & -2) * 4 * 2, 0);

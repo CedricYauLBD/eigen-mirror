@@ -568,8 +568,43 @@ void gemm_padded_scaled_product() {
   VERIFY_IS_EQUAL(storage.bottomRows(1), Mat::Constant(1, cols, Scalar(7)));
 }
 
+// The bfloat16 kernels accumulate in a float scratch array that lives on the heap above EIGEN_STACK_ALLOCATION_LIMIT.
+// Sizes that are not multiples of 8 end that array inside a packet of the conversion back to bfloat16.
+template <int>
+void bfloat16_products_above_stack_limit() {
+  using FloatMatrix = Matrix<float, Dynamic, Dynamic>;
+  const Index limit = EIGEN_STACK_ALLOCATION_LIMIT / Index(sizeof(float));
+  const Index rows = limit + 3;
+  const Index cols = 9;
+  const FloatMatrix A = FloatMatrix::Random(rows, cols);
+  const Matrix<float, Dynamic, 1> x = Matrix<float, Dynamic, 1>::Random(cols);
+  const Matrix<bfloat16, Dynamic, Dynamic> Ab = A.cast<bfloat16>();
+  const Matrix<bfloat16, Dynamic, 1> xb = x.cast<bfloat16>();
+  const Matrix<bfloat16, Dynamic, Dynamic, RowMajor> Arb = Ab;
+  const Matrix<float, Dynamic, 1> expected = Ab.cast<float>() * xb.cast<float>();
+  const float tol = 0.02f * (1.0f + expected.cwiseAbs().maxCoeff());
+  Matrix<bfloat16, Dynamic, 1> y = Matrix<bfloat16, Dynamic, 1>::Zero(rows);
+  y.noalias() = Ab * xb;
+  VERIFY((y.cast<float>() - expected).cwiseAbs().maxCoeff() <= tol);
+  y.setZero();
+  y.noalias() = Arb * xb;
+  VERIFY((y.cast<float>() - expected).cwiseAbs().maxCoeff() <= tol);
+
+  // A product whose rows * cols floats exceed the limit, with rows * cols % 8 != 0.
+  const Index m = 185, n = limit / m + 6, depth = 8;
+  const FloatMatrix B = FloatMatrix::Random(depth, n);
+  const FloatMatrix C = FloatMatrix::Random(m, depth);
+  const Matrix<bfloat16, Dynamic, Dynamic> Cb = C.cast<bfloat16>(), Bb = B.cast<bfloat16>();
+  const FloatMatrix expectedGemm = Cb.cast<float>() * Bb.cast<float>();
+  Matrix<bfloat16, Dynamic, Dynamic> product = Matrix<bfloat16, Dynamic, Dynamic>::Zero(m, n);
+  product.noalias() = Cb * Bb;
+  VERIFY((product.cast<float>() - expectedGemm).cwiseAbs().maxCoeff() <=
+         0.02f * (1.0f + expectedGemm.cwiseAbs().maxCoeff()));
+}
+
 EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_11(gemv_mapper_contiguity<0>());
+  CALL_SUBTEST_11(bfloat16_products_above_stack_limit<0>());
 #if (defined(EIGEN_VECTORIZE_ALTIVEC) || defined(EIGEN_VECTORIZE_VSX)) && defined(__unix__)
   CALL_SUBTEST_11(gemv_bfloat16_strided_tail<0>());
 #endif

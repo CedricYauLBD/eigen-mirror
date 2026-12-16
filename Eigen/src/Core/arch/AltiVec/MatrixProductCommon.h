@@ -21,6 +21,16 @@ namespace internal {
 template <typename Mapper>
 using mapper_index_t = decltype(std::declval<const Mapper&>().stride());
 
+// The kernels convert scratch float arrays to bfloat16 in packets of 8 floats, so the arrays take a whole number of
+// packets.
+EIGEN_ALWAYS_INLINE Index roundUpToPacket8(Index size) { return (size + 7) & ~Index(7); }
+
+// Zeroes the floats between `size` and the next multiple of 8, so that the last packet is read with no indeterminate
+// lanes.
+EIGEN_ALWAYS_INLINE void zeroPacket8Padding(float* data, Index size) {
+  std::fill_n(data + size, roundUpToPacket8(size) - size, 0.0f);
+}
+
 template <typename Scalar, typename Packet, typename DataMapper, const Index accRows, const Index accCols>
 EIGEN_ALWAYS_INLINE void gemm_extra_row(const DataMapper& res, const Scalar* lhs_base, const Scalar* rhs_base,
                                         Index depth, Index strideA, Index offsetA, Index strideB, Index row, Index rows,
