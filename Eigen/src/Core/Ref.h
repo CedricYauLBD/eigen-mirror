@@ -191,6 +191,11 @@ class RefBase : public MapBase<Derived> {
       return false;
     }
 
+    // Kernels form offsets i * stride in Index. An outer_arbitrary outer stride addresses a single inner vector.
+    EIGEN_IF_CONSTEXPR (internal::index_narrower_than_ptrdiff) {
+      internal::check_strided_extent(row_major ? cols : rows, row_major ? rows : cols, inner_stride, outer_stride);
+    }
+
     internal::construct_at<Base>(this, expr.data(), rows, cols);
     internal::construct_at(&m_stride, (StrideType::OuterStrideAtCompileTime == 0) ? 0 : outer_stride,
                            (StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);

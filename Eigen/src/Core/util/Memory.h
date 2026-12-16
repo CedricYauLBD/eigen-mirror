@@ -145,6 +145,28 @@ EIGEN_DEVICE_FUNC inline void throw_std_bad_alloc() {
 #endif
 }
 
+/** \internal Whether an offset i * stride formed in Index can wrap although i and stride are valid Indices. Callers
+ * test this at compile time so that the checks below cost nothing when Index is as wide as std::ptrdiff_t. */
+constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff_t);
+
+/** \internal Throws std::bad_alloc unless the largest coefficient offset of a strided view,
+ *    (innerCount - 1) * |innerStride| + (outerCount - 1) * |outerStride| + slack,
+ * and both counts are representable in Index. Every in-range index i then gives an offset i * stride in Index.
+ * The arithmetic is done in std::ptrdiff_t, which is exact for the 32-bit-or-narrower Index this is called with.
+ * \a slack is the extra offset of a component inside a coefficient, e.g. the imaginary part of a complex number. */
+EIGEN_DEVICE_FUNC constexpr void check_strided_extent(std::ptrdiff_t innerCount, std::ptrdiff_t outerCount,
+                                                      std::ptrdiff_t innerStride, std::ptrdiff_t outerStride,
+                                                      std::ptrdiff_t slack = 0) {
+  constexpr std::ptrdiff_t kMax = (std::numeric_limits<Index>::max)();
+  if (innerCount <= 0 || outerCount <= 0) return;
+  const std::ptrdiff_t innerOffset = (innerCount - 1) * (innerStride < 0 ? -innerStride : innerStride);
+  const std::ptrdiff_t outerOffset = (outerCount - 1) * (outerStride < 0 ? -outerStride : outerStride);
+  if (innerCount > kMax || outerCount > kMax || innerOffset > kMax || outerOffset > kMax ||
+      innerOffset + outerOffset > kMax - slack) {
+    throw_std_bad_alloc();
+  }
+}
+
 /*****************************************************************************
 *** Implementation of handmade aligned functions                           ***
 *****************************************************************************/
