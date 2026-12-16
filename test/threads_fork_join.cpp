@@ -12,6 +12,11 @@
 #include "main.h"
 #include "Eigen/ThreadPool"
 
+#include <chrono>
+#include <cstdlib>
+#include <future>
+#include <thread>
+
 struct TestData {
   std::unique_ptr<ThreadPool> tp;
   std::vector<uint64_t> data;
@@ -55,6 +60,86 @@ static void test_async_parallel_for() {
   VERIFY_IS_EQUAL(sum.load(), kNumTasks * kNumAsyncCalls);
 }
 
+// Pools too small to run both halves of a split at once: a thread that finds its right half unclaimed must run it.
+static void test_parallel_for_small_pools() {
+  for (int num_threads : {1, 2}) {
+    const int kNumTasks = 10000;
+    TestData test_data = make_test_data(num_threads, kNumTasks);
+    std::atomic<uint64_t> sum(0);
+    ForkJoinScheduler::ParallelFor(
+        0, kNumTasks, /*granularity=*/1, [&](Index i, Index j) { sum += static_cast<uint64_t>(j - i); },
+        test_data.tp.get());
+    VERIFY_IS_EQUAL(sum.load(), kNumTasks);
+  }
+}
+
+// A loop started from a task of the loop's own pool. The inner loops need workers the outer ones do not hold.
+static void test_nested_parallel_for() {
+  TestData test_data = make_test_data(/*num_threads=*/4, /*num_shards=*/1);
+  std::atomic<uint64_t> sum(0);
+  ThreadPool* tp = test_data.tp.get();
+  ForkJoinScheduler::ParallelFor(
+      0, 2, /*granularity=*/1,
+      [&](Index, Index) {
+        ForkJoinScheduler::ParallelFor(
+            0, 1000, 1, [&](Index i, Index j) { sum += static_cast<uint64_t>(j - i); }, tp);
+      },
+      tp);
+  VERIFY_IS_EQUAL(sum.load(), 2000);
+
+  // The async variant does not block, so the inner loops may outnumber the workers.
+  const int kOuter = 16;
+  Barrier barrier(kOuter);
+  sum = 0;
+  ForkJoinScheduler::ParallelForAsync(
+      0, kOuter, /*granularity=*/1,
+      [&](Index, Index) {
+        ForkJoinScheduler::ParallelForAsync(
+            0, 100, 1, [&](Index i, Index j) { sum += static_cast<uint64_t>(j - i); }, [&]() { barrier.Notify(); }, tp);
+      },
+      []() {}, tp);
+  barrier.Wait();
+  VERIFY_IS_EQUAL(sum.load(), kOuter * 100);
+}
+
+// A pool task that waits for a loop to finish must not be run by a thread that is inside that loop: the loop could
+// then never complete. The second worker is kept busy, so no other thread can run the loop's right half or the
+// waiting task, and the thread running the loop would reach the waiting task in its queue.
+static void test_pool_task_waits_for_loop() {
+  ThreadPool tp(2);
+  std::atomic<bool> blocker_started(false), release_blocker(false);
+  std::atomic<bool> loop_done(false), waiter_finished(false);
+  std::atomic<int> covered(0);
+  tp.Schedule([&]() {
+    blocker_started = true;
+    while (!release_blocker) std::this_thread::yield();
+  });
+  while (!blocker_started) std::this_thread::yield();
+  std::promise<void> finished;
+  std::future<void> finished_future = finished.get_future();
+  ForkJoinScheduler::ParallelForAsync(
+      0, 2, /*granularity=*/1,
+      [&](Index i, Index j) {
+        covered += static_cast<int>(j - i);
+        if (i == 0) {
+          // Runs on the thread that evaluates the left half, so the task lands in that thread's own queue.
+          tp.Schedule([&]() {
+            while (!loop_done) std::this_thread::yield();
+            waiter_finished = true;
+            finished.set_value();
+          });
+        }
+      },
+      [&]() { loop_done = true; }, &tp);
+  if (finished_future.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::fprintf(stderr, "ParallelForAsync hung: a pool task waiting for the loop ran inside the loop\n");
+    std::_Exit(EXIT_FAILURE);
+  }
+  release_blocker = true;
+  VERIFY(waiter_finished.load());
+  VERIFY_IS_EQUAL(covered.load(), 2);
+}
+
 EIGEN_DECLARE_TEST(fork_join) {
   // A granularity below 1 is treated as 1.
   CALL_SUBTEST(test_parallel_for(0));
@@ -62,4 +147,7 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_parallel_for(1));
   CALL_SUBTEST(test_parallel_for(2));
   CALL_SUBTEST(test_async_parallel_for());
+  CALL_SUBTEST(test_parallel_for_small_pools());
+  CALL_SUBTEST(test_nested_parallel_for());
+  CALL_SUBTEST(test_pool_task_waits_for_loop());
 }
