@@ -726,11 +726,18 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   }
 
   // s scales the first factor that has the scalar of the product, which keeps its bracketing.
+  // A product that converts to an arithmetic type is left to the built-in operator*.
+  template <typename S = typename internal::indexed_scalar<Base>::type,
+            std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
   friend auto operator*(const Scalar& s, const IndexedProduct& p) {
     using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
     return p.scaled(s, std::is_same<ScalarA, Scalar>{});
   }
-  friend auto operator*(const IndexedProduct& p, const Scalar& s) { return s * p; }
+  template <typename S = typename internal::indexed_scalar<Base>::type,
+            std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
+  friend auto operator*(const IndexedProduct& p, const Scalar& s) {
+    return s * p;
+  }
 
  private:
   auto scaled(const Scalar& s, std::true_type) const { return (s * m_a) * m_b; }
@@ -754,13 +761,14 @@ IndexedProduct<A, B> operator*(const A& a, const B& b) {
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.
  */
 template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims,
-          typename Scalar = typename Expr::Scalar>
+          typename Scalar = typename Expr::Scalar, std::enable_if_t<(sizeof...(IndexIds) > 0), int> = 0>
 auto operator*(const typename Expr::Scalar& a,
                IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& b) {
   return internal::make_indexed_tensor(
       a * b.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
 }
-template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims>
+template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims,
+          std::enable_if_t<(sizeof...(IndexIds) > 0), int> = 0>
 auto operator*(IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& a,
                const typename Expr::Scalar& b) {
   return internal::make_indexed_tensor(
