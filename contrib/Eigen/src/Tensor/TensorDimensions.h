@@ -407,6 +407,44 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Ext
   return extent == 0 || factor == 0 ? Index(0) : static_cast<Index>(extent) * static_cast<Index>(factor);
 }
 
+/** \internal The sum \a extent + \a addend as an Index. Throws std::bad_alloc if \a extent is negative or the sum is
+ * not in [0, highest Index]. \a addend may be negative (a crop). */
+template <typename Index, typename Extent, typename Addend>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_sum(Extent extent, Addend addend) {
+  using WideIndex = std::common_type_t<Index, Extent, Addend>;
+  if (extent < 0 || WideIndex(extent) > WideIndex(NumTraits<Index>::highest()) ||
+      (addend >= 0 ? WideIndex(addend) > WideIndex(NumTraits<Index>::highest()) - WideIndex(extent)
+                   : WideIndex(extent) + WideIndex(addend) < 0)) {
+    throw_std_bad_alloc();
+  }
+  return static_cast<Index>(WideIndex(extent) + WideIndex(addend));
+}
+
+/** \internal The extent of \a extent elements spaced \a factor apart: (extent - 1) * factor + 1, or 0 if \a extent is
+ * 0. Used for inflated inputs and dilated patches. Throws std::bad_alloc if it does not fit in an Index. */
+template <typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent, Index factor) {
+  return extent > 0 ? checked_extent_sum<Index>(checked_extent_product<Index>(extent - 1, factor), 1) : Index(0);
+}
+
+/** \internal How far the last of \a count windows spaced \a stride apart, each \a patch_extent wide, reaches beyond
+ * an input of \a input_extent: (count - 1) * stride + patch_extent - input_extent. Throws std::bad_alloc if the
+ * start of the last window or its end does not fit in an Index. */
+template <typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_overhang(Index count, Index stride, Index patch_extent,
+                                                                    Index input_extent) {
+  const Index last_start = count > 0 ? checked_extent_product<Index>(count - 1, stride) : Index(0);
+  return checked_extent_sum<Index>(last_start, patch_extent) - input_extent;
+}
+
+/** \internal ceil(\a value) as an Index, or 0 if \a value is not positive: the number of positions of a sliding window,
+ * which is computed in floating point. Throws std::bad_alloc if the count is NaN or does not fit in an Index. */
+template <typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_count(double value) {
+  if (!(value < static_cast<double>(NumTraits<Index>::highest()))) throw_std_bad_alloc();
+  return value > 0 ? static_cast<Index>(numext::ceil(value)) : Index(0);
+}
+
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,
  * throws std::bad_alloc if the product overflows \c Index, so that storage is never allocated for a wrapped size. */
 template <typename Index, typename Dimensions>

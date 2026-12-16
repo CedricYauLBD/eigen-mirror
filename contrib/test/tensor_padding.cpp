@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "tensor_overflow_test_helpers.h"
 
 #include <Eigen/Tensor>
 
@@ -107,7 +108,30 @@ static void test_padding_through_cast() {
   }
 }
 
+template <int DataLayout>
+static void test_padding_extent_overflow() {
+#ifdef EIGEN_EXCEPTIONS
+  using IntTensor = Tensor<float, 2, DataLayout, int>;
+  constexpr int kMax = (std::numeric_limits<int>::max)();
+  float dummy = 0.0f;  // Only the evaluator's constructor runs; nothing is read.
+  const auto rejected = [](const auto& input, const array<std::pair<long long, long long>, 2>& padding) {
+    return evaluator_rejects_extents(input.pad(padding));
+  };
+  const IntTensor tensor(2, 2);
+  VERIFY(!rejected(tensor, {{{1, 1}, {1, 1}}}));
+  VERIFY(!rejected(tensor, {{{-1, 1}, {1 << 29, -1}}}));         // a negative amount crops
+  VERIFY(rejected(tensor, {{{1 << 30, 1 << 30}, {0, 0}}}));      // one output extent overflows
+  VERIFY(rejected(tensor, {{{0, 1LL << 40}, {0, 0}}}));          // the amount itself does not fit
+  VERIFY(rejected(tensor, {{{32767, 32767}, {32767, 32767}}}));  // both extents fit, their product does not
+  const TensorMap<IntTensor> map(&dummy, 1, 1);
+  VERIFY(!rejected(map, {{{0, kMax - 1}, {0, 0}}}));  // 1 + (kMax - 1) is the largest extent
+  VERIFY(rejected(map, {{{1, kMax - 1}, {0, 0}}}));
+#endif
+}
+
 EIGEN_DECLARE_TEST(tensor_padding) {
+  CALL_SUBTEST(test_padding_extent_overflow<ColMajor>());
+  CALL_SUBTEST(test_padding_extent_overflow<RowMajor>());
   CALL_SUBTEST(test_simple_padding<ColMajor>());
   CALL_SUBTEST(test_simple_padding<RowMajor>());
   CALL_SUBTEST(test_padded_expr<ColMajor>());

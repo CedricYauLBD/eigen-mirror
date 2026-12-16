@@ -11,6 +11,7 @@
 #define EIGEN_TEST_ANNOYING_SCALAR_DONT_THROW
 
 #include "main.h"
+#include "tensor_overflow_test_helpers.h"
 
 #include <Eigen/Tensor>
 #include <contrib/Eigen/AutoDiff>
@@ -806,7 +807,37 @@ static void test_column_major_matrix_vector() {
   }
 }
 
+// A contraction whose operands fit an int index but whose output does not.
+template <int DataLayout>
+static void test_contraction_extent_overflow() {
+#ifdef EIGEN_EXCEPTIONS
+  using Map2 = TensorMap<Tensor<float, 2, DataLayout, int>>;
+  using Map3 = TensorMap<Tensor<float, 3, DataLayout, int>>;
+  float dummy = 0.0f;  // Only the evaluator's constructor runs; nothing is read.
+  const array<IndexPair<int>, 1> matrix_dims{{IndexPair<int>(1, 0)}};
+  const auto outer = [&](int rows, int cols) {
+    const Map2 lhs(&dummy, rows, 1);
+    const Map2 rhs(&dummy, 1, cols);
+    return evaluator_rejects_extents(lhs.contract(rhs, matrix_dims));
+  };
+  VERIFY(!outer(40000, 40000));  // 1.6e9 coefficients
+  VERIFY(outer(50000, 50000));   // 2.5e9 coefficients
+  VERIFY(outer(46341, 46341));   // the smallest square outer product that overflows
+
+  const array<IndexPair<int>, 1> tensor_dims{{IndexPair<int>(2, 0)}};
+  const auto outer3 = [&](int n) {
+    const Map3 lhs(&dummy, n, n, 1);
+    const Map3 rhs(&dummy, 1, n, n);
+    return evaluator_rejects_extents(lhs.contract(rhs, tensor_dims));
+  };
+  VERIFY(!outer3(200));  // 1.6e9 coefficients
+  VERIFY(outer3(300));   // 8.1e9 coefficients
+#endif
+}
+
 EIGEN_DECLARE_TEST(tensor_contraction) {
+  CALL_SUBTEST_1(test_contraction_extent_overflow<ColMajor>());
+  CALL_SUBTEST_1(test_contraction_extent_overflow<RowMajor>());
   CALL_SUBTEST_1(test_evals<ColMajor>());
   CALL_SUBTEST_1(test_evals<RowMajor>());
   CALL_SUBTEST_1(test_scalar<ColMajor>());

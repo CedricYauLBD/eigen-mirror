@@ -658,6 +658,9 @@ struct TensorContractionEvaluatorBase {
       }
     }
 
+    // The output has m_i_size * m_j_size coefficients, which can exceed the Index range even when both operands fit.
+    internal::checked_array_prod(m_dimensions);
+
     // Now compute the strides corresponding to the contracting dimensions. We
     // assumed above that non-contracting axes are represented in the same order
     // in the matrix as they are in the tensor. This is not the case for

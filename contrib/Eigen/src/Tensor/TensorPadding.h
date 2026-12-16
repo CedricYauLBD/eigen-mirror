@@ -110,7 +110,17 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
     // Compute dimensions
     m_dimensions = m_impl.dimensions();
     for (std::size_t i = 0; i < NumDims; ++i) {
-      m_dimensions[i] += m_padding[i].first + m_padding[i].second;
+      // Add the larger amount first, so that a negative amount (a crop) cannot make the partial sum negative.
+      const auto& padding = m_padding[i];
+      m_dimensions[i] = internal::checked_extent_sum<Index>(
+          internal::checked_extent_sum<Index>(m_dimensions[i], numext::maxi(padding.first, padding.second)),
+          numext::mini(padding.first, padding.second));
+    }
+    // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
+    if (internal::checked_array_prod(m_dimensions) == 0) {
+      for (int i = 0; i <= NumDims; ++i) m_outputStrides[i] = 0;
+      for (int i = 0; i < NumDims; ++i) m_inputStrides[i] = 0;
+      return;
     }
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {

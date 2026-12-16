@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "tensor_overflow_test_helpers.h"
 
 #include <Eigen/Tensor>
 
@@ -125,7 +126,43 @@ static void test_patch_count_beyond_float_precision() {
   VERIFY_IS_EQUAL(Evaluator(patches, DefaultDevice()).dimensions()[4], cols);
 }
 
+// extract_volume_patches() on int-indexed TensorMaps over a single dummy coefficient: only the evaluator's
+// constructor runs, so no memory is needed for the large shapes.
+template <int DataLayout>
+static void test_patch_extent_overflow() {
+#ifdef EIGEN_EXCEPTIONS
+  using IntMap = TensorMap<Tensor<float, 5, DataLayout, int>>;
+  float dummy = 0.0f;
+  constexpr bool col_major = DataLayout == ColMajor;
+  // Dimensions are (depth, planes, rows, cols, batch) in column-major order and reversed in row-major order.
+  const auto volume = [&](int depth, int planes, int rows, int cols, int batch) {
+    return col_major ? IntMap(&dummy, depth, planes, rows, cols, batch)
+                     : IntMap(&dummy, batch, cols, rows, planes, depth);
+  };
+  const int quarter = 1 << 28;
+
+  // The number of patches times the patch size does not fit an int, although every extent does.
+  const IntMap input = volume(300, 30, 30, 30, 1);
+  VERIFY(!evaluator_rejects_extents(input.extract_volume_patches(2, 2, 2, 1, 1, 1, PADDING_VALID)));
+  VERIFY(evaluator_rejects_extents(input.extract_volume_patches(20, 20, 20, 1, 1, 1, PADDING_VALID)));
+  // So does the number of patches alone: the output planes, rows and columns fit, their product does not.
+  const IntMap tiny = volume(1, 3, 3, 3, 1);
+  VERIFY(evaluator_rejects_extents(
+      tiny.extract_volume_patches(1, 1, 1, 1, 1, 1, 1, 1, 1, quarter, quarter, quarter, quarter, quarter, quarter)));
+  // The number of planes itself does not fit.
+  VERIFY(
+      evaluator_rejects_extents(tiny.extract_volume_patches(1, 1, 1, 1, 1, 1, 1, 1, 1, 1 << 30, 1 << 30, 0, 0, 0, 0)));
+
+  // The effective size of an inflated input, (planes - 1) * inflate + 1.
+  const IntMap thin = volume(1, 3, 1, 1, 1);
+  VERIFY(evaluator_rejects_extents(thin.extract_volume_patches(1, 1, 1, 1, 1, 1, 1 << 30, 1, 1, 0, 0, 0, 0, 0, 0)));
+  VERIFY(!evaluator_rejects_extents(thin.extract_volume_patches(1, 1, 1, 1, 1, 1, 1 << 29, 1, 1, 0, 0, 0, 0, 0, 0)));
+#endif
+}
+
 EIGEN_DECLARE_TEST(tensor_volume_patch) {
+  CALL_SUBTEST(test_patch_extent_overflow<ColMajor>());
+  CALL_SUBTEST(test_patch_extent_overflow<RowMajor>());
   CALL_SUBTEST(test_single_voxel_patch());
   CALL_SUBTEST(test_entire_volume_patch());
   CALL_SUBTEST(test_patch_padding_same_negative_padding_clip_to_zero());
