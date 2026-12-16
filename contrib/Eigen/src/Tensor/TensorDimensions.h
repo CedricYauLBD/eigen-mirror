@@ -415,12 +415,17 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_product(Ext
 template <typename Index, typename Extent, typename Addend>
 EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_sum(Extent extent, Addend addend) {
   using WideIndex = std::common_type_t<Index, Extent, Addend>;
-  if (extent < 0 || WideIndex(extent) > WideIndex(NumTraits<Index>::highest()) ||
-      (addend >= 0 ? WideIndex(addend) > WideIndex(NumTraits<Index>::highest()) - WideIndex(extent)
-                   : WideIndex(extent) + WideIndex(addend) < 0)) {
-    throw_std_bad_alloc();
+  if (extent < 0 || WideIndex(extent) > WideIndex(NumTraits<Index>::highest())) throw_std_bad_alloc();
+  if (addend >= 0) {
+    if (WideIndex(addend) > WideIndex(NumTraits<Index>::highest()) - WideIndex(extent)) throw_std_bad_alloc();
+    return static_cast<Index>(WideIndex(extent) + WideIndex(addend));
   }
-  return static_cast<Index>(WideIndex(extent) + WideIndex(addend));
+  // A crop. The common type may be unsigned (an unsigned Index), where the sum would wrap instead of going negative,
+  // so compare against the magnitude of the addend: |addend| = 0 - addend modulo 2^bits.
+  using Magnitude = std::common_type_t<std::make_unsigned_t<Extent>, std::make_unsigned_t<Addend>>;
+  const Magnitude crop = static_cast<Magnitude>(Magnitude(0) - Magnitude(addend));
+  if (Magnitude(extent) < crop) throw_std_bad_alloc();
+  return static_cast<Index>(Magnitude(extent) - crop);
 }
 
 /** \internal The extent of \a extent elements spaced \a factor apart: (extent - 1) * factor + 1, or 0 if \a extent is
@@ -444,8 +449,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_overhang(Index count,
  * which is computed in floating point. Throws std::bad_alloc if the count is NaN or does not fit in an Index. */
 template <typename Index>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_count(double value) {
-  if (!(value < static_cast<double>(NumTraits<Index>::highest()))) throw_std_bad_alloc();
-  return value > 0 ? static_cast<Index>(numext::ceil(value)) : Index(0);
+  // Compare the rounded count: ceil(value) <= highest exactly when ceil(value) < highest + 1. For a 64-bit Index,
+  // double(highest) already rounds up to 2^63, so the bound stays below 2^63 and the cast below is defined.
+  const double count = numext::ceil(value);
+  if (!(count < static_cast<double>(NumTraits<Index>::highest()) + 1.0)) throw_std_bad_alloc();
+  return count > 0 ? static_cast<Index>(count) : Index(0);
 }
 
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,

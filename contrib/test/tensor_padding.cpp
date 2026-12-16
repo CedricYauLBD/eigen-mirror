@@ -126,6 +126,13 @@ static void test_padding_extent_overflow() {
   const TensorMap<IntTensor> map(&dummy, 1, 1);
   VERIFY(!rejected(map, {{{0, kMax - 1}, {0, 0}}}));  // 1 + (kMax - 1) is the largest extent
   VERIFY(rejected(map, {{{1, kMax - 1}, {0, 0}}}));
+
+  // The two amounts of a dimension may have different types.
+  using MixedPadding = array<std::pair<int, long long>, 2>;
+  VERIFY(!evaluator_rejects_extents(tensor.pad(MixedPadding{{{-1, 1}, {1 << 29, -1}}})));
+  VERIFY(!evaluator_rejects_extents(tensor.pad(MixedPadding{{{1, -1}, {1, 1}}})));
+  VERIFY(evaluator_rejects_extents(tensor.pad(MixedPadding{{{1, 1LL << 40}, {0, 0}}})));
+  VERIFY(evaluator_rejects_extents(tensor.pad(MixedPadding{{{1 << 30, 1 << 30}, {0, 0}}})));
 #endif
 }
 
