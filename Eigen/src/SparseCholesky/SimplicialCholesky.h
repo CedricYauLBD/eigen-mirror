@@ -123,8 +123,10 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
    *          \c NumericalIssue if the matrix appears to be negative.
    *
    * After analyzePattern() or compute() was left through an exception, info() reports \c NumericalIssue and the solver
-   * holds neither an analysis nor a factorization. The exception is std::bad_alloc from the check of the dimension
-   * of the matrix and leaves the solver as it was.
+   * holds neither an analysis nor a factorization, unless the exception was the std::bad_alloc from the check of the
+   * dimension of the matrix, which leaves the solver as it was. After factorize() or the numeric phase of compute()
+   * was left through an exception, info() reports \c NumericalIssue and the solver holds its analysis but no
+   * factorization.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "Decomposition is not initialized.");
@@ -224,9 +226,17 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
     factorize_preordered<DoLDLT, NonHermitian>(*pmat);
   }
 
+  // The factor is rewritten in place and the workspaces may throw: until the factorization has run through, info()
+  // reports NumericalIssue and solve() refuses, as after a failed pivot.
+  void invalidateFactorization() {
+    m_info = NumericalIssue;
+    m_factorizationIsOk = false;
+  }
+
   template <bool DoLDLT, bool NonHermitian>
   void factorize(const MatrixType& a) {
     EIGEN_INTERNAL_ASSERT_SQUARE(a);
+    invalidateFactorization();
     Index size = a.cols();
     CholMatrixType tmp(size, size);
     ConstCholMatrixPtr pmat;

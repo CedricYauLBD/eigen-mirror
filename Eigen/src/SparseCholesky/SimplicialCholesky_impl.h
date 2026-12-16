@@ -308,6 +308,7 @@ void SimplicialCholeskyBase<Derived>::analyzePattern_preordered(const CholMatrix
 template <typename Derived>
 template <bool DoLDLT, bool NonHermitian>
 void SimplicialCholeskyBase<Derived>::factorize_preordered(const CholMatrixType& ap) {
+  invalidateFactorization();
   EIGEN_IF_CONSTEXPR (internal::packet_traits<Scalar>::Vectorizable && internal::packet_traits<Scalar>::HasMul &&
                       internal::packet_traits<Scalar>::HasSub && !NumTraits<Scalar>::IsComplex) {
     const StorageIndex* outer = m_matrix.outerIndexPtr();

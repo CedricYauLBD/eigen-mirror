@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "sparse_solver.h"
+#include "AnnoyingScalar.h"
 
 template <typename Solver>
 void verify_determinant_asserts(const Solver& solver) {
@@ -341,6 +342,54 @@ void test_simplicial_cholesky_sparse_rhs_aliases_destination() {
   }
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// The numeric phase rewrites the factor in place, and a throw leaves it half written. AnnoyingScalar throws from the
+// pivot computation d = D(k,k) * scale + shift after a countdown. The status must not stay Success from the symbolic
+// phase, since solve() checks only the status in a release build.
+template <typename Solver>
+void test_simplicial_cholesky_numeric_phase_throws() {
+  using SpMat = SparseMatrix<AnnoyingScalar>;
+  const Index n = 8;
+  SpMat A(n, n);
+  for (Index j = 0; j < n; ++j) {
+    A.insert(j, j) = AnnoyingScalar(4.0);
+    if (j > 0) A.insert(j, j - 1) = AnnoyingScalar(-1.0);
+  }
+  A.makeCompressed();
+  const Matrix<AnnoyingScalar, Dynamic, 1> b = Matrix<AnnoyingScalar, Dynamic, 1>::Ones(n);
+
+  const auto throws = [](auto&& f) {
+    AnnoyingScalar::dont_throw = false;
+    AnnoyingScalar::countdown = 1;
+    bool thrown = false;
+    try {
+      f();
+    } catch (const my_exception&) {
+      thrown = true;
+    }
+    AnnoyingScalar::dont_throw = true;
+    return thrown;
+  };
+  AnnoyingScalar::dont_throw = true;
+
+  Solver solver;
+  VERIFY(throws([&] { solver.compute(A); }));
+  VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+  VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+
+  solver.compute(A);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  solver.analyzePattern(A);
+  VERIFY(throws([&] { solver.factorize(A); }));
+  VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+  VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+  // The analysis is still held, so the factorization can be redone.
+  solver.factorize(A);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_EQUAL(solver.solve(b).eval().rows(), n);
+}
+#endif
+
 EIGEN_DECLARE_TEST(simplicial_cholesky) {
   CALL_SUBTEST_31(test_simplicial_cholesky_scatter<float>(3));
   CALL_SUBTEST_31(test_simplicial_cholesky_scatter<float>(37));
@@ -350,6 +399,10 @@ EIGEN_DECLARE_TEST(simplicial_cholesky) {
   CALL_SUBTEST_31((test_simplicial_cholesky_narrow_index<SimplicialLDLT, Upper>()));
   CALL_SUBTEST_31((test_simplicial_cholesky_factor_entry_count<SimplicialLLT, Lower>(255, 1)));
   CALL_SUBTEST_31((test_simplicial_cholesky_factor_entry_count<SimplicialLDLT, Lower>(256, 2)));
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLLT<SparseMatrix<AnnoyingScalar>>>()));
+  CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLDLT<SparseMatrix<AnnoyingScalar>>>()));
+#endif
   CALL_SUBTEST_11((test_simplicial_cholesky_T<double, int, ColMajor>()));
   CALL_SUBTEST_11(test_simplicial_cholesky_many_children<AMDOrdering<int>>());
   CALL_SUBTEST_11(test_simplicial_cholesky_many_children<NaturalOrdering<int>>());
