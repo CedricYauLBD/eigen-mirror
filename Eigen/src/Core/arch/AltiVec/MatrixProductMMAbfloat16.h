@@ -397,12 +397,13 @@ EIGEN_ALWAYS_INLINE void multVec(__vector_quad (&quad_acc)[num_acc], const Packe
 }
 
 template <Index num_acc, typename LhsMapper, typename RhsMapper, bool zero, bool linear>
-EIGEN_ALWAYS_INLINE void vecColLoop(Index j, LhsMapper& lhs, RhsMapper& rhs, __vector_quad (&quad_acc)[num_acc],
-                                    Index valid_rows) {
+EIGEN_ALWAYS_INLINE void vecColLoop(Index j, Index cend, LhsMapper& lhs, RhsMapper& rhs,
+                                    __vector_quad (&quad_acc)[num_acc], Index valid_rows) {
   Packet8bf a0[num_acc];
   Packet8bf b1 = pset1<Packet8bf>(Eigen::bfloat16(0));
   const auto col = convert_index<mapper_index_t<LhsMapper>>(j);
-  Packet8bf b0 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2));
+  Packet8bf b0 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2),
+                                                convert_index<mapper_index_t<LhsMapper>>(cend - j));
 
   if (zero) {
     b0 = vec_mergeh(b0.m_val, b1.m_val);
@@ -440,10 +441,10 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
 
     LhsSubMapper lhs2 = lhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(row), 0);
     for (Index j = 0; j + 2 <= cend; j += 2) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, quad_acc, valid_rows);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, cend, lhs2, rhs, quad_acc, valid_rows);
     }
     if (cend & 1) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, quad_acc, valid_rows);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, cend, lhs2, rhs, quad_acc, valid_rows);
     }
 
     disassembleAccumulators<num_acc>(quad_acc, acc);

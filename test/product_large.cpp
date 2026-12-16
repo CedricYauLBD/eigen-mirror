@@ -12,6 +12,29 @@
 #include "guard_page_buffer.h"
 #include <Eigen/LU>
 
+// The GEMV kernels take the addressable-coefficient fast path only for the BLAS mappers with a unit inner stride whose
+// storage order is the kernel's. Mappers that compute their coefficients, such as the tensor contraction mappers,
+// return them by value and must not take it.
+template <int>
+void gemv_mapper_contiguity() {
+  using internal::blas_data_mapper;
+  using internal::const_blas_data_mapper;
+  using internal::gemv_mapper_is_contiguous;
+  // The mappers the Core, triangular and BLAS GEMV callers and Tensor evalGemvDirect pass.
+  STATIC_CHECK((gemv_mapper_is_contiguous<const_blas_data_mapper<float, Index, ColMajor>, ColMajor>::value));
+  STATIC_CHECK((gemv_mapper_is_contiguous<const_blas_data_mapper<double, Index, RowMajor>, RowMajor>::value));
+  STATIC_CHECK((gemv_mapper_is_contiguous<blas_data_mapper<float, Index, ColMajor, Unaligned, 1>, ColMajor>::value));
+  STATIC_CHECK((gemv_mapper_is_contiguous<blas_data_mapper<double, Index, RowMajor, Unaligned, 1>, RowMajor>::value));
+  // A storage order other than the kernel's, or a non-unit inner stride.
+  STATIC_CHECK((!gemv_mapper_is_contiguous<const_blas_data_mapper<float, Index, ColMajor>, RowMajor>::value));
+  STATIC_CHECK((!gemv_mapper_is_contiguous<const_blas_data_mapper<float, Index, RowMajor>, ColMajor>::value));
+  STATIC_CHECK((!gemv_mapper_is_contiguous<blas_data_mapper<float, Index, ColMajor, Unaligned, 2>, ColMajor>::value));
+  // A mapper that is not a BLAS mapper.
+  struct ByValueMapper {};
+  STATIC_CHECK((!gemv_mapper_is_contiguous<ByValueMapper, ColMajor>::value));
+  STATIC_CHECK((!gemv_mapper_is_contiguous<ByValueMapper, RowMajor>::value));
+}
+
 #if defined(__unix__)
 
 #if defined(EIGEN_VECTORIZE_ALTIVEC) || defined(EIGEN_VECTORIZE_VSX)
@@ -546,6 +569,7 @@ void gemm_padded_scaled_product() {
 }
 
 EIGEN_DECLARE_TEST(product_large) {
+  CALL_SUBTEST_11(gemv_mapper_contiguity<0>());
 #if (defined(EIGEN_VECTORIZE_ALTIVEC) || defined(EIGEN_VECTORIZE_VSX)) && defined(__unix__)
   CALL_SUBTEST_11(gemv_bfloat16_strided_tail<0>());
 #endif

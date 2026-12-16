@@ -109,9 +109,13 @@ EIGEN_ALWAYS_INLINE void storeMaddData(ResScalar* res, ResScalar& alpha, ResScal
 #define GEMV_LOADPAIR_COL_MMA(iter1, iter2) \
   GEMV_BUILDPAIR_MMA(b##iter1, GEMV_LOADPACKET_COL(iter2), GEMV_LOADPACKET_COL((iter2) + 1));
 #else
-#define GEMV_LOADPAIR_COL_MMA(iter1, iter2)                                     \
-  const LhsScalar& src##iter1 = lhs(i + ((iter1 * 32) / sizeof(LhsScalar)), j); \
-  b##iter1 = *reinterpret_cast<__vector_pair*>(const_cast<LhsScalar*>(&src##iter1));
+#define GEMV_LOADPAIR_COL_MMA(iter1, iter2)                                                     \
+  EIGEN_IF_CONSTEXPR (gemv_mapper_is_contiguous<LhsMapper, ColMajor>::value) {                  \
+    const LhsScalar& src##iter1 = lhs(i + ((iter1 * 32) / sizeof(LhsScalar)), j);               \
+    b##iter1 = *reinterpret_cast<__vector_pair*>(const_cast<LhsScalar*>(&src##iter1));          \
+  } else {                                                                                      \
+    GEMV_BUILDPAIR_MMA(b##iter1, GEMV_LOADPACKET_COL(iter2), GEMV_LOADPACKET_COL((iter2) + 1)); \
+  }
 #endif
 
 #define GEMV_LOAD1A_COL_MMA(iter, N)         \
@@ -506,13 +510,14 @@ EIGEN_ALWAYS_INLINE void multVecVSX(Packet4f (&acc)[num_acc][2], Packet4f (&a0)[
   }
 }
 
-// Loads the first `count` (1 or 2) elements of rhs starting at j into the low lanes of a packet, and no element
-// beyond them.
+// Loads the first `count` (1 or 2) elements of rhs starting at j into the low lanes of a packet; the other lanes are
+// unspecified. A linear rhs is read as a whole packet when `avail` >= 8 elements remain from j on; otherwise no element
+// beyond the first `count` is read.
 template <typename RhsMapper, bool linear>
 struct loadColData_impl {
   // linear == false
   template <typename Index>
-  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count) {
+  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count, Index) {
     const Index n = unpacket_traits<Packet8bf>::size;
     EIGEN_ALIGN16 bfloat16 to[n];
     LOAD_STORE_UNROLL_16
@@ -527,22 +532,26 @@ template <typename RhsMapper>
 struct loadColData_impl<RhsMapper, true> {
   // linear == true
   template <typename Index>
-  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count) {
+  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count, Index avail) {
+    if (avail >= unpacket_traits<Packet8bf>::size) {
+      return rhs.template loadPacket<Packet8bf>(j + 0, 0);
+    }
     return rhs.template loadPacketPartial<Packet8bf>(j + 0, 0, count);
   }
 };
 
 template <typename RhsMapper, bool linear, typename Index>
-EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j, Index count) {
-  return loadColData_impl<RhsMapper, linear>::run(rhs, j, count);
+EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j, Index count, Index avail) {
+  return loadColData_impl<RhsMapper, linear>::run(rhs, j, count, avail);
 }
 
 template <Index num_acc, typename LhsMapper, typename RhsMapper, bool zero, bool linear>
-EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, LhsMapper& lhs, RhsMapper& rhs, Packet4f (&acc)[num_acc][2],
+EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, Index cend, LhsMapper& lhs, RhsMapper& rhs, Packet4f (&acc)[num_acc][2],
                                        Index valid_rows) {
   Packet4f a0[num_acc][2], b0[2];
   const auto col = convert_index<mapper_index_t<LhsMapper>>(j);
-  Packet8bf b2 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2));
+  Packet8bf b2 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2),
+                                                convert_index<mapper_index_t<LhsMapper>>(cend - j));
 
   b0[0] = oneConvertBF16Perm(b2.m_val, p16uc_MERGE16_32_V1);
   EIGEN_IF_CONSTEXPR (!zero) {
@@ -587,10 +596,10 @@ void colVSXVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, Rh
 
     LhsSubMapper lhs2 = lhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(row), 0);
     for (Index j = 0; j + 2 <= cend; j += 2) {
-      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, acc, valid_rows);
+      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, cend, lhs2, rhs, acc, valid_rows);
     }
     if (cend & 1) {
-      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, acc, valid_rows);
+      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, cend, lhs2, rhs, acc, valid_rows);
     }
 
     addResultsVSX<num_acc>(acc);
@@ -1386,24 +1395,11 @@ EIGEN_ALWAYS_INLINE void pstoreu_pmadd_complex(const PResPacket& c0, const PResP
 #endif
 }
 
-/** \internal Whether `&lhs(i, j)` addresses the stored coefficient, which is followed in memory by the next one along
- * the storage order. Mappers that compute their coefficients, such as the tensor contraction mappers, return them by
- * value and are not contiguous in this sense. */
-template <typename LhsMapper>
-struct gemv_lhs_has_contiguous_coeffs : std::false_type {};
-
-template <typename Scalar, typename Index, int StorageOrder>
-struct gemv_lhs_has_contiguous_coeffs<const_blas_data_mapper<Scalar, Index, StorageOrder>> : std::true_type {};
-
-template <typename Scalar, typename Index, int StorageOrder, int AlignmentType>
-struct gemv_lhs_has_contiguous_coeffs<blas_data_mapper<Scalar, Index, StorageOrder, AlignmentType, 1>>
-    : std::true_type {};
-
 /** \internal load lhs packet */
 template <typename Scalar, typename LhsScalar, typename LhsMapper, typename LhsPacket, int StorageOrder>
 EIGEN_ALWAYS_INLINE LhsPacket loadLhsPacket(LhsMapper& lhs, mapper_index_t<LhsMapper> i, mapper_index_t<LhsMapper> j) {
   EIGEN_IF_CONSTEXPR (sizeof(Scalar) == sizeof(LhsScalar)) {
-    EIGEN_IF_CONSTEXPR (gemv_lhs_has_contiguous_coeffs<LhsMapper>::value) {
+    EIGEN_IF_CONSTEXPR (gemv_mapper_is_contiguous<LhsMapper, StorageOrder>::value) {
       const LhsScalar& src = lhs(i + 0, j);
       return LhsPacket(pload_real_full(const_cast<LhsScalar*>(&src)));
     }
@@ -1820,8 +1816,13 @@ EIGEN_ALWAYS_INLINE void disassembleResults(__vector_quad* c0, PacketBlock<Scala
 #else
 #define GEMV_LOADPAIR_COL_COMPLEX_MMA(iter1, iter2)                                                         \
   EIGEN_IF_CONSTEXPR (sizeof(LhsPacket) == 16) {                                                            \
-    const LhsScalar& src = lhs(i + ((32 * iter1) / sizeof(LhsScalar)), j);                                  \
-    a##iter1 = *reinterpret_cast<__vector_pair*>(const_cast<LhsScalar*>(&src));                             \
+    EIGEN_IF_CONSTEXPR (gemv_mapper_is_contiguous<LhsMapper, ColMajor>::value) {                            \
+      const LhsScalar& src = lhs(i + ((32 * iter1) / sizeof(LhsScalar)), j);                                \
+      a##iter1 = *reinterpret_cast<__vector_pair*>(const_cast<LhsScalar*>(&src));                           \
+    } else {                                                                                                \
+      GEMV_BUILDPAIR_MMA(a##iter1, GEMV_LOADPACKET_COL_COMPLEX_DATA(iter2),                                 \
+                         GEMV_LOADPACKET_COL_COMPLEX_DATA((iter2) + 1));                                    \
+    }                                                                                                       \
     EIGEN_UNUSED_VARIABLE(f##iter1);                                                                        \
   } else {                                                                                                  \
     f##iter1 = lhs.template load<PLhsPacket, Unaligned>(i + ((iter2) * ResPacketSize), j);                  \
