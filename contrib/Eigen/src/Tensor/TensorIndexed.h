@@ -441,12 +441,20 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
   return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
 }
 
+// contract() takes a real and a complex operand in one order only: the real one first if ColMajor, last if RowMajor.
+template <typename Expr1, typename Expr2>
+struct indexed_swap_operands {
+  static constexpr bool complex1 = NumTraits<std::remove_const_t<typename Expr1::Scalar>>::IsComplex;
+  static constexpr bool complex2 = NumTraits<std::remove_const_t<typename Expr2::Scalar>>::IsComplex;
+  static constexpr bool value = complex1 != complex2 && complex1 == (int(traits<Expr1>::Layout) == int(ColMajor));
+};
+
 /** \brief This is the operator* between two indexed tensors.
  *
  * It can be any combination of tensor contractions and tensor products.
  */
 template <typename Expr1, typename Expr2, int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2,
-          DimensionIndex... BoundDims2>
+          DimensionIndex... BoundDims2, std::enable_if_t<!indexed_swap_operands<Expr1, Expr2>::value, int> = 0>
 auto indexed_contract(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> const& a,
                       IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
   // make_contraction_indices() computes which dimension goes where,
@@ -457,6 +465,11 @@ auto indexed_contract(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims
   auto contracted_indices = contraction_indices.first;
   auto remaining_indices = contraction_indices.second;
   return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
+}
+template <typename Expr1, typename Expr2, typename... Indices1, typename... Indices2,
+          std::enable_if_t<indexed_swap_operands<Expr1, Expr2>::value, int> = 0>
+auto indexed_contract(IndexedTensor<Expr1, Indices1...> const& a, IndexedTensor<Expr2, Indices2...> const& b) {
+  return indexed_contract(b, a);
 }
 
 // f(std::integral_constant<size_t, I>{}) for each I of the sequence, in order.

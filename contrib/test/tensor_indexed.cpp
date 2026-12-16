@@ -1077,6 +1077,31 @@ void test_product_mixed_scalars() {
   verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * z), P(1, 0)));
 }
 
+// contract() compiles a real by complex product in one order only, which depends on the layout.
+template <int DataLayout>
+static void test_product_mixed_order() {
+  using P = IndexPair<int>;
+  using Scalar = std::complex<float>;
+  using Real2 = Tensor<float, 2, DataLayout>;
+  using Complex2 = Tensor<Scalar, 2, DataLayout>;
+  const Real2 a = random_tensor<Real2>(3, 4), b = random_tensor<Real2>(4, 5);
+  const Complex2 y = random_tensor<Complex2>(3, 4), z = random_tensor<Complex2>(4, 5),
+                 w = random_tensor<Complex2>(5, 2);
+  const Complex2 ca = a.template cast<Scalar>(), cb = b.template cast<Scalar>();
+  Complex2 r(3, 5);
+  r(i, k) = a(i, j) * z(j, k);
+  verify_indexed(r, contract(ca, z, P(1, 0)));
+  r(i, k) = y(i, j) * b(j, k);
+  verify_indexed(r, contract(y, cb, P(1, 0)));
+  Complex2 out(3, 2);
+  out(i, l) = y(i, j) * (b(j, k) * w(k, l));
+  verify_indexed(out, contract(contract(y, cb, P(1, 0)), w, P(1, 0)));
+  out(i, l) = a(i, j) * z(j, k) * w(k, l);
+  verify_indexed(out, contract(contract(ca, z, P(1, 0)), w, P(1, 0)));
+  const Scalar left = a(i, j) * y(i, j), right = y(i, j) * a(i, j);
+  VERIFY_IS_APPROX(left, right);
+}
+
 template <int DataLayout>
 static void test_scaled_full_contraction() {
   using Tensor1 = Tensor<float, 1, DataLayout>;
@@ -1270,6 +1295,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
   CALL_SUBTEST_16(test_product_index_type<ColMajor>());
   CALL_SUBTEST_16(test_product_index_type<RowMajor>());
+  CALL_SUBTEST_16(test_product_mixed_order<ColMajor>());
+  CALL_SUBTEST_16(test_product_mixed_order<RowMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<ColMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<RowMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
