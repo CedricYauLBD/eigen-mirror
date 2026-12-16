@@ -680,21 +680,8 @@ std::tuple<IndexedTensor<Expr, BoundIndices...>> indexed_factors(IndexedTensor<E
   return std::make_tuple(t);
 }
 template <typename A, typename B>
-const typename IndexedProduct<A, B>::Factors& indexed_factors(IndexedProduct<A, B> const& p) {
+typename IndexedProduct<A, B>::Factors indexed_factors(IndexedProduct<A, B> const& p) {
   return p.factors();
-}
-
-template <typename F>
-F indexed_fold(const F& f) {
-  return f;
-}
-template <typename F, typename G, typename... Fs>
-auto indexed_fold(const F& f, const G& g, const Fs&... fs) {
-  return indexed_fold(f * g, fs...);
-}
-template <typename Scalar, typename Factors, size_t... Is>
-auto indexed_scale(const Scalar& s, const Factors& fs, std::index_sequence<Is...>) {
-  return indexed_fold(s, std::get<Is>(fs)...);
 }
 }  // namespace internal
 
@@ -709,16 +696,15 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   using Base = decltype(internal::indexed_contract(std::declval<const A&>(), std::declval<const B&>()));
 
  public:
+  using Scalar = typename internal::indexed_list<Base>::Scalar;
   using Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
                                           internal::indexed_factors(std::declval<const B&>())));
   EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
                       AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
 
-  IndexedProduct(const A& a, const B& b)
-      : Base(internal::indexed_contract(a, b)),
-        m_factors(std::tuple_cat(internal::indexed_factors(a), internal::indexed_factors(b))) {}
+  IndexedProduct(const A& a, const B& b) : Base(internal::indexed_contract(a, b)), m_a(a), m_b(b) {}
 
-  const Factors& factors() const { return m_factors; }
+  Factors factors() const { return std::tuple_cat(internal::indexed_factors(m_a), internal::indexed_factors(m_b)); }
 
   // dest = the product, contracted in the planned bracketing.
   template <typename Dest>
@@ -730,7 +716,7 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
                                                  std::make_index_sequence<Chain::n - 1>{});
     };
     const auto as_written = [&sink, this](const auto&) { sink(static_cast<const Base&>(*this)); };
-    internal::indexed_if(internal::bool_constant<(Chain::n >= 3)>{}, planned, as_written, m_factors);
+    internal::indexed_if(internal::bool_constant<(Chain::n >= 3)>{}, planned, as_written, factors());
   }
 
   operator typename internal::indexed_scalar<Base>::type() const {
@@ -739,16 +725,19 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
     return result;
   }
 
-  // s scales the first factor, so the product keeps its bracketing.
-  friend auto operator*(const typename internal::indexed_list<Base>::Scalar& s, const IndexedProduct& p) {
-    return internal::indexed_scale(s, p.m_factors, std::make_index_sequence<std::tuple_size<Factors>::value>{});
+  // s scales the first factor that has the scalar of the product, which keeps its bracketing.
+  friend auto operator*(const Scalar& s, const IndexedProduct& p) {
+    using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
+    return p.scaled(s, std::is_same<ScalarA, Scalar>{});
   }
-  friend auto operator*(const IndexedProduct& p, const typename internal::indexed_list<Base>::Scalar& s) {
-    return s * p;
-  }
+  friend auto operator*(const IndexedProduct& p, const Scalar& s) { return s * p; }
 
  private:
-  Factors m_factors;
+  auto scaled(const Scalar& s, std::true_type) const { return (s * m_a) * m_b; }
+  auto scaled(const Scalar& s, std::false_type) const { return m_a * (s * m_b); }
+
+  A m_a;
+  B m_b;
 };
 
 /** \brief This is the operator* between two indexed tensors, or their products.
