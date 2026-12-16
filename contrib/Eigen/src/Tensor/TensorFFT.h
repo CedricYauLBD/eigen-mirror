@@ -169,7 +169,7 @@ struct TensorEvaluator<const TensorFFTOp<FFT, ArgType, FFTResultType, FFTDir>, D
   EIGEN_STRONG_INLINE TensorEvaluator(const XprType& op, const Device& device)
       : m_fft(op.fft()), m_impl(op.expression(), device), m_data(nullptr), m_device(device) {
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();
-    for (int i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i < NumDims; ++i) {
       eigen_assert(input_dims[i] > 0);
       m_dimensions[i] = input_dims[i];
     }
@@ -256,10 +256,10 @@ struct TensorEvaluator<const TensorFFTOp<FFT, ArgType, FFTResultType, FFTDir>, D
     for (size_t i = 0; i < m_fft.size(); ++i) {
       Index dim = m_fft[i];
       eigen_assert(dim >= 0 && dim < NumDims);
-      Index line_len = m_dimensions[dim];
+      Index line_len = m_dimensions[static_cast<std::size_t>(dim)];
       eigen_assert(line_len >= 1);
       if (line_len == 1) continue;
-      const Index stride = m_strides[dim];
+      const Index stride = m_strides[static_cast<std::size_t>(dim)];
       const bool is_power_of_two = isPowerOfTwo(line_len);
       const Index good_composite = is_power_of_two ? 0 : findGoodComposite(line_len);
       const Index log_len = is_power_of_two ? getLog2(line_len) : getLog2(good_composite);
