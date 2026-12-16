@@ -559,37 +559,37 @@ struct TensorContractionEvaluatorBase {
     array<IndexPair<Index>, ContractDims> eval_op_indices;
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       // For ColMajor, we keep using the existing dimensions
-      for (int i = 0; i < LDims; i++) {
+      for (std::size_t i = 0; i < LDims; i++) {
         eval_left_dims[i] = m_leftImpl.dimensions()[i];
       }
-      for (int i = 0; i < RDims; i++) {
+      for (std::size_t i = 0; i < RDims; i++) {
         eval_right_dims[i] = m_rightImpl.dimensions()[i];
       }
       // We keep the pairs of contracting indices.
-      for (int i = 0; i < ContractDims; i++) {
+      for (std::size_t i = 0; i < ContractDims; i++) {
         eval_op_indices[i].first = op.indices()[i].first;
         eval_op_indices[i].second = op.indices()[i].second;
       }
     } else {
       // For RowMajor, we need to reverse the existing dimensions
-      for (int i = 0; i < LDims; i++) {
+      for (std::size_t i = 0; i < LDims; i++) {
         eval_left_dims[i] = m_leftImpl.dimensions()[LDims - i - 1];
       }
-      for (int i = 0; i < RDims; i++) {
+      for (std::size_t i = 0; i < RDims; i++) {
         eval_right_dims[i] = m_rightImpl.dimensions()[RDims - i - 1];
       }
       // We need to flip all the pairs of contracting indices as well as
       // reversing the dimensions.
-      for (int i = 0; i < ContractDims; i++) {
-        eval_op_indices[i].first = LDims - 1 - op.indices()[ContractDims - 1 - i].second;
-        eval_op_indices[i].second = RDims - 1 - op.indices()[ContractDims - 1 - i].first;
+      for (std::size_t i = 0; i < ContractDims; i++) {
+        eval_op_indices[i].first = LDims - 1 - op.indices()[ContractDims - i - 1].second;
+        eval_op_indices[i].second = RDims - 1 - op.indices()[ContractDims - i - 1].first;
       }
     }
 
     // Check for duplicate axes and make sure the first index in eval_op_indices
     // is increasing. Using O(n^2) sorting is OK since ContractDims is small
-    for (int i = 0; i < ContractDims; i++) {
-      for (int j = i + 1; j < ContractDims; j++) {
+    for (std::size_t i = 0; i < ContractDims; ++i) {
+      for (std::size_t j = i + 1; j < ContractDims; ++j) {
         eigen_assert(eval_op_indices[j].first != eval_op_indices[i].first &&
                      eval_op_indices[j].second != eval_op_indices[i].second && "contraction axes should be unique");
         if (eval_op_indices[j].first < eval_op_indices[i].first) {
@@ -610,13 +610,14 @@ struct TensorContractionEvaluatorBase {
     // compute the strides corresponding to the left non-contracting
     // dimensions and right non-contracting dimensions.
     m_lhs_inner_dim_contiguous = true;
-    int dim_idx = 0;
-    Index nocontract_idx = 0;
+    std::size_t dim_idx = 0;
+    std::size_t nocontract_idx = 0;
 
     for (int i = 0; i < LDims; i++) {
+      const auto i_idx = static_cast<std::size_t>(i);
       // find if we are contracting on index i of left tensor
       bool contracting = false;
-      for (int j = 0; j < ContractDims; j++) {
+      for (std::size_t j = 0; j < ContractDims; j++) {
         if (eval_op_indices[j].first == i) {
           contracting = true;
           break;
@@ -624,13 +625,13 @@ struct TensorContractionEvaluatorBase {
       }
       if (!contracting) {
         // add dimension size to output dimensions
-        m_dimensions[dim_idx] = eval_left_dims[i];
-        m_left_nocontract_strides[nocontract_idx] = lhs_strides[i];
-        if (dim_idx != i) {
+        m_dimensions[dim_idx] = eval_left_dims[i_idx];
+        m_left_nocontract_strides[nocontract_idx] = lhs_strides[i_idx];
+        if (dim_idx != i_idx) {
           m_lhs_inner_dim_contiguous = false;
         }
         m_i_strides[nocontract_idx] = m_i_size;
-        m_i_size *= eval_left_dims[i];
+        m_i_size *= eval_left_dims[i_idx];
         dim_idx++;
         nocontract_idx++;
       }
@@ -638,19 +639,20 @@ struct TensorContractionEvaluatorBase {
 
     nocontract_idx = 0;
     for (int i = 0; i < RDims; i++) {
+      const auto i_idx = static_cast<std::size_t>(i);
       bool contracting = false;
       // find if we are contracting on index i of right tensor
-      for (int j = 0; j < ContractDims; j++) {
+      for (std::size_t j = 0; j < ContractDims; j++) {
         if (eval_op_indices[j].second == i) {
           contracting = true;
           break;
         }
       }
       if (!contracting) {
-        m_dimensions[dim_idx] = eval_right_dims[i];
+        m_dimensions[dim_idx] = eval_right_dims[i_idx];
         m_j_strides[nocontract_idx] = m_j_size;
-        m_j_size *= eval_right_dims[i];
-        m_right_nocontract_strides[nocontract_idx] = rhs_strides[i];
+        m_j_size *= eval_right_dims[i_idx];
+        m_right_nocontract_strides[nocontract_idx] = rhs_strides[i_idx];
         dim_idx++;
         nocontract_idx++;
       }
@@ -668,18 +670,19 @@ struct TensorContractionEvaluatorBase {
     m_rhs_inner_dim_contiguous = true;
     m_rhs_inner_dim_reordered = false;
     for (int i = 0; i < ContractDims; i++) {
-      Index left = eval_op_indices[i].first;
-      Index right = eval_op_indices[i].second;
+      const auto i_idx = static_cast<std::size_t>(i);
+      Index left = eval_op_indices[i_idx].first;
+      Index right = eval_op_indices[i_idx].second;
 
-      Index size = eval_left_dims[left];
-      eigen_assert(size == eval_right_dims[right] && "Contraction axes must be same size");
+      Index size = eval_left_dims[static_cast<std::size_t>(left)];
+      eigen_assert(size == eval_right_dims[static_cast<std::size_t>(right)] && "Contraction axes must be same size");
 
-      m_k_strides[i] = m_k_size;
+      m_k_strides[i_idx] = m_k_size;
       m_k_size *= size;
-      m_left_contracting_strides[i] = lhs_strides[left];
-      m_right_contracting_strides[i] = rhs_strides[right];
+      m_left_contracting_strides[i_idx] = lhs_strides[static_cast<std::size_t>(left)];
+      m_right_contracting_strides[i_idx] = rhs_strides[static_cast<std::size_t>(right)];
 
-      if (i > 0 && right < eval_op_indices[i - 1].second) {
+      if (i > 0 && right < eval_op_indices[i_idx - 1].second) {
         m_rhs_inner_dim_reordered = true;
       }
       if (left != i) m_lhs_contracted_dims_leading = false;
@@ -690,8 +693,8 @@ struct TensorContractionEvaluatorBase {
 
     // If the layout is RowMajor, we need to reverse the m_dimensions
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(RowMajor)) {
-      for (int i = 0, j = NumDims - 1; i < j; i++, j--) {
-        numext::swap(m_dimensions[i], m_dimensions[j]);
+      for (std::size_t i = 0; i < NumDims / 2; ++i) {
+        numext::swap(m_dimensions[i], m_dimensions[NumDims - i - 1]);
       }
     }
 
