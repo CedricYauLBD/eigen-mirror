@@ -1024,8 +1024,6 @@ static void test_products() {
   verify_indexed(r34, a);
 }
 
-// The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
-// is (A0 (A1 A2)) ((A3 A4) A5).
 // The temporaries of a chain take the scalar of the contraction they hold.
 template <int DataLayout>
 static void test_product_const_scalar() {
@@ -1060,56 +1058,35 @@ static void test_aliasing() {
   using Order2 = std::array<int, 2>;
   const Index n = 128;
   const Tensor2 a0 = random_tensor<Tensor2>(n, n), b = random_tensor<Tensor2>(n, n);
-  const Tensor2 at = a0.shuffle(Order2{{1, 0}});
+  const Tensor2 at = a0.shuffle(Order2{{1, 0}}), bt = b.shuffle(Order2{{1, 0}});
+  const auto check = [&](const auto& assign, const auto& expected) {
+    Tensor2 a = a0;
+    assign(a);
+    verify_indexed(a, expected);
+  };
 
-  Tensor2 a = a0;
-  a(i, j) = a(j, i);
-  verify_indexed(a, at);
-  a = a0;
-  a(i, j) += a(j, i);
-  verify_indexed(a, a0 + at);
-  a = a0;
-  a(i, j) -= a(j, i);
-  verify_indexed(a, a0 - at);
-  a = a0;
-  a(i, j) = a(j, i) + b(i, j);
-  verify_indexed(a, at + b);
-  a = a0;
-  a(i, j) = 2.f * a(j, i);
-  verify_indexed(a, 2.f * at);
-  a = a0;
-  a(i, j) = -a(j, i);
-  verify_indexed(a, -at);
+  check([](Tensor2& a) { a(i, j) = a(j, i); }, at);
+  check([](Tensor2& a) { a(i, j) += a(j, i); }, a0 + at);
+  check([](Tensor2& a) { a(i, j) -= a(j, i); }, a0 - at);
+  check([&](Tensor2& a) { a(i, j) = a(j, i) + b(i, j); }, at + b);
+  check([](Tensor2& a) { a(i, j) = 2.f * a(j, i); }, 2.f * at);
+  check([](Tensor2& a) { a(i, j) = -a(j, i); }, -at);
 
-  a = a0;
-  a(i, j) = 2.f * a(i, j);
-  verify_indexed(a, 2.f * a0);
-  a = a0;
-  a(i, j) += a(i, j);
-  verify_indexed(a, a0 + a0);
-  a = a0;
-  a(i, j) = a(i, j) + a(j, i);
-  verify_indexed(a, a0 + at);
-  a = a0;
-  a(j, i) = a(j, i) - b(i, j);
-  verify_indexed(a, a0 - b.shuffle(Order2{{1, 0}}));
+  check([](Tensor2& a) { a(i, j) = 2.f * a(i, j); }, 2.f * a0);
+  check([](Tensor2& a) { a(i, j) += a(i, j); }, a0 + a0);
+  check([](Tensor2& a) { a(i, j) = a(i, j) + a(j, i); }, a0 + at);
+  check([&](Tensor2& a) { a(j, i) = a(j, i) - b(i, j); }, a0 - bt);
 
   // The destination as a factor: the contraction must be evaluated before the destination is written.
-  const Eigen::array<IndexPair<int>, 1> pairs{{IndexPair<int>(1, 0)}};
-  const Tensor2 ab = a0.contract(b, pairs);
+  const Tensor2 ab = contract(a0, b, IndexPair<int>(1, 0));
   const Tensor2 abt = ab.shuffle(Order2{{1, 0}});
-  a = a0;
-  a(k, i) = a(i, j) * b(j, k);
-  verify_indexed(a, abt);
-  a = a0;
-  a(i, k) += a(i, j) * b(j, k);
-  verify_indexed(a, a0 + ab);
-  a = a0;
-  a(k, i) -= a(i, j) * b(j, k);
-  verify_indexed(a, a0 - abt);
-  a = a0;
-  a(i, k) = 2.f * (a(i, j) * b(j, k));
-  verify_indexed(a, 2.f * ab);
+  check([&](Tensor2& a) { a(k, i) = a(i, j) * b(j, k); }, abt);
+  check([&](Tensor2& a) { a(i, k) += a(i, j) * b(j, k); }, a0 + ab);
+  check([&](Tensor2& a) { a(k, i) -= a(i, j) * b(j, k); }, a0 - abt);
+  check([&](Tensor2& a) { a(i, k) = 2.f * (a(i, j) * b(j, k)); }, 2.f * ab);
+
+  check([](Tensor2& a) { a(i, j) = TensorMap<Tensor2>(a.data(), a.dimensions())(j, i); }, at);
+  check([](Tensor2& a) { TensorMap<Tensor2>(a.data(), a.dimensions())(i, j) = a(j, i); }, at);
 
   // Two maps that overlap without being the same memory.
   std::vector<float> buffer(n * n + n);
@@ -1117,14 +1094,6 @@ static void test_aliasing() {
   low = a0;
   high(i, j) = low(i, j);
   verify_indexed(Tensor2(high), a0);
-
-  a = a0;
-  TensorMap<Tensor2> map(a.data(), n, n);
-  a(i, j) = map(j, i);
-  verify_indexed(a, at);
-  a = a0;
-  map(i, j) = a(j, i);
-  verify_indexed(a, at);
 
   const Tensor3 c0 = random_tensor<Tensor3>(2, n, n);
   Tensor3 c = c0;
@@ -1160,6 +1129,8 @@ static void test_destination_size() {
   VERIFY_IS_EQUAL(empty.size(), 0);
 }
 
+// The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
+// is (A0 (A1 A2)) ((A3 A4) A5).
 template <int DataLayout>
 static void test_bracketing() {
   const auto all = [](int, int, int) { return true; };
