@@ -1077,6 +1077,25 @@ void test_product_mixed_scalars() {
   verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * z), P(1, 0)));
 }
 
+template <int DataLayout>
+static void test_scaled_full_contraction() {
+  using Tensor1 = Tensor<float, 1, DataLayout>;
+  using Complex1 = Tensor<std::complex<float>, 1, DataLayout>;
+  const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5);
+  const float ab = a(i) * b(i);
+  VERIFY((std::is_same<decltype(0.5 * (a(i) * b(i))), double>::value));
+  VERIFY((std::is_same<decltype(a(i) * b(i) * 0.5), double>::value));
+  VERIFY_IS_EQUAL(2 * (a(i) * b(i)), 2 * ab);
+  VERIFY_IS_EQUAL(a(i) * b(i) * 2, ab * 2);
+  VERIFY_IS_EQUAL(2.f * (a(i) * b(i)), 2.f * ab);
+
+  const Complex1 y = random_tensor<Complex1>(5), z = random_tensor<Complex1>(5);
+  const std::complex<float> yz = y(i) * z(i);
+  const std::complex<float> left = 0.5 * (y(i) * z(i)), right = y(i) * z(i) * 2;
+  VERIFY_IS_APPROX(left, 0.5f * yz);
+  VERIFY_IS_APPROX(right, 2.f * yz);
+}
+
 // a(i,j) * b(i,j) alone is a scalar, so the product compiles only in the parentheses given.
 template <int DataLayout>
 static void test_scaled_parentheses() {
@@ -1251,6 +1270,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
   CALL_SUBTEST_16(test_product_index_type<ColMajor>());
   CALL_SUBTEST_16(test_product_index_type<RowMajor>());
+  CALL_SUBTEST_16(test_scaled_full_contraction<ColMajor>());
+  CALL_SUBTEST_16(test_scaled_full_contraction<RowMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
