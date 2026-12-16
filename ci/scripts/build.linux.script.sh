@@ -418,10 +418,22 @@ if [[ -n "${deps}" ]]; then
   # job that `needs:` the build job downloads the artifacts of every shard into
   # one build directory.  This exists because one artifact of the instrumented
   # sanitizer executables exceeds GitLab's 1 GB upload limit.
+  # A list shorter than CI_NODE_TOTAL leaves the last shards empty, which is
+  # not a failure.  An index outside 1..CI_NODE_TOTAL would also select
+  # nothing, so it fails rather than pass as an empty shard.
   if (( ${CI_NODE_TOTAL:-1} > 1 )); then
+    if [[ ! "${CI_NODE_INDEX:-}" =~ ^[1-9][0-9]*$ ]] || (( CI_NODE_INDEX > CI_NODE_TOTAL )); then
+      echo "Invalid CI_NODE_INDEX '${CI_NODE_INDEX:-}' for CI_NODE_TOTAL=${CI_NODE_TOTAL}." >&2
+      cd ${rootdir}
+      exit 1
+    fi
     shuffled_deps=$(echo "$shuffled_deps" \
       | awk -v n="${CI_NODE_TOTAL}" -v k="${CI_NODE_INDEX}" '(NR - 1) % n == k - 1')
     echo "Shard ${CI_NODE_INDEX} of ${CI_NODE_TOTAL}."
+    if [[ -z "$shuffled_deps" ]]; then
+      echo "No targets fall to this shard."
+      shuffled=true
+    fi
   fi
   if [[ -n "$shuffled_deps" ]]; then
     ndeps=$(echo "$shuffled_deps" | wc -l)
