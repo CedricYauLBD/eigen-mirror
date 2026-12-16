@@ -101,9 +101,9 @@ static_assert(kSmeGemvPanelCols % 16 == 0, "a panel holds whole batches of 16 or
 // With 4-column batches (a column stride past L1), wider panels stream 6-7% slower from DRAM on Apple M4.
 static constexpr Index kSmeGemvNarrowPanelCols = 16;
 static_assert(kSmeGemvNarrowPanelCols % 4 == 0, "a narrow panel holds whole batches of 4 columns");
-// Row blocks of eight chunks lose to four on Apple M4 below 8 columns (9 for float) or a 64 KiB matrix.
+// Row blocks of eight chunks lose to four on Apple M4 below 8 columns (14 for float) or a 64 KiB matrix.
 static constexpr Index kSmeGemvEightChunkMinCols = 8;
-static constexpr Index kSmeGemvEightChunkMinColsFloat = 9;
+static constexpr Index kSmeGemvEightChunkMinColsFloat = 14;
 static constexpr std::size_t kSmeGemvEightChunkMinBytes = 65536;
 static constexpr Index kSmeGemvSplitChunks = 2;
 
@@ -130,7 +130,8 @@ EIGEN_ALWAYS_INLINE svfloat64_t sme_gemv_splat(std::uint64_t bits) __arm_streami
   return svreinterpret_f64_u64(svdup_n_u64(bits));
 }
 
-// Set s of chunk g (accumulator s * G + g in tiles 0-3, y in 4-7) sums columns s, s + S, ...: <= block_cols a fold.
+// Set s of chunk g (accumulator s * G + g in tiles 0-3, y in 4-7) sums columns s, s + S, ... of a window:
+// at most block_cols per fold.
 template <int G, int S, bool Stagger, typename Scalar, typename Index>
 __arm_new("za") __arm_locally_streaming
     EIGEN_DONT_INLINE void sme_gemv_kernel(Index rows, Index cols, const Scalar* a, Index stride, const Scalar* x,
