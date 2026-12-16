@@ -148,6 +148,24 @@ static void BM_IndexedContraction(benchmark::State& state) {
       benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
 }
 
+// --- A shuffled sum in indexed notation: no contraction, so small n times the assignment itself ---
+static void BM_IndexedSum(benchmark::State& state) {
+  const int n = state.range(0);
+
+  Tensor<Scalar, 2> A(n, n), B(n, n), R(n, n);
+  A.setRandom();
+  B.setRandom();
+
+  TensorIndex<0> i;
+  TensorIndex<1> j;
+
+  for (auto _ : state) {
+    R(j, i) = A(i, j) + B(i, j);
+    benchmark::DoNotOptimize(R.data());
+    benchmark::ClobberMemory();
+  }
+}
+
 // --- Chains of n x n factors and a last factor of n x 8, so that contracting from the right is cheapest ---
 // form 0: indexed notation; 1: contract() left to right; 2: contract() from the right.
 static void BM_IndexedChain(benchmark::State& state) {
@@ -277,6 +295,7 @@ static void BM_ContractionTyped(benchmark::State& state) {
 BENCHMARK(BM_Contraction) CONTRACTION_SIZES;
 BENCHMARK(BM_Contraction_RowMajor) CONTRACTION_SIZES;
 BENCHMARK(BM_IndexedContraction) CONTRACTION_SIZES;
+BENCHMARK(BM_IndexedSum)->RangeMultiplier(4)->Range(4, 1024);
 BENCHMARK(BM_IndexedChain)->ArgsProduct({{16, 64, 256, 512}, {3, 4}, {0, 1, 2}});
 BENCHMARK(BM_Contraction_ThreadPool) CONTRACTION_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK(BM_BatchContraction) BATCH_SIZES;
