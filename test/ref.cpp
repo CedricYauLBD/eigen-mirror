@@ -746,6 +746,55 @@ void test_cref_partially_dynamic_transpose() {
   VERIFY_IS_EQUAL(Ref<const RowVector3d>(row + row), RowVector3d(v.transpose()));
 }
 
+// The evaluator of a Ref<const T, AlignedN> issues N-byte aligned loads, including on the temporary that holds a copy
+// of the argument, wherever the Ref itself lives. Padding shifts the Ref relative to its stack slot.
+template <typename PlainObject, int Alignment, typename Arg>
+void check_cref_temporary_alignment(const Arg &arg, const typename PlainObject::Scalar *source) {
+  using Scalar = typename PlainObject::Scalar;
+  using R = Ref<const PlainObject, Alignment>;
+  const PlainObject expected = arg;
+  const Scalar expected_sum = expected.sum();
+  const Scalar expected_sq = expected.cwiseProduct(expected).sum();
+  auto check = [&](const R &x) {
+    VERIFY(x.data() != source);  // the argument cannot be referenced, so x holds a copy
+    VERIFY_IS_EQUAL(std::uintptr_t(x.data()) % Alignment, std::uintptr_t(0));
+    VERIFY_IS_EQUAL(x.sum(), expected_sum);
+    VERIFY_IS_EQUAL(x.cwiseProduct(x).sum(), expected_sq);
+    VERIFY_IS_EQUAL(PlainObject(x), expected);
+  };
+  struct Padded8 {
+    char pad[8];
+    R ref;
+    explicit Padded8(const Arg &a) : ref(a) {}
+  };
+  struct Padded16 {
+    char pad[16];
+    R ref;
+    explicit Padded16(const Arg &a) : ref(a) {}
+  };
+  check(arg);
+  Padded8 p8(arg);
+  check(p8.ref);
+  Padded16 p16(arg);
+  check(p16.ref);
+  // Moving a Ref that owns its copy re-establishes the alignment in the destination.
+  R moved(std::move(p8.ref));
+  check(moved);
+}
+
+template <typename PlainObject, int Alignment>
+void test_cref_temporary_alignment() {
+  using Scalar = typename PlainObject::Scalar;
+  const Index n = PlainObject::SizeAtCompileTime == Dynamic ? 6 : PlainObject::SizeAtCompileTime;
+  const PlainObject v = PlainObject::Random(n);
+  // An expression, a plain object less aligned than Alignment, and an unaligned Map.
+  check_cref_temporary_alignment<PlainObject, Alignment>(v * Scalar(2), nullptr);
+  check_cref_temporary_alignment<PlainObject, Alignment>(v, v.data());
+  VectorX<Scalar> buffer = VectorX<Scalar>::Random(n + 1);
+  Map<const PlainObject> unaligned(buffer.data() + 1, n);
+  check_cref_temporary_alignment<PlainObject, Alignment>(unaligned, buffer.data() + 1);
+}
+
 EIGEN_DECLARE_TEST(ref) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(ref_vector(Matrix<float, 1, 1>()));
@@ -815,4 +864,9 @@ EIGEN_DECLARE_TEST(ref) {
   CALL_SUBTEST_12(
       (test_cref_vector_reallocation<Matrix<AnnoyingScalar, Dynamic, 1>>(VectorXf::Random(5).cast<AnnoyingScalar>())));
   CALL_SUBTEST_12(test_cref_move_may_throw());
+  CALL_SUBTEST_12((test_cref_temporary_alignment<Matrix<float, 6, 1>, 16>()));
+  CALL_SUBTEST_12((test_cref_temporary_alignment<Matrix<float, Dynamic, 1, 0, 6, 1>, 16>()));
+  CALL_SUBTEST_12((test_cref_temporary_alignment<Vector3d, 16>()));
+  CALL_SUBTEST_12((test_cref_temporary_alignment<Matrix<float, 10, 1>, 32>()));
+  CALL_SUBTEST_12((test_cref_temporary_alignment<Matrix<double, 5, 1>, 64>()));
 }

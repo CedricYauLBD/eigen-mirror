@@ -449,7 +449,13 @@ class Ref<const TPlainObjectType, Options, StrideType>
   }
 
  protected:
-  TPlainObjectType m_object;
+  // The evaluator of Ref assumes Options & AlignedMask bytes of alignment, so an inline copy must honor it.
+  // (A heap copy gets EIGEN_DEFAULT_ALIGN_BYTES from the allocator.)
+  static constexpr int kRequestedAlignment = int(Options) & int(AlignedMask);
+  static constexpr int kObjectAlignment = kRequestedAlignment > int(alignof(TPlainObjectType))
+                                              ? kRequestedAlignment
+                                              : int(alignof(TPlainObjectType));
+  EIGEN_ALIGN_TO_BOUNDARY(kObjectAlignment) TPlainObjectType m_object;
 };
 
 }  // end namespace Eigen
