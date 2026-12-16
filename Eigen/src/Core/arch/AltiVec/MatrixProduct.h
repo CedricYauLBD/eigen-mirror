@@ -3192,6 +3192,7 @@ void gemmbfloat16(const DataMapper& res, const bfloat16* indexA, const bfloat16*
 
   convertArrayBF16toF32<DataMapper>(result, cols, rows, res);
   convertArrayPointerBF16toF32(indexB2, 1, sizeB, const_cast<bfloat16*>(indexB));
+  std::fill_n(indexB2 + sizeB, 8, 0.0f);
 
   Index bigSuffix = 2 * 8 * (strideA - offsetA);
   float* indexBF32 = indexB2 + 4 * offsetB;
