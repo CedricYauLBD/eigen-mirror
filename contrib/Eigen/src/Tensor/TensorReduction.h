@@ -725,7 +725,6 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
           ++reduceIndex;
         } else {
           m_preservedStrides[outputIndex] = input_strides[i];
-          m_output_to_input_dim_map[outputIndex] = i;
           ++outputIndex;
         }
       }
@@ -1077,8 +1076,6 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
   array<Index, (std::max)(NumOutputDims, 1)> m_outputStrides;
   array<internal::TensorIntDivisor<Index>, (std::max)(NumOutputDims, 1)> m_fastOutputStrides;
   array<Index, (std::max)(NumPreservedStrides, 1)> m_preservedStrides;
-  // Map from output to input dimension index.
-  array<Index, (std::max)(NumOutputDims, 1)> m_output_to_input_dim_map;
   // How many values go into each reduction
   Index m_numValuesToReduce;
 
