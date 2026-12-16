@@ -1036,6 +1036,24 @@ static void test_product_const_scalar() {
   verify_indexed(r, contract(contract(a, b, P(1, 0)), c, P(1, 0)));
 }
 
+template <int DataLayout>
+static void test_product_index_type() {
+  using P = IndexPair<int>;
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  using IntTensor2 = Tensor<float, 2, DataLayout, int>;
+  const IntTensor2 a = random_tensor<IntTensor2>(3, 4), b = random_tensor<IntTensor2>(4, 5),
+                   c = random_tensor<IntTensor2>(5, 2);
+  const Tensor2 expected = contract(contract(a, b, P(1, 0)), c, P(1, 0));
+  IntTensor2 r(3, 2);
+  r(i, l) = a(i, j) * b(j, k) * c(k, l);
+  verify_indexed(Tensor2(TensorMap<Tensor2>(r.data(), 3, 2)), expected);
+
+  const Tensor2 b_long = b;
+  Tensor2 r_long(3, 2);
+  r_long(i, l) = a(i, j) * b_long(j, k) * c(k, l);
+  verify_indexed(r_long, expected);
+}
+
 // ColMajor with the real factors first: contract() compiles a real by complex product in that order only.
 void test_product_mixed_scalars() {
   using P = IndexPair<int>;
@@ -1208,6 +1226,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_15(test_bracketing<RowMajor>());
   CALL_SUBTEST_16(test_product_const_scalar<ColMajor>());
   CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
+  CALL_SUBTEST_16(test_product_index_type<ColMajor>());
+  CALL_SUBTEST_16(test_product_index_type<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
   CALL_SUBTEST_16(test_destination_size<ColMajor>());
   CALL_SUBTEST_16(test_destination_size<RowMajor>());

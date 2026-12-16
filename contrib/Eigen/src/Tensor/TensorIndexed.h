@@ -478,6 +478,7 @@ template <typename Expr, int... IndexIds, DimensionIndex... BoundDims>
 struct indexed_list<IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...>> {
   using Indices = sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>;
   using Scalar = std::remove_const_t<typename remove_all_t<Expr>::Scalar>;
+  using Index = typename remove_all_t<Expr>::Index;
   static constexpr int DataLayout = traits<remove_all_t<Expr>>::Layout;
   static constexpr std::array<int, sizeof...(IndexIds)> ids() { return {{IndexIds...}}; }
   static constexpr std::array<DimensionIndex, sizeof...(IndexIds)> dims() { return {{BoundDims...}}; }
@@ -518,9 +519,9 @@ template <typename T, int... IndexIds, DimensionIndex... BoundDims, size_t... Is
 IndexedTensor<T, BoundTensorIndex<IndexIds, DimensionIndex(Is)>...> indexed_in_order(
     sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, std::index_sequence<Is...>);
 // [L,R) of a product contracted into Owned, with View its dimensions in id order.
-template <typename Scalar, int Layout, typename Indices>
+template <typename Scalar, int Layout, typename IndexType, typename Indices>
 struct TensorIndexInterval {
-  using Owned = Tensor<Scalar, indexed_size(Indices{}), Layout>;
+  using Owned = Tensor<Scalar, indexed_size(Indices{}), Layout, IndexType>;
   using View = decltype(indexed_in_order<Owned>(Indices{}, std::make_index_sequence<indexed_size(Indices{})>{}));
 };
 // out = r, the dimensions of out in id order.
@@ -631,7 +632,7 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
       typename indexed_product_scalar<decltype(std::tuple_cat(
           std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...))>::
           type,
-      First::DataLayout,
+      First::DataLayout, std::common_type_t<typename indexed_list<Factors>::Index...>,
       decltype(indexed_merge(uncontracted_of<Fs, L, R>(typename indexed_list<Factors>::Indices{})...))>;
   template <int L, int R>
   using Interval = decltype(make_interval<L, R>());
