@@ -27,6 +27,11 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     ThreadPoolTempl* pool = nullptr;  // Parent pool, or null for normal threads.
     uint64_t rand = 0;                // Random generator state.
     int thread_id = -1;               // Worker thread index in pool.
+    // Tasks that ScheduleWithHint() runs in place because a queue was full, nested on this thread's stack.
+    int inline_depth = 0;
+    // Set while inline_depth > 0: where ScheduleWithHint() parks tasks beyond kMaxInlineDepth. Owned by the
+    // outermost in-place run.
+    std::vector<Task>* deferred = nullptr;
   };
 
   struct ThreadData {
@@ -163,7 +168,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
         ec_.Notify(false);
       }
     } else {
-      env_.ExecuteTask(t);  // Push failed, execute directly.
+      ExecuteWhenQueueFull(pt, std::move(t));
     }
   }
 
@@ -339,6 +344,71 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   static int CheckedNumThreads(int num_threads) {
     eigen_assert(num_threads >= 0 && num_threads <= EventCount::kMaxWaiters);
     return num_threads;
+  }
+
+  // A task whose push found the queue full runs in place; a worker cannot wait for its own queue. Chained tasks would
+  // recurse once per link, so nesting is limited to kMaxInlineDepth per thread. A deeper task is first pushed to
+  // another queue of the pool, where a worker can run it, and parked for the outermost in-place run only if every
+  // queue is full. A parked task has not run when its ScheduleWithHint() returns, so a caller that blocks on it
+  // there can wait forever. That requires all queues full and kMaxInlineDepth nested in-place runs.
+  static constexpr int kMaxInlineDepth = 16;
+
+  struct InlineDepthGuard {
+    explicit InlineDepthGuard(PerThread* pt) : pt_(pt) { ++pt_->inline_depth; }
+    ~InlineDepthGuard() { --pt_->inline_depth; }
+    PerThread* pt_;
+  };
+
+  // Pushes `*t` to the back of some queue, starting at a random one as an external Schedule does. Returns false, with
+  // `*t` intact, if every queue is full.
+  bool TryPushToAnyQueue(PerThread* pt, Task* t) {
+    unsigned victim = Rand(&pt->rand) % static_cast<unsigned>(num_threads_);
+    for (int i = 0; i < num_threads_; ++i) {
+      *t = thread_data_[victim].queue.PushBack(std::move(*t));
+      if (!t->f) {
+        if (IsNotifyParkedThreadRequired()) ec_.Notify(false);
+        return true;
+      }
+      if (++victim == static_cast<unsigned>(num_threads_)) victim = 0;
+    }
+    return false;
+  }
+
+  // Out of line: inlined, this cold path enlarges ScheduleWithHint()'s frame and slows every successful push.
+  EIGEN_DONT_INLINE void ExecuteWhenQueueFull(PerThread* pt, Task t) {
+#ifndef EIGEN_THREAD_LOCAL
+    // Threads that are not workers of a pool share one PerThread, which cannot hold per-thread state.
+    if (pt->pool != this) {
+      env_.ExecuteTask(t);
+      return;
+    }
+#endif
+    if (pt->inline_depth >= kMaxInlineDepth) {
+      if (!TryPushToAnyQueue(pt, &t)) pt->deferred->push_back(std::move(t));
+      return;
+    }
+    if (pt->inline_depth > 0) {
+      InlineDepthGuard guard(pt);
+      env_.ExecuteTask(t);
+      return;
+    }
+    // Outermost in-place run: also runs the tasks parked beyond the depth limit. They run one at a time on this
+    // frame, so the stack does not grow with the length of the chain.
+    std::vector<Task> deferred;
+    pt->deferred = &deferred;
+    struct Reset {
+      PerThread* pt;
+      ~Reset() { pt->deferred = nullptr; }
+    } reset{pt};
+    InlineDepthGuard guard(pt);
+    env_.ExecuteTask(t);
+    // Running a batch can park more tasks; they form the next batch, which keeps the order of parking.
+    std::vector<Task> batch;
+    while (!deferred.empty()) {
+      batch.swap(deferred);
+      for (const Task& next : batch) env_.ExecuteTask(next);
+      batch.clear();
+    }
   }
 
   Environment env_;
