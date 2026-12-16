@@ -1066,6 +1066,29 @@ void test_product_mixed_scalars() {
   verify_indexed(out, contract(contract(a, y, P(1, 0)), z, P(1, 0)));
   out(i, l) = a(i, j) * b(j, k) * z(k, l);
   verify_indexed(out, contract(contract(a, b, P(1, 0)), z, P(1, 0)));
+
+  const std::complex<float> s(2.f, 1.f);
+  Complex2 ay(3, 5);
+  ay(i, k) = s * (a(i, j) * y(j, k));
+  verify_indexed(ay, contract(a, Complex2(s * y), P(1, 0)));
+  ay(i, k) = (a(i, j) * y(j, k)) * s;
+  verify_indexed(ay, contract(a, Complex2(s * y), P(1, 0)));
+  out(i, l) = s * (a(i, j) * b(j, k) * z(k, l));
+  verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * z), P(1, 0)));
+}
+
+// a(i,j) * b(i,j) alone is a scalar, so the product compiles only in the parentheses given.
+template <int DataLayout>
+static void test_scaled_parentheses() {
+  using P = IndexPair<int>;
+  using Tensor1 = Tensor<float, 1, DataLayout>;
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 a = random_tensor<Tensor2>(3, 4), b = random_tensor<Tensor2>(3, 4);
+  const Tensor1 v = random_tensor<Tensor1>(5);
+  const Tensor<float, 0, DataLayout> ab = a.contract(b, Eigen::array<P, 2>{{P(0, 0), P(1, 1)}});
+  Tensor1 r(5);
+  r(k) = 2.f * (a(i, j) * (b(i, j) * v(k)));
+  verify_indexed(r, Tensor1((2.f * ab()) * v));
 }
 
 // The destination on the right-hand side, in another index order.
@@ -1228,6 +1251,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_const_scalar<RowMajor>());
   CALL_SUBTEST_16(test_product_index_type<ColMajor>());
   CALL_SUBTEST_16(test_product_index_type<RowMajor>());
+  CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
+  CALL_SUBTEST_16(test_scaled_parentheses<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
   CALL_SUBTEST_16(test_destination_size<ColMajor>());
   CALL_SUBTEST_16(test_destination_size<RowMajor>());
