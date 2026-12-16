@@ -377,6 +377,13 @@ class AutoDiffScalar
 
 namespace internal {
 
+// Convert internal indices without changing overload resolution for user-provided integers.
+template <typename DerivativeType, typename IndexType>
+struct scalar_index_argument<AutoDiffScalar<DerivativeType>, IndexType> {
+  using Real = typename AutoDiffScalar<DerivativeType>::Real;
+  using type = std::conditional_t<std::is_floating_point<Real>::value, Real, IndexType>;
+};
+
 template <typename DerivativeType>
 struct auto_diff_special_op<DerivativeType, true> {
   using DerType = remove_all_t<DerivativeType>;

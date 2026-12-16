@@ -456,7 +456,17 @@ void check_complex_derivative_scaling() {
   VERIFY_IS_EQUAL(y.value(), std::complex<double>(2, 0));
 }
 
+void check_integral_construction() {
+  const auto x = internal::scalar_from_index<AutoDiffScalar<Vector2d>>(Index(3));
+  VERIFY_IS_EQUAL(x.value(), 3.0);
+  VERIFY_IS_EQUAL(x.derivatives(), Vector2d::Zero());
+  const auto y = internal::scalar_from_index<AutoDiffScalar<VectorXcd>>(Index(2));
+  VERIFY_IS_EQUAL(y.value(), std::complex<double>(2, 0));
+  VERIFY_IS_EQUAL(y.derivatives().size(), 0);
+}
+
 EIGEN_DECLARE_TEST(autodiff_scalar) {
+  CALL_SUBTEST_1(check_integral_construction());
   CALL_SUBTEST_1(check_complex_derivative_scaling());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_atan2<float>());
