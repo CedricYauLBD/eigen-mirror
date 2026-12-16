@@ -641,6 +641,10 @@ struct TensorContractionEvaluatorBase {
     // in the matrix as they are in the tensor. This is not the case for
     // contracting axes. As the contracting axes must be of the same size in
     // each tensor, we'll only look at the first tensor here.
+    // After sorting by LHS axis, check for leading or trailing contracted axes for direct GEMV.
+    m_lhs_contracted_dims_leading = true;
+    m_rhs_contracted_dims_trailing = true;
+    constexpr int rhs_trail_start = RDims - ContractDims;
     m_rhs_inner_dim_contiguous = true;
     m_rhs_inner_dim_reordered = false;
     for (int i = 0; i < ContractDims; i++) {
@@ -658,26 +662,11 @@ struct TensorContractionEvaluatorBase {
       if (i > 0 && right < eval_op_indices[i - 1].second) {
         m_rhs_inner_dim_reordered = true;
       }
-      if (right != i) {
-        m_rhs_inner_dim_contiguous = false;
-      }
+      if (left != i) m_lhs_contracted_dims_leading = false;
+      if (right != i) m_rhs_inner_dim_contiguous = false;
+      if (right != rhs_trail_start + i) m_rhs_contracted_dims_trailing = false;
     }
     eigen_assert(!m_rhs_inner_dim_reordered || (ContractDims > 1 && !m_rhs_inner_dim_contiguous));
-
-    // After the sort above, eval_op_indices[*].first is in ascending order. The
-    // contracted LHS dims are the contiguous prefix of storage iff that prefix
-    // is exactly {0, 1, ..., ContractDims-1}. Similarly for the RHS — and we
-    // also detect the "contracted dims at the trailing end" case, which
-    // matters when LHS/RHS were swapped at the type level for RowMajor inputs.
-    m_lhs_contracted_dims_leading = true;
-    m_rhs_contracted_dims_leading = true;
-    m_rhs_contracted_dims_trailing = true;
-    const int rhs_trail_start = RDims - ContractDims;
-    for (int i = 0; i < ContractDims; i++) {
-      if (eval_op_indices[i].first != i) m_lhs_contracted_dims_leading = false;
-      if (eval_op_indices[i].second != i) m_rhs_contracted_dims_leading = false;
-      if (eval_op_indices[i].second != rhs_trail_start + i) m_rhs_contracted_dims_trailing = false;
-    }
 
     // If the layout is RowMajor, we need to reverse the m_dimensions
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(RowMajor)) {
@@ -790,7 +779,7 @@ struct TensorContractionEvaluatorBase {
     //
     //   m_i_size == 1: RowMajor inputs (lines 431-434 swap LHS/RHS at the type
     //         level, so the matrix is m_rightImpl).
-    //     (C) m_rhs_contracted_dims_leading: contracted dims at contiguous end
+    //     (C) m_rhs_inner_dim_contiguous: contracted dims at contiguous end
     //         of (eval-)RHS. RowMajor view of m_rightImpl.
     //     (D) m_rhs_contracted_dims_trailing: contracted dims at non-contiguous
     //         end. ColMajor view of m_rightImpl.
@@ -816,7 +805,7 @@ struct TensorContractionEvaluatorBase {
       }
     } else if (this->m_i_size == 1 && m_leftImpl.data() != nullptr && m_rightImpl.data() != nullptr) {
       EIGEN_IF_CONSTEXPR (types_match) {
-        if (m_rhs_contracted_dims_leading) {
+        if (m_rhs_inner_dim_contiguous) {
           if (internal::GemvDirectDispatcher<types_match, RowMajor, true>::run(this, buffer)) {
             return;
           }
@@ -1130,7 +1119,6 @@ struct TensorContractionEvaluatorBase {
   // form a contiguous block at the leading or trailing end of storage. Used
   // by evalProductSequential to pick a direct GEMV path when applicable.
   bool m_lhs_contracted_dims_leading;
-  bool m_rhs_contracted_dims_leading;
   bool m_rhs_contracted_dims_trailing;
 
   left_nocontract_t m_i_strides{};
