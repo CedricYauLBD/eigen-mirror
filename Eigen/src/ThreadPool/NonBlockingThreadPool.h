@@ -350,9 +350,12 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   // stack of records, one per fork that is active on its thread.
   friend class ForkJoinScheduler;
 
+  struct ForkStack;
+
   struct ForkRecord {
     // (generation << 1) | claimed. The generation grows by one with each fork that uses the record.
     std::atomic<uint64_t> state{0};
+    ForkStack* stack = nullptr;  // The stack that owns this record.
     // Written before `state` is published, read only after winning the claim.
     void* ctx = nullptr;
     void (*run)(void*) = nullptr;
@@ -361,18 +364,34 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   struct ForkStack {
     std::vector<std::unique_ptr<ForkRecord>> records;
     size_t depth = 0;  // Records in use. Touched only by the owning worker.
+    // Offers scheduled from this worker whose task has not started yet, claimed or not. A worker that forks faster
+    // than it pops leaves claimed offers in its own queue as no-ops. Unbounded, they fill the queue, and every later
+    // Schedule() from the worker, a user's included, then runs its task in place.
+    std::atomic<int> outstanding{0};
   };
 
-  // Returns the next free record of the calling worker's stack, or null if the caller is not a worker of this pool.
-  // Each non-null result must be paired with ExitFork() on the same thread.
+  // Bound on ForkStack::outstanding, well below the queue capacity. A fork past it runs both halves itself.
+  static constexpr int kMaxOutstandingForks = 64;
+
+  // Returns the next free record of the calling worker's stack, or null if the caller should not offer the right half
+  // of a fork: it is not a worker of this pool, or it already has kMaxOutstandingForks offers that have not started.
+  // Each non-null result must be paired with ExitFork() on the same thread, and with one task that calls
+  // StartForkTask() when it starts.
   ForkRecord* EnterFork(ForkStack** stack) {
     PerThread* pt = GetPerThread();
     if (pt->pool != this) return nullptr;
     ForkStack* st = &fork_stacks_[pt->thread_id];
-    if (st->depth == st->records.size()) st->records.emplace_back(new ForkRecord);
+    if (st->outstanding.load(std::memory_order_relaxed) >= kMaxOutstandingForks) return nullptr;
+    if (st->depth == st->records.size()) {
+      st->records.emplace_back(new ForkRecord);
+      st->records.back()->stack = st;
+    }
+    st->outstanding.fetch_add(1, std::memory_order_relaxed);
     *stack = st;
     return st->records[st->depth++].get();
   }
+
+  static void StartForkTask(ForkRecord* record) { record->stack->outstanding.fetch_sub(1, std::memory_order_relaxed); }
 
   void ExitFork(ForkStack* stack) { --stack->depth; }
 
