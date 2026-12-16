@@ -16,6 +16,8 @@
 
 namespace Eigen {
 
+class ForkJoinScheduler;
+
 template <typename Environment>
 class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
  public:
@@ -48,6 +50,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
             // threads and number of spinning threads. The constant was picked based on a fair dice roll, tune it.
             allow_spinning && num_threads_ > 0 ? kSpinCount / kMaxSpinningThreads / num_threads_ : 0),
         thread_data_(num_threads_),
+        fork_stacks_(new ForkStack[num_threads_]),
         all_coprimes_(num_threads_),
         waiters_(num_threads_),
         global_steal_partition_(EncodePartition(0, num_threads_)),
@@ -341,11 +344,44 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     return num_threads;
   }
 
+  // Hooks for ForkJoinScheduler. A fork offers its right half to the pool through a task that names a ForkRecord and a
+  // generation. The record belongs to the pool and outlives the task: if the forking thread runs the half itself,
+  // and returns, the task still sitting in a queue finds a newer generation and does nothing. Each worker keeps a
+  // stack of records, one per fork that is active on its thread.
+  friend class ForkJoinScheduler;
+
+  struct ForkRecord {
+    // (generation << 1) | claimed. The generation grows by one with each fork that uses the record.
+    std::atomic<uint64_t> state{0};
+    // Written before `state` is published, read only after winning the claim.
+    void* ctx = nullptr;
+    void (*run)(void*) = nullptr;
+  };
+
+  struct ForkStack {
+    std::vector<std::unique_ptr<ForkRecord>> records;
+    size_t depth = 0;  // Records in use. Touched only by the owning worker.
+  };
+
+  // Returns the next free record of the calling worker's stack, or null if the caller is not a worker of this pool.
+  // Each non-null result must be paired with ExitFork() on the same thread.
+  ForkRecord* EnterFork(ForkStack** stack) {
+    PerThread* pt = GetPerThread();
+    if (pt->pool != this) return nullptr;
+    ForkStack* st = &fork_stacks_[pt->thread_id];
+    if (st->depth == st->records.size()) st->records.emplace_back(new ForkRecord);
+    *stack = st;
+    return st->records[st->depth++].get();
+  }
+
+  void ExitFork(ForkStack* stack) { --stack->depth; }
+
   Environment env_;
   const int num_threads_;
   const bool allow_spinning_;
   const int spin_count_;
   MaxSizeVector<ThreadData> thread_data_;
+  std::unique_ptr<ForkStack[]> fork_stacks_;
   MaxSizeVector<MaxSizeVector<unsigned>> all_coprimes_;
   MaxSizeVector<EventCount::Waiter> waiters_;
   unsigned global_steal_partition_;

@@ -64,9 +64,7 @@ class ForkJoinScheduler {
   // granularity. `do_func` should be of type `std::function<void(Index,
   // Index)>`. `done()` is called exactly once after all tasks have been executed.
   //
-  // WARNING: like `ParallelFor` below, scheduling nested `ParallelForAsync`
-  // calls (one task body invokes ParallelForAsync on the same pool) can deadlock
-  // because `ForkJoin`'s help-while-waiting loop is not reentrancy-aware.
+  // Does not block the caller, so it may be called from a task of `thread_pool`.
   template <typename DoFnType, typename DoneFnType, typename ThreadPoolEnv>
   static void ParallelForAsync(Index start, Index end, Index granularity, DoFnType&& do_func, DoneFnType&& done,
                                ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
@@ -84,7 +82,8 @@ class ForkJoinScheduler {
 
   // Synchronous variant of ParallelForAsync.
   // WARNING: Making nested calls to `ParallelFor`, e.g., calling `ParallelFor` inside a task passed into another
-  // `ParallelFor` call, may lead to deadlocks due to how task stealing is implemented.
+  // `ParallelFor` call, may lead to deadlocks: the calling worker blocks until the loop finishes, and when every worker
+  // of the pool does so, none is left to run the loop's tasks.
   template <typename DoFnType, typename ThreadPoolEnv>
   static void ParallelFor(Index start, Index end, Index granularity, DoFnType&& do_func,
                           ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
@@ -96,23 +95,66 @@ class ForkJoinScheduler {
   }
 
  private:
-  // Schedules `right_thunk`, runs `left_thunk`, and runs other tasks until `right_thunk` has finished.
+  // Runs `left_thunk` and `right_thunk`, possibly in parallel. `right_thunk` is offered to the pool; after
+  // `left_thunk` the caller runs it unless another thread has claimed it, and then waits for that thread. It never
+  // runs unrelated pool tasks meanwhile: one that blocks until this call returns could never be released. A waiting
+  // thread waits only for a claimed, hence running, smaller subtree, wherever the offered task sits, so no pool size
+  // deadlocks. That task can outlive this call in a queue, so it names a pool-owned record and a generation, and
+  // touches this frame only after winning the claim.
   template <typename LeftType, typename RightType, typename ThreadPoolEnv>
   static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
-    using Task = typename ThreadPoolTempl<ThreadPoolEnv>::Task;
-    std::atomic<bool> right_done(false);
-    auto execute_right = [&right_thunk, &right_done]() {
+    using Pool = ThreadPoolTempl<ThreadPoolEnv>;
+    typename Pool::ForkStack* stack = nullptr;
+    typename Pool::ForkRecord* record = thread_pool->EnterFork(&stack);
+    if (record == nullptr) {
+      // Not a worker of this pool, which happens only when a full queue ran the enclosing task in place.
+      std::forward<LeftType>(left_thunk)();
       std::forward<RightType>(right_thunk)();
-      right_done.store(true, std::memory_order_release);
-    };
-    thread_pool->Schedule(std::move(execute_right));
-    std::forward<LeftType>(left_thunk)();
-    Task task;
-    while (!right_done.load(std::memory_order_acquire)) {
-      thread_pool->MaybeGetTask(&task);
-      if (task.f) task.f();
+      return;
     }
+    struct Right {
+      RightType* thunk;
+      std::atomic<bool> done;
+    } right{&right_thunk, {false}};
+    const uint64_t generation = (record->state.load(std::memory_order_relaxed) >> 1) + 1;
+    record->ctx = &right;
+    record->run = [](void* ctx) {
+      Right* r = static_cast<Right*>(ctx);
+      std::forward<RightType> (*r->thunk)();
+      r->done.store(true, std::memory_order_release);
+    };
+    record->state.store(generation << 1, std::memory_order_release);
+    thread_pool->Schedule(ForkTask<Pool>{record, generation});
+
+    std::forward<LeftType>(left_thunk)();
+
+    uint64_t unclaimed = generation << 1;
+    if (record->state.compare_exchange_strong(unclaimed, (generation << 1) | 1, std::memory_order_acq_rel,
+                                              std::memory_order_relaxed)) {
+      std::forward<RightType>(right_thunk)();
+    } else {
+      for (int spins = 0; !right.done.load(std::memory_order_acquire); ++spins) {
+        if (spins >= kSpinsBeforeYield) EIGEN_THREAD_YIELD();
+      }
+    }
+    thread_pool->ExitFork(stack);
   }
+
+  static constexpr int kSpinsBeforeYield = 64;
+
+  // The task that offers the right half of a fork to the pool. It is two words, so std::function stores it in place.
+  template <typename Pool>
+  struct ForkTask {
+    typename Pool::ForkRecord* record;
+    uint64_t generation;
+    void operator()() const {
+      uint64_t unclaimed = generation << 1;
+      if (record->state.compare_exchange_strong(unclaimed, (generation << 1) | 1, std::memory_order_acq_rel,
+                                                std::memory_order_relaxed)) {
+        record->run(record->ctx);
+      }
+    }
+  };
 
   static Index ComputeMidpoint(Index start, Index end, Index granularity) {
     // Typical workloads choose initial values of `{start, end, granularity}` such that `end - start` and
