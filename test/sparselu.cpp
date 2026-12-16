@@ -336,19 +336,24 @@ void test_sparselu_factor_entry_count() {
   const SpMat small = arrowhead(150);
   Solver solver(small);
   VERIFY(solves(solver, small));
-  // The arrays cannot grow past the largest position: the factorization fails and says so.
-  solver.compute(arrowhead(300));
-  VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
-  VERIFY(solver.lastErrorMessage().find("UNABLE TO EXPAND MEMORY") != std::string::npos);
-  // The solver recovers.
-  solver.compute(small);
-  VERIFY(solves(solver, small));
+  // The arrays cannot grow past the largest position: the factorization fails and says so. For n = 300 the initial
+  // length estimate min(fill * (nnz + 1) / n, n) n is below 32767, and the arrays grow to the limit. For n = 600 the
+  // estimate is 59 * 600 = 35400, and memInit() has to cap it.
+  for (const Index n : {Index(300), Index(600)}) {
+    solver.compute(arrowhead(n));
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+    VERIFY(solver.lastErrorMessage().find("UNABLE TO EXPAND MEMORY") != std::string::npos);
+    // The solver recovers.
+    solver.compute(small);
+    VERIFY(solves(solver, small));
+  }
 }
 
 // The number of entries of U, nnzU(), includes the triangular blocks of the supernodes, which the factor stores with L,
 // and can exceed StorageIndex while every array of the factor fits. Here the dense upper triangle of the 256 x 256
-// matrix has 32896 entries, the sparse U holds only the 255 above the supernode, and short counts up to 32767.
-// The map of U was given the count of all entries, which StorageIndex cannot hold.
+// matrix has 32896 entries. Every column is its own supernode, so L has 2 n - 1 = 511 entries and U holds the 32640
+// above the diagonal in its sparse part, below the 32767 that short counts, while the 256 diagonal entries live in the
+// supernodes. The map of U was given the count of all entries, which StorageIndex cannot hold.
 void test_sparselu_unnumbered_u_entries() {
   using SpMat = SparseMatrix<double, ColMajor, short>;
   using Solver = SparseLU<SpMat, NaturalOrdering<short>>;
@@ -367,6 +372,7 @@ void test_sparselu_unnumbered_u_entries() {
   const SpMat A = matrix(n);
   Solver solver(A);
   VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_EQUAL(solver.nnzL(), 2 * n - 1);
   VERIFY_IS_EQUAL(solver.nnzU(), n * (n + 1) / 2);
   VERIFY(solver.nnzU() > Index(NumTraits<short>::highest()));
   const VectorXd b = A * VectorXd::LinSpaced(n, 1.0, 2.0);
