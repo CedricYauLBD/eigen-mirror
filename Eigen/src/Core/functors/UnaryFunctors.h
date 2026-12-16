@@ -332,6 +332,8 @@ struct functor_traits<scalar_imag_op<Scalar>> {
  */
 template <typename Scalar>
 struct scalar_real_ref_op {
+  // The result is a sub-object at a fixed offset in the argument; see view_functor_has_direct_access.
+  using IsFixedOffsetView = std::true_type;
   using result_type = typename NumTraits<Scalar>::Real;
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const result_type& operator()(const Scalar& a) const {
     return numext::real_ref(a);
@@ -352,6 +354,8 @@ struct functor_traits<scalar_real_ref_op<Scalar>> {
  */
 template <typename Scalar>
 struct scalar_imag_ref_op {
+  // The result is a sub-object at a fixed offset in the argument; see view_functor_has_direct_access.
+  using IsFixedOffsetView = std::true_type;
   // For a real Scalar, numext::imag_ref returns the temporary RealScalar(0) by value; binding it to the
   // reference return types below would dangle (issue #3096). Real-valued objects get a read-only zero
   // expression from imag() instead (see NonConstImagReturnType in CommonCwiseUnaryOps.inc).
