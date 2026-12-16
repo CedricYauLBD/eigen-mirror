@@ -24,6 +24,11 @@ struct traits<CwiseUnaryView<ViewOp, MatrixType, StrideType> > : traits<MatrixTy
   using Scalar = remove_cvref_t<ScalarRef>;
   using MatrixTypeNested = typename MatrixType::Nested;
   using MatrixTypeNested_ = remove_all_t<MatrixTypeNested>;
+  // The strides of a direct-access view are those of the nested expression times sizeof(NestedScalar) / sizeof(Scalar).
+  static_assert(
+      !view_functor_has_direct_access<ViewOp>::value ||
+          sizeof(typename traits<MatrixType>::Scalar) % sizeof(Scalar) == 0,
+      "A view functor declared fixed-offset needs sizeof(nested scalar) to be a multiple of sizeof(view scalar).");
   enum {
     FlagsLvalueBit = is_lvalue<MatrixType>::value ? LvalueBit : 0,
     FlagsDirectAccessBit = view_functor_has_direct_access<ViewOp>::value ? DirectAccessBit : 0,
@@ -81,7 +86,7 @@ class CwiseUnaryViewImpl<ViewOp, MatrixType, StrideType, Dense, false>
     const Index stride = (Base::Flags & DirectAccessBit) && nestedStride != Dynamic
                              ? nestedStride
                              : derived().nestedExpression().innerStride();
-    return stride * Index(sizeof(typename traits<MatrixType>::Scalar)) / Index(sizeof(Scalar));
+    return stride * Index(sizeof(typename traits<MatrixType>::Scalar) / sizeof(Scalar));
   }
 
   template <bool Enable = (int(traits<Derived>::Flags) & DirectAccessBit) != 0, std::enable_if_t<Enable, bool> = true>
@@ -91,7 +96,7 @@ class CwiseUnaryViewImpl<ViewOp, MatrixType, StrideType, Dense, false>
     const Index stride = (Base::Flags & DirectAccessBit) && nestedStride != Dynamic
                              ? nestedStride
                              : derived().nestedExpression().outerStride();
-    return stride * Index(sizeof(typename traits<MatrixType>::Scalar)) / Index(sizeof(Scalar));
+    return stride * Index(sizeof(typename traits<MatrixType>::Scalar) / sizeof(Scalar));
   }
 
  protected:
@@ -154,7 +159,8 @@ class CwiseUnaryViewImpl<ViewOp, MatrixType, StrideType, Dense, true>
  * storage. Such a functor opts in to direct access (\c DirectAccessBit, data(), innerStride(), outerStride(), and with
  * them \c Ref, \c Map-based products and blocks) by declaring
  * \code using IsFixedOffsetView = std::true_type; \endcode
- * The strides are those of the nested expression scaled by the ratio of the scalar sizes, which must be an integer.
+ * The strides are those of the nested expression scaled by the ratio of the scalar sizes, which must be an integer
+ * (checked at compile time). A lambda, or a functor you cannot edit, opts in through Eigen::fixedOffsetView().
  * Do not declare it for a functor that follows an index or a pointer (a gather): the view is then no array and
  * direct access would read and write the wrong memory. Without the declaration, the view has no data() and no
  * strides, and every operation reads and writes through the functor.

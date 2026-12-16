@@ -375,6 +375,25 @@ struct functor_traits<scalar_imag_ref_op<Scalar>> {
 };
 
 /** \internal
+ * \brief Wraps a view functor and declares that it returns a sub-object at a fixed offset; see fixedOffsetView().
+ */
+template <typename ViewOp>
+struct fixed_offset_view_op {
+  using IsFixedOffsetView = std::true_type;
+  EIGEN_DEVICE_FUNC constexpr explicit fixed_offset_view_op(const ViewOp& op) : m_op(op) {}
+  template <typename Arg>
+  EIGEN_DEVICE_FUNC constexpr decltype(auto) operator()(Arg&& arg) const {
+    return m_op(std::forward<Arg>(arg));
+  }
+  ViewOp m_op;
+};
+template <typename ViewOp>
+struct functor_traits<fixed_offset_view_op<ViewOp>> {
+  static constexpr int Cost = functor_traits<ViewOp>::Cost;
+  static constexpr bool PacketAccess = false;
+};
+
+/** \internal
  *
  * \brief Template functor to compute the exponential of a scalar
  *
@@ -1574,6 +1593,26 @@ struct functor_traits<scalar_unary_pow_op<Scalar, ExponentScalar>> {
 };
 
 }  // end namespace internal
+
+/** \returns \a op wrapped so that a CwiseUnaryView built from it keeps direct access (\c DirectAccessBit, data(),
+ * innerStride(), outerStride(), and with them \c Ref and \c Map-based products and blocks).
+ *
+ * Use it to opt a lambda, or a functor you cannot edit, in to direct access:
+ * \code
+ * auto x = vecs.unaryViewExpr(Eigen::fixedOffsetView([](Vec3& v) -> double& { return v.x; }));
+ * \endcode
+ * The functor must return a reference to a sub-object at the same byte offset inside every coefficient of its
+ * argument, and \c sizeof of the argument's scalar must be a multiple of \c sizeof of the result. A functor that
+ * follows an index or a pointer must not be wrapped: its view is no array, and direct access would read and write
+ * the wrong memory. A functor of your own can instead declare `using IsFixedOffsetView = std::true_type;`.
+ *
+ * \sa class CwiseUnaryView, MatrixBase::unaryViewExpr()
+ */
+template <typename ViewOp>
+EIGEN_DEVICE_FUNC constexpr internal::fixed_offset_view_op<internal::remove_cvref_t<ViewOp>> fixedOffsetView(
+    ViewOp&& op) {
+  return internal::fixed_offset_view_op<internal::remove_cvref_t<ViewOp>>(std::forward<ViewOp>(op));
+}
 
 }  // end namespace Eigen
 
