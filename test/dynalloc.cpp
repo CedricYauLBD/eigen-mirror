@@ -265,7 +265,43 @@ void check_overaligned_dynamic_storage() {
   VERIFY_IS_EQUAL(overaligned_scalar_misplaced_objects(), 0);
 }
 
+// Alignments above 256 bytes, which the byte-offset allocator cannot represent, with the values kept across
+// reallocation.
+template <typename Scalar>
+void check_page_aligned_storage() {
+  using Vec = Matrix<Scalar, Dynamic, 1, DontAlign>;
+  using StdVec = std::vector<Scalar, aligned_allocator<Scalar>>;
+  const auto aligned = [](const Scalar *p) { return std::uintptr_t(p) % alignof(Scalar) == 0; };
+  overaligned_scalar_misplaced_objects() = 0;
+  std::vector<void *> perturbation;
+  for (int n = 1; n <= 12; ++n) {
+    perturbation.push_back(std::malloc(24 * n));
+    Vec v(n);
+    for (int i = 0; i < n; ++i) v(i) = Scalar(i);
+    for (int size : {n + 1, 7 * n, 3 * n, n}) {
+      v.conservativeResize(size);
+      VERIFY(aligned(v.data()));
+      for (int i = 0; i < (std::min)(n, size); ++i) VERIFY_IS_EQUAL(v(i).value, float(i));
+    }
+    StdVec std_vec;
+    for (int i = 0; i < 3 * n; ++i) {
+      std_vec.push_back(Scalar(i));
+      VERIFY(aligned(std_vec.data()));
+    }
+    for (int i = 0; i < 3 * n; ++i) VERIFY_IS_EQUAL(std_vec[i].value, float(i));
+    Scalar *array = internal::aligned_new<Scalar>(n);
+    VERIFY(aligned(array));
+    internal::aligned_delete(array, n);
+  }
+  for (void *p : perturbation) std::free(p);
+  VERIFY_IS_EQUAL(overaligned_scalar_misplaced_objects(), 0);
+}
+
 EIGEN_DECLARE_TEST(dynalloc) {
+  CALL_SUBTEST((check_page_aligned_storage<OverAlignedScalar<512, false>>()));
+  CALL_SUBTEST((check_page_aligned_storage<OverAlignedScalar<512, true>>()));
+  CALL_SUBTEST((check_page_aligned_storage<OverAlignedScalar<4096, false>>()));
+  CALL_SUBTEST((check_page_aligned_storage<OverAlignedScalar<4096, true>>()));
   CALL_SUBTEST((check_overaligned_dynamic_storage<OverAlignedScalar<32, false>>()));
   CALL_SUBTEST((check_overaligned_dynamic_storage<OverAlignedScalar<64, false>>()));
   CALL_SUBTEST((check_overaligned_dynamic_storage<OverAlignedScalar<128, false>>()));

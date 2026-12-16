@@ -412,8 +412,9 @@ struct allocation_alignment<false> {
 
 /** \internal Allocates, reallocates and frees the storage of arrays of T. A T that needs no more alignment than
  * conditional_aligned_malloc<Align> guarantees, which includes every built-in scalar, uses it unchanged. An
- * over-aligned T, such as an alignas(32) struct with DontAlign or EIGEN_DONT_VECTORIZE, is allocated aligned to
- * alignof(T). Allocation, reallocation and release of an array must all go through the same specialization.
+ * over-aligned T, such as an alignas(32) struct with DontAlign or EIGEN_DONT_VECTORIZE, or a page-aligned one, is
+ * allocated aligned to alignof(T) by prefixed_aligned_malloc. Allocation, reallocation and release of an array must
+ * all go through the same specialization.
  */
 template <typename T, bool Align, bool OverAligned = (alignof(T) > allocation_alignment<Align>::value)>
 struct typed_allocator {
@@ -424,17 +425,64 @@ struct typed_allocator {
   }
 };
 
+/** \internal Like handmade_aligned_malloc, but for any power-of-two `alignment`, including those above 256: the pointer
+ * that malloc returned is stored in the sizeof(void*) bytes before the aligned block. Pair with
+ * prefixed_aligned_realloc and prefixed_aligned_free. Returns nullptr on failure.
+ */
+EIGEN_DEVICE_FUNC inline void* prefixed_aligned_malloc(std::size_t size, std::size_t alignment) {
+  check_that_malloc_is_allowed();
+  const std::size_t overhead = alignment - 1 + sizeof(void*);
+  if (size > static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)()) - overhead) return nullptr;
+  void* original = std::malloc(size + overhead);
+  if (!original) return nullptr;
+  const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(original) + sizeof(void*);
+  char* aligned = static_cast<char*>(original) + sizeof(void*) + ((alignment - start % alignment) % alignment);
+  std::memcpy(aligned - sizeof(void*), reinterpret_cast<const void*>(&original), sizeof(void*));
+  return aligned;
+}
+
+/** \internal Frees memory allocated with prefixed_aligned_malloc or prefixed_aligned_realloc. */
+EIGEN_DEVICE_FUNC inline void prefixed_aligned_free(void* ptr) {
+  if (ptr == nullptr) return;
+  void* original;
+  std::memcpy(reinterpret_cast<void*>(&original), static_cast<char*>(ptr) - sizeof(void*), sizeof(void*));
+  check_that_free_is_allowed();
+  std::free(original);
+}
+
+/** \internal Reallocates memory from prefixed_aligned_malloc, keeping the first min(old_size, new_size) bytes.
+ * On failure it returns nullptr and leaves the old block untouched.
+ */
+EIGEN_DEVICE_FUNC inline void* prefixed_aligned_realloc(void* ptr, std::size_t new_size, std::size_t old_size,
+                                                        std::size_t alignment) {
+  if (ptr == nullptr) return prefixed_aligned_malloc(new_size, alignment);
+  void* old_original;
+  std::memcpy(reinterpret_cast<void*>(&old_original), static_cast<char*>(ptr) - sizeof(void*), sizeof(void*));
+  const std::size_t old_offset = static_cast<std::size_t>(static_cast<char*>(ptr) - static_cast<char*>(old_original));
+  check_that_malloc_is_allowed();
+  const std::size_t overhead = alignment - 1 + sizeof(void*);
+  if (new_size > static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)()) - overhead) return nullptr;
+  void* original = std::realloc(old_original, new_size + overhead);
+  if (!original) return nullptr;
+  // A block that stayed in place keeps its alignment offset.
+  if (original == old_original) return ptr;
+  const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(original) + sizeof(void*);
+  char* aligned = static_cast<char*>(original) + sizeof(void*) + ((alignment - start % alignment) % alignment);
+  const char* payload = static_cast<char*>(original) + old_offset;
+  if (payload != aligned) std::memmove(aligned, payload, (std::min)(new_size, old_size));
+  std::memcpy(aligned - sizeof(void*), reinterpret_cast<const void*>(&original), sizeof(void*));
+  return aligned;
+}
+
 template <typename T, bool Align>
 struct typed_allocator<T, Align, true> {
-  static_assert(alignof(T) <= 256, "Eigen cannot allocate arrays of a type aligned to more than 256 bytes");
-
   static EIGEN_DEVICE_FUNC inline void* allocate(std::size_t size) {
     if (size == 0) return nullptr;
-    void* result = handmade_aligned_malloc(size, alignof(T));
+    void* result = prefixed_aligned_malloc(size, alignof(T));
     if (!result) throw_std_bad_alloc();
     return result;
   }
-  static EIGEN_DEVICE_FUNC inline void deallocate(void* ptr) { handmade_aligned_free(ptr); }
+  static EIGEN_DEVICE_FUNC inline void deallocate(void* ptr) { prefixed_aligned_free(ptr); }
   static EIGEN_DEVICE_FUNC inline void* reallocate(void* ptr, std::size_t new_size, std::size_t old_size) {
     if (ptr == nullptr) return allocate(new_size);
     if (old_size == new_size) return ptr;
@@ -442,7 +490,7 @@ struct typed_allocator<T, Align, true> {
       deallocate(ptr);
       return nullptr;
     }
-    void* result = handmade_aligned_realloc(ptr, new_size, old_size, alignof(T));
+    void* result = prefixed_aligned_realloc(ptr, new_size, old_size, alignof(T));
     if (!result) throw_std_bad_alloc();
     return result;
   }
