@@ -161,6 +161,12 @@ void test_iterative_solver_status_after_preconditioner_throws() {
     if (call == 1) VERIFY(throws([&] { solver.factorize(A); }));
     if (call == 2) VERIFY(throws([&] { solver.compute(A); }));
     VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+    // The setup is half built: solving would run the Krylov loop with it and overwrite the status.
+    VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+    VERIFY_RAISES_ASSERT(solver.solveWithGuess(b, x));
+    VectorXd y = x;
+    VERIFY_RAISES_ASSERT(solver.solveWithGuessInPlace(b, y));
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
   }
 
   // The solver recovers, with the status of its own call.
@@ -175,6 +181,16 @@ void test_iterative_solver_status_after_preconditioner_throws() {
   fresh.preconditioner().armed = true;
   VERIFY(throws([&] { fresh.compute(A); }));
   VERIFY_IS_EQUAL(fresh.info(), NumericalIssue);
+  VERIFY_RAISES_ASSERT(fresh.solve(b).eval());
+  // iterations() and error() have values before the first solve.
+  VERIFY_IS_EQUAL(fresh.iterations(), 0);
+  VERIFY_IS_EQUAL(fresh.error(), 0.0);
+
+  // analyzePattern() alone completes the setup of a preconditioner that needs no factorization.
+  ConjugateGradient<SparseMatrix<double>, Lower | Upper, IdentityPreconditioner> identity;
+  identity.analyzePattern(A);
+  VERIFY_IS_EQUAL(identity.info(), Success);
+  VERIFY_IS_APPROX(identity.solve(b), x);
 }
 #endif
 

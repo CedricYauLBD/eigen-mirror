@@ -313,6 +313,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
     grab(A.derived());
     m_preconditioner.analyzePattern(matrix());
     m_analysisIsOk = true;
+    m_setupIsOk = true;
     m_info = m_preconditioner.info();
     return derived();
   }
@@ -332,10 +333,12 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
     eigen_assert(m_analysisIsOk && "You must first call analyzePattern()");
     // As in analyzePattern(), but the analysis stays: only the factorization is rebuilt.
     m_factorizationIsOk = false;
+    m_setupIsOk = false;
     m_info = NumericalIssue;
     grab(A.derived());
     m_preconditioner.factorize(matrix());
     m_factorizationIsOk = true;
+    m_setupIsOk = true;
     m_info = m_preconditioner.info();
     return derived();
   }
@@ -359,6 +362,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
     m_preconditioner.compute(matrix());
     m_analysisIsOk = true;
     m_factorizationIsOk = true;
+    m_setupIsOk = true;
     m_info = m_preconditioner.info();
     return derived();
   }
@@ -435,6 +439,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   template <typename Rhs, typename Guess>
   inline const SolveWithGuess<Derived, Rhs, Guess> solveWithGuess(const MatrixBase<Rhs>& b, const Guess& x0) const {
     eigen_assert(m_isInitialized && "Solver is not initialized.");
+    eigen_assert(m_setupIsOk && "The last analyzePattern(), factorize() or compute() did not complete.");
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(derived(), b, false,
                                          "solve(): invalid number of rows of the right hand side matrix b");
     return SolveWithGuess<Derived, Rhs, Guess>(derived(), b.derived(), x0);
@@ -453,6 +458,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   template <typename Rhs, typename Dest>
   void solveWithGuessInPlace(const Rhs& b, Dest& x) const {
     eigen_assert(m_isInitialized && "Solver is not initialized.");
+    eigen_assert(m_setupIsOk && "The last analyzePattern(), factorize() or compute() did not complete.");
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(derived(), b, false,
                                          "solveWithGuessInPlace(): invalid number of rows of the right hand side b");
     derived()._solve_vector_with_guess_impl(b, x);
@@ -527,6 +533,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   /** \internal default initial guess = 0 */
   template <typename Rhs, typename Dest>
   void _solve_impl(const Rhs& b, Dest& x) const {
+    eigen_assert(m_setupIsOk && "The last analyzePattern(), factorize() or compute() did not complete.");
     x.setZero();
     derived()._solve_with_guess_impl(b, x);
   }
@@ -537,6 +544,8 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
     invalidate();
     m_maxIterations = -1;
     m_tolerance = NumTraits<Scalar>::epsilon();
+    m_iterations = 0;
+    m_error = RealScalar(0);
   }
 
   /** \internal Ends the analysis and the factorization: info() reports NumericalIssue until a call that sets the
@@ -544,6 +553,7 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   void invalidate() {
     m_analysisIsOk = false;
     m_factorizationIsOk = false;
+    m_setupIsOk = false;
     m_info = NumericalIssue;
   }
 
@@ -611,6 +621,10 @@ class IterativeSolverBase : public SparseSolverBase<Derived> {
   mutable Index m_iterations;
   mutable ComputationInfo m_info;
   mutable bool m_analysisIsOk, m_factorizationIsOk;
+  // False from the start of analyzePattern(), factorize() or compute() until it returns: after an exception from the
+  // preconditioner the solver has no usable setup. analyzePattern() alone is a complete setup for a preconditioner
+  // that needs no factorization, such as IdentityPreconditioner, so m_factorizationIsOk cannot be the test.
+  bool m_setupIsOk;
 };
 
 }  // end namespace Eigen
