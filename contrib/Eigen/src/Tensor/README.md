@@ -341,7 +341,7 @@ Using `IndexedTensor`'s, the above expression can be equivalently rewritten as
     R1(i, j, k) = A(j, l) * B(l, i, 1, k) + C(k, i, j);
 
 A bunch of single letter indices can be imported with
-`using namespace Eigen::tensor_indices;` or one can define his own indices
+`using namespace Eigen::tensor_indices;` or one can define their own indices
 with `TensorIndex<some_letter_or_number> some_index_name;`.
 
     Eigen::TensorIndex<'i'> ii;
@@ -1792,6 +1792,29 @@ Eigen::Tensor<int, 0> AdoubleContractedA = a.contract(a, double_contraction_prod
 
 // Extracting the scalar value of the tensor contraction for further usage
 int value = AdoubleContractedA(0);
+```
+
+The same contractions in indexed notation, described in "Indexed Tensor Operations" above:
+
+```cpp
+using namespace Eigen::tensor_indices;
+AB(i, k) = a(i, j) * b(j, k);
+AtBt(i, k) = a(j, i) * b(k, j);
+int sum_of_squares = a(i, j) * a(i, j);
+```
+
+`contract()` accepts a real and a complex operand in one order only: the real one first if the tensors are `ColMajor`,
+the complex one first if they are `RowMajor`. The other order does not compile. Indexed notation accepts both:
+
+```cpp
+Eigen::Tensor<float, 2> x(2, 3);
+Eigen::Tensor<std::complex<float>, 2> z(3, 2);
+x.setRandom();
+z.setRandom();
+
+Eigen::Tensor<std::complex<float>, 2> xz = x.contract(z, product_dims);
+Eigen::Tensor<std::complex<float>, 2> zx(3, 3);
+zx(i, k) = z(i, j) * x(j, k);  // z.contract(x, product_dims) does not compile
 ```
 
 ## Reduction Operations

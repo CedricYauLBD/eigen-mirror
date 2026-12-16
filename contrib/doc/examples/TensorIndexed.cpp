@@ -38,7 +38,7 @@ int main() {
     R1(i, j, k) = A(j, l) * B(l, i, 1, k) + C(k, i, j);
 
     // A bunch of single letter indices can be imported with
-    // `using namespace Eigen::tensor_indices;` or one can defined his own
+    // `using namespace Eigen::tensor_indices;` or one can define their own
     // indices with `TensorIndex<some_letter_or_number> some_index_name;`.
     Eigen::TensorIndex<'i'> ii;
     Eigen::TensorIndex<'j'> jj;
