@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "tensor_overflow_test_helpers.h"
 
 #include <Eigen/Tensor>
 
@@ -1212,7 +1213,45 @@ void test_patch_count_beyond_float_precision() {
   VERIFY_IS_EQUAL(Evaluator(patches, DefaultDevice()).dimensions()[3], cols);
 }
 
+// extract_image_patches() on int-indexed TensorMaps over a single dummy coefficient: only the evaluator's
+// constructor runs, so no memory is needed for the large shapes.
+template <int DataLayout>
+static void test_patch_extent_overflow() {
+#ifdef EIGEN_EXCEPTIONS
+  using IntMap = TensorMap<Tensor<float, 4, DataLayout, int>>;
+  float dummy = 0.0f;
+  constexpr bool col_major = DataLayout == ColMajor;
+  // Dimensions are (depth, rows, cols, batch) in column-major order and reversed in row-major order.
+  const auto image = [&](int depth, int rows, int cols, int batch) {
+    return col_major ? IntMap(&dummy, depth, rows, cols, batch) : IntMap(&dummy, batch, cols, rows, depth);
+  };
+  const int half = 1 << 29;
+
+  // The number of patches times the patch size does not fit an int, although every extent does.
+  const IntMap input = image(1000, 200, 200, 1);
+  VERIFY(!evaluator_rejects_extents(input.extract_image_patches(2, 2, 1, 1, 1, 1, PADDING_VALID)));
+  VERIFY(evaluator_rejects_extents(input.extract_image_patches(100, 100, 1, 1, 1, 1, PADDING_VALID)));
+  // So does the number of patches alone: the output rows and columns fit, their product does not.
+  const IntMap tiny = image(1, 3, 3, 1);
+  VERIFY(evaluator_rejects_extents(tiny.extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, half, half, half, half, 0.0f)));
+  // The number of rows itself does not fit.
+  VERIFY(evaluator_rejects_extents(tiny.extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, 1 << 30, 1 << 30, 0, 0, 0.0f)));
+  // Same padding: 40000 x 40000 positions fit an int, twice as many coefficients do not.
+  const IntMap wide = image(1, 40000, 40000, 1);
+  VERIFY(!evaluator_rejects_extents(wide.extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_SAME)));
+  VERIFY(evaluator_rejects_extents(wide.extract_image_patches(1, 2, 1, 1, 1, 1, PADDING_SAME)));
+
+  // The effective size of an inflated input, (rows - 1) * inflate + 1, and of a dilated patch.
+  const IntMap thin = image(1, 3, 1, 1);
+  VERIFY(evaluator_rejects_extents(thin.extract_image_patches(1, 1, 1, 1, 1, 1, 1 << 30, 1, 0, 0, 0, 0, 0.0f)));
+  VERIFY(!evaluator_rejects_extents(thin.extract_image_patches(1, 1, 1, 1, 1, 1, 1 << 29, 1, 0, 0, 0, 0, 0.0f)));
+  VERIFY(evaluator_rejects_extents(thin.extract_image_patches(3, 1, 1, 1, 1 << 30, 1, PADDING_VALID)));
+#endif
+}
+
 EIGEN_DECLARE_TEST(tensor_image_patch) {
+  CALL_SUBTEST_13(test_patch_extent_overflow<ColMajor>());
+  CALL_SUBTEST_13(test_patch_extent_overflow<RowMajor>());
   CALL_SUBTEST_1(test_simple_patch());
   CALL_SUBTEST_2(test_patch_no_extra_dim());
   CALL_SUBTEST_3(test_patch_padding_valid());
