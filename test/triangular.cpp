@@ -923,6 +923,7 @@ void verify_triangular_solve_left_paths(const Tri& tri, const Vec& rhs, const Ve
   const auto view = tri.template triangularView<Mode>();
 
   const Vec v_out = view.solve(rhs);
+  // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): solveInPlace writes through a const reference.
   Vec v_in = rhs;
   view.solveInPlace(v_in);
 
