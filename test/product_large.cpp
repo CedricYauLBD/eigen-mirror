@@ -104,6 +104,42 @@ void gebp_guard_page_tail() {
   }
 }
 #endif
+
+// Column-major GEMV on bfloat16 with every operand against a guard page: the kernel may read no further than the
+// rows and columns it was given, whether x is contiguous or strided.
+template <int>
+void gemv_bfloat16_col_major_tail() {
+  using MatrixType = Matrix<bfloat16, Dynamic, Dynamic>;
+  using VectorType = Matrix<bfloat16, Dynamic, 1>;
+  using FloatMatrix = Matrix<float, Dynamic, Dynamic>;
+  using FloatVector = Matrix<float, Dynamic, 1>;
+  const test::GuardPageBuffer arenaA(40 * 20 * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaX(40 * 2 * sizeof(bfloat16));
+  const test::GuardPageBuffer arenaY(40 * sizeof(bfloat16));
+
+  for (Index rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33}) {
+    for (Index cols : {1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17}) {
+      for (Index incr : {1, 2}) {
+        const FloatMatrix A = FloatMatrix::Random(rows, cols);
+        const FloatVector x = FloatVector::Random(cols);
+        bfloat16* a = arenaA.place_at_end<bfloat16>(rows * cols);
+        Map<MatrixType>(a, rows, cols) = A.cast<bfloat16>();
+        bfloat16* xs = arenaX.place_at_end<bfloat16>((cols - 1) * incr + 1);
+        Map<VectorType, 0, InnerStride<Dynamic>> xm(xs, cols, InnerStride<Dynamic>(incr));
+        xm = x.cast<bfloat16>();
+        bfloat16* y = arenaY.place_at_end<bfloat16>(rows);
+        Map<VectorType> ym(y, rows);
+        ym.setZero();
+
+        ym.noalias() = Map<const MatrixType>(a, rows, cols) * xm;
+
+        // The reference multiplies the same bfloat16 values; only the final rounding to bfloat16 differs.
+        const FloatVector expected = A.cast<bfloat16>().cast<float>() * FloatVector(x.cast<bfloat16>().cast<float>());
+        VERIFY((ym.cast<float>() - expected).cwiseAbs().maxCoeff() <= 0.02f * (1.0f + expected.cwiseAbs().maxCoeff()));
+      }
+    }
+  }
+}
 #endif
 
 template <typename T>
@@ -447,6 +483,9 @@ void gemm_padded_scaled_product() {
 EIGEN_DECLARE_TEST(product_large) {
 #if (defined(EIGEN_VECTORIZE_ALTIVEC) || defined(EIGEN_VECTORIZE_VSX)) && defined(__unix__)
   CALL_SUBTEST_11(gemv_bfloat16_strided_tail<0>());
+#endif
+#if defined(__unix__)
+  CALL_SUBTEST_11(gemv_bfloat16_col_major_tail<0>());
 #endif
   CALL_SUBTEST_1(gemm_padded_scaled_product<float>());
   CALL_SUBTEST_2(gemm_padded_scaled_product<double>());

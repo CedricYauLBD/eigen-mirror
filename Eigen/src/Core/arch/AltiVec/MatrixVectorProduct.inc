@@ -465,13 +465,25 @@ EIGEN_ALWAYS_INLINE void outputVecColResults(Packet4f (&acc)[num_acc][size], flo
 static Packet16uc p16uc_MERGE16_32_V1 = {0, 1, 16, 17, 0, 1, 16, 17, 0, 1, 16, 17, 0, 1, 16, 17};
 static Packet16uc p16uc_MERGE16_32_V2 = {2, 3, 18, 19, 2, 3, 18, 19, 2, 3, 18, 19, 2, 3, 18, 19};
 
+// Loads the 8 rows starting at `row` of column `col`, of which only the first `rows_left` exist.
+template <typename LhsMapper>
+EIGEN_ALWAYS_INLINE Packet8bf loadColRows(const LhsMapper& lhs, mapper_index_t<LhsMapper> row,
+                                          mapper_index_t<LhsMapper> col, Index rows_left) {
+  if (rows_left >= 8) {
+    return lhs.template loadPacket<Packet8bf>(row, col);
+  }
+  return lhs.template loadPacketPartial<Packet8bf>(row, col, convert_index<mapper_index_t<LhsMapper>>(rows_left));
+}
+
+// Accumulators k and k + 1 take rows 4 * k ... 4 * k + 7 of the block; only its rows below `valid_rows` exist.
 template <Index num_acc, typename LhsMapper, bool zero>
-EIGEN_ALWAYS_INLINE void loadVecLoopVSX(Index k, LhsMapper& lhs, Packet4f (&a0)[num_acc][2]) {
+EIGEN_ALWAYS_INLINE void loadVecLoopVSX(Index k, LhsMapper& lhs, Packet4f (&a0)[num_acc][2], Index valid_rows) {
   const auto row = convert_index<mapper_index_t<LhsMapper>>(k * 4);
-  Packet8bf c0 = lhs.template loadPacket<Packet8bf>(row, 0);
+  const Index rows_left = valid_rows - k * 4;
+  Packet8bf c0 = loadColRows(lhs, row, 0, rows_left);
   Packet8bf b1;
   EIGEN_IF_CONSTEXPR (!zero) {
-    b1 = lhs.template loadPacket<Packet8bf>(row, 1);
+    b1 = loadColRows(lhs, row, 1, rows_left);
 
     a0[k + 0][1] = oneConvertBF16Hi(b1.m_val);
   }
@@ -494,16 +506,18 @@ EIGEN_ALWAYS_INLINE void multVecVSX(Packet4f (&acc)[num_acc][2], Packet4f (&a0)[
   }
 }
 
+// Loads the first `count` (1 or 2) elements of rhs starting at j into the low lanes of a packet, and no element
+// beyond them.
 template <typename RhsMapper, bool linear>
 struct loadColData_impl {
   // linear == false
   template <typename Index>
-  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j) {
+  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count) {
     const Index n = unpacket_traits<Packet8bf>::size;
     EIGEN_ALIGN16 bfloat16 to[n];
     LOAD_STORE_UNROLL_16
     for (Index i = 0; i < n; i++) {
-      to[i] = rhs(j + i, 0);
+      to[i] = (i < count) ? rhs(j + i, 0) : bfloat16(0);
     }
     return pload<Packet8bf>(to);
   }
@@ -513,21 +527,22 @@ template <typename RhsMapper>
 struct loadColData_impl<RhsMapper, true> {
   // linear == true
   template <typename Index>
-  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j) {
-    return rhs.template loadPacket<Packet8bf>(j + 0, 0);
+  static EIGEN_ALWAYS_INLINE Packet8bf run(RhsMapper& rhs, Index j, Index count) {
+    return rhs.template loadPacketPartial<Packet8bf>(j + 0, 0, count);
   }
 };
 
 template <typename RhsMapper, bool linear, typename Index>
-EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j) {
-  return loadColData_impl<RhsMapper, linear>::run(rhs, j);
+EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j, Index count) {
+  return loadColData_impl<RhsMapper, linear>::run(rhs, j, count);
 }
 
 template <Index num_acc, typename LhsMapper, typename RhsMapper, bool zero, bool linear>
-EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, LhsMapper& lhs, RhsMapper& rhs, Packet4f (&acc)[num_acc][2]) {
+EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, LhsMapper& lhs, RhsMapper& rhs, Packet4f (&acc)[num_acc][2],
+                                       Index valid_rows) {
   Packet4f a0[num_acc][2], b0[2];
   const auto col = convert_index<mapper_index_t<LhsMapper>>(j);
-  Packet8bf b2 = loadColData<RhsMapper, linear>(rhs, col);
+  Packet8bf b2 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2));
 
   b0[0] = oneConvertBF16Perm(b2.m_val, p16uc_MERGE16_32_V1);
   EIGEN_IF_CONSTEXPR (!zero) {
@@ -538,7 +553,7 @@ EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, LhsMapper& lhs, RhsMapper& rhs, 
 
   LhsSubMapper lhs2 = lhs.getSubMapper(0, col);
   for (Index k = 0; k < num_acc; k += 2) {
-    loadVecLoopVSX<num_acc, LhsSubMapper, zero>(k, lhs2, a0);
+    loadVecLoopVSX<num_acc, LhsSubMapper, zero>(k, lhs2, a0, valid_rows);
   }
 
   multVecVSX<num_acc, zero>(acc, a0, b0);
@@ -559,6 +574,8 @@ void colVSXVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, Rh
                           float* result) {
   constexpr Index step = (num_acc * 4);
   const Index extra_rows = (extraRows) ? (rows & 3) : 0;
+  // The last accumulator holds only extra_rows rows when extraRows is set.
+  const Index valid_rows = extraRows ? step - 4 + extra_rows : step;
   constexpr bool multiIters = !extraRows && (num_acc == MAX_BFLOAT16_VEC_ACC_VSX);
 
   do {
@@ -570,10 +587,10 @@ void colVSXVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, Rh
 
     LhsSubMapper lhs2 = lhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(row), 0);
     for (Index j = 0; j + 2 <= cend; j += 2) {
-      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, acc);
+      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, acc, valid_rows);
     }
     if (cend & 1) {
-      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, acc);
+      vecColLoopVSX<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, acc, valid_rows);
     }
 
     addResultsVSX<num_acc>(acc);
@@ -1370,7 +1387,7 @@ EIGEN_ALWAYS_INLINE void pstoreu_pmadd_complex(const PResPacket& c0, const PResP
 }
 
 /** \internal load lhs packet */
-template <typename Scalar, typename LhsScalar, typename LhsMapper, typename LhsPacket>
+template <typename Scalar, typename LhsScalar, typename LhsMapper, typename LhsPacket, int StorageOrder>
 EIGEN_ALWAYS_INLINE LhsPacket loadLhsPacket(LhsMapper& lhs, mapper_index_t<LhsMapper> i, mapper_index_t<LhsMapper> j) {
   EIGEN_IF_CONSTEXPR (sizeof(Scalar) == sizeof(LhsScalar)) {
     const LhsScalar& src = lhs(i + 0, j);

@@ -72,7 +72,11 @@ template <Index num_acc, Index size = 4>
 EIGEN_ALWAYS_INLINE void outputVecResults(Packet4f (&acc)[num_acc][size], float* result, const Packet4f& pAlpha);
 
 template <typename RhsMapper, bool linear, typename Index>
-EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j);
+EIGEN_ALWAYS_INLINE Packet8bf loadColData(RhsMapper& rhs, Index j, Index count);
+
+template <typename LhsMapper>
+EIGEN_ALWAYS_INLINE Packet8bf loadColRows(const LhsMapper& lhs, mapper_index_t<LhsMapper> row,
+                                          mapper_index_t<LhsMapper> col, Index rows_left);
 
 template <typename Packet>
 EIGEN_ALWAYS_INLINE Packet ploadLhs(const __UNPACK_TYPE__(Packet) * lhs);

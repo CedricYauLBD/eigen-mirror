@@ -369,11 +369,13 @@ void gemmMMAbfloat16(const DataMapper& res, const bfloat16* indexA, const bfloat
 
 #if !EIGEN_ALTIVEC_DISABLE_MMA
 template <Index num_acc, typename LhsMapper, bool zero>
-EIGEN_ALWAYS_INLINE void loadVecLoop(Index k, LhsMapper& lhs, Packet8bf (&a0)[num_acc], Packet8bf b1) {
+EIGEN_ALWAYS_INLINE void loadVecLoop(Index k, LhsMapper& lhs, Packet8bf (&a0)[num_acc], Packet8bf b1,
+                                     Index valid_rows) {
   const auto row = convert_index<mapper_index_t<LhsMapper>>(k * 4);
-  a0[k + 0] = lhs.template loadPacket<Packet8bf>(row, 0);
+  const Index rows_left = valid_rows - k * 4;
+  a0[k + 0] = loadColRows(lhs, row, 0, rows_left);
   if (!zero) {
-    b1 = lhs.template loadPacket<Packet8bf>(row, 1);
+    b1 = loadColRows(lhs, row, 1, rows_left);
   }
   if (num_acc > (k + 1)) {
     a0[k + 1] = vec_mergel(a0[k + 0].m_val, b1.m_val);
@@ -392,11 +394,12 @@ EIGEN_ALWAYS_INLINE void multVec(__vector_quad (&quad_acc)[num_acc], const Packe
 }
 
 template <Index num_acc, typename LhsMapper, typename RhsMapper, bool zero, bool linear>
-EIGEN_ALWAYS_INLINE void vecColLoop(Index j, LhsMapper& lhs, RhsMapper& rhs, __vector_quad (&quad_acc)[num_acc]) {
+EIGEN_ALWAYS_INLINE void vecColLoop(Index j, LhsMapper& lhs, RhsMapper& rhs, __vector_quad (&quad_acc)[num_acc],
+                                    Index valid_rows) {
   Packet8bf a0[num_acc];
   Packet8bf b1 = pset1<Packet8bf>(Eigen::bfloat16(0));
   const auto col = convert_index<mapper_index_t<LhsMapper>>(j);
-  Packet8bf b0 = loadColData<RhsMapper, linear>(rhs, col);
+  Packet8bf b0 = loadColData<RhsMapper, linear>(rhs, col, convert_index<mapper_index_t<LhsMapper>>(zero ? 1 : 2));
 
   if (zero) {
     b0 = vec_mergeh(b0.m_val, b1.m_val);
@@ -407,7 +410,7 @@ EIGEN_ALWAYS_INLINE void vecColLoop(Index j, LhsMapper& lhs, RhsMapper& rhs, __v
   LhsSubMapper lhs2 = lhs.getSubMapper(0, col);
   BFLOAT16_UNROLL
   for (Index k = 0; k < num_acc; k += 2) {
-    loadVecLoop<num_acc, LhsSubMapper, zero>(k, lhs2, a0, b1);
+    loadVecLoop<num_acc, LhsSubMapper, zero>(k, lhs2, a0, b1, valid_rows);
   }
 
   multVec<num_acc>(quad_acc, a0, b0);
@@ -423,6 +426,8 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
   constexpr bool multiIters = !extraRows && (num_acc == MAX_BFLOAT16_VEC_ACC);
 
   do {
+  // The last accumulator holds only extra_rows rows when extraRows is set.
+  const Index valid_rows = extraRows ? step - 4 + extra_rows : step;
     Packet4f acc[num_acc][4];
     __vector_quad quad_acc[num_acc];
 
@@ -432,10 +437,10 @@ void colVecColLoopBody(Index& row, Index cend, Index rows, LhsMapper& lhs, RhsMa
 
     LhsSubMapper lhs2 = lhs.getSubMapper(convert_index<mapper_index_t<LhsMapper>>(row), 0);
     for (Index j = 0; j + 2 <= cend; j += 2) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, quad_acc);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, false, linear>(j, lhs2, rhs, quad_acc, valid_rows);
     }
     if (cend & 1) {
-      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, quad_acc);
+      vecColLoop<num_acc, LhsSubMapper, RhsMapper, true, linear>(cend - 1, lhs2, rhs, quad_acc, valid_rows);
     }
 
     disassembleAccumulators<num_acc>(quad_acc, acc);
