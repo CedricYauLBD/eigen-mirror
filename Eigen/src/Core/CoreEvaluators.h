@@ -1267,7 +1267,15 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
       : Base(xpr),
         m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())),
-        m_outerStride(xpr.nestedExpression().outerStride()) {}
+        m_outerStride(xpr.nestedExpression().outerStride()) {
+    // The packet paths address m_data + 2 * index + Component, with 2 * index formed in Index.
+    EIGEN_IF_CONSTEXPR (index_narrower_than_ptrdiff) {
+      const auto& nested = xpr.nestedExpression();
+      check_strided_extent(XprType::IsRowMajor ? nested.cols() : nested.rows(),
+                           XprType::IsRowMajor ? nested.rows() : nested.cols(), 2,
+                           2 * std::ptrdiff_t(m_outerStride.value()), 1);
+    }
+  }
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {

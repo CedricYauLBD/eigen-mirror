@@ -153,7 +153,9 @@ class CwiseUnaryView : public internal::CwiseUnaryViewImpl<ViewOp, MatrixType, S
   using NestedExpression = internal::remove_all_t<MatrixType>;
 
   explicit EIGEN_DEVICE_FUNC constexpr inline CwiseUnaryView(MatrixType& mat, const ViewOp& func = ViewOp())
-      : m_matrix(mat), m_functor(func) {}
+      : m_matrix(mat), m_functor(func) {
+    checkStrideExtent(internal::bool_constant<(int(internal::traits<CwiseUnaryView>::Flags) & DirectAccessBit) != 0>());
+  }
 
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(CwiseUnaryView)
 
@@ -172,6 +174,26 @@ class CwiseUnaryView : public internal::CwiseUnaryViewImpl<ViewOp, MatrixType, S
   EIGEN_DEVICE_FUNC constexpr std::remove_reference_t<MatrixTypeNested>& nestedExpression() { return m_matrix; }
 
  protected:
+  EIGEN_DEVICE_FUNC constexpr void checkStrideExtent(std::false_type) const {}
+
+  // The strides are those of the nested expression scaled by the ratio of scalar sizes, e.g. 2 for real(), and
+  // kernels form offsets i * stride in Index.
+  EIGEN_DEVICE_FUNC constexpr void checkStrideExtent(std::true_type) const {
+    EIGEN_IF_CONSTEXPR (internal::index_narrower_than_ptrdiff) {
+      using NestedScalar = typename internal::traits<MatrixType>::Scalar;
+      constexpr std::ptrdiff_t sizeNested = sizeof(NestedScalar);
+      constexpr std::ptrdiff_t sizeView = sizeof(Scalar);
+      const bool rowMajor = (int(internal::traits<CwiseUnaryView>::Flags) & RowMajorBit) != 0;
+      const std::ptrdiff_t inner = StrideType::InnerStrideAtCompileTime != 0
+                                       ? std::ptrdiff_t(StrideType::InnerStrideAtCompileTime)
+                                       : std::ptrdiff_t(m_matrix.innerStride()) * sizeNested / sizeView;
+      const std::ptrdiff_t outer = StrideType::OuterStrideAtCompileTime != 0
+                                       ? std::ptrdiff_t(StrideType::OuterStrideAtCompileTime)
+                                       : std::ptrdiff_t(m_matrix.outerStride()) * sizeNested / sizeView;
+      internal::check_strided_extent(rowMajor ? cols() : rows(), rowMajor ? rows() : cols(), inner, outer);
+    }
+  }
+
   MatrixTypeNested m_matrix;
   ViewOp m_functor;
 };

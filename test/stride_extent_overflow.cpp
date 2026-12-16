@@ -11,6 +11,8 @@
 #include "main.h"
 #include "exception_test_helpers.h"
 
+#include <complex>
+
 static_assert(std::is_same<Index, int>::value, "this test needs a 32-bit Index");
 
 template <typename F>
@@ -76,6 +78,70 @@ void test_map() {
                   std::uintptr_t(1 + 2 * ((std::uintptr_t(1) << 30) - 1)) * sizeof(float));
 }
 
+void test_derived_views() {
+  float buffer[16] = {};
+  float* p = buffer;
+
+  // A reshape of a strided Map has outer stride rows * innerStride.
+  Map<VectorXf, 0, InnerStride<>> v(p, 4, InnerStride<>(Index(1) << 29));
+  auto reshaped = v.reshaped(2, 2);
+  VERIFY_IS_EQUAL(reshaped.outerStride(), Index(1) << 30);
+  VERIFY_IS_EQUAL(std::uintptr_t(&reshaped.coeffRef(0, 1)) - std::uintptr_t(p),
+                  (std::uintptr_t(1) << 30) * sizeof(float));
+  // The scanner's example, four coefficients at stride 2^30, never gets as far as the reshape.
+  verify_rejected([&] { Map<VectorXf, 0, InnerStride<>> w(p, 4, InnerStride<>(Index(1) << 30)); });
+
+  // The diagonal and the blocks of a valid Map stay within its extent.
+  Map<MatrixXf, 0, OuterStride<>> m(p, 2, 2, OuterStride<>((Index(1) << 30) - 1));
+  VERIFY_IS_EQUAL(m.diagonal().innerStride(), Index(1) << 30);
+  VERIFY_IS_EQUAL(std::uintptr_t(&m.col(1).coeffRef(1)) - std::uintptr_t(p), (std::uintptr_t(1) << 30) * sizeof(float));
+}
+
+void test_complex_views() {
+  std::complex<float> buffer[4] = {};
+  std::complex<float>* p = buffer;
+  using StridedComplex = Map<VectorXcf, 0, InnerStride<>>;
+
+  // real() and imag() address floats, so their strides are twice the complex strides.
+  StridedComplex ok(p, 2, InnerStride<>(Index(1) << 29));
+  VERIFY_IS_EQUAL(ok.real().innerStride(), Index(1) << 30);
+  VERIFY_IS_EQUAL(ok.imag().innerStride(), Index(1) << 30);
+  StridedComplex big(p, 3, InnerStride<>((Index(1) << 29) + 1));
+  verify_rejected([&] {
+    auto r = big.real();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  verify_rejected([&] {
+    auto r = big.imag();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  // With 2^30 complex coefficients the last imaginary part is at offset 2 * (2^30 - 1) + 1 = 2^31 - 1, the largest
+  // Index. One more coefficient is out of range.
+  const Index maxSize = Index(1) << 30;
+  const Index tooBig = maxSize + 1;
+  // The const real() and imag() are evaluated by a gather of m_data[2 * index + part].
+  const Map<const VectorXcf> fine(p, maxSize);
+  const Map<const VectorXcf> large(p, tooBig);
+  verify_accepted([&] { internal::evaluator<decltype(fine.real())> e(fine.real()); });
+  verify_accepted([&] { internal::evaluator<decltype(fine.imag())> e(fine.imag()); });
+  verify_rejected([&] { internal::evaluator<decltype(large.real())> e(large.real()); });
+  verify_rejected([&] { internal::evaluator<decltype(large.imag())> e(large.imag()); });
+
+  // realView() doubles the inner dimension, and 2^31 does not fit.
+  Map<VectorXcf> fineMutable(p, maxSize - 1);
+  Map<VectorXcf> largeMutable(p, maxSize);
+  verify_accepted([&] {
+    auto r = fineMutable.realView();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  verify_rejected([&] {
+    auto r = largeMutable.realView();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+}
+
 EIGEN_DECLARE_TEST(stride_extent_overflow) {
   CALL_SUBTEST_1(test_map());
+  CALL_SUBTEST_2(test_derived_views());
+  CALL_SUBTEST_3(test_complex_views());
 }
