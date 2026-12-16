@@ -319,6 +319,12 @@ struct IndexPairList : internal::IndexTuple<FirstType, OtherTypes...> {
 
 namespace internal {
 
+template <typename FirstType, typename... OtherTypes, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index dimension_at(const IndexList<FirstType, OtherTypes...>& dims,
+                                                                   Position i) {
+  return dims[static_cast<Index>(i)];
+}
+
 template <typename FirstType, typename... OtherTypes>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index array_prod(const IndexList<FirstType, OtherTypes...>& sizes) {
   Index result = 1;

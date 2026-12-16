@@ -163,6 +163,27 @@ EIGEN_DEVICE_FUNC constexpr auto array_prod(const array<T, N>& dimensions) {
   return size;
 }
 
+// Keep the caller's index type for custom dimension containers.
+template <typename Dimensions, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) dimension_at(const Dimensions& dims, Position&& i) {
+  return dims[std::forward<Position>(i)];
+}
+
+template <typename T, std::size_t N, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T dimension_at(const array<T, N>& dims, Position i) {
+  return dims[static_cast<std::size_t>(i)];
+}
+
+template <typename T, typename Allocator, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T dimension_at(const std::vector<T, Allocator>& dims, Position i) {
+  return dims[static_cast<std::size_t>(i)];
+}
+
+template <std::ptrdiff_t... Indices, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t dimension_at(const Sizes<Indices...>& dims, Position i) {
+  return dims[static_cast<std::ptrdiff_t>(i)];
+}
+
 template <typename t>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE t array_prod(const std::vector<t>& a) {
   eigen_assert(!a.empty());
@@ -365,6 +386,11 @@ std::ostream& operator<<(std::ostream& os, const DSizes<IndexType, NumDims>& dim
 }
 
 namespace internal {
+
+template <typename Index, int NumDims, typename Position>
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index dimension_at(const DSizes<Index, NumDims>& dims, Position i) {
+  return dims[static_cast<std::size_t>(i)];
+}
 
 template <typename Index, int NumDims>
 EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index array_prod(const DSizes<Index, NumDims>& dimensions) {

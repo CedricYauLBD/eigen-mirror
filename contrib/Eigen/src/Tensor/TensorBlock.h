@@ -27,27 +27,28 @@ class TensorBlockIO;
 
 // TODO(ezhulenev): We compute strides many times in different evaluators, use
 // this function instead everywhere.
-template <int Layout, typename IndexType, int NumDims>
-EIGEN_ALWAYS_INLINE std::enable_if_t<NumDims == 0, DSizes<IndexType, NumDims> > strides_impl(
-    const DSizes<IndexType, NumDims>& /*dimensions*/) {
+template <int Layout, typename IndexType, int NumDims, typename Dimensions>
+EIGEN_ALWAYS_INLINE std::enable_if_t<NumDims == 0, DSizes<IndexType, NumDims>> strides_impl(
+    const Dimensions& /*dimensions*/) {
   DSizes<IndexType, NumDims> strides;
   return strides;
 }
 
-template <int Layout, typename IndexType, int NumDims>
-EIGEN_ALWAYS_INLINE std::enable_if_t<(NumDims > 0), DSizes<IndexType, NumDims> > strides_impl(
-    const DSizes<IndexType, NumDims>& dimensions) {
+template <int Layout, typename IndexType, int NumDims, typename Dimensions>
+EIGEN_ALWAYS_INLINE std::enable_if_t<(NumDims > 0), DSizes<IndexType, NumDims>> strides_impl(
+    const Dimensions& dimensions) {
   DSizes<IndexType, NumDims> strides;
   // TODO(ezhulenev): Benchmark whether template-unrolling this loop is beneficial.
   EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
     strides[0] = 1;
-    for (int i = 1; i < NumDims; ++i) {
-      strides[i] = strides[i - 1] * dimensions[i - 1];
+    for (std::size_t i = 1; i < NumDims; ++i) {
+      strides[i] = strides[i - 1] * dimension_at(dimensions, i - 1);
     }
   } else {
     strides[NumDims - 1] = 1;
-    for (int i = NumDims - 2; i >= 0; --i) {
-      strides[i] = strides[i + 1] * dimensions[i + 1];
+    for (std::size_t i = NumDims; i > 1;) {
+      --i;
+      strides[i - 1] = strides[i] * dimension_at(dimensions, i);
     }
   }
 
@@ -56,7 +57,7 @@ EIGEN_ALWAYS_INLINE std::enable_if_t<(NumDims > 0), DSizes<IndexType, NumDims> >
 
 template <int Layout, typename IndexType, int NumDims>
 EIGEN_ALWAYS_INLINE DSizes<IndexType, NumDims> strides(const DSizes<IndexType, NumDims>& dimensions) {
-  return strides_impl<Layout>(dimensions);
+  return strides_impl<Layout, IndexType, NumDims>(dimensions);
 }
 
 template <int Layout, typename IndexType, size_t NumDims>
@@ -67,6 +68,19 @@ EIGEN_ALWAYS_INLINE DSizes<IndexType, NumDims> strides(const Eigen::array<IndexT
 template <int Layout, std::ptrdiff_t... Indices>
 EIGEN_STRONG_INLINE DSizes<std::ptrdiff_t, sizeof...(Indices)> strides(const Sizes<Indices...>& sizes) {
   return strides<Layout>(DSizes<std::ptrdiff_t, sizeof...(Indices)>(sizes));
+}
+
+template <int Layout, typename Dimensions, typename IndexType, std::size_t NumDims>
+EIGEN_STRONG_INLINE array<IndexType, NumDims> strides(const Dimensions& dimensions,
+                                                      array<TensorIntDivisor<IndexType>, NumDims>& divisors) {
+  const auto result = strides_impl<Layout, IndexType, NumDims>(dimensions);
+  // The innermost coordinate is the remainder and needs no division.
+  EIGEN_UNROLL_LOOP
+  for (std::size_t i = 1; i < NumDims; ++i) {
+    const std::size_t dim = static_cast<int>(Layout) == static_cast<int>(ColMajor) ? i : NumDims - 1 - i;
+    if (result[dim] > 0) divisors[dim] = TensorIntDivisor<IndexType>(result[dim]);
+  }
+  return result;
 }
 
 // -------------------------------------------------------------------------- //
