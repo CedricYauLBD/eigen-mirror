@@ -1189,7 +1189,10 @@ EIGEN_ALWAYS_INLINE Packet2d pload_complex(Packet1cd* src) {
 
 /** \internal load a full vector from complex location - column-wise */
 EIGEN_ALWAYS_INLINE Packet4f pload_complex_full(std::complex<float>* src) {
-  return Packet4f(ploaddup<Packet2d>(reinterpret_cast<double*>(src)));
+  // Read through memcpy: a double lvalue may not alias the std::complex<float> stores that set *src.
+  double bits;
+  memcpy(&bits, src, sizeof(bits));
+  return Packet4f(pset1<Packet2d>(bits));
 }
 
 EIGEN_ALWAYS_INLINE Packet2d pload_complex_full(std::complex<double>* src) { return ploadu<Packet1cd>(src).v; }
