@@ -139,7 +139,9 @@ EIGEN_DEVICE_FUNC inline void throw_std_bad_alloc() {
   //
   new int[huge];
 #else
-  void* unused = ::operator new(huge);
+  // The failing allocation is what ends the program. GCC 10 to 14 delete a call to ::operator new whose result is
+  // unused from -O1 up, and this function then returns; the volatile store keeps the call.
+  void* volatile unused = ::operator new(huge);
   EIGEN_UNUSED_VARIABLE(unused);
 #endif
 #endif
