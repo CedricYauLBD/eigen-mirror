@@ -436,13 +436,15 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent
 }
 
 /** \internal How far the last of \a count windows spaced \a stride apart, each \a patch_extent wide, reaches beyond
- * an input of \a input_extent: (count - 1) * stride + patch_extent - input_extent. Throws std::bad_alloc if the
- * start of the last window or its end does not fit in an Index. */
+ * an input of \a input_extent: max(0, (count - 1) * stride + patch_extent - input_extent). Clamped at 0 so that an
+ * unsigned Index does not wrap when the last window ends inside the input. Throws std::bad_alloc if the start of the
+ * last window or its end does not fit in an Index. */
 template <typename Index>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_overhang(Index count, Index stride, Index patch_extent,
                                                                     Index input_extent) {
   const Index last_start = count > 0 ? checked_extent_product<Index>(count - 1, stride) : Index(0);
-  return checked_extent_sum<Index>(last_start, patch_extent) - input_extent;
+  const Index end = checked_extent_sum<Index>(last_start, patch_extent);
+  return end > input_extent ? static_cast<Index>(end - input_extent) : Index(0);
 }
 
 /** \internal An integer as a sign and a magnitude. The sum of an extent and signed amounts of other integer types
