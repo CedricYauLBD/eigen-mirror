@@ -131,8 +131,14 @@ struct CoreThreadPoolDevice {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void parallelFor(Index begin, Index end, UnaryFunctor& f, float cost) {
     Index size = end - begin;
     int maxLevel = calculateLevels<PacketSize>(size, cost);
+    if (maxLevel == 0) {
+      for (Index i = begin; i < end; i += PacketSize) f(i);
+      return;
+    }
     Barrier barrier(1 << maxLevel);
-    parallelForImpl<UnaryFunctor, PacketSize>(begin, end, f, barrier, maxLevel);
+    // The calling thread runs the first block after scheduling the others, and those use `barrier` and `f`. A throw
+    // there cannot unwind safely, so it terminates, as one from a scheduled block does.
+    [&]() noexcept { parallelForImpl<UnaryFunctor, PacketSize>(begin, end, f, barrier, maxLevel); }();
     barrier.Wait();
   }
 
@@ -143,8 +149,16 @@ struct CoreThreadPoolDevice {
     Index innerSize = innerEnd - innerBegin;
     Index size = outerSize * innerSize;
     int maxLevel = calculateLevels<PacketSize>(size, cost);
+    if (maxLevel == 0) {
+      for (Index outer = outerBegin; outer < outerEnd; outer++)
+        for (Index inner = innerBegin; inner < innerEnd; inner += PacketSize) f(outer, inner);
+      return;
+    }
     Barrier barrier(1 << maxLevel);
-    parallelForImpl<BinaryFunctor, PacketSize>(outerBegin, outerEnd, innerBegin, innerEnd, f, barrier, maxLevel);
+    // As in the unary overload, a throw on the calling thread terminates.
+    [&]() noexcept {
+      parallelForImpl<BinaryFunctor, PacketSize>(outerBegin, outerEnd, innerBegin, innerEnd, f, barrier, maxLevel);
+    }();
     barrier.Wait();
   }
 
