@@ -102,10 +102,11 @@ class ForkJoinScheduler {
 
  private:
   // Runs `left_thunk` and `right_thunk`, possibly in parallel. `right_thunk` is offered to the pool; after
-  // `left_thunk` the caller runs it unless another thread has claimed it, and then waits for that thread. It never
-  // runs unrelated pool tasks meanwhile: one that blocks until this call returns could never be released. A waiting
-  // thread waits only for a claimed, hence running, smaller subtree, wherever the offered task sits, so no pool size
-  // deadlocks, provided the loop body waits for no other pool task. A worker whose queue holds kMaxOutstandingForks
+  // `left_thunk` the caller runs it unless another thread has claimed it, and then waits for that thread, running
+  // meanwhile the offers that thread makes inside the half. It never runs unrelated pool tasks: one that blocks until
+  // this call returns could never be released. A waiting thread waits only for a claimed, hence running, smaller
+  // subtree, wherever the offered task sits, so no pool size deadlocks, provided the loop body waits for no other pool
+  // task. A worker whose queue holds kMaxOutstandingForks
   // offers that have not started runs both halves itself, so no-op offers cannot fill the queue and make later
   // Schedule() calls run in place. That task can outlive this call in a queue, so it names a pool-owned record and a
   // generation, and touches this frame only after winning the claim.
@@ -126,6 +127,7 @@ class ForkJoinScheduler {
       std::atomic<bool> done;
     } right{&right_thunk, {false}};
     const uint64_t generation = (record->state.load(std::memory_order_relaxed) >> 1) + 1;
+    record->claimer.store(nullptr, std::memory_order_relaxed);
     record->ctx = &right;
     record->run = [](void* ctx) {
       Right* r = static_cast<Right*>(ctx);
@@ -143,7 +145,10 @@ class ForkJoinScheduler {
       std::forward<RightType>(right_thunk)();
     } else {
       for (int spins = 0; !right.done.load(std::memory_order_acquire);) {
-        if (spins < kSpinsBeforeYield) {
+        if (typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record)) {
+          offer->run(offer->ctx);
+          spins = 0;
+        } else if (spins < kSpinsBeforeYield) {
           ++spins;
         } else {
           EIGEN_THREAD_YIELD();
@@ -162,11 +167,7 @@ class ForkJoinScheduler {
     uint64_t generation;
     void operator()() const {
       Pool::StartForkTask(record);
-      uint64_t unclaimed = generation << 1;
-      if (record->state.compare_exchange_strong(unclaimed, (generation << 1) | 1, std::memory_order_acq_rel,
-                                                std::memory_order_relaxed)) {
-        record->run(record->ctx);
-      }
+      if (Pool::ClaimFork(record, generation)) record->run(record->ctx);
     }
   };
 
