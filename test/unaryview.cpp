@@ -335,12 +335,12 @@ void test_unaryview_gather() {
   VERIFY_IS_EQUAL(params(11), original(11));
 
   // real() and imag() views, and a data member view declaring IsFixedOffsetView, keep direct access.
-  VERIFY(internal::traits<decltype(std::declval<VectorXcd&>().real())>::Flags & DirectAccessBit);
-  VERIFY(internal::traits<decltype(std::declval<VectorXcd&>().imag())>::Flags & DirectAccessBit);
-  VERIFY(internal::evaluator<decltype(std::declval<VectorXcd&>().real())>::Flags & DirectAccessBit);
-  VERIFY(internal::evaluator<decltype(std::declval<MatrixXcf&>().imag())>::Flags & DirectAccessBit);
+  VERIFY((internal::traits<decltype(std::declval<VectorXcd&>().real())>::Flags & DirectAccessBit) != 0);
+  VERIFY((internal::traits<decltype(std::declval<VectorXcd&>().imag())>::Flags & DirectAccessBit) != 0);
+  VERIFY((internal::evaluator<decltype(std::declval<VectorXcd&>().real())>::Flags & DirectAccessBit) != 0);
+  VERIFY((internal::evaluator<decltype(std::declval<MatrixXcf&>().imag())>::Flags & DirectAccessBit) != 0);
   using BoxView = CwiseUnaryView<internal::unaryview_box_ref_op, Matrix<UnaryViewBox, Dynamic, 1>>;
-  VERIFY(internal::traits<BoxView>::Flags & DirectAccessBit);
+  VERIFY((internal::traits<BoxView>::Flags & DirectAccessBit) != 0);
   VERIFY((view_functor_has_direct_access<internal::scalar_real_ref_op<std::complex<float>>>::value));
   VERIFY(!(view_functor_has_direct_access<decltype(gather)>::value));
 }
@@ -367,8 +367,8 @@ void test_unaryview_fixed_offset_wrapper() {
   auto view = Z.unaryViewExpr(fixedOffsetView(imag_of));
   using Wrapped = decltype(view);
   static_assert(unaryview_has_data<Wrapped>::value, "a fixedOffsetView() view must have data()");
-  VERIFY(internal::traits<Wrapped>::Flags & DirectAccessBit);
-  VERIFY(internal::evaluator<Wrapped>::Flags & DirectAccessBit);
+  VERIFY((internal::traits<Wrapped>::Flags & DirectAccessBit) != 0);
+  VERIFY((internal::evaluator<Wrapped>::Flags & DirectAccessBit) != 0);
   VERIFY_IS_EQUAL(view.innerStride(), 2);
   VERIFY_IS_EQUAL(view.outerStride(), 8);
   VERIFY_IS_EQUAL(view.data(), reinterpret_cast<double*>(Z.data()) + 1);
