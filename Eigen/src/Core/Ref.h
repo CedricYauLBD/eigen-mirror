@@ -450,41 +450,42 @@ class Ref<const TPlainObjectType, Options, StrideType>
 
  public:
 #if !EIGEN_HAS_CXX17_OVERALIGN && !defined(EIGEN_HIP_DEVICE_COMPILE)
-  // Before C++17, new ignores the alignas of m_object, so a heap-allocated Ref needs the aligned operators. Allocate
-  // for alignof(Ref), which exceeds EIGEN_DEFAULT_ALIGN_BYTES when m_object requests more.
+  // Before C++17, new ignores the alignas of m_object, so a heap-allocated Ref needs the aligned operators. They use
+  // plain malloc and free, which the default global operators of a C++17 translation unit call, unless alignof(Ref)
+  // exceeds alignof(std::max_align_t), so that only such an over-aligned Ref differs between C++14 and C++17 code.
   EIGEN_DEVICE_FUNC static void* operator new(std::size_t size) {
-    return internal::typed_allocator<Ref, true>::allocate(size);
+    return internal::typed_allocator<Ref, false>::allocate(size);
   }
   EIGEN_DEVICE_FUNC static void* operator new[](std::size_t size) {
-    return internal::typed_allocator<Ref, true>::allocate(size);
+    return internal::typed_allocator<Ref, false>::allocate(size);
   }
   EIGEN_DEVICE_FUNC static void* operator new(std::size_t, void* ptr) noexcept { return ptr; }
   EIGEN_DEVICE_FUNC static void* operator new[](std::size_t, void* ptr) noexcept { return ptr; }
   EIGEN_DEVICE_FUNC static void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    EIGEN_TRY { return internal::typed_allocator<Ref, true>::allocate(size); }
+    EIGEN_TRY { return internal::typed_allocator<Ref, false>::allocate(size); }
     EIGEN_CATCH(...) { return nullptr; }
   }
   EIGEN_DEVICE_FUNC static void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
-    EIGEN_TRY { return internal::typed_allocator<Ref, true>::allocate(size); }
+    EIGEN_TRY { return internal::typed_allocator<Ref, false>::allocate(size); }
     EIGEN_CATCH(...) { return nullptr; }
   }
   EIGEN_DEVICE_FUNC static void operator delete(void* ptr) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete[](void* ptr) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete(void* ptr, std::size_t) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete[](void* ptr, std::size_t) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete(void* ptr, const std::nothrow_t&) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
-    internal::typed_allocator<Ref, true>::deallocate(ptr);
+    internal::typed_allocator<Ref, false>::deallocate(ptr);
   }
   EIGEN_DEVICE_FUNC static void operator delete(void*, void*) noexcept {}
   EIGEN_DEVICE_FUNC static void operator delete[](void*, void*) noexcept {}
