@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <mutex>
+#include <set>
 #include <thread>
 
 struct TestData {
@@ -172,6 +174,46 @@ static void test_stale_offers_do_not_displace_tasks() {
   VERIFY_IS_EQUAL(ran_in_place.load(), 0);
 }
 
+// A thread waiting for a right half that another thread claimed helps with the offers made inside that half. Each
+// iteration of the right half waits until a second thread has started one, which happens on two workers only if the
+// waiting thread claims an offer inside the half. The left half is slow, so the other worker claims the right half.
+static void test_waiter_helps_inside_claimed_half() {
+  const Index kSize = 64, kMid = 36;  // The first split point of [0, 64) at granularity 1.
+  std::mutex mutex;
+  std::set<std::thread::id> right_threads;
+  std::atomic<bool> timed_out(false);
+  ThreadPool tp(2);
+  ForkJoinScheduler::ParallelFor(
+      0, kSize, /*granularity=*/1,
+      [&](Index i, Index j) {
+        for (Index k = i; k < j; ++k) {
+          if (k < kMid) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+          }
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            right_threads.insert(std::this_thread::get_id());
+          }
+          const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+          while (!timed_out) {
+            {
+              std::lock_guard<std::mutex> lock(mutex);
+              if (right_threads.size() >= 2) break;
+            }
+            if (std::chrono::steady_clock::now() > deadline) {
+              timed_out = true;
+              break;
+            }
+            std::this_thread::yield();
+          }
+        }
+      },
+      &tp);
+  VERIFY(!timed_out.load());
+  VERIFY_IS_EQUAL(right_threads.size(), 2u);
+}
+
 EIGEN_DECLARE_TEST(fork_join) {
   // A granularity below 1 is treated as 1.
   CALL_SUBTEST(test_parallel_for(0));
@@ -183,4 +225,5 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_task_waits_for_loop());
   CALL_SUBTEST(test_stale_offers_do_not_displace_tasks());
+  CALL_SUBTEST(test_waiter_helps_inside_claimed_half());
 }

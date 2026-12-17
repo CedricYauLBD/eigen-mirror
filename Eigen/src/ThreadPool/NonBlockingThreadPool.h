@@ -88,6 +88,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
         cancelled_(false),
         ec_(waiters_) {
     waiters_.resize(static_cast<std::size_t>(num_threads_));
+    for (int i = 0; i < num_threads_; ++i) fork_stacks_[static_cast<std::size_t>(i)].pool = this;
     // Calculate coprimes of all numbers [1, num_threads].
     // Coprimes are used for random walks over all threads in Steal
     // and NonEmptyQueueIndex. Iteration is based on the fact that if we take
@@ -500,17 +501,28 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   struct ForkStack;
 
   struct ForkRecord {
-    // (generation << 1) | claimed. The generation grows by one with each fork that uses the record.
-    std::atomic<uint64_t> state{0};
+    // (generation << 1) | claimed. The generation grows by one with each fork that uses the record. A record that no
+    // fork uses is claimed.
+    std::atomic<uint64_t> state{1};
     ForkStack* stack = nullptr;  // The stack that owns this record.
+    // The stack of the worker running the claimed right half, and that stack's depth when it claimed it: the offers it
+    // made since lie inside the half. Null until the claimer has published it, and for a claimer that is not a worker.
+    std::atomic<ForkStack*> claimer{nullptr};
+    std::atomic<size_t> claimer_depth{0};
     // Written before `state` is published, read only after winning the claim.
     void* ctx = nullptr;
     void (*run)(void*) = nullptr;
   };
 
   struct ForkStack {
-    std::vector<std::unique_ptr<ForkRecord>> records;
-    size_t depth = 0;  // Records in use. Touched only by the owning worker.
+    // Fixed, so that other threads can scan the records while the owner forks. A deeper fork runs both halves itself.
+    static constexpr size_t kMaxDepth = 128;
+    ForkStack() {
+      for (ForkRecord& r : records) r.stack = this;
+    }
+    ThreadPoolTempl* pool = nullptr;
+    ForkRecord records[kMaxDepth];
+    std::atomic<size_t> depth{0};  // Records in use. Written only by the owning worker.
     // Offers scheduled from this worker whose task has not started yet, claimed or not. A worker that forks faster
     // than it pops leaves claimed offers in its own queue as no-ops. Unbounded, they fill the queue, and every later
     // Schedule() from the worker, a user's included, then runs its task in place.
@@ -521,26 +533,61 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   static constexpr int kMaxOutstandingForks = 64;
 
   // Returns the next free record of the calling worker's stack, or null if the caller should not offer the right half
-  // of a fork: it is not a worker of this pool, or it already has kMaxOutstandingForks offers that have not started.
-  // Each non-null result must be paired with ExitFork() on the same thread, and with one task that calls
-  // StartForkTask() when it starts.
+  // of a fork: it is not a worker of this pool, its stack is full, or it already has kMaxOutstandingForks offers that
+  // have not started. Each non-null result must be paired with ExitFork() on the same thread, and with one task that
+  // calls StartForkTask() when it starts.
   ForkRecord* EnterFork(ForkStack** stack) {
     PerThread* pt = GetPerThread();
     if (pt->pool != this) return nullptr;
     ForkStack* st = &fork_stacks_[pt->thread_id];
-    if (st->outstanding.load(std::memory_order_relaxed) >= kMaxOutstandingForks) return nullptr;
-    if (st->depth == st->records.size()) {
-      st->records.emplace_back(new ForkRecord);
-      st->records.back()->stack = st;
+    const size_t depth = st->depth.load(std::memory_order_relaxed);
+    if (depth == ForkStack::kMaxDepth || st->outstanding.load(std::memory_order_relaxed) >= kMaxOutstandingForks) {
+      return nullptr;
     }
     st->outstanding.fetch_add(1, std::memory_order_relaxed);
+    st->depth.store(depth + 1, std::memory_order_relaxed);
     *stack = st;
-    return st->records[st->depth++].get();
+    return &st->records[depth];
   }
 
   static void StartForkTask(ForkRecord* record) { record->stack->outstanding.fetch_sub(1, std::memory_order_relaxed); }
 
-  void ExitFork(ForkStack* stack) { --stack->depth; }
+  void ExitFork(ForkStack* stack) {
+    stack->depth.store(stack->depth.load(std::memory_order_relaxed) - 1, std::memory_order_relaxed);
+  }
+
+  // Claims the right half that `record` offers in `generation` for a thread other than its forker, and publishes the
+  // claimer for the forker's wait. On success, the caller must run the half.
+  static bool ClaimFork(ForkRecord* record, uint64_t generation) {
+    uint64_t unclaimed = generation << 1;
+    if (!record->state.compare_exchange_strong(unclaimed, unclaimed | 1, std::memory_order_acq_rel,
+                                               std::memory_order_relaxed)) {
+      return false;
+    }
+    ThreadPoolTempl* pool = record->stack->pool;
+    PerThread* pt = pool->GetPerThread();
+    if (pt->pool == pool) {
+      ForkStack* st = &pool->fork_stacks_[pt->thread_id];
+      record->claimer_depth.store(st->depth.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      record->claimer.store(st, std::memory_order_release);
+    }
+    return true;
+  }
+
+  // For the forker of `record`, waiting for its claimed right half: claims an unclaimed offer on the claimer's stack
+  // above the depth at which the claimer took the half, which the caller must run, or returns null. Until the half
+  // finishes, those offers lie inside it. An offer runs only the right half of a loop, never another kind of task.
+  static ForkRecord* ClaimOfferInside(ForkRecord* record) {
+    ForkStack* st = record->claimer.load(std::memory_order_acquire);
+    if (st == nullptr) return nullptr;
+    const size_t end = st->depth.load(std::memory_order_relaxed);
+    for (size_t d = record->claimer_depth.load(std::memory_order_relaxed); d < end; ++d) {
+      ForkRecord* offer = &st->records[d];
+      const uint64_t state = offer->state.load(std::memory_order_relaxed);
+      if ((state & 1) == 0 && ClaimFork(offer, state >> 1)) return offer;
+    }
+    return nullptr;
+  }
 
   Environment env_;
   const int num_threads_;
