@@ -111,12 +111,12 @@ struct Sizes {
   }
   template <typename... DenseIndex>
   constexpr EIGEN_DEVICE_FUNC Sizes(DenseIndex...) {}
-  explicit EIGEN_DEVICE_FUNC Sizes(std::initializer_list<std::ptrdiff_t> /*l*/) {
+  constexpr explicit EIGEN_DEVICE_FUNC Sizes(std::initializer_list<std::ptrdiff_t> /*l*/) {
     // TODO: Add assertion.
   }
 
   template <typename T>
-  Sizes& operator=(const T& /*other*/) {
+  constexpr Sizes& operator=(const T& /*other*/) {
     // add assertion failure if the size of other is different
     return *this;
   }
@@ -164,7 +164,7 @@ EIGEN_DEVICE_FUNC constexpr auto array_prod(const array<T, N>& dimensions) {
 }
 
 template <typename t>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE t array_prod(const std::vector<t>& a) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE EIGEN_CONSTEXPR20 t array_prod(const std::vector<t>& a) {
   eigen_assert(!a.empty());
   t prod = 1;
   for (size_t i = 0; i < a.size(); ++i) {
@@ -236,23 +236,23 @@ struct DSizes : array<DenseIndex, NumDims> {
     return static_cast<DenseIndex>(internal::array_prod(static_cast<const Base&>(*this)));
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DSizes() {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr DSizes() : Base() {
     for (int i = 0; i < NumDims; ++i) {
       (*this)[i] = 0;
     }
   }
-  EIGEN_DEVICE_FUNC explicit DSizes(const array<DenseIndex, NumDims>& a) : Base(a) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(const array<DenseIndex, NumDims>& a) : Base(a) {}
 
   template <typename First,
             std::enable_if_t<std::is_integral<First>::value && !std::is_same<First, DenseIndex>::value, int> = 0>
-  EIGEN_DEVICE_FUNC explicit DSizes(First i0) : DSizes(internal::checked_tensor_dimension<DenseIndex>(i0)) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(First i0) : DSizes(internal::checked_tensor_dimension<DenseIndex>(i0)) {}
 
-  EIGEN_DEVICE_FUNC explicit DSizes(const DenseIndex i0) {
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(const DenseIndex i0) : Base() {
     eigen_assert(NumDims == 1);
     (*this)[0] = i0;
   }
 
-  EIGEN_DEVICE_FUNC DSizes(const DimensionList<DenseIndex, NumDims>& a) {
+  EIGEN_DEVICE_FUNC constexpr DSizes(const DimensionList<DenseIndex, NumDims>& a) : Base() {
     for (int i = 0; i < NumDims; ++i) {
       (*this)[i] = a[i];
     }
@@ -264,7 +264,7 @@ struct DSizes : array<DenseIndex, NumDims> {
             std::enable_if_t<
                 std::is_same<DenseIndex, typename internal::promote_index_type<DenseIndex, OtherIndex>::type>::value,
                 int> = 0>
-  EIGEN_DEVICE_FUNC explicit DSizes(const array<OtherIndex, NumDims>& other) {
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(const array<OtherIndex, NumDims>& other) : Base() {
     for (int i = 0; i < NumDims; ++i) {
       (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(other[i]);
     }
@@ -272,7 +272,7 @@ struct DSizes : array<DenseIndex, NumDims> {
 
   template <typename OtherIndex>
   EIGEN_DEPRECATED_WITH_REASON("Omit the implementation-only second argument.")
-  EIGEN_DEVICE_FUNC explicit DSizes(
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(
       const array<OtherIndex, NumDims>& other,
       std::enable_if_t<
           std::is_same<DenseIndex, typename internal::promote_index_type<DenseIndex, OtherIndex>::type>::value, void*>)
@@ -281,20 +281,20 @@ struct DSizes : array<DenseIndex, NumDims> {
  private:
   // IndexList::operator[] converts to Eigen::Index before we can check the original value.
   template <typename... Types, int... Is>
-  EIGEN_DEVICE_FUNC static Base checkedDimensions(const internal::IndexTuple<Types...>& dimensions,
-                                                  std::integer_sequence<int, Is...>) {
+  EIGEN_DEVICE_FUNC static constexpr Base checkedDimensions(const internal::IndexTuple<Types...>& dimensions,
+                                                            std::integer_sequence<int, Is...>) {
     return Base{{internal::checked_tensor_dimension<DenseIndex>(internal::array_get<Is>(dimensions))...}};
   }
 
  public:
   template <typename FirstType, typename... OtherTypes>
-  EIGEN_DEVICE_FUNC explicit DSizes(const Eigen::IndexList<FirstType, OtherTypes...>& dimensions)
+  EIGEN_DEVICE_FUNC constexpr explicit DSizes(const Eigen::IndexList<FirstType, OtherTypes...>& dimensions)
       : Base(checkedDimensions(dimensions, std::make_integer_sequence<int, NumDims>{})) {
     EIGEN_STATIC_ASSERT(1 + sizeof...(OtherTypes) == NumDims, YOU_MADE_A_PROGRAMMING_MISTAKE)
   }
 
   template <std::ptrdiff_t... Indices>
-  EIGEN_DEVICE_FUNC DSizes(const Sizes<Indices...>& a) {
+  EIGEN_DEVICE_FUNC constexpr DSizes(const Sizes<Indices...>& a) : Base() {
     for (int i = 0; i < NumDims; ++i) {
       (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(a[i]);
     }
@@ -302,47 +302,55 @@ struct DSizes : array<DenseIndex, NumDims> {
 
   // Keep implicit conversions to DenseIndex for custom dimensions without copying the source objects.
   template <typename... IndexTypes>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit DSizes(DenseIndex first, DenseIndex second, IndexTypes... rest) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr explicit DSizes(DenseIndex first, DenseIndex second,
+                                                                  IndexTypes... rest)
+      : Base() {
     initDimensions(first, second, rest...);
   }
 
   template <typename First, typename... IndexTypes, std::enable_if_t<std::is_integral<First>::value, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit DSizes(First first, DenseIndex second, IndexTypes... rest) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr explicit DSizes(First first, DenseIndex second, IndexTypes... rest)
+      : Base() {
     initDimensions(internal::checked_tensor_dimension<DenseIndex>(first), second, rest...);
   }
 
   template <typename Second, typename... IndexTypes, std::enable_if_t<std::is_integral<Second>::value, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit DSizes(DenseIndex first, Second second, IndexTypes... rest) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr explicit DSizes(DenseIndex first, Second second, IndexTypes... rest)
+      : Base() {
     initDimensions(first, internal::checked_tensor_dimension<DenseIndex>(second), rest...);
   }
 
   template <typename First, typename Second, typename... IndexTypes,
             std::enable_if_t<std::is_integral<First>::value && std::is_integral<Second>::value, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit DSizes(First first, Second second, IndexTypes... rest) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr explicit DSizes(First first, Second second, IndexTypes... rest)
+      : Base() {
     initDimensions(internal::checked_tensor_dimension<DenseIndex>(first),
                    internal::checked_tensor_dimension<DenseIndex>(second), rest...);
   }
 
  private:
   template <typename... IndexTypes>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initDimensions(DenseIndex firstDimension, DenseIndex secondDimension,
-                                                            IndexTypes&... otherDimensions) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void initDimensions(DenseIndex firstDimension,
+                                                                      DenseIndex secondDimension,
+                                                                      IndexTypes&... otherDimensions) {
     EIGEN_STATIC_ASSERT(sizeof...(otherDimensions) + 2 == NumDims, YOU_MADE_A_PROGRAMMING_MISTAKE)
     *this = Base{{firstDimension, secondDimension, internal::checked_tensor_dimension<DenseIndex>(otherDimensions)...}};
   }
 
  public:
-  EIGEN_DEVICE_FUNC DSizes& operator=(const array<DenseIndex, NumDims>& other) {
+  EIGEN_DEVICE_FUNC constexpr DSizes& operator=(const array<DenseIndex, NumDims>& other) {
     *static_cast<Base*>(this) = other;
     return *this;
   }
 
   // A constexpr would be so much better here
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex IndexOfColMajor(const array<DenseIndex, NumDims>& indices) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr DenseIndex IndexOfColMajor(
+      const array<DenseIndex, NumDims>& indices) const {
     return internal::tensor_index_linearization_helper<DenseIndex, NumDims, NumDims - 1, false>::run(
         indices, *static_cast<const Base*>(this));
   }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex IndexOfRowMajor(const array<DenseIndex, NumDims>& indices) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr DenseIndex IndexOfRowMajor(
+      const array<DenseIndex, NumDims>& indices) const {
     return internal::tensor_index_linearization_helper<DenseIndex, NumDims, NumDims - 1, true>::run(
         indices, *static_cast<const Base*>(this));
   }
@@ -419,7 +427,7 @@ constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_get(const S
   return dget<n, typename Sizes<Indices...>::Base>::value;
 }
 template <std::ptrdiff_t n>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_get(const Sizes<>&) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr std::ptrdiff_t array_get(const Sizes<>&) {
   eigen_assert(false && "should never be called");
   return -1;
 }
@@ -441,24 +449,24 @@ struct tensor_dimension_relation<Sizes<Left...>, Sizes<Right...>> {
 
 template <typename Dims1, typename Dims2, ptrdiff_t n, ptrdiff_t m>
 struct sizes_match_below_dim {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool run(const Dims1&, const Dims2&) { return false; }
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool run(const Dims1&, const Dims2&) { return false; }
 };
 template <typename Dims1, typename Dims2, ptrdiff_t n>
 struct sizes_match_below_dim<Dims1, Dims2, n, n> {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool run(const Dims1& dims1, const Dims2& dims2) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool run(const Dims1& dims1, const Dims2& dims2) {
     return numext::equal_strict(array_get<n - 1>(dims1), array_get<n - 1>(dims2)) &&
            sizes_match_below_dim<Dims1, Dims2, n - 1, n - 1>::run(dims1, dims2);
   }
 };
 template <typename Dims1, typename Dims2>
 struct sizes_match_below_dim<Dims1, Dims2, 0, 0> {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool run(const Dims1&, const Dims2&) { return true; }
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool run(const Dims1&, const Dims2&) { return true; }
 };
 
 }  // end namespace internal
 
 template <typename Dims1, typename Dims2>
-EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool dimensions_match(const Dims1& dims1, const Dims2& dims2) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr bool dimensions_match(const Dims1& dims1, const Dims2& dims2) {
   return internal::sizes_match_below_dim<Dims1, Dims2, internal::array_size<Dims1>::value,
                                          internal::array_size<Dims2>::value>::run(dims1, dims2);
 }

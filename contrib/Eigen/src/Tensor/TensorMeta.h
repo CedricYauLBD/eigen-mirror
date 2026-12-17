@@ -101,7 +101,9 @@ struct Vectorise<OutScalar, Device, true> {
   using PacketReturnType = typename Eigen::PacketType<OutScalar, Device>::type;
 };
 
-static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Index roundUp(Index x, Index y) { return ((((x) + (y)-1) / (y)) * (y)); }
+static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr Index roundUp(Index x, Index y) {
+  return ((((x) + (y)-1) / (y)) * (y));
+}
 
 }  // namespace internal
 }  // namespace TensorSycl
@@ -193,7 +195,7 @@ struct Pair {
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Pair(const U& f, const V& s) : first(f), second(s) {}
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void swap(Pair& rhs) {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void swap(Pair& rhs) {
     using numext::swap;
     swap(first, rhs.first);
     swap(second, rhs.second);
@@ -216,7 +218,7 @@ struct IndexPair {
   constexpr EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE IndexPair() = default;
   constexpr EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE IndexPair(Idx f, Idx s) : first(f), second(s) {}
 
-  EIGEN_DEVICE_FUNC void set(IndexPair<Idx> val) {
+  EIGEN_DEVICE_FUNC constexpr void set(IndexPair<Idx> val) {
     first = val.first;
     second = val.second;
   }
@@ -258,7 +260,7 @@ constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool indices_fit(IndexTypes... i
 }
 
 template <typename Index, typename T>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_tensor_dimension(T&& value) {
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_tensor_dimension(T&& value) {
   if (!index_fits<Index>(value)) throw_std_bad_alloc();
   return static_cast<Index>(std::forward<T>(value));
 }
@@ -270,7 +272,7 @@ constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE array<Index, sizeof...(Is)> cust
 }
 
 template <typename IndexType, typename Index, Index... Is>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE array<Index, sizeof...(Is)> customIndices2Array(
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE array<Index, sizeof...(Is)> customIndices2Array(
     IndexType& idx, std::integer_sequence<Index, Is...>, std::true_type) {
   return {checked_tensor_dimension<Index>(idx[Is])...};
 }

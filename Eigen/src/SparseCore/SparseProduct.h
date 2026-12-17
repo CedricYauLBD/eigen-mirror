@@ -29,7 +29,7 @@ namespace Eigen {
  * */
 template <typename Derived>
 template <typename OtherDerived>
-inline const Product<Derived, OtherDerived, AliasFreeProduct> SparseMatrixBase<Derived>::operator*(
+constexpr const Product<Derived, OtherDerived, AliasFreeProduct> SparseMatrixBase<Derived>::operator*(
     const SparseMatrixBase<OtherDerived>& other) const {
   return Product<Derived, OtherDerived, AliasFreeProduct>(derived(), other.derived());
 }
@@ -37,7 +37,7 @@ inline const Product<Derived, OtherDerived, AliasFreeProduct> SparseMatrixBase<D
 /** Replaces \c *this by the sparse product \c *this * \a other. */
 template <typename Derived>
 template <typename OtherDerived>
-Derived& SparseMatrixBase<Derived>::operator*=(const SparseMatrixBase<OtherDerived>& other) {
+constexpr Derived& SparseMatrixBase<Derived>::operator*=(const SparseMatrixBase<OtherDerived>& other) {
   return derived() = derived() * other.derived();
 }
 
@@ -47,14 +47,14 @@ namespace internal {
 template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {
   template <typename Dest>
-  static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     evalTo(dst, lhs, rhs, typename evaluator_traits<Dest>::Shape());
   }
 
   // dense += sparse * sparse
   template <typename Dest, typename ActualLhs,
             std::enable_if_t<std::is_same<typename evaluator_traits<Dest>::Shape, DenseShape>::value, int> = 0>
-  static void addTo(Dest& dst, const ActualLhs& lhs, const Rhs& rhs) {
+  static constexpr void addTo(Dest& dst, const ActualLhs& lhs, const Rhs& rhs) {
     using LhsNested = typename nested_eval<ActualLhs, Dynamic>::type;
     using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
     LhsNested lhsNested(lhs);
@@ -66,14 +66,14 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {
   // dense -= sparse * sparse
   template <typename Dest,
             std::enable_if_t<std::is_same<typename evaluator_traits<Dest>::Shape, DenseShape>::value, int> = 0>
-  static void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+  static constexpr void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     addTo(dst, -lhs, rhs);
   }
 
  protected:
   // sparse = sparse * sparse
   template <typename Dest>
-  static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, SparseShape) {
+  static constexpr void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, SparseShape) {
     using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
     using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
     LhsNested lhsNested(lhs);
@@ -84,7 +84,7 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {
 
   // dense = sparse * sparse
   template <typename Dest>
-  static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, DenseShape) {
+  static constexpr void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, DenseShape) {
     dst.setZero();
     addTo(dst, lhs, rhs);
   }
@@ -107,8 +107,8 @@ struct Assignment<
     internal::assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
     Sparse2Dense> {
   using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
+  static constexpr void run(DstXprType& dst, const SrcXprType& src,
+                            const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     Index dstRows = src.rows();
     Index dstCols = src.cols();
     if ((dst.rows() != dstRows) || (dst.cols() != dstCols)) dst.resize(dstRows, dstCols);
@@ -124,8 +124,8 @@ struct Assignment<
     internal::add_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
     Sparse2Dense> {
   using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
+  static constexpr void run(DstXprType& dst, const SrcXprType& src,
+                            const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     generic_product_impl<Lhs, Rhs>::addTo(dst, src.lhs(), src.rhs());
   }
 };
@@ -137,8 +137,8 @@ struct Assignment<
     internal::sub_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
     Sparse2Dense> {
   using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
+  static constexpr void run(DstXprType& dst, const SrcXprType& src,
+                            const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
     generic_product_impl<Lhs, Rhs>::subTo(dst, src.lhs(), src.rhs());
   }
 };
@@ -197,6 +197,17 @@ template <typename Lhs, typename Rhs>
 struct sparse_product_moves_negation : bool_constant<sparse_exactly_negatable<typename Lhs::Scalar>::value &&
                                                      sparse_exactly_negatable<typename Rhs::Scalar>::value> {};
 
+// Constant evaluation takes no fused kernel: it computes dst +/- src with src evaluated in the storage order of dst,
+// which the sum requires and src need not have.
+template <bool Subtract, typename Dst, typename Src>
+constexpr void sparse_compound_assign_constant(Dst& dst, const Src& src) {
+  const typename Dst::PlainObject plain(src);
+  EIGEN_IF_CONSTEXPR (Subtract)
+    dst = dst - plain;
+  else
+    dst = dst + plain;
+}
+
 // dst += lhs * rhs and dst -= lhs * rhs. The fused kernel sums p + c and keeps c or p where only one holds an index,
 // so += takes it only where + commutes and 0 is its identity (sparse_sum_has_identity), and otherwise adds the
 // finished product as c + p, c + 0 and 0 + p. -= negates each rhs value where that is exact, and otherwise subtracts
@@ -207,8 +218,18 @@ struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
                               std::enable_if_t<sparse_product_takes_addend<Dst, Lhs, Rhs>::value>> {
   using Src = Product<Lhs, Rhs, AliasFreeProduct>;
   using Scalar = typename Dst::Scalar;
-  static void add(Dst& dst, const Src& src) { add(dst, src, sparse_sum_has_identity<Scalar>()); }
-  static void sub(Dst& dst, const Src& src) { sub(dst, src, sparse_product_moves_negation<Lhs, Rhs>()); }
+  static constexpr void add(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<false>(dst, src);
+    else
+      add(dst, src, sparse_sum_has_identity<Scalar>());
+  }
+  static constexpr void sub(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<true>(dst, src);
+    else
+      sub(dst, src, sparse_product_moves_negation<Lhs, Rhs>());
+  }
 
  private:
   static void add(Dst& dst, const Src& src, std::true_type) {
@@ -234,8 +255,18 @@ template <typename Dst, typename Lhs, typename Rhs>
 struct sparse_compound_assign<Dst, SparseView<Product<Lhs, Rhs, AliasFreeProduct>>,
                               std::enable_if_t<sparse_product_takes_addend<Dst, Lhs, Rhs>::value>> {
   using Src = SparseView<Product<Lhs, Rhs, AliasFreeProduct>>;
-  static void add(Dst& dst, const Src& src) { run(dst, src, sparse_product_merged<sparse_product_unscaled, false>()); }
-  static void sub(Dst& dst, const Src& src) { run(dst, src, sparse_product_merged<sparse_product_unscaled, true>()); }
+  static constexpr void add(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<false>(dst, src);
+    else
+      run(dst, src, sparse_product_merged<sparse_product_unscaled, false>());
+  }
+  static constexpr void sub(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<true>(dst, src);
+    else
+      run(dst, src, sparse_product_merged<sparse_product_unscaled, true>());
+  }
 
  private:
   template <typename Merge>
@@ -275,11 +306,17 @@ struct sparse_compound_assign<
     std::enable_if_t<sparse_takes_scaled_product<Dst, Lhs, Rhs, Scalar>::value>> {
   using Src = CwiseBinaryOp<scalar_product_op<Scalar, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scalar>, Plain>,
                             const Product<Lhs, Rhs, AliasFreeProduct>>;
-  static void add(Dst& dst, const Src& src) {
-    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), false);
+  static constexpr void add(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<false>(dst, src);
+    else
+      sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), false);
   }
-  static void sub(Dst& dst, const Src& src) {
-    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), true);
+  static constexpr void sub(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<true>(dst, src);
+    else
+      sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, false>(dst, src.rhs(), src.lhs().functor()(), true);
   }
 };
 
@@ -291,11 +328,17 @@ struct sparse_compound_assign<
     std::enable_if_t<sparse_takes_scaled_product<Dst, Lhs, Rhs, Scalar>::value>> {
   using Src = CwiseBinaryOp<scalar_product_op<Scalar, Scalar>, const Product<Lhs, Rhs, AliasFreeProduct>,
                             const CwiseNullaryOp<scalar_constant_op<Scalar>, Plain>>;
-  static void add(Dst& dst, const Src& src) {
-    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), false);
+  static constexpr void add(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<false>(dst, src);
+    else
+      sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), false);
   }
-  static void sub(Dst& dst, const Src& src) {
-    sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), true);
+  static constexpr void sub(Dst& dst, const Src& src) {
+    if (is_constant_evaluated())
+      sparse_compound_assign_constant<true>(dst, src);
+    else
+      sparse_add_scaled_product<Dst, Lhs, Rhs, Scalar, true>(dst, src.lhs(), src.rhs().functor()(), true);
   }
 };
 
@@ -306,7 +349,7 @@ struct unary_evaluator<SparseView<Product<Lhs, Rhs, Options> >, IteratorBased>
   using PlainObject = typename XprType::PlainObject;
   using Base = evaluator<PlainObject>;
 
-  explicit unary_evaluator(const XprType& xpr) : m_result(xpr.rows(), xpr.cols()) {
+  constexpr explicit unary_evaluator(const XprType& xpr) : m_result(xpr.rows(), xpr.cols()) {
     internal::construct_at<Base>(this, m_result);
     using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
     using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
@@ -329,7 +372,7 @@ struct unary_evaluator<SparseView<Product<Lhs, Rhs, Options> >, IteratorBased>
 // sparse matrix = sparse-product (can be sparse*sparse, sparse*perm, etc.)
 template <typename Scalar, int Options_, typename StorageIndex_>
 template <typename Lhs, typename Rhs>
-SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
+constexpr SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
     const Product<Lhs, Rhs, AliasFreeProduct>& src) {
   SparseMatrix dst(src.rows(), src.cols());
   internal::generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
@@ -341,7 +384,7 @@ SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, St
 // evaluator of the view holds a column-major result, which a row-major destination would then copy transposed.
 template <typename Scalar, int Options_, typename StorageIndex_>
 template <typename Lhs, typename Rhs>
-SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
+constexpr SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
     const SparseView<Product<Lhs, Rhs, AliasFreeProduct>>& src) {
   EIGEN_STATIC_ASSERT(
       (std::is_same<Scalar, typename SparseView<Product<Lhs, Rhs, AliasFreeProduct>>::Scalar>::value),

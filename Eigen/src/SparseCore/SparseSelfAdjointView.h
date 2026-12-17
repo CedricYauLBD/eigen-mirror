@@ -39,16 +39,18 @@ struct traits<SparseSelfAdjointView<MatrixType, Mode> > : traits<MatrixType> {
 };
 
 template <int SrcMode, int DstMode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void permute_symm_to_symm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
-                          const typename MatrixType::StorageIndex* perm = 0);
+EIGEN_CONSTEXPR20 void permute_symm_to_symm(const MatrixType& mat,
+                                            SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                                            const typename MatrixType::StorageIndex* perm = 0);
 
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void permute_symm_to_fullsymm(const MatrixType& mat,
-                              SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
-                              const typename MatrixType::StorageIndex* perm = 0);
+EIGEN_CONSTEXPR20 void permute_symm_to_fullsymm(const MatrixType& mat,
+                                                SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                                                const typename MatrixType::StorageIndex* perm = 0);
 
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void symm_to_fullsymm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest);
+constexpr void symm_to_fullsymm(const MatrixType& mat,
+                                SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest);
 
 }  // namespace internal
 
@@ -71,16 +73,16 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
   using PlainObject =
       SparseMatrix<Scalar, (MatrixTypeNested_::Flags & RowMajorBit) ? RowMajor : ColMajor, StorageIndex>;
 
-  explicit inline SparseSelfAdjointView(MatrixType& matrix) : m_matrix(matrix) {
+  explicit constexpr SparseSelfAdjointView(MatrixType& matrix) : m_matrix(matrix) {
     EIGEN_INTERNAL_ASSERT_SQUARE_MSG(matrix, "SelfAdjointView is only for squared matrices");
   }
 
-  inline Index rows() const { return m_matrix.rows(); }
-  inline Index cols() const { return m_matrix.cols(); }
+  constexpr Index rows() const { return m_matrix.rows(); }
+  constexpr Index cols() const { return m_matrix.cols(); }
 
   /** \internal \returns a reference to the nested matrix */
-  const MatrixTypeNested_& matrix() const { return m_matrix; }
-  std::remove_reference_t<MatrixTypeNested>& matrix() { return m_matrix; }
+  constexpr const MatrixTypeNested_& matrix() const { return m_matrix; }
+  constexpr std::remove_reference_t<MatrixTypeNested>& matrix() { return m_matrix; }
 
   /** \returns an expression of the matrix product between a sparse self-adjoint matrix \c *this and a sparse matrix \a
    * rhs.
@@ -90,7 +92,7 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
    * the product.
    */
   template <typename OtherDerived>
-  Product<SparseSelfAdjointView, OtherDerived> operator*(const SparseMatrixBase<OtherDerived>& rhs) const {
+  constexpr Product<SparseSelfAdjointView, OtherDerived> operator*(const SparseMatrixBase<OtherDerived>& rhs) const {
     return Product<SparseSelfAdjointView, OtherDerived>(*this, rhs.derived());
   }
 
@@ -102,55 +104,55 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
    * the product.
    */
   template <typename OtherDerived>
-  friend Product<OtherDerived, SparseSelfAdjointView> operator*(const SparseMatrixBase<OtherDerived>& lhs,
-                                                                const SparseSelfAdjointView& rhs) {
+  friend constexpr Product<OtherDerived, SparseSelfAdjointView> operator*(const SparseMatrixBase<OtherDerived>& lhs,
+                                                                          const SparseSelfAdjointView& rhs) {
     return Product<OtherDerived, SparseSelfAdjointView>(lhs.derived(), rhs);
   }
 
   /** Efficient sparse self-adjoint matrix times dense vector/matrix product */
   template <typename OtherDerived>
-  Product<SparseSelfAdjointView, OtherDerived> operator*(const MatrixBase<OtherDerived>& rhs) const {
+  constexpr Product<SparseSelfAdjointView, OtherDerived> operator*(const MatrixBase<OtherDerived>& rhs) const {
     return Product<SparseSelfAdjointView, OtherDerived>(*this, rhs.derived());
   }
 
   template <typename OtherDerived>
-  Product<SparseSelfAdjointView, OtherDerived> operator*(const DiagonalBase<OtherDerived>& rhs) const {
+  constexpr Product<SparseSelfAdjointView, OtherDerived> operator*(const DiagonalBase<OtherDerived>& rhs) const {
     return Product<SparseSelfAdjointView, OtherDerived>(*this, rhs.derived());
   }
 
   /** Efficient dense vector/matrix times sparse self-adjoint matrix product */
   template <typename OtherDerived>
-  friend Product<OtherDerived, SparseSelfAdjointView> operator*(const MatrixBase<OtherDerived>& lhs,
-                                                                const SparseSelfAdjointView& rhs) {
+  friend constexpr Product<OtherDerived, SparseSelfAdjointView> operator*(const MatrixBase<OtherDerived>& lhs,
+                                                                          const SparseSelfAdjointView& rhs) {
     return Product<OtherDerived, SparseSelfAdjointView>(lhs.derived(), rhs);
   }
 
   template <typename OtherDerived>
-  friend Product<OtherDerived, SparseSelfAdjointView> operator*(const DiagonalBase<OtherDerived>& lhs,
-                                                                const SparseSelfAdjointView& rhs) {
+  friend constexpr Product<OtherDerived, SparseSelfAdjointView> operator*(const DiagonalBase<OtherDerived>& lhs,
+                                                                          const SparseSelfAdjointView& rhs) {
     return Product<OtherDerived, SparseSelfAdjointView>(lhs.derived(), rhs);
   }
 
   /** \returns the dense product of \c *this and the dense triangular or self-adjoint view \a rhs, which is
    * evaluated into a dense matrix first. */
   template <typename OtherDerived>
-  Product<SparseSelfAdjointView, OtherDerived> operator*(const TriangularBase<OtherDerived>& rhs) const {
+  constexpr Product<SparseSelfAdjointView, OtherDerived> operator*(const TriangularBase<OtherDerived>& rhs) const {
     return Product<SparseSelfAdjointView, OtherDerived>(*this, rhs.derived());
   }
 
   /** \returns the dense product of the dense triangular or self-adjoint view \a lhs, which is evaluated into a
    * dense matrix first, and the sparse self-adjoint matrix \a rhs. */
   template <typename OtherDerived>
-  friend Product<OtherDerived, SparseSelfAdjointView> operator*(const TriangularBase<OtherDerived>& lhs,
-                                                                const SparseSelfAdjointView& rhs) {
+  friend constexpr Product<OtherDerived, SparseSelfAdjointView> operator*(const TriangularBase<OtherDerived>& lhs,
+                                                                          const SparseSelfAdjointView& rhs) {
     return Product<OtherDerived, SparseSelfAdjointView>(lhs.derived(), rhs);
   }
 
   // Scalar multiplication intentionally materializes the full matrix, unlike dense SelfAdjointView's lazy wrapper,
   // matching the existing SparseSelfAdjointView products.
-  PlainObject operator*(const Scalar& s) const { return s * *this; }
+  constexpr PlainObject operator*(const Scalar& s) const { return s * *this; }
 
-  friend PlainObject operator*(const Scalar& s, const SparseSelfAdjointView& mat) {
+  friend constexpr PlainObject operator*(const Scalar& s, const SparseSelfAdjointView& mat) {
     PlainObject res(mat);
     res *= s;
     return res;
@@ -167,22 +169,23 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
    * call this function with u.adjoint().
    */
   template <typename DerivedU>
-  SparseSelfAdjointView& rankUpdate(const SparseMatrixBase<DerivedU>& u, const Scalar& alpha = Scalar(1));
+  constexpr SparseSelfAdjointView& rankUpdate(const SparseMatrixBase<DerivedU>& u, const Scalar& alpha = Scalar(1));
 
   /** \returns an expression of P H P^-1 */
   // TODO: implement twists in a more evaluator friendly fashion
-  SparseSymmetricPermutationProduct<MatrixTypeNested_, Mode> twistedBy(
+  constexpr SparseSymmetricPermutationProduct<MatrixTypeNested_, Mode> twistedBy(
       const PermutationMatrix<Dynamic, Dynamic, StorageIndex>& perm) const {
     return SparseSymmetricPermutationProduct<MatrixTypeNested_, Mode>(m_matrix, perm);
   }
 
   template <typename SrcMatrixType, int SrcMode>
-  SparseSelfAdjointView& operator=(const SparseSymmetricPermutationProduct<SrcMatrixType, SrcMode>& permutedMatrix) {
+  constexpr SparseSelfAdjointView& operator=(
+      const SparseSymmetricPermutationProduct<SrcMatrixType, SrcMode>& permutedMatrix) {
     internal::call_assignment_no_alias_no_transpose(*this, permutedMatrix);
     return *this;
   }
 
-  SparseSelfAdjointView& operator=(const SparseSelfAdjointView& src) {
+  constexpr SparseSelfAdjointView& operator=(const SparseSelfAdjointView& src) {
     PermutationMatrix<Dynamic, Dynamic, StorageIndex> pnull;
     return *this = src.twistedBy(pnull);
   }
@@ -191,12 +194,12 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
   EIGEN_DEFAULT_COPY_CONSTRUCTOR(SparseSelfAdjointView)
 
   template <typename SrcMatrixType, unsigned int SrcMode>
-  SparseSelfAdjointView& operator=(const SparseSelfAdjointView<SrcMatrixType, SrcMode>& src) {
+  constexpr SparseSelfAdjointView& operator=(const SparseSelfAdjointView<SrcMatrixType, SrcMode>& src) {
     PermutationMatrix<Dynamic, Dynamic, typename SrcMatrixType::StorageIndex> pnull;
     return *this = src.twistedBy(pnull);
   }
 
-  void resize(Index rows, Index cols) {
+  constexpr void resize(Index rows, Index cols) {
     EIGEN_ONLY_USED_FOR_DEBUG(rows);
     EIGEN_ONLY_USED_FOR_DEBUG(cols);
     eigen_assert(rows == this->rows() && cols == this->cols() &&
@@ -208,7 +211,7 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
 
  private:
   template <typename Dest>
-  void evalTo(Dest&) const;
+  constexpr void evalTo(Dest&) const;
 };
 
 /***************************************************************************
@@ -217,15 +220,15 @@ class SparseSelfAdjointView : public EigenBase<SparseSelfAdjointView<MatrixType,
 
 template <typename Derived>
 template <unsigned int UpLo>
-typename SparseMatrixBase<Derived>::template ConstSelfAdjointViewReturnType<UpLo>::Type
-SparseMatrixBase<Derived>::selfadjointView() const {
+typename SparseMatrixBase<Derived>::template ConstSelfAdjointViewReturnType<UpLo>::Type constexpr SparseMatrixBase<
+    Derived>::selfadjointView() const {
   return SparseSelfAdjointView<const Derived, UpLo>(derived());
 }
 
 template <typename Derived>
 template <unsigned int UpLo>
-typename SparseMatrixBase<Derived>::template SelfAdjointViewReturnType<UpLo>::Type
-SparseMatrixBase<Derived>::selfadjointView() {
+typename SparseMatrixBase<Derived>::template SelfAdjointViewReturnType<UpLo>::Type constexpr SparseMatrixBase<
+    Derived>::selfadjointView() {
   return SparseSelfAdjointView<Derived, UpLo>(derived());
 }
 
@@ -235,7 +238,7 @@ SparseMatrixBase<Derived>::selfadjointView() {
 
 template <typename MatrixType, unsigned int Mode>
 template <typename DerivedU>
-SparseSelfAdjointView<MatrixType, Mode>& SparseSelfAdjointView<MatrixType, Mode>::rankUpdate(
+constexpr SparseSelfAdjointView<MatrixType, Mode>& SparseSelfAdjointView<MatrixType, Mode>::rankUpdate(
     const SparseMatrixBase<DerivedU>& u, const Scalar& alpha) {
   SparseMatrix<Scalar, (MatrixType::Flags & RowMajorBit) ? RowMajor : ColMajor> tmp = u * u.adjoint();
   if (alpha == Scalar(0))
@@ -275,8 +278,8 @@ struct Assignment<DstXprType, SrcXprType, Functor, SparseSelfAdjoint2Sparse> {
   using AssignOpType = internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>;
 
   template <typename DestScalar, int StorageOrder>
-  static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
-                  const AssignOpType& /*func*/) {
+  static constexpr void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
+                            const AssignOpType& /*func*/) {
     // src may refer to dst, as in A = (A + B).selfadjointView<Lower>(), and symm_to_fullsymm() clears dst
     // before it reads src: eval through a temporary. It has the scalar type of src, as the kernel requires.
     SparseMatrix<typename SrcXprType::Scalar, StorageOrder, StorageIndex> tmp;
@@ -287,24 +290,26 @@ struct Assignment<DstXprType, SrcXprType, Functor, SparseSelfAdjoint2Sparse> {
   // FIXME: the handling of += and -= in sparse matrices should be cleanup so that next two overloads could be reduced
   // to:
   template <typename DestScalar, int StorageOrder, typename AssignFunc>
-  static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
-                  const AssignFunc& func) {
+  static constexpr void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
+                            const AssignFunc& func) {
     SparseMatrix<DestScalar, StorageOrder, StorageIndex> tmp(src.rows(), src.cols());
     run(tmp, src, AssignOpType());
     call_assignment_no_alias_no_transpose(dst, tmp, func);
   }
 
   template <typename DestScalar, int StorageOrder>
-  static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
-                  const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /* func */) {
+  static constexpr void run(
+      SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
+      const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /* func */) {
     SparseMatrix<DestScalar, StorageOrder, StorageIndex> tmp(src.rows(), src.cols());
     run(tmp, src, AssignOpType());
     dst += tmp;
   }
 
   template <typename DestScalar, int StorageOrder>
-  static void run(SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
-                  const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /* func */) {
+  static constexpr void run(
+      SparseMatrix<DestScalar, StorageOrder, StorageIndex>& dst, const SrcXprType& src,
+      const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /* func */) {
     SparseMatrix<DestScalar, StorageOrder, StorageIndex> tmp(src.rows(), src.cols());
     run(tmp, src, AssignOpType());
     dst -= tmp;
@@ -320,8 +325,8 @@ struct Assignment<DstXprType, SrcXprType, Functor, SparseSelfAdjoint2Sparse> {
 namespace internal {
 
 template <int Mode, typename SparseLhsType, typename DenseRhsType, typename DenseResType, typename AlphaType>
-inline void sparse_selfadjoint_time_dense_product(const SparseLhsType& lhs, const DenseRhsType& rhs, DenseResType& res,
-                                                  const AlphaType& alpha) {
+constexpr void sparse_selfadjoint_time_dense_product(const SparseLhsType& lhs, const DenseRhsType& rhs,
+                                                     DenseResType& res, const AlphaType& alpha) {
   EIGEN_ONLY_USED_FOR_DEBUG(alpha);
 
   using SparseLhsTypeNested = typename internal::nested_eval<SparseLhsType, DenseRhsType::MaxColsAtCompileTime>::type;
@@ -378,7 +383,8 @@ struct generic_product_impl<LhsView, Rhs, SparseSelfAdjointShape, DenseShape, Pr
     : generic_product_impl_base<LhsView, Rhs,
                                 generic_product_impl<LhsView, Rhs, SparseSelfAdjointShape, DenseShape, ProductType> > {
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const LhsView& lhsView, const Rhs& rhs, const typename Dest::Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const LhsView& lhsView, const Rhs& rhs,
+                                      const typename Dest::Scalar& alpha) {
     using Lhs = typename LhsView::MatrixTypeNested_;
     using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
     using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
@@ -394,7 +400,8 @@ struct generic_product_impl<Lhs, RhsView, DenseShape, SparseSelfAdjointShape, Pr
     : generic_product_impl_base<Lhs, RhsView,
                                 generic_product_impl<Lhs, RhsView, DenseShape, SparseSelfAdjointShape, ProductType> > {
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const RhsView& rhsView, const typename Dest::Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const Lhs& lhs, const RhsView& rhsView,
+                                      const typename Dest::Scalar& alpha) {
     using Rhs = typename RhsView::MatrixTypeNested_;
     using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
     using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
@@ -418,7 +425,7 @@ struct product_evaluator<Product<LhsView, Rhs, DefaultProduct>, ProductTag, Spar
   using PlainObject = typename XprType::PlainObject;
   using Base = evaluator<PlainObject>;
 
-  product_evaluator(const XprType& xpr) : m_lhs(xpr.lhs()), m_result(xpr.rows(), xpr.cols()) {
+  constexpr product_evaluator(const XprType& xpr) : m_lhs(xpr.lhs()), m_result(xpr.rows(), xpr.cols()) {
     internal::construct_at<Base>(this, m_result);
     generic_product_impl<typename Rhs::PlainObject, Rhs, SparseShape, SparseShape, ProductTag>::evalTo(m_result, m_lhs,
                                                                                                        xpr.rhs());
@@ -436,8 +443,8 @@ struct product_evaluator<Product<Lhs, RhsView, DefaultProduct>, ProductTag, Spar
   using PlainObject = typename XprType::PlainObject;
   using Base = evaluator<PlainObject>;
 
-  product_evaluator(const XprType& xpr) : m_rhs(xpr.rhs()), m_result(xpr.rows(), xpr.cols()) {
-    ::new (static_cast<Base*>(this)) Base(m_result);
+  constexpr product_evaluator(const XprType& xpr) : m_rhs(xpr.rhs()), m_result(xpr.rows(), xpr.cols()) {
+    internal::construct_at<Base>(this, m_result);
     generic_product_impl<Lhs, typename Lhs::PlainObject, SparseShape, SparseShape, ProductTag>::evalTo(
         m_result, xpr.lhs(), m_rhs);
   }
@@ -484,7 +491,7 @@ struct symm_to_fullsymm_reads_arrays
 // Both parts are increasing when mat is sorted. Off the diagonal, the Hermitian copy conjugates the mirrored entries,
 // or, when dest has the other storage order, the entries kept in place.
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder>
-void symm_to_fullsymm_unpermuted(
+EIGEN_CONSTEXPR20 void symm_to_fullsymm_unpermuted(
     const MatrixType& mat,
     SparseMatrix<typename MatrixType::Scalar, DestOrder, typename MatrixType::StorageIndex>& dest) {
   using StorageIndex = typename MatrixType::StorageIndex;
@@ -581,9 +588,9 @@ void symm_to_fullsymm_unpermuted(
 // thrown as by the other insertion paths, before the destination is modified. The dimension itself may exceed the
 // range of DestIndex when the stored coordinates do not.
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void permute_symm_to_fullsymm(const MatrixType& mat,
-                              SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
-                              const typename MatrixType::StorageIndex* perm) {
+EIGEN_CONSTEXPR20 void permute_symm_to_fullsymm(const MatrixType& mat,
+                                                SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& _dest,
+                                                const typename MatrixType::StorageIndex* perm) {
   using Scalar = typename MatrixType::Scalar;
   using Dest = SparseMatrix<Scalar, DestOrder, DestIndex>;
   using VectorI = Matrix<Index, Dynamic, 1>;
@@ -673,21 +680,24 @@ void permute_symm_to_fullsymm(const MatrixType& mat,
 }
 
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void symm_to_fullsymm_dispatch(const MatrixType& mat,
-                               SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest, std::true_type) {
+constexpr void symm_to_fullsymm_dispatch(const MatrixType& mat,
+                                         SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest,
+                                         std::true_type) {
   symm_to_fullsymm_unpermuted<Mode, NonHermitian>(mat, dest);
 }
 
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void symm_to_fullsymm_dispatch(const MatrixType& mat,
-                               SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest, std::false_type) {
+constexpr void symm_to_fullsymm_dispatch(const MatrixType& mat,
+                                         SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest,
+                                         std::false_type) {
   permute_symm_to_fullsymm<Mode, NonHermitian>(mat, dest, nullptr);
 }
 
 // The full matrix of the triangle Mode of mat, without a permutation. The source is read from its arrays when it has
 // them, and only otherwise through permute_symm_to_fullsymm, so that path is not instantiated for it.
 template <int Mode, bool NonHermitian, typename MatrixType, int DestOrder, typename DestIndex>
-void symm_to_fullsymm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest) {
+constexpr void symm_to_fullsymm(const MatrixType& mat,
+                                SparseMatrix<typename MatrixType::Scalar, DestOrder, DestIndex>& dest) {
   symm_to_fullsymm_dispatch<Mode, NonHermitian>(
       mat, dest, bool_constant<symm_to_fullsymm_reads_arrays<Mode, MatrixType, DestIndex>::value>());
 }
@@ -695,8 +705,9 @@ void symm_to_fullsymm(const MatrixType& mat, SparseMatrix<typename MatrixType::S
 // The destination has an index type of its own. The entry count and every stored inner index must fit DstIndex, or
 // std::bad_alloc is thrown before the destination is modified, as in permute_symm_to_fullsymm.
 template <int SrcMode_, int DstMode_, bool NonHermitian, typename MatrixType, int DstOrder, typename DstIndex>
-void permute_symm_to_symm(const MatrixType& mat, SparseMatrix<typename MatrixType::Scalar, DstOrder, DstIndex>& _dest,
-                          const typename MatrixType::StorageIndex* perm) {
+EIGEN_CONSTEXPR20 void permute_symm_to_symm(const MatrixType& mat,
+                                            SparseMatrix<typename MatrixType::Scalar, DstOrder, DstIndex>& _dest,
+                                            const typename MatrixType::StorageIndex* perm) {
   using Scalar = typename MatrixType::Scalar;
   SparseMatrix<Scalar, DstOrder, DstIndex>& dest(_dest.derived());
   using VectorI = Matrix<Index, Dynamic, 1>;
@@ -797,13 +808,13 @@ class SparseSymmetricPermutationProduct : public EigenBase<SparseSymmetricPermut
   using MatrixTypeNested = typename MatrixType::Nested;
   using NestedExpression = internal::remove_all_t<MatrixTypeNested>;
 
-  SparseSymmetricPermutationProduct(const MatrixType& mat, const Perm& perm) : m_matrix(mat), m_perm(perm) {}
+  constexpr SparseSymmetricPermutationProduct(const MatrixType& mat, const Perm& perm) : m_matrix(mat), m_perm(perm) {}
 
-  inline Index rows() const { return m_matrix.rows(); }
-  inline Index cols() const { return m_matrix.cols(); }
+  constexpr Index rows() const { return m_matrix.rows(); }
+  constexpr Index cols() const { return m_matrix.cols(); }
 
-  const NestedExpression& matrix() const { return m_matrix; }
-  const Perm& perm() const { return m_perm; }
+  constexpr const NestedExpression& matrix() const { return m_matrix; }
+  constexpr const Perm& perm() const { return m_perm; }
 
  protected:
   MatrixTypeNested m_matrix;
@@ -822,8 +833,8 @@ struct Assignment<DstXprType, SparseSymmetricPermutationProduct<MatrixType, Mode
   // exceed the range of DstIndex. The other modes check both coordinates, and the transposed copy from a temporary of
   // the other storage order sorts. src may refer to dst.
   template <int Options>
-  static void run(SparseMatrix<Scalar, Options, DstIndex>& dst, const SrcXprType& src,
-                  const internal::assign_op<Scalar, typename MatrixType::Scalar>&) {
+  static constexpr void run(SparseMatrix<Scalar, Options, DstIndex>& dst, const SrcXprType& src,
+                            const internal::assign_op<Scalar, typename MatrixType::Scalar>&) {
     EIGEN_IF_CONSTEXPR (Mode == int(Upper | Lower)) {
       SparseMatrix<Scalar, Options, DstIndex> tmp;
       internal::permute_symm_to_fullsymm<Mode, false>(src.matrix(), tmp, src.perm().indices().data());
@@ -837,8 +848,8 @@ struct Assignment<DstXprType, SparseSymmetricPermutationProduct<MatrixType, Mode
   }
 
   template <typename DestType, unsigned int DestMode>
-  static void run(SparseSelfAdjointView<DestType, DestMode>& dst, const SrcXprType& src,
-                  const internal::assign_op<Scalar, typename MatrixType::Scalar>&) {
+  static constexpr void run(SparseSelfAdjointView<DestType, DestMode>& dst, const SrcXprType& src,
+                            const internal::assign_op<Scalar, typename MatrixType::Scalar>&) {
     // src may refer to dst.matrix(), which permute_symm_to_symm() clears before it reads src: eval through a temporary
     DestType tmp;
     internal::permute_symm_to_symm<Mode, DestMode, false>(src.matrix(), tmp, src.perm().indices().data());

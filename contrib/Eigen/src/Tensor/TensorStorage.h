@@ -48,10 +48,10 @@ class TensorStorage {
   EIGEN_ALIGN_MAX T m_data[MinSize];
 
  public:
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorStorage() {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE EIGEN_CONSTEXPR20 TensorStorage() {}
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T* data() { return m_data; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const T* data() const { return m_data; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T* data() { return m_data; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const T* data() const { return m_data; }
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const FixedDimensions dimensions() const { return FixedDimensions(); }
 
@@ -66,26 +66,26 @@ class TensorStorage<T, DSizes<IndexType, NumIndices_>, Options_> {
   using Dimensions = DSizes<IndexType, NumIndices_>;
   using Self = TensorStorage<T, DSizes<IndexType, NumIndices_>, Options_>;
 
-  EIGEN_DEVICE_FUNC TensorStorage() : m_data(0), m_dimensions() {
+  EIGEN_DEVICE_FUNC constexpr TensorStorage() {
     EIGEN_IF_CONSTEXPR (NumIndices_ == 0) {
       m_data = internal::conditional_aligned_new_auto<T, (Options_ & DontAlign) == 0>(1);
     }
   }
-  EIGEN_DEVICE_FUNC TensorStorage(Index size, const array<Index, NumIndices_>& dimensions)
+  EIGEN_DEVICE_FUNC constexpr TensorStorage(Index size, const array<Index, NumIndices_>& dimensions)
       : m_data(allocate(size)), m_dimensions(dimensions) {
     EIGEN_INTERNAL_TENSOR_STORAGE_CTOR_PLUGIN
   }
 
   template <typename... DenseIndex>
-  EIGEN_DEVICE_FUNC TensorStorage(DenseIndex... indices) : m_dimensions(indices...) {
+  EIGEN_DEVICE_FUNC constexpr TensorStorage(DenseIndex... indices) : m_dimensions(indices...) {
     m_data = allocate(internal::checked_array_prod(m_dimensions));
   }
 
-  EIGEN_DEVICE_FUNC TensorStorage(const Self& other)
+  EIGEN_DEVICE_FUNC constexpr TensorStorage(const Self& other)
       : m_data(allocate(other.size())), m_dimensions(other.m_dimensions) {
     internal::smart_copy(other.m_data, other.m_data + other.size(), m_data);
   }
-  EIGEN_DEVICE_FUNC Self& operator=(const Self& other) {
+  EIGEN_DEVICE_FUNC constexpr Self& operator=(const Self& other) {
     if (this != &other) {
       Self tmp(other);
       this->swap(tmp);
@@ -93,25 +93,25 @@ class TensorStorage<T, DSizes<IndexType, NumIndices_>, Options_> {
     return *this;
   }
 
-  EIGEN_DEVICE_FUNC TensorStorage(Self&& other) : TensorStorage() { *this = std::move(other); }
+  EIGEN_DEVICE_FUNC constexpr TensorStorage(Self&& other) : TensorStorage() { *this = std::move(other); }
 
-  EIGEN_DEVICE_FUNC Self& operator=(Self&& other) {
+  EIGEN_DEVICE_FUNC constexpr Self& operator=(Self&& other) {
     numext::swap(m_data, other.m_data);
     numext::swap(m_dimensions, other.m_dimensions);
     return *this;
   }
 
-  EIGEN_DEVICE_FUNC ~TensorStorage() {
+  EIGEN_DEVICE_FUNC EIGEN_CONSTEXPR20 ~TensorStorage() {
     internal::conditional_aligned_delete_auto<T, (Options_ & DontAlign) == 0>(m_data, static_cast<std::size_t>(size()));
   }
-  EIGEN_DEVICE_FUNC void swap(Self& other) {
+  EIGEN_DEVICE_FUNC constexpr void swap(Self& other) {
     numext::swap(m_data, other.m_data);
     numext::swap(m_dimensions, other.m_dimensions);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Dimensions& dimensions() const { return m_dimensions; }
 
-  EIGEN_DEVICE_FUNC void resize(Index size, const array<Index, NumIndices_>& nbDimensions) {
+  EIGEN_DEVICE_FUNC constexpr void resize(Index size, const array<Index, NumIndices_>& nbDimensions) {
     const Index currentSz = this->size();
     if (size != currentSz) {
       internal::conditional_aligned_delete_auto<T, (Options_ & DontAlign) == 0>(m_data,
@@ -130,20 +130,20 @@ class TensorStorage<T, DSizes<IndexType, NumIndices_>, Options_> {
     m_dimensions = nbDimensions;
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE T* data() { return m_data; }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const T* data() const { return m_data; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr T* data() { return m_data; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const T* data() const { return m_data; }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index size() const { return m_dimensions.TotalSize(); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr Index size() const { return m_dimensions.TotalSize(); }
 
  private:
-  EIGEN_DEVICE_FUNC static T* allocate(Index count) {
+  EIGEN_DEVICE_FUNC static constexpr T* allocate(Index count) {
     // The allocator checks the byte count only after conversion to size_t.
     const std::size_t size = internal::checked_extent_product<std::size_t>(1, count);
     return internal::conditional_aligned_new_auto<T, (Options_ & DontAlign) == 0>(size);
   }
 
-  T* m_data;
-  Dimensions m_dimensions;
+  T* m_data = nullptr;
+  Dimensions m_dimensions{};
 };
 
 }  // end namespace Eigen

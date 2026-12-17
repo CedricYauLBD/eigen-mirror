@@ -40,10 +40,10 @@ namespace internal {
 
 enum { LUNoMarker = 3 };
 enum { emptyIdxLU = -1 };
-inline Index LUnumTempV(Index& m, Index& w, Index& t, Index& b) { return (std::max)(m, (t + b) * w); }
+constexpr Index LUnumTempV(Index& m, Index& w, Index& t, Index& b) { return (std::max)(m, (t + b) * w); }
 // Length to expand a vector of \a length elements to, for the ratio \a alpha > 1: at least one more element, and the
 // largest Index if the product does not fit (which is \a length itself once there is nothing left to add).
-inline Index LUexpandedLength(Index length, float alpha) {
+constexpr Index LUexpandedLength(Index length, float alpha) {
   const float new_len = alpha * float(length);
   // float(highest()) is at most highest() + 1, so any smaller float converts to Index without overflow
   if (new_len < float(NumTraits<Index>::highest())) return (std::max)(length + 1, Index(new_len));
@@ -60,8 +60,8 @@ inline Index LUexpandedLength(Index length, float alpha) {
  */
 template <typename Scalar, typename StorageIndex>
 template <typename VectorType>
-Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length, Index nbElts, Index keep_prev,
-                                                 Index& num_expansions) {
+EIGEN_CONSTEXPR20 Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length, Index nbElts,
+                                                                   Index keep_prev, Index& num_expansions) {
   float alpha = 1.5;  // Ratio of the memory increase
   Index new_len;      // New size of the allocated memory
 
@@ -142,8 +142,8 @@ Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length,
  * successive factorization with the same pattern and the same row permutation
  */
 template <typename Scalar, typename StorageIndex>
-Index SparseLUImpl<Scalar, StorageIndex>::memInit(Index m, Index n, Index annz, Index lwork, Index fillratio,
-                                                  Index panel_size, GlobalLU_t& glu) {
+constexpr Index SparseLUImpl<Scalar, StorageIndex>::memInit(Index m, Index n, Index annz, Index lwork, Index fillratio,
+                                                            Index panel_size, GlobalLU_t& glu) {
   Index& num_expansions = glu.num_expansions;  // No memory expansions so far
   num_expansions = 0;
   // The estimated fill is fillratio * (annz + 1), with annz + 1 clamped so that the products fit Index. These are only
@@ -217,9 +217,9 @@ Index SparseLUImpl<Scalar, StorageIndex>::memInit(Index m, Index n, Index annz, 
  */
 template <typename Scalar, typename StorageIndex>
 template <typename VectorType>
-Index SparseLUImpl<Scalar, StorageIndex>::memXpand(VectorType& vec, Index& maxlen, Index nbElts, MemType memtype,
-                                                   Index& num_expansions) {
-  Index failed_size;
+constexpr Index SparseLUImpl<Scalar, StorageIndex>::memXpand(VectorType& vec, Index& maxlen, Index nbElts,
+                                                             MemType memtype, Index& num_expansions) {
+  Index failed_size = 0;
   if (memtype == USUB)
     failed_size = this->expand<VectorType>(vec, maxlen, nbElts, 1, num_expansions);
   else

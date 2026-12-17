@@ -34,10 +34,10 @@ namespace internal {
  * \return false in the case of numerical issue, for example a break down of BiCGSTAB.
  */
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
-bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond, Index& iters,
-                       typename Dest::RealScalar& tol_error,
-                       typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
-                       typename Dest::RealScalar* op_norm = nullptr) {
+constexpr bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond,
+                                 Index& iters, typename Dest::RealScalar& tol_error,
+                                 typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
+                                 typename Dest::RealScalar* op_norm = nullptr) {
   using RealScalar = typename Dest::RealScalar;
   using Scalar = typename Dest::Scalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -109,7 +109,7 @@ bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Pre
     RealScalar v_norm = v.stableNorm();
     if (Eigen::numext::abs(theta) / Eigen::numext::maxi(r0_norm, v_norm) < eps * Eigen::numext::mini(r0_norm, v_norm)) {
       r.noalias() = rhs - mat * x;
-      r0.setRandom();
+      r0 = internal::shadow_space_random<VectorType>(n, 1);
       r0_norm = r0.stableNorm();
       rho = Scalar(1);
       alpha = Scalar(0);
@@ -166,10 +166,10 @@ bool bicgstab_unscaled(const MatrixType& mat, const Rhs& rhs, Dest& x, const Pre
 }
 
 template <typename MatrixType, typename Rhs, typename Dest, typename Preconditioner>
-bool bicgstab(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond, Index& iters,
-              typename Dest::RealScalar& tol_error,
-              typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
-              typename Dest::RealScalar* op_norm = nullptr) {
+constexpr bool bicgstab(const MatrixType& mat, const Rhs& rhs, Dest& x, const Preconditioner& precond, Index& iters,
+                        typename Dest::RealScalar& tol_error,
+                        typename Dest::RealScalar backward_error_tol = typename Dest::RealScalar(0),
+                        typename Dest::RealScalar* op_norm = nullptr) {
   // The inner products and squared norms are of the order of the residual squared, see
   // iterative_solver_on_scaled_problem(). The backward error does not depend on the scaling.
   return iterative_solver_on_scaled_problem(mat, rhs, x, tol_error, [&](const auto& scaledRhs, auto& scaledGuess) {
@@ -244,7 +244,7 @@ class BiCGSTAB : public IterativeSolverBase<BiCGSTAB<MatrixType_, Preconditioner
 
  public:
   /** Default constructor. */
-  BiCGSTAB() : Base() { Base::m_tolerance = RealScalar(-1); }
+  EIGEN_CONSTEXPR20 BiCGSTAB() : Base() { Base::m_tolerance = RealScalar(-1); }
 
   /** Initialize the solver with matrix \a A for further \c Ax=b solving.
    *
@@ -257,7 +257,7 @@ class BiCGSTAB : public IterativeSolverBase<BiCGSTAB<MatrixType_, Preconditioner
    * matrix A, or modify a copy of A.
    */
   template <typename MatrixDerived>
-  explicit BiCGSTAB(const EigenBase<MatrixDerived>& A) : Base(A.derived()) {
+  constexpr explicit BiCGSTAB(const EigenBase<MatrixDerived>& A) : Base(A.derived()) {
     Base::m_tolerance = RealScalar(-1);
   }
 
@@ -271,11 +271,11 @@ class BiCGSTAB : public IterativeSolverBase<BiCGSTAB<MatrixType_, Preconditioner
    * when neither bound holds. See MINRES::tolerance() for the rounding error of b - A x, when the iteration stops, and
    * the meaning of a negative tolerance.
    */
-  RealScalar tolerance() const { return Base::toleranceOrEps(); }
+  constexpr RealScalar tolerance() const { return Base::toleranceOrEps(); }
 
   /** \internal */
   template <typename Rhs, typename Dest>
-  void _solve_vector_with_guess_impl(const Rhs& b, Dest& x) const {
+  constexpr void _solve_vector_with_guess_impl(const Rhs& b, Dest& x) const {
     m_iterations = Base::maxIterations();
     const RealScalar tol = tolerance();
     m_error = tol;
