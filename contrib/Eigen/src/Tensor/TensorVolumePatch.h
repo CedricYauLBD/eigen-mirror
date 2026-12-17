@@ -246,18 +246,12 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
     m_patch_cols_eff = internal::checked_inflated_extent<Index>(patch_cols, m_in_col_strides);
 
     if (op.padding_explicit()) {
-      m_outputPlanes = internal::checked_window_count<Index>(
-          (m_input_planes_eff + static_cast<double>(op.padding_top_z()) + static_cast<double>(op.padding_bottom_z()) -
-           m_patch_planes_eff + 1.0) /
-          static_cast<double>(m_plane_strides));
-      m_outputRows =
-          internal::checked_window_count<Index>((m_input_rows_eff + static_cast<double>(op.padding_top()) +
-                                                 static_cast<double>(op.padding_bottom()) - m_patch_rows_eff + 1.0) /
-                                                static_cast<double>(m_row_strides));
-      m_outputCols =
-          internal::checked_window_count<Index>((m_input_cols_eff + static_cast<double>(op.padding_left()) +
-                                                 static_cast<double>(op.padding_right()) - m_patch_cols_eff + 1.0) /
-                                                static_cast<double>(m_col_strides));
+      m_outputPlanes = internal::checked_window_count<Index>(m_input_planes_eff, m_patch_planes_eff, m_plane_strides,
+                                                             op.padding_top_z(), op.padding_bottom_z());
+      m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, m_patch_rows_eff, m_row_strides,
+                                                           op.padding_top(), op.padding_bottom());
+      m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, m_patch_cols_eff, m_col_strides,
+                                                           op.padding_left(), op.padding_right());
       m_planePaddingTop = op.padding_top_z();
       m_rowPaddingTop = op.padding_top();
       m_colPaddingLeft = op.padding_left();
@@ -269,13 +263,10 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
       // Computing padding from the type
       switch (op.padding_type()) {
         case PADDING_VALID:
-          m_outputPlanes = internal::checked_window_count<Index>(
-              (static_cast<double>(m_input_planes_eff) - m_patch_planes_eff + 1.0) /
-              static_cast<double>(m_plane_strides));
-          m_outputRows = internal::checked_window_count<Index>(
-              (static_cast<double>(m_input_rows_eff) - m_patch_rows_eff + 1.0) / static_cast<double>(m_row_strides));
-          m_outputCols = internal::checked_window_count<Index>(
-              (static_cast<double>(m_input_cols_eff) - m_patch_cols_eff + 1.0) / static_cast<double>(m_col_strides));
+          m_outputPlanes =
+              internal::checked_window_count<Index>(m_input_planes_eff, m_patch_planes_eff, m_plane_strides);
+          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, m_patch_rows_eff, m_row_strides);
+          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, m_patch_cols_eff, m_col_strides);
           m_planePaddingTop = 0;
           m_rowPaddingTop = 0;
           m_colPaddingLeft = 0;
@@ -285,10 +276,10 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
           internal::checked_window_overhang<Index>(m_outputCols, m_col_strides, m_patch_cols_eff, m_input_cols_eff);
           break;
         case PADDING_SAME: {
-          m_outputPlanes =
-              internal::checked_window_count<Index>(m_input_planes_eff / static_cast<double>(m_plane_strides));
-          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff / static_cast<double>(m_row_strides));
-          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff / static_cast<double>(m_col_strides));
+          // ceil(input / stride): the positions of a window of one coefficient.
+          m_outputPlanes = internal::checked_window_count<Index>(m_input_planes_eff, Index(1), m_plane_strides);
+          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, Index(1), m_row_strides);
+          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, Index(1), m_col_strides);
           const Index dz = internal::checked_window_overhang<Index>(m_outputPlanes, m_plane_strides, m_patch_planes_eff,
                                                                     m_input_planes_eff);
           const Index dy =

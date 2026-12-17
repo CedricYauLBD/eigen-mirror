@@ -230,14 +230,10 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
     m_patch_cols_eff = internal::checked_inflated_extent<Index>(patch_cols, m_in_col_strides);
 
     if (op.padding_explicit()) {
-      m_outputRows =
-          internal::checked_window_count<Index>((m_input_rows_eff + static_cast<double>(op.padding_top()) +
-                                                 static_cast<double>(op.padding_bottom()) - m_patch_rows_eff + 1.0) /
-                                                static_cast<double>(m_row_strides));
-      m_outputCols =
-          internal::checked_window_count<Index>((m_input_cols_eff + static_cast<double>(op.padding_left()) +
-                                                 static_cast<double>(op.padding_right()) - m_patch_cols_eff + 1.0) /
-                                                static_cast<double>(m_col_strides));
+      m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, m_patch_rows_eff, m_row_strides,
+                                                           op.padding_top(), op.padding_bottom());
+      m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, m_patch_cols_eff, m_col_strides,
+                                                           op.padding_left(), op.padding_right());
       m_rowPaddingTop = op.padding_top();
       m_colPaddingLeft = op.padding_left();
       // Validates that the last window's extent fits in an Index.
@@ -247,10 +243,8 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
       // Computing padding from the type
       switch (op.padding_type()) {
         case PADDING_VALID:
-          m_outputRows = internal::checked_window_count<Index>(
-              (static_cast<double>(m_input_rows_eff) - m_patch_rows_eff + 1.0) / static_cast<double>(m_row_strides));
-          m_outputCols = internal::checked_window_count<Index>(
-              (static_cast<double>(m_input_cols_eff) - m_patch_cols_eff + 1.0) / static_cast<double>(m_col_strides));
+          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, m_patch_rows_eff, m_row_strides);
+          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, m_patch_cols_eff, m_col_strides);
           // Calculate the padding
           m_rowPaddingTop =
               numext::maxi<Index>(0, internal::checked_window_overhang<Index>(m_outputRows, m_row_strides,
@@ -262,8 +256,9 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
                                          2);
           break;
         case PADDING_SAME:
-          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff / static_cast<double>(m_row_strides));
-          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff / static_cast<double>(m_col_strides));
+          // ceil(input / stride): the positions of a window of one coefficient.
+          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, Index(1), m_row_strides);
+          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, Index(1), m_col_strides);
           // Calculate the padding
           m_rowPaddingTop = internal::checked_window_overhang<Index>(m_outputRows, m_row_strides, m_patch_rows_eff,
                                                                      m_input_rows_eff) /

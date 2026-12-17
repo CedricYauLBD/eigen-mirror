@@ -126,6 +126,22 @@ static void test_patch_count_beyond_float_precision() {
   VERIFY_IS_EQUAL(Evaluator(patches, DefaultDevice()).dimensions()[4], cols);
 }
 
+// Window counts are exact beyond 2^53, where a double is not.
+static void test_patch_count_beyond_double_precision() {
+  if (sizeof(Index) < 8) return;
+  using Map = TensorMap<Tensor<float, 5, ColMajor>>;
+  const Index k = Index(1) << 53;
+  float dummy = 0.0f;  // Only the dimensions are queried, nothing is read.
+  const auto count = [](const auto& patches) { return evaluator_extent(patches, 4); };
+  // Two planes inflated by k are k + 1 planes, which hold two positions of a patch of k planes.
+  const Map pair(&dummy, 1, 2, 1, 1, 1);
+  VERIFY_IS_EQUAL(count(pair.extract_volume_patches(k, 1, 1, 1, 1, 1, k, 1, 1, 0, 0, 0, 0, 0, 0)), Index(2));
+  const Map tall(&dummy, 1, k + 1, 1, 1, 1);
+  VERIFY_IS_EQUAL(count(tall.extract_volume_patches(k, 1, 1, 1, 1, 1, PADDING_VALID)), Index(2));
+  VERIFY_IS_EQUAL(count(tall.extract_volume_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)), k + 1);
+  VERIFY_IS_EQUAL(count(tall.extract_volume_patches(1, 1, 1, 2, 1, 1, PADDING_SAME)), k / 2 + 1);
+}
+
 // extract_volume_patches() on int-indexed TensorMaps over a single dummy coefficient: only the evaluator's
 // constructor runs, so no memory is needed for the large shapes.
 template <int DataLayout>
@@ -163,6 +179,7 @@ static void test_patch_extent_overflow() {
 EIGEN_DECLARE_TEST(tensor_volume_patch) {
   CALL_SUBTEST(test_patch_extent_overflow<ColMajor>());
   CALL_SUBTEST(test_patch_extent_overflow<RowMajor>());
+  CALL_SUBTEST(test_patch_count_beyond_double_precision());
   CALL_SUBTEST(test_single_voxel_patch());
   CALL_SUBTEST(test_entire_volume_patch());
   CALL_SUBTEST(test_patch_padding_same_negative_padding_clip_to_zero());

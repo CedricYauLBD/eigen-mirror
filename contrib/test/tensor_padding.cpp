@@ -133,6 +133,34 @@ static void test_padding_extent_overflow() {
   VERIFY(!evaluator_rejects_extents(tensor.pad(MixedPadding{{{1, -1}, {1, 1}}})));
   VERIFY(evaluator_rejects_extents(tensor.pad(MixedPadding{{{1, 1LL << 40}, {0, 0}}})));
   VERIFY(evaluator_rejects_extents(tensor.pad(MixedPadding{{{1 << 30, 1 << 30}, {0, 0}}})));
+
+  // Only extent + first + second has to be an extent. A partial sum may exceed kMax or be negative, and a signed
+  // amount is never converted to the unsigned type of the other one.
+  float pair[2] = {};
+  const TensorMap<Tensor<float, 1, DataLayout, int>> vector(pair, 2);
+  const auto padded_extent = [&](const auto& padding) { return evaluator_extent(vector.pad(padding), 0); };
+  const auto rejects = [&](const auto& padding) { return evaluator_rejects_extents(vector.pad(padding)); };
+  using Signed = array<std::pair<int, int>, 1>;
+  VERIFY_IS_EQUAL(padded_extent(Signed{{{-1, kMax - 1}}}), kMax);  // 2 + (kMax - 1) does not fit
+  VERIFY_IS_EQUAL(padded_extent(Signed{{{kMax - 1, -1}}}), kMax);
+  VERIFY_IS_EQUAL(padded_extent(Signed{{{-3, 3}}}), 2);  // 2 - 3 is negative
+  VERIFY_IS_EQUAL(padded_extent(Signed{{{3, -3}}}), 2);
+  VERIFY(rejects(Signed{{{-1, kMax}}}));  // kMax + 1
+  VERIFY(rejects(Signed{{{-3, 0}}}));
+  using SignedUnsigned = array<std::pair<int, unsigned>, 1>;
+  using UnsignedSigned = array<std::pair<unsigned, int>, 1>;
+  VERIFY_IS_EQUAL(padded_extent(SignedUnsigned{{{-3, 3u}}}), 2);
+  VERIFY_IS_EQUAL(padded_extent(UnsignedSigned{{{3u, -3}}}), 2);
+  VERIFY_IS_EQUAL(padded_extent(SignedUnsigned{{{-2, static_cast<unsigned>(kMax)}}}), kMax);
+  VERIFY(rejects(SignedUnsigned{{{-1, static_cast<unsigned>(kMax)}}}));  // kMax + 1
+  VERIFY(rejects(UnsignedSigned{{{2u, -5}}}));                           // -1
+  VERIFY(rejects(SignedUnsigned{{{0, ~0u}}}));
+  // Amounts whose magnitudes add up to 2^63 and more.
+  using Wide = array<std::pair<long long, unsigned long long>, 1>;
+  constexpr long long kLowest = (std::numeric_limits<long long>::min)();
+  VERIFY_IS_EQUAL(padded_extent(Wide{{{kLowest, (1ULL << 63) + 5}}}), 7);  // 2 - 2^63 + (2^63 + 5)
+  VERIFY(rejects(Wide{{{-1, ~0ULL}}}));                                    // 2^64
+  VERIFY(rejects(array<std::pair<long long, long long>, 1>{{{kLowest, kLowest}}}));
 #endif
 }
 
