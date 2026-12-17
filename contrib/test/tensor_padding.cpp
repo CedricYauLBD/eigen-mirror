@@ -108,6 +108,52 @@ static void test_padding_through_cast() {
   }
 }
 
+// Negative amounts crop. Checks every coefficient against out(i, j) = in(i - before_0, j - before_1), or the padding
+// value where that lies outside the input, through the block path (the input has raw access), the packet path (a
+// product with 1 has none) and a reduction.
+template <int DataLayout>
+static void test_padding_crops() {
+  constexpr int kRows = 6, kCols = 9;
+  Tensor<float, 2, DataLayout> input(kRows, kCols);
+  for (int j = 0; j < kCols; ++j) {
+    for (int i = 0; i < kRows; ++i) input(i, j) = float(1 + i + kRows * j);
+  }
+  const float pad_value = -1.0f;
+  using Padding = array<std::pair<int, int>, 2>;
+  const auto check = [&](const Padding& padding) {
+    const int rows = kRows + padding[0].first + padding[0].second;
+    const int cols = kCols + padding[1].first + padding[1].second;
+    const Tensor<float, 2, DataLayout> blocked = input.pad(padding, pad_value);
+    const Tensor<float, 2, DataLayout> packets = (input * 1.0f).pad(padding, pad_value);
+    const Tensor<float, 0, DataLayout> sum = input.pad(padding, pad_value).sum();
+    VERIFY_IS_EQUAL(blocked.dimension(0), rows);
+    VERIFY_IS_EQUAL(blocked.dimension(1), cols);
+    VERIFY_IS_EQUAL(packets.dimension(0), rows);
+    VERIFY_IS_EQUAL(packets.dimension(1), cols);
+    float expected_sum = 0.0f;  // integers below 2^24, so every partial sum is exact
+    for (int j = 0; j < cols; ++j) {
+      for (int i = 0; i < rows; ++i) {
+        const int in_i = i - padding[0].first, in_j = j - padding[1].first;
+        const bool inside = in_i >= 0 && in_i < kRows && in_j >= 0 && in_j < kCols;
+        const float expected = inside ? input(in_i, in_j) : pad_value;
+        VERIFY_IS_EQUAL(blocked(i, j), expected);
+        VERIFY_IS_EQUAL(packets(i, j), expected);
+        expected_sum += expected;
+      }
+    }
+    VERIFY_IS_EQUAL(sum(), expected_sum);
+  };
+  check(Padding{{{-1, 1}, {0, 0}}});  // same extents, shifted
+  check(Padding{{{0, 0}, {-1, 1}}});
+  check(Padding{{{0, -1}, {0, 0}}});
+  check(Padding{{{0, 0}, {0, -1}}});
+  check(Padding{{{-2, 0}, {0, -3}}});
+  check(Padding{{{-2, -1}, {-1, -2}}});
+  check(Padding{{{2, -3}, {-3, 2}}});  // a crop at one end, padding at the other
+  check(Padding{{{-3, 3}, {4, -4}}});
+  check(Padding{{{-6, 2}, {0, 0}}});  // every input row cropped away
+}
+
 template <int DataLayout>
 static void test_padding_extent_overflow() {
 #ifdef EIGEN_EXCEPTIONS
@@ -173,4 +219,6 @@ EIGEN_DECLARE_TEST(tensor_padding) {
   CALL_SUBTEST(test_padded_expr<RowMajor>());
   CALL_SUBTEST(test_padding_through_cast<ColMajor>());
   CALL_SUBTEST(test_padding_through_cast<RowMajor>());
+  CALL_SUBTEST(test_padding_crops<ColMajor>());
+  CALL_SUBTEST(test_padding_crops<RowMajor>());
 }
