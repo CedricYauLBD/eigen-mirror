@@ -219,6 +219,7 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
   void compute(const MatrixType& matrix) {
     EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
     Index size = matrix.cols();
+    beginAnalysis(size);
     CholMatrixType tmp(size, size);
     ConstCholMatrixPtr pmat;
     ordering<NonHermitian>(matrix, pmat, tmp);
@@ -231,6 +232,16 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
   void invalidateFactorization() {
     m_info = NumericalIssue;
     m_factorizationIsOk = false;
+  }
+
+  // Checks the dimension, which leaves the solver as it was if it throws. After that, the permutations, the elimination
+  // tree and the factor are replaced, and any allocation or the count of the entries of the factor may throw, so the
+  // previous analysis and factorization end here.
+  void beginAnalysis(Index size) {
+    internal::check_sparse_solver_size_for_overflow<StorageIndex>(size, size);
+    m_isInitialized = true;
+    m_analysisIsOk = false;
+    invalidateFactorization();
   }
 
   template <bool DoLDLT, bool NonHermitian>
@@ -261,6 +272,7 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
   void analyzePattern(const MatrixType& a) {
     EIGEN_INTERNAL_ASSERT_SQUARE(a);
     Index size = a.cols();
+    beginAnalysis(size);
     CholMatrixType tmp(size, size);
     ConstCholMatrixPtr pmat;
     ordering<NonHermitian>(a, pmat, tmp);
@@ -1034,13 +1046,6 @@ template <bool NonHermitian>
 void SimplicialCholeskyBase<Derived>::ordering(const MatrixType& a, ConstCholMatrixPtr& pmat, CholMatrixType& ap) {
   EIGEN_INTERNAL_ASSERT_SQUARE(a);
   const Index size = a.rows();
-  internal::check_sparse_solver_size_for_overflow<StorageIndex>(size, size);
-  // The permutations are replaced here, and the factor and the elimination tree by the symbolic analysis. Any
-  // allocation or the count of the entries of the factor may throw, so the previous analysis and factorization end.
-  m_isInitialized = true;
-  m_info = NumericalIssue;
-  m_analysisIsOk = false;
-  m_factorizationIsOk = false;
   pmat = &ap;
   // Note that ordering methods compute the inverse permutation
   EIGEN_IF_CONSTEXPR ((!std::is_same<OrderingType, NaturalOrdering<StorageIndex> >::value)) {

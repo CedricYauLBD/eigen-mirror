@@ -8,6 +8,7 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+#define EIGEN_RUNTIME_NO_MALLOC
 #include "sparse_solver.h"
 #include "AnnoyingScalar.h"
 
@@ -388,6 +389,40 @@ void test_simplicial_cholesky_numeric_phase_throws() {
   VERIFY_IS_EQUAL(solver.info(), Success);
   VERIFY_IS_EQUAL(solver.solve(b).eval().rows(), n);
 }
+
+// compute() and analyzePattern() copy the matrix before the ordering, and that allocation can throw too. Forbidding
+// heap allocation makes it raise an assertion instead. The solver must not keep reporting Success for the previous
+// matrix, whose factor solve() would apply to a right-hand side of the new size.
+template <typename Solver>
+void test_simplicial_cholesky_first_allocation_throws() {
+  using SpMat = typename Solver::MatrixType;
+  const auto tridiagonal = [](Index n) {
+    SpMat A(n, n);
+    for (Index j = 0; j < n; ++j) {
+      A.insert(j, j) = 4.0;
+      if (j > 0) A.insert(j, j - 1) = -1.0;
+    }
+    A.makeCompressed();
+    return A;
+  };
+  const SpMat small = tridiagonal(8), large = tridiagonal(16);
+  const VectorXd b = VectorXd::Ones(large.rows());
+
+  Solver solver;
+  for (int call = 0; call < 2; ++call) {
+    solver.compute(small);
+    VERIFY_IS_EQUAL(solver.info(), Success);
+    internal::set_is_malloc_allowed(false);
+    if (call == 0) VERIFY_RAISES_ASSERT(solver.compute(large));
+    if (call == 1) VERIFY_RAISES_ASSERT(solver.analyzePattern(large));
+    internal::set_is_malloc_allowed(true);
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+    VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+  }
+  solver.compute(large);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_APPROX(large.template selfadjointView<Lower>() * solver.solve(b), b);
+}
 #endif
 
 EIGEN_DECLARE_TEST(simplicial_cholesky) {
@@ -402,6 +437,8 @@ EIGEN_DECLARE_TEST(simplicial_cholesky) {
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLLT<SparseMatrix<AnnoyingScalar>>>()));
   CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLDLT<SparseMatrix<AnnoyingScalar>>>()));
+  CALL_SUBTEST_31((test_simplicial_cholesky_first_allocation_throws<SimplicialLLT<SparseMatrix<double>>>()));
+  CALL_SUBTEST_31((test_simplicial_cholesky_first_allocation_throws<SimplicialLDLT<SparseMatrix<double>>>()));
 #endif
   CALL_SUBTEST_11((test_simplicial_cholesky_T<double, int, ColMajor>()));
   CALL_SUBTEST_11(test_simplicial_cholesky_many_children<AMDOrdering<int>>());
