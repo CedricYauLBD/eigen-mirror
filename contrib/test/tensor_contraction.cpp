@@ -835,9 +835,54 @@ static void test_contraction_extent_overflow() {
 #endif
 }
 
+// Operands without coefficients whose other extents multiply beyond an int. The evaluator must form no product of
+// extents before it knows that the output fits, and none of an empty operand's extents at all.
+template <int DataLayout>
+static void test_contraction_empty_operand_extents() {
+  using Tensor2 = Tensor<float, 2, DataLayout, int>;
+  using Tensor3 = Tensor<float, 3, DataLayout, int>;
+  using Tensor4 = Tensor<float, 4, DataLayout, int>;
+  const int n = 65536;  // n * n does not fit an int
+  const array<IndexPair<int>, 1> first_dims{{IndexPair<int>(0, 0)}};
+  {
+    const Tensor3 lhs(0, n, n);
+#ifdef EIGEN_EXCEPTIONS
+    // Contracting the empty extent leaves n * n * 1 zeros, which do not fit.
+    VERIFY(evaluator_rejects_extents(lhs.contract(Tensor2(0, 1), first_dims)));
+#endif
+    // The output (n, n, 0) is empty.
+    const Tensor3 product = lhs.contract(Tensor2(0, 0), first_dims);
+    VERIFY_IS_EQUAL(product.dimension(0), n);
+    VERIFY_IS_EQUAL(product.dimension(1), n);
+    VERIFY_IS_EQUAL(product.dimension(2), 0);
+  }
+  {
+    // The empty extent comes last, so the strides of lhs do not fit either. The output (n, 0, 3) is empty.
+    const Tensor3 lhs(n, n, 0);
+    const Tensor3 product = lhs.contract(Tensor2(n, 3), first_dims);
+    VERIFY_IS_EQUAL(product.dimension(0), n);
+    VERIFY_IS_EQUAL(product.dimension(1), 0);
+    VERIFY_IS_EQUAL(product.dimension(2), 3);
+  }
+  {
+    // The contracted extents (n, n, 0) have no product either, and the output is 2 x 3 zeros.
+    const Tensor4 lhs(2, n, n, 0);
+    const Tensor4 rhs(n, n, 0, 3);
+    const array<IndexPair<int>, 3> dims{{IndexPair<int>(1, 0), IndexPair<int>(2, 1), IndexPair<int>(3, 2)}};
+    Tensor2 product(2, 3);
+    product.setConstant(1.0f);
+    product = lhs.contract(rhs, dims);
+    VERIFY_IS_EQUAL(product.dimension(0), 2);
+    VERIFY_IS_EQUAL(product.dimension(1), 3);
+    for (int i = 0; i < 6; ++i) VERIFY_IS_EQUAL(product.data()[i], 0.0f);
+  }
+}
+
 EIGEN_DECLARE_TEST(tensor_contraction) {
   CALL_SUBTEST_1(test_contraction_extent_overflow<ColMajor>());
   CALL_SUBTEST_1(test_contraction_extent_overflow<RowMajor>());
+  CALL_SUBTEST_1(test_contraction_empty_operand_extents<ColMajor>());
+  CALL_SUBTEST_1(test_contraction_empty_operand_extents<RowMajor>());
   CALL_SUBTEST_1(test_evals<ColMajor>());
   CALL_SUBTEST_1(test_evals<RowMajor>());
   CALL_SUBTEST_1(test_scalar<ColMajor>());
