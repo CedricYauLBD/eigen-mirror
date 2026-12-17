@@ -146,8 +146,13 @@ EIGEN_DEVICE_FUNC inline void throw_std_bad_alloc() {
 }
 
 /** \internal Whether an offset i * stride formed in Index can wrap although i and stride are valid Indices. Callers
- * test this at compile time so that the checks below cost nothing when Index is as wide as std::ptrdiff_t. */
+ * test this at compile time so that the checks below cost nothing when Index is as wide as std::ptrdiff_t. In device
+ * code throw_std_bad_alloc() returns, so a check there would cost code and reject nothing. */
+#ifdef EIGEN_GPU_COMPILE_PHASE
+constexpr bool index_narrower_than_ptrdiff = false;
+#else
 constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff_t);
+#endif
 
 /** \internal Throws std::bad_alloc unless a strided view with \a innerCount by \a outerCount coefficients can be
  * addressed with Index arithmetic, which is when
