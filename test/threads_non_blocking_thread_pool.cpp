@@ -578,16 +578,12 @@ static void test_parallel_for_on_full_queue() {
 
 #ifdef EIGEN_THREAD_LOCAL
 // A closure that signals from its destructor signals as soon as it has run, not when the chain that it started ends.
-// The parked task waits for that signal.
-static void test_closure_destroyed_before_parked_tasks_run() {
+// The parked task waits for that signal. libc++ keeps a closure of up to two words inside the std::function and moves
+// it by copying, so every moved-from std::function and task on the way to the outermost run holds a copy;
+// `in_place_closure` selects such a closure, otherwise a larger one that libc++ allocates.
+static void test_closure_destroyed_before_parked_tasks_run(bool in_place_closure) {
   FullPool pool;
   std::atomic<bool> destroyed(false), ran(false), signaled(false);
-  struct Signal {
-    explicit Signal(std::atomic<bool>* f) : flag(f) {}
-    ~Signal() { *flag = true; }
-    std::atomic<bool>* flag;
-  };
-  auto guard = std::make_shared<Signal>(&destroyed);
   std::function<void(int)> deep = [&](int n) {
     if (n > 0) {
       pool.tp.Schedule([&, n]() { deep(n - 1); });
@@ -599,11 +595,48 @@ static void test_closure_destroyed_before_parked_tasks_run() {
       });
     }
   };
+  struct Signal {
+    Signal(std::function<void(int)>* d, std::atomic<bool>* f) : deep(d), flag(f) {}
+    ~Signal() { *flag = true; }
+    std::function<void(int)>* deep;
+    std::atomic<bool>* flag;
+  };
+  auto guard = std::make_shared<Signal>(&deep, &destroyed);
   run_with_watchdog([&]() {
-    pool.tp.Schedule([&, guard = std::move(guard)]() { deep(kInlineLimit + 2); });
+    if (in_place_closure) {
+      pool.tp.Schedule([guard = std::move(guard)]() { (*guard->deep)(kInlineLimit + 2); });
+    } else {
+      pool.tp.Schedule([guard = std::move(guard), padding = std::array<void*, 2>{}]() {
+        (void)padding;
+        (*guard->deep)(kInlineLimit + 2);
+      });
+    }
   });
   VERIFY(ran.load());
   VERIFY(signaled.load());
+}
+
+// A thread that is not a worker gets its parked tasks from MaybeGetTask(), then nothing: a waiter that reuses its task
+// variable, as ForkJoin's does, must not run the last parked task again.
+static void test_maybe_get_task_empty_after_parked_tasks() {
+  FullPool pool;
+  std::atomic<int> runs(0);
+  bool emptied = false;
+  std::function<void(int)> deep = [&](int n) {
+    if (n > 0) {
+      pool.tp.Schedule([&, n]() { deep(n - 1); });
+      return;
+    }
+    pool.tp.Schedule([&]() { ++runs; });  // Nested at the limit on a full queue: parked.
+    ThreadPool::Task task;
+    pool.tp.MaybeGetTask(&task);
+    if (task.f) task.f();
+    pool.tp.MaybeGetTask(&task);
+    emptied = !task.f;
+  };
+  run_with_watchdog([&]() { deep(kInlineLimit); });
+  VERIFY_IS_EQUAL(runs.load(), 1);
+  VERIFY(emptied);
 }
 #endif
 
@@ -633,6 +666,8 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_parallel_for_on_full_queue());
 #ifdef EIGEN_THREAD_LOCAL
   CALL_SUBTEST(test_fork_join_recursion_across_pools());
-  CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run());
+  CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(true));
+  CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(false));
+  CALL_SUBTEST(test_maybe_get_task_empty_after_parked_tasks());
 #endif
 }

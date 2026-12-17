@@ -28,7 +28,8 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     bool Empty() const { return head_ == tasks_.size(); }
     void Push(Task&& t) { tasks_.push_back(std::move(t)); }
     Task Pop() {
-      Task t = std::move(tasks_[head_++]);
+      Task t = std::move(tasks_[head_]);
+      tasks_[head_++] = Task();  // A moved-from Task can still own its closure; see RunQueue::PopFront().
       if (head_ == tasks_.size()) {
         tasks_.clear();
         head_ = 0;
@@ -154,10 +155,17 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     }
   }
 
-  void Schedule(std::function<void()> fn) EIGEN_OVERRIDE { ScheduleWithHint(std::move(fn), 0, num_threads_); }
+  void Schedule(std::function<void()> fn) EIGEN_OVERRIDE { ScheduleImpl(fn, 0, num_threads_); }
 
-  void ScheduleWithHint(std::function<void()> fn, int start, int limit) override {
+  void ScheduleWithHint(std::function<void()> fn, int start, int limit) override { ScheduleImpl(fn, start, limit); }
+
+ private:
+  // Takes `fn` by reference to empty it. A moved-from std::function can keep a copy of its closure (libc++ moves a
+  // small one by copying), and an outermost in-place run must have destroyed its closure before it runs the parked
+  // tasks.
+  void ScheduleImpl(std::function<void()>& fn, int start, int limit) {
     Task t = env_.CreateTask(std::move(fn));
+    fn = nullptr;
     PerThread* pt = GetPerThread();
     if (pt->pool == this) {
       // Worker thread of this pool, push onto the thread's queue.
@@ -191,10 +199,11 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
         ec_.Notify(false);
       }
     } else {
-      ExecuteWhenQueueFull(pt, std::move(t));
+      ExecuteWhenQueueFull(pt, t);
     }
   }
 
+ public:
   // Tries to assign work to the current task. A task that ScheduleWithHint() parked on this thread's stack, of any
   // pool, comes first: only this thread can run it, and a caller that helps while it waits may be waiting for it.
   void MaybeGetTask(Task* t) {
@@ -204,8 +213,12 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       return;
     }
     const int thread_id = pt->thread_id;
-    // If we are not a worker thread of this pool, we can't get any work.
-    if (pt->pool != this) return;
+    // If we are not a worker thread of this pool, we can't get any work. Clear `*t`, which may still hold a parked task
+    // from the previous call.
+    if (pt->pool != this) {
+      *t = Task();
+      return;
+    }
     Queue& q = thread_data_[thread_id].queue;
     *t = q.PopFront();
     if (t->f) return;
@@ -402,8 +415,9 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     return false;
   }
 
-  // Out of line: inlined, this cold path enlarges ScheduleWithHint()'s frame and slows every successful push.
-  EIGEN_DONT_INLINE void ExecuteWhenQueueFull(PerThread* pt, Task t) {
+  // Out of line: inlined, this cold path enlarges ScheduleImpl()'s frame and slows every successful push. Takes the
+  // caller's `t` by reference, so that resetting it destroys the closure, as moving from it might not.
+  EIGEN_DONT_INLINE void ExecuteWhenQueueFull(PerThread* pt, Task& t) {
 #ifndef EIGEN_THREAD_LOCAL
     // Threads that are not workers of a pool share one PerThread, which cannot hold per-thread state.
     if (pt->pool != this) {
