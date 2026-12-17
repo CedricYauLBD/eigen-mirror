@@ -1306,12 +1306,37 @@ void test_patch_count_beyond_double_precision() {
                   Index(1));
 }
 
+// With an unsigned Index, the patches equal those of a signed one, also where the last window ends inside the input
+// and the padding computed from it would be negative.
+void test_patch_unsigned_index() {
+  using Signed = Tensor<float, 4, ColMajor, std::ptrdiff_t>;
+  using Unsigned = Tensor<float, 4, ColMajor, std::size_t>;
+  const auto check = [](int rows, int patch, int stride, PaddingType padding_type) {
+    Signed input(1, rows, rows + 1, 1);  // (depth, rows, cols, batch)
+    for (std::ptrdiff_t i = 0; i < input.size(); ++i) input.data()[i] = float(i + 1);
+    Unsigned unsigned_input(1, rows, rows + 1, 1);
+    std::copy(input.data(), input.data() + input.size(), unsigned_input.data());
+    const Tensor<float, 5, ColMajor, std::ptrdiff_t> expected =
+        input.extract_image_patches(patch, patch, stride, stride, 1, 1, padding_type);
+    const Tensor<float, 5, ColMajor, std::size_t> actual =
+        unsigned_input.extract_image_patches(patch, patch, stride, stride, 1, 1, padding_type);
+    for (int d = 0; d < 5; ++d) VERIFY_IS_EQUAL(std::ptrdiff_t(actual.dimension(d)), expected.dimension(d));
+    for (std::ptrdiff_t i = 0; i < expected.size(); ++i) VERIFY_IS_EQUAL(actual.data()[i], expected.data()[i]);
+  };
+  check(5, 2, 2, PADDING_VALID);  // the last window ends one row before the input does
+  check(5, 3, 1, PADDING_VALID);
+  check(5, 1, 3, PADDING_SAME);  // (2 - 1) * 3 + 1 - 5 < 0
+  check(5, 3, 1, PADDING_SAME);
+  check(6, 4, 2, PADDING_SAME);
+}
+
 EIGEN_DECLARE_TEST(tensor_image_patch) {
   CALL_SUBTEST_13(test_patch_extent_overflow<ColMajor>());
   CALL_SUBTEST_13(test_patch_extent_overflow<RowMajor>());
   CALL_SUBTEST_13(test_patch_count_at_index_limit<ColMajor>());
   CALL_SUBTEST_13(test_patch_count_at_index_limit<RowMajor>());
   CALL_SUBTEST_13(test_patch_count_beyond_double_precision());
+  CALL_SUBTEST_13(test_patch_unsigned_index());
   CALL_SUBTEST_1(test_simple_patch());
   CALL_SUBTEST_2(test_patch_no_extra_dim());
   CALL_SUBTEST_3(test_patch_padding_valid());

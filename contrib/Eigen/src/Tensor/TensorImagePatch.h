@@ -246,30 +246,24 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
           m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, m_patch_rows_eff, m_row_strides);
           m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, m_patch_cols_eff, m_col_strides);
           // Calculate the padding
-          m_rowPaddingTop =
-              numext::maxi<Index>(0, internal::checked_window_overhang<Index>(m_outputRows, m_row_strides,
-                                                                              m_patch_rows_eff, m_input_rows_eff) /
-                                         2);
-          m_colPaddingLeft =
-              numext::maxi<Index>(0, internal::checked_window_overhang<Index>(m_outputCols, m_col_strides,
-                                                                              m_patch_cols_eff, m_input_cols_eff) /
-                                         2);
-          break;
-        case PADDING_SAME:
-          // ceil(input / stride): the positions of a window of one coefficient.
-          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, Index(1), m_row_strides);
-          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, Index(1), m_col_strides);
-          // Calculate the padding
           m_rowPaddingTop = internal::checked_window_overhang<Index>(m_outputRows, m_row_strides, m_patch_rows_eff,
                                                                      m_input_rows_eff) /
                             2;
           m_colPaddingLeft = internal::checked_window_overhang<Index>(m_outputCols, m_col_strides, m_patch_cols_eff,
                                                                       m_input_cols_eff) /
                              2;
-          // The padding size calculation for PADDING_SAME has been updated to
-          // be consistent with how TensorFlow extracts its paddings.
-          m_rowPaddingTop = numext::maxi<Index>(0, m_rowPaddingTop);
-          m_colPaddingLeft = numext::maxi<Index>(0, m_colPaddingLeft);
+          break;
+        case PADDING_SAME:
+          // ceil(input / stride): the positions of a window of one coefficient.
+          m_outputRows = internal::checked_window_count<Index>(m_input_rows_eff, Index(1), m_row_strides);
+          m_outputCols = internal::checked_window_count<Index>(m_input_cols_eff, Index(1), m_col_strides);
+          // Half the overhang, clipped at 0 as TensorFlow does.
+          m_rowPaddingTop = internal::checked_window_overhang<Index>(m_outputRows, m_row_strides, m_patch_rows_eff,
+                                                                     m_input_rows_eff) /
+                            2;
+          m_colPaddingLeft = internal::checked_window_overhang<Index>(m_outputCols, m_col_strides, m_patch_cols_eff,
+                                                                      m_input_cols_eff) /
+                             2;
           break;
         default:
           eigen_assert(false && "unexpected padding");

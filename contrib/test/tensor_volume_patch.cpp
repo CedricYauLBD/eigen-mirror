@@ -176,6 +176,28 @@ static void test_patch_extent_overflow() {
 #endif
 }
 
+// With an unsigned Index, the patches equal those of a signed one, also where the last window ends inside the input
+// and the padding computed from it would be negative.
+void test_patch_unsigned_index() {
+  using Signed = Tensor<float, 5, ColMajor, std::ptrdiff_t>;
+  using Unsigned = Tensor<float, 5, ColMajor, std::size_t>;
+  const auto check = [](int extent, int patch, int stride, PaddingType padding_type) {
+    Signed input(1, extent, extent + 1, extent + 2, 1);  // (depth, planes, rows, cols, batch)
+    for (std::ptrdiff_t i = 0; i < input.size(); ++i) input.data()[i] = float(i + 1);
+    Unsigned unsigned_input(1, extent, extent + 1, extent + 2, 1);
+    std::copy(input.data(), input.data() + input.size(), unsigned_input.data());
+    const Tensor<float, 6, ColMajor, std::ptrdiff_t> expected =
+        input.extract_volume_patches(patch, patch, patch, stride, stride, stride, padding_type);
+    const Tensor<float, 6, ColMajor, std::size_t> actual =
+        unsigned_input.extract_volume_patches(patch, patch, patch, stride, stride, stride, padding_type);
+    for (int d = 0; d < 6; ++d) VERIFY_IS_EQUAL(std::ptrdiff_t(actual.dimension(d)), expected.dimension(d));
+    for (std::ptrdiff_t i = 0; i < expected.size(); ++i) VERIFY_IS_EQUAL(actual.data()[i], expected.data()[i]);
+  };
+  check(5, 2, 2, PADDING_VALID);
+  check(5, 1, 3, PADDING_SAME);  // (2 - 1) * 3 + 1 - 5 < 0
+  check(5, 3, 1, PADDING_SAME);
+}
+
 EIGEN_DECLARE_TEST(tensor_volume_patch) {
   CALL_SUBTEST(test_patch_extent_overflow<ColMajor>());
   CALL_SUBTEST(test_patch_extent_overflow<RowMajor>());
@@ -184,4 +206,5 @@ EIGEN_DECLARE_TEST(tensor_volume_patch) {
   CALL_SUBTEST(test_entire_volume_patch());
   CALL_SUBTEST(test_patch_padding_same_negative_padding_clip_to_zero());
   CALL_SUBTEST(test_patch_count_beyond_float_precision());
+  CALL_SUBTEST(test_patch_unsigned_index());
 }
