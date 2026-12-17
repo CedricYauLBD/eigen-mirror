@@ -66,9 +66,11 @@ class ForkJoinScheduler {
   //
   // Does not block the caller, so it may be called from a task of `thread_pool`.
   //
-  // `do_func` must not wait for other tasks of `thread_pool`, such as one that it schedules itself. A thread that
-  // has finished its part of the loop waits for the threads still running the rest, and runs no other pool task
-  // meanwhile (one that waits for the loop to finish could never be released). If every other worker is busy, a task
+  // `do_func` must not wait for other tasks of `thread_pool`, such as one that it schedules itself, or the blocks of a
+  // Tensor expression that it evaluates on a `ThreadPoolDevice` over `thread_pool`, which schedules nothing visibly but
+  // waits for them. A thread that has finished its part of the loop waits for the threads still running the rest, and
+  // runs no pool task meanwhile except parts of the loop (one that waits for the loop to finish could never be
+  // released). If every other worker is busy, a task
   // that `do_func` waits for may therefore never run.
   template <typename DoFnType, typename DoneFnType, typename ThreadPoolEnv>
   static void ParallelForAsync(Index start, Index end, Index granularity, DoFnType&& do_func, DoneFnType&& done,
