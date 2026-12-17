@@ -16,7 +16,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <stdexcept>
 #include <thread>
+
+#if (defined(__unix__) || defined(__APPLE__)) && defined(EIGEN_EXCEPTIONS)
+#include <sys/wait.h>
+#include <unistd.h>
+#define EIGEN_TEST_CAN_FORK 1
+#endif
 
 namespace Eigen {
 namespace internal {
@@ -156,7 +163,64 @@ void test_threaded_assignment_from_pool_worker() {
   VERIFY((out == 3.0f).all());
 }
 
+#ifdef EIGEN_TEST_CAN_FORK
+static constexpr int kTerminated = 42;
+static constexpr int kReturned = 1;
+static constexpr int kThrew = 2;
+
+// The block at index 0 throws when the calling thread runs it. When parallelFor() splits, it has scheduled the other
+// blocks, which use its barrier and functor, so the throw must terminate. When it does not, the throw must propagate.
+template <bool Binary>
+static void throw_from_calling_thread(bool split) {
+  ThreadPool pool(4);
+  CoreThreadPoolDevice device(pool);
+  const std::thread::id caller = std::this_thread::get_id();
+  const auto check = [caller](Index i) {
+    if (i == 0 && std::this_thread::get_id() == caller) throw std::runtime_error("block on the calling thread");
+  };
+  // This cost spreads 4 coefficients over the 4 threads; a zero cost keeps them on the calling thread.
+  const float cost = split ? 1e6f : 0.0f;
+  if (Binary) {
+    auto f = [&](Index outer, Index) { check(outer); };
+    device.parallelFor<decltype(f), 1>(0, 4, 0, 1, f, cost);
+  } else {
+    auto f = [&](Index i) { check(i); };
+    device.parallelFor<decltype(f), 1>(0, 4, f, cost);
+  }
+}
+
+// Returns the exit status of a child that ran the scenario, or -1 if it did not exit.
+template <bool Binary>
+static int run_in_child(bool split) {
+  const pid_t pid = fork();
+  if (pid == 0) {
+    alarm(60);
+    std::set_terminate([]() { _exit(kTerminated); });
+    try {
+      throw_from_calling_thread<Binary>(split);
+    } catch (const std::runtime_error&) {
+      _exit(kThrew);
+    }
+    _exit(kReturned);
+  }
+  int status = 0;
+  if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
+  return WEXITSTATUS(status);
+}
+
+static void test_throw_from_calling_thread() {
+  VERIFY_IS_EQUAL(run_in_child<false>(true), kTerminated);
+  VERIFY_IS_EQUAL(run_in_child<true>(true), kTerminated);
+  VERIFY_IS_EQUAL(run_in_child<false>(false), kThrew);
+  VERIFY_IS_EQUAL(run_in_child<true>(false), kThrew);
+}
+#endif
+
 EIGEN_DECLARE_TEST(assignment_threaded) {
+#ifdef EIGEN_TEST_CAN_FORK
+  // Forked while this process has no threads of its own.
+  CALL_SUBTEST(test_throw_from_calling_thread());
+#endif
   CALL_SUBTEST(test_threaded_cast_underaligned_dst());
   CALL_SUBTEST(test_threaded_assignment_from_pool_worker());
   for (int i = 0; i < g_repeat; i++) {
