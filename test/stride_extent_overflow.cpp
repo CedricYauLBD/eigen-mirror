@@ -65,6 +65,18 @@ void test_map() {
   verify_rejected([&] { Both m(p, 2, 2, Stride<Dynamic, Dynamic>(Index(1) << 30, Index(1) << 30)); });
   verify_accepted([&] { Both m(p, 2, 2, Stride<Dynamic, Dynamic>(Index(1) << 29, Index(1) << 29)); });
 
+  // Strides of opposite signs: the offsets i * inner + j * outer range over [(cols - 1) * outer, (rows - 1) * inner]
+  // for outer < 0 < inner, so the two spans are bounded separately and not through their sum.
+  verify_accepted([&] { Both m(p, 2, 2, Stride<Dynamic, Dynamic>(-1000000000, 1500000000)); });
+  verify_accepted([&] { Both m(p, 2, 2, Stride<Dynamic, Dynamic>(1500000000, -1000000000)); });
+  verify_accepted([&] { Both m(p, 2, 2, Stride<Dynamic, Dynamic>(-kMax, kMax)); });
+  verify_rejected([&] { Both m(p, 3, 2, Stride<Dynamic, Dynamic>(-(Index(1) << 30), Index(1) << 30)); });
+  verify_rejected([&] { Both m(p, 2, 3, Stride<Dynamic, Dynamic>(-(Index(1) << 30), Index(1) << 30)); });
+  Both mixed(p, 2, 2, Stride<Dynamic, Dynamic>(-1000000000, 1500000000));
+  VERIFY_IS_EQUAL(mixed.innerStride(), Index(1500000000));
+  VERIFY_IS_EQUAL(mixed.outerStride(), Index(-1000000000));
+  VERIFY_IS_EQUAL(mixed.diagonal().innerStride(), Index(500000000));
+
   // A Map with only an inner stride has the derived outer stride rows * innerStride, which outerStride() returns
   // and every evaluation reads, even when the Map has a single column.
   using InnerOnly = Map<ColMajorMatrixXf, 0, InnerStride<>>;
@@ -114,6 +126,61 @@ void test_derived_views() {
   Map<ColMajorMatrixXf, 0, OuterStride<>> m(p, 2, 2, OuterStride<>((Index(1) << 30) - 1));
   VERIFY_IS_EQUAL(m.diagonal().innerStride(), Index(1) << 30);
   VERIFY_IS_EQUAL(std::uintptr_t(&m.col(1).coeffRef(1)) - std::uintptr_t(p), (std::uintptr_t(1) << 30) * sizeof(float));
+
+  // The stride of a diagonal is the sum of the two strides. With a single diagonal coefficient no offset of the Map
+  // bounds that sum.
+  const Index kMax = NumTraits<Index>::highest();
+  using Strided = Stride<Dynamic, Dynamic>;
+  Map<ColMajorMatrixXf, 0, Strided> single(p, 1, 1, Strided(kMax, 1));
+  Map<ColMajorMatrixXf, 0, Strided> singleFits(p, 1, 1, Strided(kMax - 1, 1));
+  verify_rejected([&] {
+    auto d = single.diagonal();
+    EIGEN_UNUSED_VARIABLE(d);
+  });
+  verify_rejected([&] {
+    auto d = single.diagonal(0);
+    EIGEN_UNUSED_VARIABLE(d);
+  });
+  VERIFY_IS_EQUAL(singleFits.diagonal().innerStride(), kMax);
+
+  // Likewise the outer stride of a reshape to a single inner vector, rows * innerStride, which the evaluator reads,
+  // and the stride of an indexed view with a single index, increment * stride.
+  Map<VectorXf, 0, Strided> spaced(p, 4, Strided(1, Index(1) << 29));
+  verify_rejected([&] {
+    auto r = spaced.reshaped(4, 1);
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  VERIFY_IS_EQUAL(spaced.reshaped(2, 2).outerStride(), Index(1) << 30);
+  Map<VectorXf, 0, InnerStride<>> fourApart(p, 2, InnerStride<>(4));
+  verify_rejected([&] {
+    auto x = fourApart(seqN(0, 1, Index(1) << 30));
+    EIGEN_UNUSED_VARIABLE(x);
+  });
+  VERIFY_IS_EQUAL(fourApart(seqN(0, 1, Index(1) << 28)).innerStride(), Index(1) << 30);
+}
+
+void test_ref() {
+  float buffer[16] = {};
+  float* p = buffer;
+  const Index kMax = NumTraits<Index>::highest();
+  using Strided = Stride<Dynamic, Dynamic>;
+  using StridedMap = Map<ColMajorMatrixXf, 0, Strided>;
+
+  // A Ref of a single inner vector derives its outer stride, size * innerStride. Here the last offset, 3 * 2^29, is
+  // an Index, but the derived stride 3 * 2^30 is not: formed in Index it wraps to -2^30 and passes for a stride.
+  const Index wide = 3 * (Index(1) << 29);
+  StridedMap column(p, 2, 1, Strided(1, wide));
+  verify_rejected([&] { Ref<ColMajorMatrixXf, 0, Strided> r(column); });
+  verify_rejected([&] { Ref<const ColMajorMatrixXf, 0, Strided> r(column); });
+  StridedMap columnFits(p, 2, 1, Strided(1, kMax / 2));
+  Ref<ColMajorMatrixXf, 0, Strided> fits(columnFits);
+  VERIFY_IS_EQUAL(fits.innerStride(), kMax / 2);
+  VERIFY_IS_EQUAL(fits.outerStride(), kMax - 1);
+
+  // A Ref with a default outer stride binds only where the outer stride is rows * innerStride. That product is
+  // 3 * 2^30 here and must not wrap to the -2^30 the Map has.
+  StridedMap wrapped(p, 2, 2, Strided(-(Index(1) << 30), wide));
+  VERIFY_RAISES_ASSERT((Ref<ColMajorMatrixXf, 0, InnerStride<>>(wrapped)));
 }
 
 void test_complex_views() {
@@ -159,6 +226,28 @@ void test_complex_views() {
   verify_rejected([&] { internal::evaluator<decltype(large.real())> e(large.real()); });
   verify_rejected([&] { internal::evaluator<decltype(large.imag())> e(large.imag()); });
 
+  // A view of a member whose size does not divide the size of the coefficient: the stride is still exact where it
+  // is whole, and it is formed without the product 2^29 * 3.
+  struct Pair {
+    char first, second;
+  };
+  struct Pixel {
+    Pair pair;
+    char extra;
+  };
+  static_assert(sizeof(Pixel) == 3 && sizeof(Pair) == 2, "this case needs a size ratio of 3 / 2");
+  Pixel pixelBuffer[2] = {};
+  using PixelVector = Matrix<Pixel, Dynamic, 1>;
+  Map<PixelVector, 0, InnerStride<>> pixels(pixelBuffer, 2, InnerStride<>(Index(1) << 29));
+  auto pairs = pixels.unaryViewExpr([](Pixel& pixel) -> Pair& { return pixel.pair; });
+  VERIFY_IS_EQUAL(pairs.innerStride(), 3 * (Index(1) << 28));
+  // (2^31 - 1) * 3 / 2 is not an Index.
+  Map<PixelVector, 0, InnerStride<>> widePixels(pixelBuffer, 1, InnerStride<>(NumTraits<Index>::highest()));
+  verify_rejected([&] {
+    auto r = widePixels.unaryViewExpr([](Pixel& pixel) -> Pair& { return pixel.pair; });
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+
   // realView() doubles the inner dimension, and 2^31 does not fit.
   Map<VectorXcf> fineMutable(p, maxSize - 1);
   Map<VectorXcf> largeMutable(p, maxSize);
@@ -182,6 +271,26 @@ void test_complex_views() {
     auto r = almostSquare.realView();
     EIGEN_UNUSED_VARIABLE(r);
   });
+
+  // The same without direct access, which a realView() of a Map with a runtime inner stride does not have. Zero
+  // strides repeat one coefficient, so 2^30 coefficients are a valid Map.
+  using Strided = Stride<Dynamic, Dynamic>;
+  using StridedComplexMatrix = Map<ColMajorMatrixXcf, 0, Strided>;
+  StridedComplexMatrix repeated(p, Index(1) << 15, Index(1) << 15, Strided(0, 0));
+  StridedComplexMatrix repeatedFits(p, Index(1) << 15, (Index(1) << 15) - 1, Strided(0, 0));
+  verify_rejected([&] {
+    auto r = repeated.realView();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  VERIFY_IS_EQUAL(repeatedFits.realView().size(), NumTraits<Index>::highest() - (Index(1) << 16) + 1);
+  // outerStride() doubles the outer stride there too, although nothing addresses coefficients with it.
+  StridedComplexMatrix wideOuterStride(p, 1, 1, Strided(Index(1) << 30, 2));
+  StridedComplexMatrix fitsOuterStride(p, 1, 3, Strided((Index(1) << 30) - 1, 2));
+  verify_rejected([&] {
+    auto r = wideOuterStride.realView();
+    EIGEN_UNUSED_VARIABLE(r);
+  });
+  VERIFY_IS_EQUAL(fitsOuterStride.realView().outerStride(), NumTraits<Index>::highest() - 1);
 }
 
 EIGEN_DECLARE_TEST(stride_extent_overflow) {
@@ -190,4 +299,5 @@ EIGEN_DECLARE_TEST(stride_extent_overflow) {
   CALL_SUBTEST_1(test_map());
   CALL_SUBTEST_2(test_derived_views());
   CALL_SUBTEST_3(test_complex_views());
+  CALL_SUBTEST_4(test_ref());
 }

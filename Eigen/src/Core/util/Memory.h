@@ -152,8 +152,9 @@ constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff
 /** \internal Throws std::bad_alloc unless a strided view with \a innerCount by \a outerCount coefficients can be
  * addressed with Index arithmetic, which is when
  *   - both strides satisfy |stride| <= kMax, the largest Index (a derived outer stride is one of them),
- *   - the largest coefficient offset (innerCount - 1) * |innerStride| + (outerCount - 1) * |outerStride| + slack
- *     is at most kMax, and
+ *   - every coefficient offset i * innerStride + j * outerStride lies in [-kMax, kMax - slack]: the offsets range over
+ *     [lowest, highest], where highest adds the spans (count - 1) * stride of the positive strides and lowest those
+ *     of the negative ones, and
  *   - the number of coefficients innerCount * outerCount is at most kMax.
  * Every in-range index i then gives an offset i * stride in Index, and size() is an Index. The conditions are tested
  * in that order, so that each product is at most kMax^2 < 2^62 and the arithmetic in std::ptrdiff_t, which is exact
@@ -164,12 +165,14 @@ EIGEN_DEVICE_FUNC constexpr void check_strided_extent(std::ptrdiff_t innerCount,
                                                       std::ptrdiff_t innerStride, std::ptrdiff_t outerStride,
                                                       std::ptrdiff_t slack = 0) {
   constexpr std::ptrdiff_t kMax = (std::numeric_limits<Index>::max)();
-  const std::ptrdiff_t innerAbs = innerStride < 0 ? -innerStride : innerStride;
-  const std::ptrdiff_t outerAbs = outerStride < 0 ? -outerStride : outerStride;
-  if (innerAbs > kMax || outerAbs > kMax) throw_std_bad_alloc();
+  if (innerStride > kMax || innerStride < -kMax || outerStride > kMax || outerStride < -kMax) throw_std_bad_alloc();
   if (innerCount <= 0 || outerCount <= 0) return;
   if (innerCount > kMax || outerCount > kMax) throw_std_bad_alloc();
-  if ((innerCount - 1) * innerAbs + (outerCount - 1) * outerAbs > kMax - slack) throw_std_bad_alloc();
+  const std::ptrdiff_t innerSpan = (innerCount - 1) * innerStride;
+  const std::ptrdiff_t outerSpan = (outerCount - 1) * outerStride;
+  const std::ptrdiff_t highest = (innerSpan > 0 ? innerSpan : 0) + (outerSpan > 0 ? outerSpan : 0);
+  const std::ptrdiff_t lowest = (innerSpan < 0 ? innerSpan : 0) + (outerSpan < 0 ? outerSpan : 0);
+  if (highest > kMax - slack || lowest < -kMax) throw_std_bad_alloc();
   if (innerCount * outerCount > kMax) throw_std_bad_alloc();
 }
 
