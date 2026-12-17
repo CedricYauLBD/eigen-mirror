@@ -1263,17 +1263,47 @@ static void test_patch_count_at_index_limit() {
     // One patch per row, so the count is exactly rows.
     VERIFY(!evaluator_rejects_extents(image(highest - 1).extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
     VERIFY(!evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
+    VERIFY(!evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_SAME)));
+    // A row of padding gives highest + 1 positions. With a stride of 2 they are (highest + 1) / 2, and the last
+    // one starts at row highest - 1.
+    VERIFY(evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0.0f)));
+    VERIFY(evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0.0f)));
+    VERIFY(!evaluator_rejects_extents(image(highest).extract_image_patches(1, 1, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0.0f)));
+    // Padding that a crop on the other side cancels: highest - 1 + (-2) + 3 rows.
+    VERIFY(!evaluator_rejects_extents(
+        image(highest - 1).extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, -2, 3, 0, 0, 0.0f)));
+    VERIFY(!evaluator_rejects_extents(
+        image(highest - 1).extract_image_patches(1, 1, 1, 1, 1, 1, 1, 1, 3, -2, 0, 0, 0.0f)));
+    // A stride that is not positive has no count.
+    VERIFY(evaluator_rejects_extents(image(4).extract_image_patches(1, 1, 0, 1, 1, 1, PADDING_VALID)));
   };
   check(short());
   check(int());
-  // For a 64-bit Index the count is a double, and 2^63 - 1 rounds up to 2^63, which is rejected.
-  if (sizeof(Index) == 8) {
-    const Index highest = (std::numeric_limits<Index>::max)();
-    using Map = TensorMap<Tensor<float, 4, DataLayout, Index>>;
-    const Map map = col_major ? Map(&dummy, 1, highest, 1, 1) : Map(&dummy, 1, 1, highest, 1);
-    VERIFY(evaluator_rejects_extents(map.extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)));
-  }
+  check(Index());  // 64 bits by default, where a double cannot hold the count
 #endif
+}
+
+// Window counts are exact beyond 2^53, where a double is not.
+void test_patch_count_beyond_double_precision() {
+  if (sizeof(Index) < 8) return;
+  using Map = TensorMap<Tensor<float, 4, ColMajor>>;
+  const Index k = Index(1) << 53;
+  float dummy = 0.0f;  // Only the dimensions are queried, nothing is read.
+  const auto count = [](const auto& patches) { return evaluator_extent(patches, 3); };
+  // Two rows inflated by k are k + 1 rows, and a patch of two rows dilated by k - 1 covers k of them.
+  const Map pair(&dummy, 1, 2, 1, 1);
+  VERIFY_IS_EQUAL(count(pair.extract_image_patches(2, 1, 1, 1, k - 1, 1, k, 1, 0, 0, 0, 0, 0.0f)), Index(2));
+  const Map tall(&dummy, 1, k + 1, 1, 1);
+  VERIFY_IS_EQUAL(count(tall.extract_image_patches(2, 1, 1, 1, k - 1, 1, PADDING_VALID)), Index(2));
+  VERIFY_IS_EQUAL(count(tall.extract_image_patches(1, 1, 1, 1, 1, 1, PADDING_VALID)), k + 1);
+  VERIFY_IS_EQUAL(count(tall.extract_image_patches(1, 1, 2, 1, 1, 1, PADDING_SAME)), k / 2 + 1);
+  // 2 + highest rows do not fit an Index, but the rows left by the crop do: one more than the highest - 1 rows of
+  // the dilated patch, which has two positions, then as many, which has one.
+  const Index highest = (std::numeric_limits<Index>::max)();
+  VERIFY_IS_EQUAL(count(pair.extract_image_patches(2, 1, 1, 1, highest - 2, 1, 1, 1, highest, -2, 0, 0, 0.0f)),
+                  Index(2));
+  VERIFY_IS_EQUAL(count(pair.extract_image_patches(2, 1, 1, 1, highest - 2, 1, 1, 1, highest, -3, 0, 0, 0.0f)),
+                  Index(1));
 }
 
 EIGEN_DECLARE_TEST(tensor_image_patch) {
@@ -1281,6 +1311,7 @@ EIGEN_DECLARE_TEST(tensor_image_patch) {
   CALL_SUBTEST_13(test_patch_extent_overflow<RowMajor>());
   CALL_SUBTEST_13(test_patch_count_at_index_limit<ColMajor>());
   CALL_SUBTEST_13(test_patch_count_at_index_limit<RowMajor>());
+  CALL_SUBTEST_13(test_patch_count_beyond_double_precision());
   CALL_SUBTEST_1(test_simple_patch());
   CALL_SUBTEST_2(test_patch_no_extra_dim());
   CALL_SUBTEST_3(test_patch_padding_valid());

@@ -442,15 +442,80 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_overhang(Index count,
   return checked_extent_sum<Index>(last_start, patch_extent) - input_extent;
 }
 
-/** \internal ceil(\a value) as an Index, or 0 if \a value is not positive: the number of positions of a sliding window,
- * which is computed in floating point. Throws std::bad_alloc if the count is NaN or does not fit in an Index. */
-template <typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_count(double value) {
-  // Compare the rounded count: ceil(value) <= highest exactly when ceil(value) < highest + 1. For a 64-bit Index,
-  // double(highest) already rounds up to 2^63, so the bound stays below 2^63 and the cast below is defined.
-  const double count = numext::ceil(value);
-  if (!(count < static_cast<double>(NumTraits<Index>::highest()) + 1.0)) throw_std_bad_alloc();
-  return count > 0 ? static_cast<Index>(count) : Index(0);
+/** \internal An integer as a sign and a magnitude. The sum of an extent and signed amounts of other integer types
+ * can pass through partial sums that no integer type holds, although the result fits; this form holds them all.
+ * \c overflow says that the magnitude does not fit in std::uintmax_t, and \c magnitude is then meaningless. */
+struct signed_magnitude {
+  bool negative;
+  bool overflow;
+  std::uintmax_t magnitude;
+};
+
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE signed_magnitude to_signed_magnitude(T value) {
+  // For a negative value, 0 - value modulo 2^bits is |value|, also for the lowest value.
+  return value < 0 ? signed_magnitude{true, false, std::uintmax_t(0) - static_cast<std::uintmax_t>(value)}
+                   : signed_magnitude{false, false, static_cast<std::uintmax_t>(value)};
+}
+
+/** \internal \a a + \a b. A term with \c overflow set must have the sign of the other one. */
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE signed_magnitude signed_magnitude_sum(const signed_magnitude& a,
+                                                                                      const signed_magnitude& b) {
+  if (a.negative == b.negative) {
+    const std::uintmax_t magnitude = a.magnitude + b.magnitude;
+    return {a.negative, a.overflow || b.overflow || magnitude < a.magnitude, magnitude};
+  }
+  return a.magnitude > b.magnitude
+             ? signed_magnitude{a.negative, false, a.magnitude - b.magnitude}
+             : signed_magnitude{b.negative && a.magnitude != b.magnitude, false, b.magnitude - a.magnitude};
+}
+
+/** \internal \a x + \a a + \a b. Two terms of opposite sign are added first, so \c overflow is set only if the
+ * magnitude of the sum itself does not fit. */
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE signed_magnitude signed_magnitude_sum(const signed_magnitude& x,
+                                                                                      const signed_magnitude& a,
+                                                                                      const signed_magnitude& b) {
+  return a.negative != b.negative ? signed_magnitude_sum(x, signed_magnitude_sum(a, b))
+                                  : signed_magnitude_sum(signed_magnitude_sum(x, a), b);
+}
+
+/** \internal The extent \a extent + \a before + \a after of a dimension padded at both ends, as an Index. A negative
+ * amount crops, and the amounts may have any integer types. Throws std::bad_alloc if \a extent is negative or the sum
+ * is not in [0, highest Index]. Only the sum is checked: {-3, 3} keeps the extent of a dimension shorter than 3. */
+template <typename Index, typename Extent, typename Before, typename After>
+EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_padded_extent(Extent extent, Before before, After after) {
+  if (extent < 0) throw_std_bad_alloc();
+  const signed_magnitude sum =
+      signed_magnitude_sum(to_signed_magnitude(extent), to_signed_magnitude(before), to_signed_magnitude(after));
+  if (sum.negative || sum.overflow || sum.magnitude > static_cast<std::uintmax_t>(NumTraits<Index>::highest())) {
+    throw_std_bad_alloc();
+  }
+  return static_cast<Index>(sum.magnitude);
+}
+
+/** \internal The number of positions of a window of \a patch_extent coefficients that moves in steps of \a stride
+ * over \a input_extent coefficients padded by \a padding_before and \a padding_after (negative amounts crop):
+ *   floor((input_extent + padding_before + padding_after - patch_extent) / stride) + 1,
+ * or 0 if the window is longer than the padded input. The count is exact: it is computed in integers, and no partial
+ * sum has to fit in an Index. Throws std::bad_alloc if an extent is negative, \a stride is not positive, the count
+ * does not fit in an Index, or the numerator does not fit in std::uintmax_t (the last window then starts beyond
+ * every Index). */
+template <typename Index, typename Padding = Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_window_count(Index input_extent, Index patch_extent, Index stride,
+                                                                 Padding padding_before = Padding(0),
+                                                                 Padding padding_after = Padding(0)) {
+  if (input_extent < 0 || patch_extent < 0 || stride <= 0) throw_std_bad_alloc();
+  signed_magnitude patch = to_signed_magnitude(patch_extent);
+  patch.negative = patch.magnitude != 0;
+  // The largest start of a window.
+  const signed_magnitude max_start =
+      signed_magnitude_sum(signed_magnitude_sum(to_signed_magnitude(input_extent), patch),
+                           to_signed_magnitude(padding_before), to_signed_magnitude(padding_after));
+  if (max_start.negative) return Index(0);
+  if (max_start.overflow) throw_std_bad_alloc();
+  const std::uintmax_t steps = max_start.magnitude / static_cast<std::uintmax_t>(stride);
+  if (steps >= static_cast<std::uintmax_t>(NumTraits<Index>::highest())) throw_std_bad_alloc();
+  return static_cast<Index>(steps + 1);
 }
 
 /** \internal The number of coefficients of a tensor with the given \a dimensions: their product. Unlike array_prod,
