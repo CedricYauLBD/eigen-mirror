@@ -94,6 +94,20 @@ void test_conjugate_gradient_small_rhs() {
   check_sparse_tiny_rhs(solver_float);
 }
 
+// The symmetric positive definite tridiagonal matrix with 4 on the diagonal and -1 next to it.
+inline SparseMatrix<double> spd_tridiagonal(Index n) {
+  SparseMatrix<double> A(n, n);
+  for (Index j = 0; j < n; ++j) {
+    A.insert(j, j) = 4.0;
+    if (j > 0) {
+      A.insert(j - 1, j) = -1.0;
+      A.insert(j, j - 1) = -1.0;
+    }
+  }
+  A.makeCompressed();
+  return A;
+}
+
 #ifdef EIGEN_EXCEPTIONS
 // A preconditioner that throws from the next analyzePattern(), factorize() or compute() once armed.
 struct ThrowingPreconditioner : DiagonalPreconditioner<double> {
@@ -128,17 +142,8 @@ struct ThrowingPreconditioner : DiagonalPreconditioner<double> {
 template <typename = void>
 void test_iterative_solver_status_after_preconditioner_throws() {
   using Solver = ConjugateGradient<SparseMatrix<double>, Lower | Upper, ThrowingPreconditioner>;
-  const Index n = 20;
-  SparseMatrix<double> A(n, n);
-  for (Index j = 0; j < n; ++j) {
-    A.insert(j, j) = 4.0;
-    if (j > 0) {
-      A.insert(j - 1, j) = -1.0;
-      A.insert(j, j - 1) = -1.0;
-    }
-  }
-  A.makeCompressed();
-  const VectorXd x = VectorXd::LinSpaced(n, 1.0, 2.0), b = A * x;
+  const SparseMatrix<double> A = spd_tridiagonal(20);
+  const VectorXd x = VectorXd::LinSpaced(A.rows(), 1.0, 2.0), b = A * x;
 
   const auto throws = [](auto&& f) {
     try {
@@ -194,6 +199,32 @@ void test_iterative_solver_status_after_preconditioner_throws() {
 }
 #endif
 
+// A solver derived from an iterative solver whose compute() sets up the preconditioner and the status itself, without
+// the base class's analyzePattern(), factorize() or compute(), as code outside Eigen can do.
+class OwnSetupConjugateGradient : public ConjugateGradient<SparseMatrix<double>, Lower | Upper> {
+ public:
+  OwnSetupConjugateGradient& compute(const SparseMatrix<double>& A) {
+    grab(A);
+    m_preconditioner.compute(matrix());
+    m_isInitialized = true;
+    m_analysisIsOk = true;
+    m_factorizationIsOk = true;
+    m_info = m_preconditioner.info();
+    return *this;
+  }
+};
+
+// The check that the last setup call completed must not make such a solver assert in solve().
+template <typename = void>
+void test_iterative_solver_own_setup() {
+  const SparseMatrix<double> A = spd_tridiagonal(20);
+  const VectorXd x = VectorXd::LinSpaced(A.rows(), 1.0, 2.0), b = A * x;
+  OwnSetupConjugateGradient solver;
+  solver.compute(A);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_APPROX(solver.solve(b), x);
+}
+
 EIGEN_DECLARE_TEST(conjugate_gradient) {
   CALL_SUBTEST_1((test_conjugate_gradient_T<double, int>()));
   CALL_SUBTEST_2((test_conjugate_gradient_T<std::complex<double>, int>()));
@@ -205,6 +236,7 @@ EIGEN_DECLARE_TEST(conjugate_gradient) {
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_5(test_iterative_solver_status_after_preconditioner_throws<>());
 #endif
+  CALL_SUBTEST_5(test_iterative_solver_own_setup<>());
   CALL_SUBTEST_6(
       (check_matrix_free_accessors<ConjugateGradient<MatrixFreeOperator, Lower | Upper, IdentityPreconditioner>>()));
 }
