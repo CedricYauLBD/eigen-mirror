@@ -143,12 +143,11 @@ void gemv_bfloat16_col_major_tail() {
   for (Index rows : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33}) {
     // From 128 columns on, x is split in blocks of 16 or 8 columns, and the last block ends where x does.
     for (Index cols : {1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17, 128, 131, 137}) {
-      // A single row is evaluated as a dot product, not by the GEMV kernel. It accumulates in bfloat16, so over 128
-      // columns its error can exceed the bound below, which assumes accumulation in float.
-      if (rows == 1 && cols >= 128) continue;
       for (Index incr : {1, 2}) {
-        const FloatMatrix A = FloatMatrix::Random(rows, cols);
-        const FloatVector x = FloatVector::Random(cols);
+        // Entries in {-1, 0, 1} make every partial sum an integer of magnitude <= cols < 2^8, which bfloat16 holds
+        // exactly: the product is exact whatever type and order a kernel accumulates in.
+        const FloatMatrix A = FloatMatrix::Random(rows, cols).cwiseSign();
+        const FloatVector x = FloatVector::Random(cols).cwiseSign();
         bfloat16* a = arenaA.place_at_end<bfloat16>(rows * cols);
         Map<MatrixType>(a, rows, cols) = A.cast<bfloat16>();
         bfloat16* xs = arenaX.place_at_end<bfloat16>((cols - 1) * incr + 1);
@@ -160,9 +159,8 @@ void gemv_bfloat16_col_major_tail() {
 
         ym.noalias() = Map<const MatrixType>(a, rows, cols) * xm;
 
-        // The reference multiplies the same bfloat16 values; only the final rounding to bfloat16 differs.
-        const FloatVector expected = A.cast<bfloat16>().cast<float>() * FloatVector(x.cast<bfloat16>().cast<float>());
-        VERIFY((ym.cast<float>() - expected).cwiseAbs().maxCoeff() <= 0.02f * (1.0f + expected.cwiseAbs().maxCoeff()));
+        const FloatVector expected = A * x;
+        VERIFY_IS_CWISE_EQUAL(ym.cast<float>(), expected);
       }
     }
   }
@@ -207,9 +205,11 @@ void gebp_bfloat16_panel_mode() {
         for (Index offset : {0, 3}) {
           for (Index pad : {0, 2}) {
             const Index stride = offset + k + pad;
-            const FloatMatrix A = FloatMatrix::Random(m, k);
-            const FloatMatrix B = FloatMatrix::Random(k, n);
-            const FloatMatrix C0 = FloatMatrix::Random(m, n);
+            // As in gemv_bfloat16_col_major_tail: |C0 + 2 * A * B| <= 1 + 2 * k is an integer that bfloat16 holds
+            // exactly, so the product is exact.
+            const FloatMatrix A = FloatMatrix::Random(m, k).cwiseSign();
+            const FloatMatrix B = FloatMatrix::Random(k, n).cwiseSign();
+            const FloatMatrix C0 = FloatMatrix::Random(m, n).cwiseSign();
             const BfMatrix Ab = A.cast<bfloat16>(), Bb = B.cast<bfloat16>();
 
             BfMatrix scratchA = BfMatrix::Constant(m * stride + 1, 1, poison);
@@ -224,10 +224,8 @@ void gebp_bfloat16_panel_mode() {
             const bfloat16 alpha(2);
             gebp(ResMapper(C, m), blockA, blockB, m, k, n, alpha, stride, stride, offset, offset);
 
-            const FloatMatrix expected =
-                FloatMatrix(C0.cast<bfloat16>().cast<float>()) + 2.0f * (Ab.cast<float>() * Bb.cast<float>());
-            const FloatMatrix actual = Map<BfMatrix>(C, m, n).cast<float>();
-            VERIFY((actual - expected).cwiseAbs().maxCoeff() <= 0.02f * (1.0f + expected.cwiseAbs().maxCoeff()));
+            const FloatMatrix expected = C0 + 2.0f * (A * B);
+            VERIFY_IS_CWISE_EQUAL(Map<BfMatrix>(C, m, n).cast<float>(), expected);
           }
         }
       }
@@ -579,33 +577,42 @@ void gemm_padded_scaled_product() {
 template <int>
 void bfloat16_products_above_stack_limit() {
   using FloatMatrix = Matrix<float, Dynamic, Dynamic>;
+  using BfMatrix = Matrix<bfloat16, Dynamic, Dynamic>;
   const Index limit = EIGEN_STACK_ALLOCATION_LIMIT / Index(sizeof(float));
+  // Entries in {-1, 0, 1} make the products exact in bfloat16 (see gemv_bfloat16_col_major_tail).
   const Index rows = limit + 3;
   const Index cols = 9;
-  const FloatMatrix A = FloatMatrix::Random(rows, cols);
-  const Matrix<float, Dynamic, 1> x = Matrix<float, Dynamic, 1>::Random(cols);
-  const Matrix<bfloat16, Dynamic, Dynamic> Ab = A.cast<bfloat16>();
+  const FloatMatrix A = FloatMatrix::Random(rows, cols).cwiseSign();
+  const Matrix<float, Dynamic, 1> x = Matrix<float, Dynamic, 1>::Random(cols).cwiseSign();
+  const BfMatrix Ab = A.cast<bfloat16>();
   const Matrix<bfloat16, Dynamic, 1> xb = x.cast<bfloat16>();
   const Matrix<bfloat16, Dynamic, Dynamic, RowMajor> Arb = Ab;
-  const Matrix<float, Dynamic, 1> expected = Ab.cast<float>() * xb.cast<float>();
-  const float tol = 0.02f * (1.0f + expected.cwiseAbs().maxCoeff());
+  const Matrix<float, Dynamic, 1> expected = A * x;
   Matrix<bfloat16, Dynamic, 1> y = Matrix<bfloat16, Dynamic, 1>::Zero(rows);
   y.noalias() = Ab * xb;
-  VERIFY((y.cast<float>() - expected).cwiseAbs().maxCoeff() <= tol);
+  VERIFY_IS_CWISE_EQUAL(y.cast<float>(), expected);
   y.setZero();
   y.noalias() = Arb * xb;
-  VERIFY((y.cast<float>() - expected).cwiseAbs().maxCoeff() <= tol);
+  VERIFY_IS_CWISE_EQUAL(y.cast<float>(), expected);
 
-  // A product whose rows * cols floats exceed the limit, with rows * cols % 8 != 0.
+  // A dense product accumulates in float and never reaches the bfloat16 GEBP kernel, so run the kernel itself, on a
+  // result whose rows * cols floats exceed the limit, with rows * cols % 8 != 0.
+  using Traits = internal::gebp_traits<bfloat16, bfloat16>;
+  using ResMapper = internal::blas_data_mapper<bfloat16, Index, ColMajor>;
+  using Mapper = internal::const_blas_data_mapper<bfloat16, Index, ColMajor>;
   const Index m = 185, n = limit / m + 6, depth = 8;
-  const FloatMatrix B = FloatMatrix::Random(depth, n);
-  const FloatMatrix C = FloatMatrix::Random(m, depth);
-  const Matrix<bfloat16, Dynamic, Dynamic> Cb = C.cast<bfloat16>(), Bb = B.cast<bfloat16>();
-  const FloatMatrix expectedGemm = Cb.cast<float>() * Bb.cast<float>();
-  Matrix<bfloat16, Dynamic, Dynamic> product = Matrix<bfloat16, Dynamic, Dynamic>::Zero(m, n);
-  product.noalias() = Cb * Bb;
-  VERIFY((product.cast<float>() - expectedGemm).cwiseAbs().maxCoeff() <=
-         0.02f * (1.0f + expectedGemm.cwiseAbs().maxCoeff()));
+  const FloatMatrix C = FloatMatrix::Random(m, depth).cwiseSign();
+  const FloatMatrix B = FloatMatrix::Random(depth, n).cwiseSign();
+  const BfMatrix Cb = C.cast<bfloat16>(), Bb = B.cast<bfloat16>();
+  Matrix<bfloat16, Dynamic, 1> blockA(m * depth), blockB(depth * n);
+  internal::gemm_pack_lhs<bfloat16, Index, Mapper, Traits::mr, Traits::LhsProgress, typename Traits::LhsPacket4Packing,
+                          ColMajor>()(blockA.data(), Mapper(Cb.data(), m), depth, m);
+  internal::gemm_pack_rhs<bfloat16, Index, Mapper, Traits::nr, ColMajor>()(blockB.data(), Mapper(Bb.data(), depth),
+                                                                           depth, n);
+  BfMatrix product = BfMatrix::Zero(m, n);
+  internal::gebp_kernel<bfloat16, bfloat16, Index, ResMapper, Traits::mr, Traits::nr, false, false>()(
+      ResMapper(product.data(), m), blockA.data(), blockB.data(), m, depth, n, bfloat16(1));
+  VERIFY_IS_CWISE_EQUAL(product.cast<float>(), FloatMatrix(C * B));
 }
 
 EIGEN_DECLARE_TEST(product_large) {
