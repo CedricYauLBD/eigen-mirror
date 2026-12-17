@@ -120,7 +120,8 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
   /** \brief Reports whether previous computation was successful.
    *
    * \returns \c Success if computation was successful,
-   *          \c NumericalIssue if the matrix appears to be negative.
+   *          \c NumericalIssue if the matrix appears to be negative,
+   *          \c InvalidInput if factorize() was called without a completed analysis.
    *
    * After analyzePattern() or compute() was left through an exception, info() reports \c NumericalIssue and the solver
    * holds neither an analysis nor a factorization, unless the exception was the std::bad_alloc from the check of the
@@ -188,7 +189,9 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
                  "symbolic()/numeric()");
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(m_matrix, b);
 
-    if (m_info != Success) return;
+    // Without assertions, solve() reaches here after analyzePattern() alone, or after a factorization that failed or
+    // threw. The factor is then unwritten or of another size, so the solve leaves dest untouched.
+    if (!m_factorizationIsOk || m_info != Success) return;
 
     if (m_P.size() > 0)
       dest = m_P * b;
@@ -208,6 +211,8 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
 
   template <typename Rhs, typename Dest>
   void _solve_impl(const SparseMatrixBase<Rhs>& b, SparseMatrixBase<Dest>& dest) const {
+    // The dense solve of each panel would leave its temporary unwritten, and that would be copied to dest.
+    if (!m_factorizationIsOk || m_info != Success) return;
     internal::solve_sparse_through_dense_panels(derived(), b, dest);
   }
 
@@ -247,7 +252,13 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
   template <bool DoLDLT, bool NonHermitian>
   void factorize(const MatrixType& a) {
     EIGEN_INTERNAL_ASSERT_SQUARE(a);
+    eigen_assert(m_analysisIsOk && "You must first call analyzePattern()");
     invalidateFactorization();
+    // The permutation and the pattern of the factor are missing, or half built by an analysis that threw.
+    if (!m_analysisIsOk) {
+      m_info = InvalidInput;
+      return;
+    }
     Index size = a.cols();
     CholMatrixType tmp(size, size);
     ConstCholMatrixPtr pmat;
@@ -993,7 +1004,7 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
                  "symbolic()/numeric()");
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(Base::m_matrix, b);
 
-    if (Base::m_info != Success) return;
+    if (!Base::m_factorizationIsOk || Base::m_info != Success) return;
 
     if (Base::m_P.size() > 0)
       dest = Base::m_P * b;
@@ -1024,6 +1035,7 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
   /** \internal */
   template <typename Rhs, typename Dest>
   void _solve_impl(const SparseMatrixBase<Rhs>& b, SparseMatrixBase<Dest>& dest) const {
+    if (!Base::m_factorizationIsOk || Base::m_info != Success) return;
     internal::solve_sparse_through_dense_panels(*this, b, dest);
   }
 
