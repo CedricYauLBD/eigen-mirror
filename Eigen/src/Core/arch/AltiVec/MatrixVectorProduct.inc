@@ -561,6 +561,14 @@ EIGEN_ALWAYS_INLINE void vecColLoopVSX(Index j, Index xend, LhsMapper& lhs, RhsM
   using LhsSubMapper = typename LhsMapper::SubMapper;
 
   LhsSubMapper lhs2 = lhs.getSubMapper(0, col);
+#ifndef _ARCH_PWR9
+  // Before POWER9 a partial load of a runtime length is a memcpy call. In the last block of rows (valid_rows <
+  // 4 * num_acc) the whole packets read at most 7 rows past column j + 1, and with an outer stride s >= 1 their end
+  // (j + 1) * s + rows + 6 <= (j + 8) * s + rows - 1 lies inside lhs while column j + 8 exists.
+  constexpr Index full_rows = 4 * (num_acc + (num_acc & 1));
+  if (gemv_mapper_is_contiguous<LhsMapper, ColMajor>::value && valid_rows < 4 * num_acc && xend - j > 8)
+    valid_rows = full_rows;
+#endif
   for (Index k = 0; k < num_acc; k += 2) {
     loadVecLoopVSX<num_acc, LhsSubMapper, zero>(k, lhs2, a0, valid_rows);
   }
