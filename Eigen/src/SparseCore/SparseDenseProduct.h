@@ -171,22 +171,35 @@ struct sparse_time_dense_product_impl<SparseLhsType, DenseRhsType, DenseResType,
   static void runColImpl(const SparseLhsType& lhs, const RhsT& rhs, DenseResType& res, const ResScalar& alpha, Index n,
                          Index c, std::false_type) {
     const Lhs& mat = lhs;
+#ifdef EIGEN_HAS_OPENMP
+    Index threads = Eigen::nbThreads();
+    if (threads > 1 && mat.nonZeros() > 20000) {
+#pragma omp parallel for schedule(dynamic, (n + threads * 4 - 1) / (threads * 4)) num_threads(threads)
+      for (Index i = 0; i < n; ++i) processCompressedRow(mat, rhs, res, alpha, i, c);
+    } else
+#endif
+    {
+      for (Index i = 0; i < n; ++i) processCompressedRow(mat, rhs, res, alpha, i, c);
+    }
+  }
+
+  // Non-unit rhs stride (or no direct access): use direct pointers for sparse side, coeff() for rhs
+  template <typename RhsT>
+  static void processCompressedRow(const Lhs& mat, const RhsT& rhs, DenseResType& res, const ResScalar& alpha, Index i,
+                                   Index c) {
     const auto* vals = mat.valuePtr();
     const auto* inds = mat.innerIndexPtr();
-    // Non-unit rhs stride (or no direct access): use direct pointers for sparse side, coeff() for rhs
-    for (Index i = 0; i < n; ++i) {
-      Index k, end;
-      sparse_inner_range(mat, i, k, end);
-      ResScalar sum0(0), sum1(0);
-      for (; k < end; ++k) {
-        sum0 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
-        ++k;
-        if (k < end) {
-          sum1 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
-        }
+    Index k, end;
+    sparse_inner_range(mat, i, k, end);
+    ResScalar sum0(0), sum1(0);
+    for (; k < end; ++k) {
+      sum0 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
+      ++k;
+      if (k < end) {
+        sum1 += vals[k] * rhs.coeff(convert_index<Index>(inds[k]), c);
       }
-      res.coeffRef(i, c) += alpha * (sum0 + sum1);
     }
+    res.coeffRef(i, c) += alpha * (sum0 + sum1);
   }
 
   // Iterator fallback path
@@ -532,6 +545,15 @@ inline void sparse_time_dense_product(const SparseLhsType& lhs, const DenseRhsTy
 
 namespace internal {
 
+// True for a scalar cast of a column vector that is read directly from memory, such as x.cast<double>().
+template <typename T>
+struct is_cast_of_direct_access_vector : std::false_type {};
+
+template <typename SrcScalar, typename DstScalar, typename ArgType>
+struct is_cast_of_direct_access_vector<CwiseUnaryOp<core_cast_op<SrcScalar, DstScalar>, ArgType>>
+    : bool_constant<remove_all_t<ArgType>::ColsAtCompileTime == 1 &&
+                    (int(evaluator<remove_all_t<ArgType>>::Flags) & DirectAccessBit) != 0> {};
+
 template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, SparseShape, DenseShape, ProductType>
     : generic_product_impl_base<Lhs, Rhs, generic_product_impl<Lhs, Rhs, SparseShape, DenseShape, ProductType> > {
@@ -540,7 +562,12 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, DenseShape, ProductType>
   template <typename Dest>
   static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     using LhsNested = typename nested_eval<Lhs, ((Rhs::Flags & RowMajorBit) == 0) ? 1 : Rhs::ColsAtCompileTime>::type;
-    using RhsNested = typename nested_eval<Rhs, ((Lhs::Flags & RowMajorBit) == 0) ? 1 : Dynamic>::type;
+    // A row-major lhs reads each rhs coefficient once per entry of the matching lhs column, so the rhs is evaluated
+    // unless it is cheap to read. A cast of a vector in memory, such as x.cast<double>() in a mixed-precision SpMV,
+    // is read in place: redoing the conversion per entry costs less than a heap temporary (#2648).
+    using RhsNested =
+        std::conditional_t<is_cast_of_direct_access_vector<remove_all_t<Rhs>>::value, typename ref_selector<Rhs>::type,
+                           typename nested_eval<Rhs, ((Lhs::Flags & RowMajorBit) == 0) ? 1 : Dynamic>::type>;
     LhsNested lhsNested(lhs);
     RhsNested rhsNested(rhs);
     run(dst, lhsNested, rhsNested, alpha,
