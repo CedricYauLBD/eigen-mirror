@@ -478,11 +478,11 @@ void verify_sparseqr_failed_allocation(Index rows, Index cols) {
     VERIFY_IS_EQUAL(qr.info(), NumericalIssue);
     VERIFY_RAISES_ASSERT(qr.rank());
     VERIFY_RAISES_ASSERT(qr.solve(b));
-    // What solve() evaluates where assertions are off: it reads none of the factors and writes nothing.
+    // What solve() evaluates where assertions are off: it reads none of the factors, and the solution is zero.
     Vector x = Vector::Constant(cols, Scalar(7));
     x = Solve<Solver, Vector>(qr, b);
     VERIFY_IS_EQUAL(x.size(), cols);
-    VERIFY((x.array() == Scalar(7)).all());
+    VERIFY(x.isZero(0));
     VERIFY_IS_EQUAL(qr.info(), NumericalIssue);
   };
 

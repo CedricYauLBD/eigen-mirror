@@ -238,8 +238,11 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   template <typename Rhs, typename Dest>
   bool _solve_impl(const MatrixBase<Rhs>& B, MatrixBase<Dest>& dest) const {
     // The factors of a factorization that did not complete, such as one left through an exception, can disagree in
-    // size. solve() asserts against this; where assertions are off, the factors go unread and dest unwritten.
-    if (!m_factorizationIsok) return false;
+    // size. solve() asserts against this; where assertions are off, the factors go unread and the solution is zero.
+    if (!m_factorizationIsok) {
+      dest.setZero();
+      return false;
+    }
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(*this, B, false,
                                          "SparseQR::solve() : invalid number of rows in the right hand side matrix");
 
@@ -280,7 +283,7 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   /** \returns the solution X of \f$ A X = B \f$ using the current decomposition of A.
    *
    * \warning Check info() after compute() or factorize(), before calling solve(). Unless it reports \c Success,
-   * solve() asserts, and where assertions are off the solution is unspecified.
+   * solve() asserts, and where assertions are off the solution is zero.
    *
    * \sa compute()
    */
