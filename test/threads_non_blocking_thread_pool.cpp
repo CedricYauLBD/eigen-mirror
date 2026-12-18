@@ -380,7 +380,8 @@ static constexpr int kLinks = 200000;
 // Nesting of in-place runs per thread beyond which the pool pushes a task elsewhere (kMaxInlineDepth).
 static constexpr int kInlineLimit = 128;
 
-// The pool is declared after the chains it runs, so that the workers are joined before a chain's members go away.
+// The pool is declared after the chains it runs and the flags its tasks use, so that the workers are joined before
+// those go away.
 struct InPlaceChain {
   InPlaceChain() {
     link = [this]() {
@@ -406,9 +407,9 @@ struct InPlaceChain {
 
 static void test_inline_chain_from_worker() {
   InPlaceChain chain;
+  std::atomic<bool> done(false);
   ThreadPool tp(1);
   chain.tp = &tp;
-  std::atomic<bool> done(false);
   tp.Schedule([&]() {
     chain.Run();
     done = true;
@@ -423,10 +424,10 @@ static void test_inline_chain_from_worker() {
 // on it is not stranded. The second worker is held busy, so its queue keeps what is pushed to it.
 static void test_inline_chain_overflows_to_other_queue() {
   InPlaceChain chain;
-  ThreadPool tp(2);
-  chain.tp = &tp;
   std::atomic<bool> started(false), release(false), done(false);
   std::atomic<int> links_at_return(-1);
+  ThreadPool tp(2);
+  chain.tp = &tp;
   tp.Schedule([&]() {
     started = true;
     spin_wait([&] { return release.load(); });
@@ -452,9 +453,9 @@ static void test_inline_chain_overflows_to_other_queue() {
 // The same from a thread that is not a worker, whose push goes to a queue held full by a busy worker.
 static void test_inline_chain_from_external_thread() {
   InPlaceChain chain;
+  std::atomic<bool> started(false), release(false);
   ThreadPool tp(1);
   chain.tp = &tp;
-  std::atomic<bool> started(false), release(false);
   tp.Schedule([&]() {
     started = true;
     spin_wait([&] { return release.load(); });
