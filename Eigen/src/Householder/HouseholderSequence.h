@@ -207,12 +207,7 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
       : m_vectors(v), m_coeffs(h), m_reverse(false), m_length(v.diagonalSize()), m_shift(0) {}
 
   /** \brief Copy constructor. */
-  EIGEN_DEVICE_FUNC HouseholderSequence(const HouseholderSequence& other)
-      : m_vectors(other.m_vectors),
-        m_coeffs(other.m_coeffs),
-        m_reverse(other.m_reverse),
-        m_length(other.m_length),
-        m_shift(other.m_shift) {}
+  EIGEN_DEVICE_FUNC HouseholderSequence(const HouseholderSequence&) = default;
 
   /** \brief Number of rows of transformation viewed as a matrix.
    * \returns Number of rows

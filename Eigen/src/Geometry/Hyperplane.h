@@ -51,7 +51,7 @@ class Hyperplane {
   using ConstNormalReturnType = const Block<const Coefficients, AmbientDimAtCompileTime, 1>;
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC inline Hyperplane() {}
+  EIGEN_DEVICE_FUNC Hyperplane() = default;
 
   template <int OtherOptions>
   EIGEN_DEVICE_FUNC Hyperplane(const Hyperplane<Scalar, AmbientDimAtCompileTime, OtherOptions>& other)

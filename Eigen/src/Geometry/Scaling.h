@@ -55,7 +55,7 @@ class UniformScaling {
 
  public:
   /** Default constructor without initialization. */
-  EIGEN_DEVICE_FUNC UniformScaling() {}
+  EIGEN_DEVICE_FUNC UniformScaling() = default;
   /** Constructs and initialize a uniform scaling transformation */
   EIGEN_DEVICE_FUNC explicit inline UniformScaling(const Scalar& s) : m_factor(s) {}
 

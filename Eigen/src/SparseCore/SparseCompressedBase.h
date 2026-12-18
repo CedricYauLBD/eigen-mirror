@@ -220,12 +220,7 @@ class SparseCompressedBase<Derived>::InnerIterator {
  public:
   InnerIterator() = default;
 
-  InnerIterator(const InnerIterator& other)
-      : m_values(other.m_values),
-        m_indices(other.m_indices),
-        m_outer(other.m_outer),
-        m_id(other.m_id),
-        m_end(other.m_end) {}
+  InnerIterator(const InnerIterator&) = default;
 
   InnerIterator& operator=(const InnerIterator& other) {
     m_values = other.m_values;

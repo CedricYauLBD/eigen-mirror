@@ -113,7 +113,7 @@ class AutoDiffScalar
   using Base::operator*;
 
   /** Default constructor without any initialization. */
-  AutoDiffScalar() {}
+  AutoDiffScalar() = default;
 
   /** Constructs an active scalar from its \a value,
       and initializes the \a nbDer derivatives such that it corresponds to the \a derNumber -th variable */
@@ -157,7 +157,8 @@ class AutoDiffScalar
 
   friend std::ostream& operator<<(std::ostream& s, const AutoDiffScalar& a) { return s << a.value(); }
 
-  AutoDiffScalar(const AutoDiffScalar& other) : m_value(other.value()), m_derivatives(other.derivatives()) {}
+  AutoDiffScalar(const AutoDiffScalar&) = default;
+  AutoDiffScalar(AutoDiffScalar&&) = default;
 
   template <typename OtherDerType>
   inline AutoDiffScalar& operator=(const AutoDiffScalar<OtherDerType>& other) {
@@ -166,11 +167,8 @@ class AutoDiffScalar
     return *this;
   }
 
-  inline AutoDiffScalar& operator=(const AutoDiffScalar& other) {
-    m_value = other.value();
-    m_derivatives = other.derivatives();
-    return *this;
-  }
+  AutoDiffScalar& operator=(const AutoDiffScalar&) = default;
+  AutoDiffScalar& operator=(AutoDiffScalar&&) = default;
 
   inline AutoDiffScalar& operator=(const Scalar& other) {
     m_value = other;
