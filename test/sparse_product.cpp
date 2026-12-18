@@ -2250,6 +2250,49 @@ void test_sparse_diagonal_expression_products() {
   VERIFY_IS_APPROX(res.toDense(), refRight);
 }
 
+// A mixed-precision SpMV reads a cast of the dense vector in place for either storage order of the sparse matrix,
+// instead of evaluating it into a temporary (#2648). The large size reaches the threaded path in OpenMP builds.
+template <int Order>
+void test_sparse_dense_product_cast_rhs() {
+  for (Index n : {Index(5), Index(30000)}) {
+    SparseMatrix<float, Order> af(n, n);
+    std::vector<Triplet<float>> triplets;
+    for (Index i = 0; i < n; ++i) {
+      triplets.emplace_back(i, i, 2.0f);
+      triplets.emplace_back(i, (i * 7 + 3) % n, 0.5f);
+    }
+    af.setFromTriplets(triplets.begin(), triplets.end());
+    const SparseMatrix<double, Order> ad = af.template cast<double>();
+    const VectorXf xf = VectorXf::Random(n);
+    const VectorXd ref = MatrixXd(ad) * xf.template cast<double>();
+    VectorXd y(n);
+
+    nb_dense_temporaries = 0;
+    y.noalias() = af.template cast<double>() * xf.template cast<double>();
+    VERIFY_IS_EQUAL(nb_dense_temporaries, 0);
+    VERIFY_IS_APPROX(y, ref);
+
+    nb_dense_temporaries = 0;
+    y.noalias() = ad * xf.template cast<double>();
+    VERIFY_IS_EQUAL(nb_dense_temporaries, 0);
+    VERIFY_IS_APPROX(y, ref);
+
+    nb_dense_temporaries = 0;
+    y.noalias() += 2.0 * (ad * xf.template cast<double>());
+    VERIFY_IS_EQUAL(nb_dense_temporaries, 0);
+    VERIFY_IS_APPROX(y, 3.0 * ref);
+
+    // A cast of a segment of a matrix column is read in place too.
+    MatrixXf xs(n + 2, 2);
+    xs.setRandom();
+    xs.col(1).segment(1, n) = xf;
+    nb_dense_temporaries = 0;
+    y.noalias() = ad * xs.col(1).segment(1, n).template cast<double>();
+    VERIFY_IS_EQUAL(nb_dense_temporaries, 0);
+    VERIFY_IS_APPROX(y, ref);
+  }
+}
+
 // A narrow StorageIndex bounds the stored inner indices, not the dimensions: n exceeds its range, and the far entry
 // lies in the last outer vector, so that its inner index fits. The diagonal of a sparse matrix has that matrix's
 // StorageIndex, and so has its product with the selfadjoint view.
@@ -3691,6 +3734,8 @@ EIGEN_DECLARE_TEST(sparse_product) {
     CALL_SUBTEST_8((test_sparse_diagonal_products<RowMajor>()));
     CALL_SUBTEST_8((test_sparse_diagonal_expression_products<ColMajor>()));
     CALL_SUBTEST_8((test_sparse_diagonal_expression_products<RowMajor>()));
+    CALL_SUBTEST_8((test_sparse_dense_product_cast_rhs<ColMajor>()));
+    CALL_SUBTEST_8((test_sparse_dense_product_cast_rhs<RowMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_narrow_index<ColMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_narrow_index<RowMajor>()));
     CALL_SUBTEST_8((test_selfadjoint_diagonal_product_evaluates_diagonal_once<ColMajor>()));
