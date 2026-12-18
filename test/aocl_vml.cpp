@@ -48,8 +48,9 @@ EIGEN_TEST_AOCL_BINARY_STUB(amd_vrda_fmin, std::fmin)
 // Assignment to a plain object resizes it, as without AOCL.
 template <int>
 void aocl_vml_resize() {
+  using BelowThreshold = Matrix<double, EIGEN_AOCL_VML_THRESHOLD - 1, 1>;
   STATIC_CHECK((internal::aocl_assign_traits<VectorXd, VectorXd>::EnableAoclVML));
-  STATIC_CHECK(!(internal::aocl_assign_traits<Vector4d, Vector4d>::EnableAoclVML));
+  STATIC_CHECK(!(internal::aocl_assign_traits<BelowThreshold, BelowThreshold>::EnableAoclVML));
   const Index n = 2 * EIGEN_AOCL_VML_THRESHOLD + 1;
   const VectorXd x = VectorXd::Random(n), y = VectorXd::Random(n);
   VectorXd r;
