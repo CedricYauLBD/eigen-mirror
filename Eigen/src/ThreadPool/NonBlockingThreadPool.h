@@ -23,9 +23,13 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   using Task = typename Environment::Task;
   using Queue = RunQueue<Task, 1024>;
 
-  // The tasks that ScheduleWithHint() has parked on a thread's stack, most recent first, which keeps a recursion that
-  // waits by helping depth-first: the task that a waiter gets back is the one it parked. Used by one thread only.
+  // The tasks that one pool has parked on a thread's stack, most recent first. A frame belongs to the pool's outermost
+  // in-place run on that thread, which runs what is left when its own task returns, so a pool has no parked task on a
+  // thread that is not inside one of its Schedule() calls. Frames of different pools nest; `prev` is the one below.
+  // Most recent first keeps a recursion that waits by helping depth-first: the task that a waiter gets back is the
+  // one it parked. Used by one thread only.
   struct DeferredTasks {
+    DeferredTasks(const ThreadPoolTempl* owner, DeferredTasks* below) : pool(owner), prev(below) {}
     bool Empty() const { return tasks_.empty(); }
     void Push(Task&& t) { tasks_.push_back(std::move(t)); }
     Task Pop() {
@@ -33,6 +37,9 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       tasks_.pop_back();  // A moved-from Task can still own its closure; see RunQueue::PopFront().
       return t;
     }
+
+    const ThreadPoolTempl* const pool;
+    DeferredTasks* const prev;
 
    private:
     std::vector<Task> tasks_;
@@ -45,8 +52,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     int thread_id = -1;               // Worker thread index in pool.
     // Tasks that ScheduleWithHint() runs in place because a queue was full, nested on this thread's stack.
     int inline_depth = 0;
-    // Set while inline_depth > 0: where ScheduleWithHint() parks tasks beyond kMaxInlineDepth. Owned by the
-    // outermost in-place run.
+    // The innermost of the frames where pools park tasks beyond kMaxInlineDepth, or null when inline_depth == 0.
     DeferredTasks* deferred = nullptr;
   };
 
@@ -197,13 +203,21 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   }
 
  public:
-  // Tries to assign work to the current task. A task that ScheduleWithHint() parked on this thread's stack, of any
-  // pool, comes first: only this thread can run it, and a caller that helps while it waits may be waiting for it.
+  // Tries to assign work to the current task. A task parked on this thread's stack comes first: only this thread can
+  // run it, and a caller that helps while it waits may be waiting for it. This pool's parked tasks come before those
+  // of the other pools.
   void MaybeGetTask(Task* t) {
     PerThread* pt = GetPerThread();
-    if (pt->deferred != nullptr && !pt->deferred->Empty()) {
-      *t = pt->deferred->Pop();
-      return;
+    if (EIGEN_PREDICT_FALSE(pt->deferred != nullptr)) {
+      DeferredTasks* frame = FindDeferred(pt);
+      if (frame == nullptr || frame->Empty()) {
+        frame = pt->deferred;
+        while (frame != nullptr && frame->Empty()) frame = frame->prev;
+      }
+      if (frame != nullptr) {
+        *t = frame->Pop();
+        return;
+      }
     }
     const int thread_id = pt->thread_id;
     // If we are not a worker thread of this pool, we can't get any work. Clear `*t`, which may still hold a parked task
@@ -383,9 +397,9 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
 
   // A task whose push found the queue full runs in place, since a worker cannot wait for its own queue. Chained tasks
   // would recurse once per link, so nesting is limited per thread: a deeper task goes to another queue of the pool, or
-  // is parked for the outermost in-place run if every queue is full. MaybeGetTask() hands a thread its parked tasks, so
-  // a waiter that helps runs them; one that blocks can wait forever. A level takes 0.7 to 1.1 KiB of stack for a
-  // trivial task, which keeps the limit well inside the 512 KiB of the smallest default thread stacks.
+  // is parked for the pool's outermost in-place run if every queue is full. MaybeGetTask() hands a thread its parked
+  // tasks, so a waiter that helps runs them; one that blocks can wait forever. A level takes 0.7 to 1.1 KiB of stack
+  // for a trivial task, which keeps the limit well inside the 512 KiB of the smallest default thread stacks.
   static constexpr int kMaxInlineDepth = 128;
 
   struct InlineDepthGuard {
@@ -419,23 +433,28 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       return;
     }
 #endif
+    DeferredTasks* own = FindDeferred(pt);
     if (pt->inline_depth >= kMaxInlineDepth) {
-      if (!TryPushToAnyQueue(pt, &t)) pt->deferred->Push(std::move(t));
-      return;
+      if (TryPushToAnyQueue(pt, &t)) return;
+      if (own != nullptr) {
+        own->Push(std::move(t));
+        return;
+      }
     }
-    if (pt->inline_depth > 0) {
+    if (own != nullptr) {
       InlineDepthGuard guard(pt);
       env_.ExecuteTask(t);
       return;
     }
-    // Outermost in-place run: also runs the tasks parked beyond the depth limit. They run one at a time on this
-    // frame, so the stack does not grow with the length of the chain. A parked task may park more, which run before
-    // those that wait already.
-    DeferredTasks deferred;
+    // This pool's outermost in-place run on the thread: also runs the tasks that the pool parks beyond the depth
+    // limit, before Schedule() returns, so none of them outlives the pool or runs under another pool's environment.
+    // They run one at a time on this frame, so the stack does not grow with the length of a chain. It runs in place
+    // even beyond the limit, which the nesting therefore exceeds by at most one level per pool with a full queue.
+    DeferredTasks deferred(this, pt->deferred);
     pt->deferred = &deferred;
     struct Reset {
       PerThread* pt;
-      ~Reset() { pt->deferred = nullptr; }
+      ~Reset() { pt->deferred = pt->deferred->prev; }
     } reset{pt};
     InlineDepthGuard guard(pt);
     env_.ExecuteTask(t);
@@ -445,6 +464,13 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       Task next = deferred.Pop();
       env_.ExecuteTask(next);
     }
+  }
+
+  // The frame of this pool's parked tasks on the calling thread, or null.
+  DeferredTasks* FindDeferred(PerThread* pt) const {
+    DeferredTasks* frame = pt->deferred;
+    while (frame != nullptr && frame->pool != this) frame = frame->prev;
+    return frame;
   }
 
   Environment env_;
