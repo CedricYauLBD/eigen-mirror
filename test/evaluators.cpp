@@ -101,6 +101,87 @@ long get_cost(const XprType&) {
 
 using namespace std;
 
+struct FinalOffset final {
+  float offset;
+  float operator()(float x) const { return x + offset; }
+};
+
+struct FinalNegate final {
+  float operator()(float x) const { return -x; }
+};
+
+struct NonTrivialNegate {
+  NonTrivialNegate() {}
+  float operator()(float x) const { return -x; }
+};
+
+// Empty and trivial, so not stored: calls must still select the const overload, as on a stored const copy.
+struct ConstOverload {
+  float operator()(float x) const { return x; }
+  float operator()(float x) { return -x; }
+};
+
+struct FinalDifference final {
+  float operator()(float x, float y) const { return x - y; }
+};
+
+static float twice(float x) { return 2 * x; }
+
+// Compile-time sizes, strides, offsets and empty functors occupy no storage in evaluators.
+// An empty, trivially copyable functor that cannot be moved, which C++14 needs to return one by value.
+struct CopyOnlyEmptyFunctor {
+  CopyOnlyEmptyFunctor() = default;
+  CopyOnlyEmptyFunctor(const CopyOnlyEmptyFunctor&) = default;
+  CopyOnlyEmptyFunctor(CopyOnlyEmptyFunctor&&) = delete;
+  float operator()(float x) const { return x + 1.0f; }
+};
+
+static void copy_only_empty_functor() {
+  Vector2f v(1.0f, 2.0f);
+  Vector2f r = v.unaryExpr(CopyOnlyEmptyFunctor());
+  VERIFY_IS_EQUAL(r, Vector2f(2.0f, 3.0f));
+}
+
+static void evaluator_storage() {
+  // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
+  using internal::evaluator;
+  Vector4f a = Vector4f::Random(), b = Vector4f::Random();
+  ColMatrix4f m = ColMatrix4f::Random();
+  constexpr size_t ptr = sizeof(float*);
+
+  static_assert(sizeof(evaluator<Vector4f>) == ptr, "");
+  static_assert(sizeof(evaluator<Map<Vector4f>>) == ptr, "");
+  static_assert(sizeof(evaluator<Block<ColMatrix4f, 2, 2>>) == ptr, "");
+  static_assert(sizeof(evaluator<decltype(-a)>) == ptr, "");
+  static_assert(sizeof(evaluator<decltype(a + b)>) == 2 * ptr, "");
+  // A block spanning the whole of a fixed-size expression stores no starts and no linear offset.
+  using Sum = decltype(a + b);
+  static_assert(sizeof(evaluator<Block<const Sum, 4, 1>>) == 2 * ptr, "");
+  static_assert(sizeof(evaluator<Block<const Sum, 2, 1>>) == 2 * ptr + 2 * sizeof(Index), "");
+  static_assert(sizeof(evaluator<decltype(a + b - a + b)>) == 4 * ptr, "");
+  static_assert(sizeof(evaluator<decltype(a.reverse())>) == ptr, "");
+  static_assert(sizeof(evaluator<decltype(a.cast<double>())>) == ptr, "");
+  static_assert(sizeof(evaluator<decltype(m.diagonal())>) == ptr, "");
+  static_assert(sizeof(evaluator<decltype(m.diagonal<1>())>) == ptr, "");
+  static_assert(std::is_empty<evaluator<decltype(Vector4f::Zero())>>::value, "");
+
+  // A stateful, a final, an empty but non-trivial and a non-class functor are each kept, and applied.
+  FinalOffset offset{3.f};
+  VERIFY_IS_EQUAL(a.unaryExpr(offset).eval(), (a.array() + 3.f).matrix().eval());
+  VERIFY_IS_EQUAL(a.unaryExpr(FinalNegate()).eval(), (-a).eval());
+  static_assert(sizeof(evaluator<decltype(a.unaryExpr(NonTrivialNegate()))>) == ptr, "");
+  VERIFY_IS_EQUAL(a.unaryExpr(NonTrivialNegate()).eval(), (-a).eval());
+  VERIFY_IS_EQUAL(a.unaryExpr(&twice).eval(), (2 * a).eval());
+  VERIFY_IS_EQUAL(a.unaryExpr(ConstOverload()).eval(), a);
+  VERIFY_IS_EQUAL(a.binaryExpr(b, FinalDifference()).eval(), (a - b).eval());
+  float scale = 4.f;
+  VERIFY_IS_EQUAL(a.unaryExpr([scale](float x) { return scale * x; }).eval(), (4 * a).eval());
+  auto negate = [](float x) { return -x; };
+  static_assert(sizeof(evaluator<decltype(a.unaryExpr(negate))>) == ptr, "");
+  VERIFY_IS_EQUAL(a.unaryExpr(negate).eval(), (-a).eval());
+}
+
 #define VERIFY_IS_APPROX_EVALUATOR(DEST, EXPR) VERIFY_IS_APPROX(copy_using_evaluator(DEST, (EXPR)), (EXPR).eval());
 #define VERIFY_IS_APPROX_EVALUATOR2(DEST, EXPR, REF) VERIFY_IS_APPROX(copy_using_evaluator(DEST, (EXPR)), (REF).eval());
 
@@ -541,4 +622,7 @@ EIGEN_DECLARE_TEST(evaluators) {
     VERIFY_IS_APPROX(z, a * b);
     delete[] destMem;
   }
+
+  evaluator_storage();
+  copy_only_empty_functor();
 }

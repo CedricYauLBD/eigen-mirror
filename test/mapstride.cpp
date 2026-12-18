@@ -269,6 +269,64 @@ void product_into_unaligned_strided_map() {
   }
 }
 
+// A pointer followed by N runtime values: what a Map or Ref of N Dynamic sizes and strides should occupy, padding
+// included, whatever sizeof(Index) is.
+template <int N>
+struct pointer_and_indices {
+  float* ptr;
+  Index values[N];
+};
+
+// Compile-time sizes and strides occupy no storage; only the pointer and the Dynamic quantities do.
+template <int>
+void compile_time_strides_take_no_storage() {
+  // The sizes and coefficients below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
+  using ColMatrix4d = Matrix<double, 4, 4, ColMajor>;
+  using ColMatrixXf = Matrix<float, Dynamic, Dynamic, ColMajor>;
+  using ColMatrix23f = Matrix<float, 2, 3, ColMajor>;
+  static_assert(std::is_empty<Stride<0, 0>>::value, "");
+  static_assert(std::is_empty<Stride<4, 2>>::value, "");
+  static_assert(std::is_empty<InnerStride<1>>::value, "");
+  static_assert(std::is_empty<OuterStride<0>>::value, "");
+  static_assert(sizeof(OuterStride<>) == sizeof(Index), "");
+  static_assert(sizeof(InnerStride<>) == sizeof(Index), "");
+  static_assert(sizeof(Stride<Dynamic, Dynamic>) == 2 * sizeof(Index), "");
+
+  static_assert(sizeof(Map<Vector4f>) == sizeof(float*), "");
+  static_assert(sizeof(Map<ColMatrix4d, Aligned, OuterStride<8>>) == sizeof(double*), "");
+  static_assert(sizeof(Map<const Vector4f>) == sizeof(const float*), "");
+  static_assert(sizeof(Map<VectorXf>) == sizeof(pointer_and_indices<1>), "");
+  static_assert(sizeof(Map<ColMatrix4f, Unaligned, OuterStride<>>) == sizeof(pointer_and_indices<1>), "");
+  static_assert(sizeof(Map<Vector4f, Unaligned, InnerStride<>>) == sizeof(pointer_and_indices<1>), "");
+  static_assert(sizeof(Map<ColMatrixXf, Unaligned, Stride<Dynamic, Dynamic>>) == sizeof(pointer_and_indices<4>), "");
+
+  static_assert(sizeof(Ref<VectorXf>) == sizeof(pointer_and_indices<1>), "");
+  static_assert(sizeof(Ref<ColMatrixXf>) == sizeof(pointer_and_indices<3>), "");
+
+  // Fixed and Dynamic strides mixed in one Stride.
+  Stride<Dynamic, 3> outer_dynamic(7, 3);
+  VERIFY_IS_EQUAL(outer_dynamic.outer(), 7);
+  VERIFY_IS_EQUAL(outer_dynamic.inner(), 3);
+  outer_dynamic = Stride<Dynamic, 3>(11, 3);
+  VERIFY_IS_EQUAL(outer_dynamic.outer(), 11);
+  Stride<5, Dynamic> inner_dynamic(5, 2);
+  VERIFY_IS_EQUAL(inner_dynamic.outer(), 5);
+  VERIFY_IS_EQUAL(inner_dynamic.inner(), 2);
+  inner_dynamic = Stride<5, Dynamic>(5, 9);
+  VERIFY_IS_EQUAL(inner_dynamic.inner(), 9);
+
+  float data[24];
+  for (int i = 0; i < 24; ++i) data[i] = float(i);
+  Map<ColMatrix23f, Unaligned, Stride<Dynamic, 3>> m(data, Stride<Dynamic, 3>(8, 3));
+  VERIFY_IS_EQUAL(m.outerStride(), 8);
+  VERIFY_IS_EQUAL(m.innerStride(), 3);
+  VERIFY_IS_EQUAL(m(1, 2), data[2 * 8 + 1 * 3]);
+  Map<ColMatrix23f, Unaligned, Stride<8, Dynamic>> n(data, Stride<8, Dynamic>(8, 2));
+  VERIFY_IS_EQUAL(n.innerStride(), 2);
+  VERIFY_IS_EQUAL(n(1, 2), data[2 * 8 + 1 * 2]);
+}
+
 EIGEN_DECLARE_TEST(mapstride) {
   for (int i = 0; i < g_repeat; i++) {
     int maxn = 3;
@@ -303,6 +361,7 @@ EIGEN_DECLARE_TEST(mapstride) {
     CALL_SUBTEST_6(
         map_class_matrix<Unaligned>(MatrixXcd(internal::random<int>(1, maxn), internal::random<int>(1, maxn))));
 
+    CALL_SUBTEST_1(compile_time_strides_take_no_storage<0>());
     CALL_SUBTEST_5(bug1453<0>());
     CALL_SUBTEST_6(product_into_unaligned_strided_map<0>());
 

@@ -1073,6 +1073,15 @@
 #define EIGEN_DEPRECATED_WITH_REASON(message)
 #endif
 
+/** \internal Placed between \c class and the class name. The MSVC ABI gives an empty base class storage unless it
+ * is the first base; this attribute makes every empty base of the marked class take none, as other ABIs do. MSVC
+ * reads it from the first declaration of a class template and ignores it on a partial specialization. */
+#if EIGEN_COMP_MSVC
+#define EIGEN_EMPTY_BASES __declspec(empty_bases)
+#else
+#define EIGEN_EMPTY_BASES
+#endif
+
 // Deprecated no-op macro. Was a workaround for GCC 4.3 empty struct issues, removed in Eigen 5.0.
 // Defined here for backward compatibility with downstream code that still references it.
 #define EIGEN_EMPTY_STRUCT_CTOR(X)

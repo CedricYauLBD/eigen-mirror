@@ -199,6 +199,158 @@ class variable_if_dynamicindex<T, DynamicIndex> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setValue(T value) { m_value = value; }
 };
 
+/** \internal The compile-time properties of a list of values, each fixed at compile time or Dynamic. */
+template <int... Values>
+struct dynamic_value_list {
+  static_assert(sizeof...(Values) > 0, "a list of no values");
+  static constexpr int size = sizeof...(Values);
+  // The trailing 0 keeps the array nonempty.
+  EIGEN_DEVICE_FUNC static constexpr int value(int i) {
+    const int values[] = {Values..., 0};
+    return values[i];
+  }
+  // The number of Dynamic values among the first n.
+  EIGEN_DEVICE_FUNC static constexpr int dynamicBefore(int n) {
+    int count = 0;
+    for (int i = 0; i < n; ++i) count += value(i) == Dynamic ? 1 : 0;
+    return count;
+  }
+  // The position of the k-th Dynamic value.
+  EIGEN_DEVICE_FUNC static constexpr int positionOfDynamic(int k) {
+    int i = 0;
+    for (int seen = 0; value(i) != Dynamic || seen++ != k; ++i) {
+    }
+    return i;
+  }
+};
+
+template <typename T, int N, typename... Ts>
+EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T nth_argument(Ts... values) {
+  const T all[] = {values...};
+  return all[N];
+}
+
+/** \internal Values, each fixed at compile time or Dynamic, as with variable_if_dynamic, read with held<Pos>().
+ * Only the Dynamic values are stored, in an array. A data member of empty class type still occupies at least one byte,
+ * so a class that holds compile-time values without paying for them inherits this instead. Distinct Tags tell apart
+ * several such bases of one class with the same Values, which must not share a type. Unlike variable_if_dynamic it has
+ * no conversion operator, which would make the class inheriting it convertible to T in overload resolution. Names of
+ * private bases still take part in member lookup on the inheriting class, so the accessors have names that expression
+ * classes and their plugins do not use.
+ */
+template <typename T, int Tag, int DynamicCount, int... Values>
+class variable_if_dynamic_array_impl {
+  using List = dynamic_value_list<Values...>;
+  T m_heldValues[DynamicCount];
+
+  template <int... Ks, typename... Ts>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE variable_if_dynamic_array_impl(std::integer_sequence<int, Ks...>,
+                                                                                 Ts... values) noexcept
+      : m_heldValues{nth_argument<T, List::positionOfDynamic(Ks)>(values...)...} {
+#ifndef EIGEN_NO_DEBUG
+    const int checks[] = {(eigen_plain_assert(Values == Dynamic || values == T(Values)), 0)...};
+    EIGEN_UNUSED_VARIABLE(checks);
+#endif
+  }
+
+ public:
+  template <typename... Args>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_array_impl(Args... values) noexcept
+      : variable_if_dynamic_array_impl(std::make_integer_sequence<int, DynamicCount>(), T(values)...) {
+    static_assert(sizeof...(Args) == List::size, "one argument per value");
+  }
+
+  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return T(Value);
+  }
+  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return m_heldValues[Slot];
+  }
+  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(Value));
+  }
+  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) {
+    m_heldValues[Slot] = v;
+  }
+};
+
+template <typename T, int Tag, int... Values>
+class variable_if_dynamic_array_impl<T, Tag, 0, Values...> {
+  using List = dynamic_value_list<Values...>;
+
+ public:
+  template <typename... Args>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE explicit variable_if_dynamic_array_impl(Args... values) noexcept {
+    static_assert(sizeof...(Args) == List::size, "one argument per value");
+    const int checks[] = {(EIGEN_UNUSED_VARIABLE(values), eigen_plain_assert(T(values) == T(Values)), 0)...};
+    EIGEN_UNUSED_VARIABLE(checks);
+  }
+
+  template <int Pos, int Value = List::value(Pos)>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+    return T(Value);
+  }
+  template <int Pos, int Value = List::value(Pos)>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+    EIGEN_ONLY_USED_FOR_DEBUG(v);
+    eigen_assert(v == T(Value));
+  }
+};
+
+template <typename T, int Tag, int... Values>
+using variable_if_dynamic_array =
+    variable_if_dynamic_array_impl<T, Tag, dynamic_value_list<Values...>::dynamicBefore(sizeof...(Values)), Values...>;
+
+/** \internal The start row and column of a block, followed by Values. */
+template <typename T, typename XprType, int BlockRows, int BlockCols, int... Values>
+using block_start_array =
+    variable_if_dynamic_array<T, 0, block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows),
+                              block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols), Values...>;
+
+/** \internal Holds a copy of a functor, read through func(), at the least storage the functor allows:
+ * - An empty functor that is trivially default constructible, trivially copyable and move constructible (C++14 moves
+ *   the return value) holds no state, so none is stored and func() returns a value-initialized const one. Calls then
+ *   differ from calls on a stored copy only for a functor whose operator() is ref-qualified or depends on the
+ *   functor's address. Tag, the owning class, makes holders of different owners distinct types, so that nested owners
+ *   do not hold equal empty subobjects, which may not share an address.
+ * - Any other empty, non-final functor is held as a base class.
+ * - A final or non-class functor is held as a member.
+ */
+template <typename Functor, typename Tag,
+          int Kind = !std::is_empty<Functor>::value ? 0
+                     : std::is_trivially_default_constructible<Functor>::value &&
+                             std::is_trivially_copyable<Functor>::value && std::is_move_constructible<Functor>::value
+                         ? 2
+                     : !std::is_final<Functor>::value ? 1
+                                                      : 0>
+class functor_holder {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor& func) : m_func(func) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor& func() const { return m_func; }
+
+ private:
+  Functor m_func;
+};
+
+template <typename Functor, typename Tag>
+class functor_holder<Functor, Tag, 1> : private Functor {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor& func) : Functor(func) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor& func() const { return *this; }
+};
+
+template <typename Functor, typename Tag>
+class functor_holder<Functor, Tag, 2> {
+ public:
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit functor_holder(const Functor&) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Functor func() const { return Functor(); }
+};
+
 template <typename T>
 struct functor_traits {
   enum { Cost = 10, PacketAccess = false, IsRepeatable = false };
