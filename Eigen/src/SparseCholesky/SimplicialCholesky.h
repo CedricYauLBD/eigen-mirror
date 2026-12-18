@@ -190,8 +190,12 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(m_matrix, b);
 
     // Without assertions, solve() reaches here after analyzePattern() alone, or after a factorization that failed or
-    // threw. The factor is then unwritten or of another size, so the solve leaves dest untouched.
-    if (!m_factorizationIsOk || m_info != Success) return;
+    // threw. The factor is then unwritten or of another size, so the solve is refused, and returns zero rather than
+    // leaving a new destination uninitialized.
+    if (!m_factorizationIsOk || m_info != Success) {
+      dest.setZero();
+      return;
+    }
 
     if (m_P.size() > 0)
       dest = m_P * b;
@@ -211,7 +215,7 @@ class SimplicialCholeskyBase : public SparseSolverBase<Derived> {
 
   template <typename Rhs, typename Dest>
   void _solve_impl(const SparseMatrixBase<Rhs>& b, SparseMatrixBase<Dest>& dest) const {
-    // The dense solve of each panel would leave its temporary unwritten, and that would be copied to dest.
+    // Refused as the dense solve is; the sparse assignment starts from an empty temporary, so the result is zero.
     if (!m_factorizationIsOk || m_info != Success) return;
     internal::solve_sparse_through_dense_panels(derived(), b, dest);
   }
@@ -929,7 +933,14 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
 
   explicit SimplicialCholesky(const MatrixType& matrix) : Base(), m_LDLT(true) { compute(matrix); }
 
+  /** Selects \c SimplicialCholeskyLLT or \c SimplicialCholeskyLDLT (the default).
+   *
+   * The pattern of the factor depends on the mode: an LLT factor stores its diagonal in L, an LDLT factor in D. A
+   * change of mode therefore ends the current analysis and factorization: call analyzePattern() or compute() before
+   * factorize() or solve().
+   */
   SimplicialCholesky& setMode(SimplicialCholeskyMode mode) {
+    const bool wasLDLT = m_LDLT;
     switch (mode) {
       case SimplicialCholeskyLLT:
         m_LDLT = false;
@@ -940,7 +951,10 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
       default:
         break;
     }
-
+    if (m_LDLT != wasLDLT) {
+      Base::m_analysisIsOk = false;
+      Base::invalidateFactorization();
+    }
     return *this;
   }
 
@@ -1004,7 +1018,10 @@ class SimplicialCholesky : public SimplicialCholeskyBase<SimplicialCholesky<Matr
                  "symbolic()/numeric()");
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(Base::m_matrix, b);
 
-    if (!Base::m_factorizationIsOk || Base::m_info != Success) return;
+    if (!Base::m_factorizationIsOk || Base::m_info != Success) {
+      dest.setZero();
+      return;
+    }
 
     if (Base::m_P.size() > 0)
       dest = Base::m_P * b;

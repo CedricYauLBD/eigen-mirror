@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Without assertions, solve() and factorize() are the only guards of a SimplicialCholesky solver in a state they
-// cannot work from: a solve without a completed factorization must leave its destination as it was, and a factorization
-// without a completed analysis must report InvalidInput instead of reading the missing pattern.
+// cannot work from: a solve without a completed factorization must return zero without reading the factor, and a
+// factorization without a completed analysis must report InvalidInput instead of reading the missing pattern.
 
 #include "main.h"
 #include "exception_test_helpers.h"
@@ -28,13 +28,13 @@ SpMat spd_matrix(Index n) {
   return A;
 }
 
-// Every solve must be refused: a dense destination keeps its contents, a sparse one ends up empty.
+// Every solve must be refused and return zero, written over a dense destination that held other values.
 template <typename Solver>
 void verify_solve_refused(const Solver& solver, Index n) {
   const VectorXd b = VectorXd::LinSpaced(n, 1.0, 2.0);
   VectorXd x = VectorXd::Constant(n, 42.0);
   x.noalias() = solver.solve(b);
-  VERIFY((x.array() == 42.0).all());
+  VERIFY((x.array() == 0.0).all());
 
   SparseMatrix<double> B(n, 2);
   B.insert(0, 0) = 1.0;
@@ -119,10 +119,36 @@ void test_factorize_after_failed_analysis() {
   VERIFY_IS_EQUAL(solver.info(), InvalidInput);
   VectorXd x = VectorXd::Constant(n, 42.0);
   x.noalias() = solver.solve(VectorXd::Ones(n));
-  VERIFY((x.array() == 42.0).all());
+  VERIFY((x.array() == 0.0).all());
   // The solver recovers.
   solver.compute(small);
   VERIFY_IS_EQUAL(solver.info(), Success);
+}
+
+// The pattern of the factor depends on the mode, so a change of mode ends the analysis: factorize() reports
+// InvalidInput instead of factorizing into the pattern of the other mode, and solve() is refused.
+void test_set_mode_ends_analysis() {
+  using SpMat = SparseMatrix<double>;
+  const SpMat A = spd_matrix<SpMat>(40);
+  for (const SimplicialCholeskyMode first : {SimplicialCholeskyLDLT, SimplicialCholeskyLLT}) {
+    const SimplicialCholeskyMode second =
+        first == SimplicialCholeskyLDLT ? SimplicialCholeskyLLT : SimplicialCholeskyLDLT;
+    SimplicialCholesky<SpMat> solver;
+    solver.setMode(first);
+    solver.analyzePattern(A);
+    solver.setMode(second);
+    solver.factorize(A);
+    VERIFY_IS_EQUAL(solver.info(), InvalidInput);
+    verify_solve_refused(solver, A.rows());
+    solver.compute(A);
+    verify_solves(solver, A);
+
+    solver.setMode(first);
+    verify_solve_refused(solver, A.rows());
+    solver.analyzePattern(A);
+    solver.factorize(A);
+    verify_solves(solver, A);
+  }
 }
 
 EIGEN_DECLARE_TEST(simplicial_cholesky_no_debug) {
@@ -135,4 +161,5 @@ EIGEN_DECLARE_TEST(simplicial_cholesky_no_debug) {
   CALL_SUBTEST(test_factorize_without_analysis<SimplicialCholesky<SpMat>>());
   CALL_SUBTEST(test_factorize_after_failed_analysis<SimplicialLLT>());
   CALL_SUBTEST(test_factorize_after_failed_analysis<SimplicialLDLT>());
+  CALL_SUBTEST(test_set_mode_ends_analysis());
 }

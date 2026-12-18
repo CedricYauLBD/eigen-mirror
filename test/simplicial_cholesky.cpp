@@ -425,6 +425,59 @@ void test_simplicial_cholesky_first_allocation_throws() {
 }
 #endif
 
+// The pattern of a SimplicialCholesky factor depends on its mode: an LLT factor stores its diagonal in L, an LDLT
+// factor in D. Factorizing in one mode into the pattern of the other wrote past the end of the factor (LLT) or left an
+// entry with an unwritten row index in every column (LDLT), and a solve read the factor in the wrong mode. A change of
+// mode ends the analysis and the factorization; setting the same mode again keeps them.
+template <typename Scalar>
+void test_simplicial_cholesky_set_mode() {
+  using SpMat = SparseMatrix<Scalar>;
+  using Vector = Matrix<Scalar, Dynamic, 1>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  // Tridiagonal, so that a factorization into the pattern of the other mode runs through to the last column.
+  const Index n = 40;
+  SpMat A(n, n);
+  for (Index j = 0; j < n; ++j) {
+    A.insert(j, j) = Scalar(4);
+    if (j > 0) {
+      A.insert(j, j - 1) = Scalar(-1);
+      A.insert(j - 1, j) = Scalar(-1);
+    }
+  }
+  A.makeCompressed();
+  const Vector b = Vector::LinSpaced(n, Scalar(1), Scalar(2));
+  const Scalar det = Matrix<Scalar, Dynamic, Dynamic>(A).determinant();
+  // The backward error is a few n eps |A| |x| for this diagonally dominant matrix.
+  const auto verify_solves = [&](const SimplicialCholesky<SpMat>& solver, SimplicialCholeskyMode mode) {
+    VERIFY_IS_EQUAL(solver.info(), Success);
+    VERIFY_IS_EQUAL(solver.vectorD().size(), mode == SimplicialCholeskyLDLT ? n : 0);
+    const Vector x = solver.solve(b);
+    VERIFY((A * x - b).norm() <= RealScalar(16 * n) * NumTraits<RealScalar>::epsilon() * A.norm() * x.norm());
+    VERIFY_IS_APPROX(solver.determinant(), det);
+  };
+
+  for (const SimplicialCholeskyMode first : {SimplicialCholeskyLDLT, SimplicialCholeskyLLT}) {
+    const SimplicialCholeskyMode second =
+        first == SimplicialCholeskyLDLT ? SimplicialCholeskyLLT : SimplicialCholeskyLDLT;
+    SimplicialCholesky<SpMat> solver;
+    solver.setMode(first);
+    solver.analyzePattern(A);
+    solver.setMode(second);
+    VERIFY_RAISES_ASSERT(solver.factorize(A));
+    solver.analyzePattern(A);
+    solver.setMode(second);
+    solver.factorize(A);
+    verify_solves(solver, second);
+
+    solver.setMode(first);
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+    VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+    VERIFY_RAISES_ASSERT(solver.determinant());
+    solver.compute(A);
+    verify_solves(solver, first);
+  }
+}
+
 EIGEN_DECLARE_TEST(simplicial_cholesky) {
   CALL_SUBTEST_31(test_simplicial_cholesky_scatter<float>(3));
   CALL_SUBTEST_31(test_simplicial_cholesky_scatter<float>(37));
@@ -434,6 +487,8 @@ EIGEN_DECLARE_TEST(simplicial_cholesky) {
   CALL_SUBTEST_31((test_simplicial_cholesky_narrow_index<SimplicialLDLT, Upper>()));
   CALL_SUBTEST_31((test_simplicial_cholesky_factor_entry_count<SimplicialLLT, Lower>(255, 1)));
   CALL_SUBTEST_31((test_simplicial_cholesky_factor_entry_count<SimplicialLDLT, Lower>(256, 2)));
+  CALL_SUBTEST_31(test_simplicial_cholesky_set_mode<double>());
+  CALL_SUBTEST_32(test_simplicial_cholesky_set_mode<std::complex<float>>());
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLLT<SparseMatrix<AnnoyingScalar>>>()));
   CALL_SUBTEST_31((test_simplicial_cholesky_numeric_phase_throws<SimplicialLDLT<SparseMatrix<AnnoyingScalar>>>()));
