@@ -135,7 +135,8 @@ struct quat_conj<Architecture::Target, Derived, double> {
     Quaternion<double> res;
     const double neg_zero = numext::bit_cast<double>(0x8000000000000000ull);
 #ifdef EIGEN_VECTORIZE_AVX
-    // Keep the conjugate in one packet. This reduces instructions, and downstream functions like inverse() benefit from having everything in one register.
+    // Keep the conjugate in one packet. This reduces instructions, and downstream functions like inverse() benefit from
+    // having everything in one register.
     const double arr[4] = {neg_zero, neg_zero, neg_zero, 0.0};
     const Packet4d mask = ploadu<Packet4d>(arr);
     pstoret<double, Packet4d, ResAlignment>(&res.x(),
