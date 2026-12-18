@@ -10,6 +10,7 @@
 #include "main.h"
 #include <Eigen/Tensor>
 
+#include <exception>
 #include <stdexcept>
 #include <thread>
 

@@ -14,7 +14,9 @@
 #include <Eigen/ThreadPool>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <future>
 #include <stdexcept>
 #include <thread>
