@@ -555,13 +555,49 @@ static void test_fork_join_recursion_beyond_inline_limit() {
 }
 
 #ifdef EIGEN_THREAD_LOCAL
-// The nesting of in-place runs is a property of the thread, so it is shared by the pools of one environment type:
-// a task of one pool can be parked in a frame that another pool started, and the waiter gets it from either pool.
+// The nesting of in-place runs is a property of the thread, so it is shared by the pools of one environment type.
+// Each pool parks its tasks in a frame of its own, and a waiter gets a parked task from MaybeGetTask() of either pool.
 static void test_fork_join_recursion_across_pools() {
   FullPool a, b;
   std::atomic<int> leaves(0);
   run_with_watchdog([&]() { fork_join_recursion(&a.tp, &b.tp, 3 * kInlineLimit, &leaves); });
   VERIFY_IS_EQUAL(leaves.load(), 1);
+}
+
+// A pool has run every task it accepted by the time it is destroyed, also the tasks it parked on a thread that is
+// nested beyond the limit in the in-place runs of another pool. The first task runs in place, as the inner pool's
+// outermost in-place run on the thread, and the second is parked for that run.
+static void test_parked_tasks_do_not_outlive_their_pool() {
+  FullPool outer;
+  std::atomic<int> ran(0), ran_late(0);
+  std::atomic<bool> alive(false);
+  int ran_at_return = -1;
+  std::function<void(int)> deep = [&](int levels) {
+    if (levels > 0) {
+      outer.tp.Schedule([&, levels]() { deep(levels - 1); });
+      return;
+    }
+    {
+      FullPool inner;
+      alive = true;
+      ThreadPool* tp = &inner.tp;
+      // A task that runs late must not touch the pool, which is gone by then.
+      tp->Schedule([&, tp]() {
+        if (!alive.load()) {
+          ++ran_late;
+          return;
+        }
+        ++ran;
+        tp->Schedule([&]() { ++(alive.load() ? ran : ran_late); });
+      });
+      ran_at_return = ran.load();
+      alive = false;
+    }
+  };
+  run_with_watchdog([&]() { deep(kInlineLimit); });
+  VERIFY_IS_EQUAL(ran_at_return, 2);
+  VERIFY_IS_EQUAL(ran.load(), 2);
+  VERIFY_IS_EQUAL(ran_late.load(), 0);
 }
 #endif
 
@@ -697,6 +733,7 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_parallel_for_at_inline_limit());
 #ifdef EIGEN_THREAD_LOCAL
   CALL_SUBTEST(test_fork_join_recursion_across_pools());
+  CALL_SUBTEST(test_parked_tasks_do_not_outlive_their_pool());
   CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(true));
   CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(false));
   CALL_SUBTEST(test_maybe_get_task_empty_after_parked_tasks());
