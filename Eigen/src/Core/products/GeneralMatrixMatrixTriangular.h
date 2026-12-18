@@ -190,11 +190,11 @@ struct tribb_kernel {
       // selfadjoint micro block
       {
         Index i = j;
-        // 1 - buffer = alpha * A' * B' over the actualBlockSize^2 block: overwritten where the kernel can and that pays
-        // (gebp_overwrite_t), accumulated onto zeros otherwise.
+        // 1 - buffer = alpha * A' * B' over the actualBlockSize^2 block, the only part that step 2 reads: overwritten
+        // where the kernel can and that pays (gebp_overwrite_t), accumulated onto zeros otherwise.
         const bool overwrite =
             kBufferGebpOverwrites && gebp_overwrite_pays<BufferGebp>(actualBlockSize, actualBlockSize, depth);
-        if (!overwrite) buffer.setZero();
+        if (!overwrite) buffer.topLeftCorner(actualBlockSize, actualBlockSize).setZero();
         gebp_run(bool_constant<kBufferGebpOverwrites>(), gebp_kernel2, overwrite,
                  BufferMapper(buffer.data(), BlockSize), blockA + depth * i, actual_b, actualBlockSize, depth,
                  actualBlockSize, alpha);
