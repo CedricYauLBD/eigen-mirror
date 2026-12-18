@@ -1142,17 +1142,7 @@ EIGEN_ALWAYS_INLINE void pload_realimag_row(RhsScalar* src, Packet2d& r, Packet2
 }
 
 /** \internal load and splat a complex value into a vector - column-wise */
-EIGEN_ALWAYS_INLINE Packet4f pload_realimag_combine(std::complex<float>* src) {
-#ifdef EIGEN_VECTORIZE_VSX
-  Packet4f ret;
-  // The operand is the complex value itself, not a double: *src is often a temporary that a by-value mapper just
-  // stored, and under strict aliasing GCC need not order a std::complex<float> store before a double read.
-  __asm__("lxvdsx %x0,%y1" : "=wa"(ret) : "Z"(*src));
-  return ret;
-#else
-  return Packet4f(ploaddup<Packet2d>(reinterpret_cast<double*>(src)));
-#endif
-}
+EIGEN_ALWAYS_INLINE Packet4f pload_realimag_combine(std::complex<float>* src) { return pset1<Packet2cf>(*src).v; }
 
 EIGEN_ALWAYS_INLINE Packet2d pload_realimag_combine(std::complex<double>* src) { return ploadu<Packet1cd>(src).v; }
 
