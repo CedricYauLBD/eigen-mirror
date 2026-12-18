@@ -576,15 +576,19 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
 
   // For the forker of `record`, waiting for its claimed right half: claims an unclaimed offer on the claimer's stack
   // above the depth at which the claimer took the half, which the caller must run, or returns null. Until the half
-  // finishes, those offers lie inside it. An offer runs only the right half of a loop, never another kind of task.
-  static ForkRecord* ClaimOfferInside(ForkRecord* record) {
+  // sets `done`, those offers lie inside it. An offer runs only the right half of a loop, never another kind of task.
+  static ForkRecord* ClaimOfferInside(ForkRecord* record, const std::atomic<bool>& done) {
     ForkStack* st = record->claimer.load(std::memory_order_acquire);
     if (st == nullptr) return nullptr;
     const size_t end = st->depth.load(std::memory_order_relaxed);
     for (size_t d = record->claimer_depth.load(std::memory_order_relaxed); d < end; ++d) {
       ForkRecord* offer = &st->records[d];
-      const uint64_t state = offer->state.load(std::memory_order_relaxed);
-      if ((state & 1) == 0 && ClaimFork(offer, state >> 1)) return offer;
+      const uint64_t state = offer->state.load(std::memory_order_acquire);
+      if ((state & 1) != 0) continue;
+      // An offer the claimer publishes after the half belongs to another loop. It stores `done` first, so the acquire
+      // load of `state` that read such an offer makes this load return true.
+      if (done.load(std::memory_order_acquire)) return nullptr;
+      if (ClaimFork(offer, state >> 1)) return offer;
     }
     return nullptr;
   }
