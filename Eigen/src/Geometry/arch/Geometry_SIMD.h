@@ -97,6 +97,22 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
     const double* a = _a.coeffs().data();
     Packet2d b_xy = be.template packet<BAlignment, Packet2d>(0);
     Packet2d b_zw = be.template packet<BAlignment, Packet2d>(2);
+#if defined(EIGEN_VECTORIZE_AVX) && EIGEN_COMP_GNUC_STRICT
+    // The sums of the Packet2d kernel below on one Packet4d, with their signs and swaps moved to the factors from b:
+    //   res = ww*[x y z w] + yy*[z w -x -y] + zz*[-y x w -z] + xx*[w -z y -x]
+    // The result is one store, so a load of any width forwards from it. Enabled where it was measured to pay.
+    const double neg_zero = numext::bit_cast<double>(0x8000000000000000ull);
+    // Built from b_xy and b_zw, not from a Packet4d load of b, so that both kernels load b the same way.
+    const Packet4d b_xyzw = _mm256_insertf128_pd(_mm256_castpd128_pd256(b_xy), b_zw, 1);
+    const Packet4d b_zwxy = _mm256_insertf128_pd(_mm256_castpd128_pd256(b_zw), b_xy, 1);
+    const Packet4d b_yxwz = _mm256_permute_pd(b_xyzw, 5);
+    const Packet4d b_wzyx = _mm256_permute_pd(b_zwxy, 5);
+    const Packet4d t1 = pmadd(pset1<Packet4d>(a[3]), b_xyzw,
+                              pmul(pset1<Packet4d>(a[1]), pxor(b_zwxy, _mm256_setr_pd(0.0, 0.0, neg_zero, neg_zero))));
+    const Packet4d t2 = pmadd(pset1<Packet4d>(a[2]), pxor(b_yxwz, _mm256_setr_pd(neg_zero, 0.0, 0.0, neg_zero)),
+                              pmul(pset1<Packet4d>(a[0]), pxor(b_wzyx, _mm256_setr_pd(0.0, neg_zero, 0.0, neg_zero))));
+    pstoret<double, Packet4d, ResAlignment>(&res.x(), padd(t1, t2));
+#else
     Packet2d a_xx = pset1<Packet2d>(a[0]);
     Packet2d a_yy = pset1<Packet2d>(a[1]);
     Packet2d a_zz = pset1<Packet2d>(a[2]);
@@ -122,6 +138,7 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
     t1 = pmsub(a_ww, b_zw, pmul(a_yy, b_xy));
     t2 = pmadd(a_zz, b_zw, pmul(a_xx, b_xy));
     pstoret<double, Packet2d, ResAlignment>(&res.z(), preverse(paddsub(preverse(t1), t2)));
+#endif
 
     return res;
   }
@@ -147,6 +164,41 @@ struct quat_conj<Architecture::Target, Derived, double> {
 };
 
 #endif  // end EIGEN_VECTORIZE_SSE_OR_EIGEN_ARCH_ARM64
+
+#ifdef EIGEN_VECTORIZE_AVX512
+template <>
+struct transform_store_columns<float, Packet4f, Packet16f> : std::true_type {
+  template <int Alignment>
+  static EIGEN_STRONG_INLINE void run(float* dst, const Packet4f& c0, const Packet4f& c1, const Packet4f& c2,
+                                      const Packet4f& c3) {
+    Packet16f m = _mm512_castps128_ps512(c0);
+    m = _mm512_insertf32x4(m, c1, 1);
+    m = _mm512_insertf32x4(m, c2, 2);
+    m = _mm512_insertf32x4(m, c3, 3);
+    pstoret<float, Packet16f, Alignment>(dst, m);
+  }
+};
+
+template <>
+struct transform_store_columns<double, Packet4d, Packet8d> : std::true_type {
+  template <int Alignment>
+  static EIGEN_STRONG_INLINE void run(double* dst, const Packet4d& c0, const Packet4d& c1, const Packet4d& c2,
+                                      const Packet4d& c3) {
+    pstoret<double, Packet8d, Alignment>(dst, _mm512_insertf64x4(_mm512_castpd256_pd512(c0), c1, 1));
+    pstoret<double, Packet8d, Alignment>(dst + 8, _mm512_insertf64x4(_mm512_castpd256_pd512(c2), c3, 1));
+  }
+};
+#elif defined(EIGEN_VECTORIZE_AVX)
+template <>
+struct transform_store_columns<float, Packet4f, Packet8f> : std::true_type {
+  template <int Alignment>
+  static EIGEN_STRONG_INLINE void run(float* dst, const Packet4f& c0, const Packet4f& c1, const Packet4f& c2,
+                                      const Packet4f& c3) {
+    pstoret<float, Packet8f, Alignment>(dst, _mm256_insertf128_ps(_mm256_castps128_ps256(c0), c1, 1));
+    pstoret<float, Packet8f, Alignment>(dst + 8, _mm256_insertf128_ps(_mm256_castps128_ps256(c2), c3, 1));
+  }
+};
+#endif
 
 }  // end namespace internal
 

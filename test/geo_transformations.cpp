@@ -983,6 +983,114 @@ void transform_aligned_new() {
   }
 }
 
+// Which transforms take the whole-column kernel, so that the tests below are known to reach it.
+template <typename = void>
+void transform_packet_columns_enabled() {
+  using internal::transform_has_packet_columns;
+  using ColMajor4f = Matrix<float, 4, 4, ColMajor>;
+  using ColMajor4d = Matrix<double, 4, 4, ColMajor>;
+  STATIC_CHECK((!transform_has_packet_columns<Matrix<float, 3, 3, ColMajor>>::value));
+  STATIC_CHECK((!transform_has_packet_columns<Matrix<float, 4, 4, RowMajor>>::value));
+  STATIC_CHECK((!transform_has_packet_columns<Matrix<long double, 4, 4, ColMajor>>::value));
+  STATIC_CHECK((!transform_has_packet_columns<Matrix<std::complex<float>, 4, 4, ColMajor>>::value));
+#if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && (defined(EIGEN_VECTORIZE_SSE) || defined(EIGEN_VECTORIZE_NEON))
+  STATIC_CHECK((transform_has_packet_columns<ColMajor4f>::value));
+  STATIC_CHECK((transform_has_packet_columns<Matrix<float, 4, 4, ColMajor | DontAlign>>::value ==
+                bool(EIGEN_UNALIGNED_VECTORIZE)));
+#ifdef EIGEN_VECTORIZE_AVX
+  STATIC_CHECK((transform_has_packet_columns<ColMajor4d>::value));
+#else
+  // A column of two packets.
+  STATIC_CHECK((!transform_has_packet_columns<ColMajor4d>::value));
+#endif
+#else
+  // Enabled only for the compilers and packets it was measured with.
+  STATIC_CHECK((!transform_has_packet_columns<ColMajor4f>::value));
+  STATIC_CHECK((!transform_has_packet_columns<ColMajor4d>::value));
+#endif
+}
+
+// The last row of an Affine or Isometry product is exactly [0 ... 0 1], with positive zeros, whatever the operands
+// hold. A path that computes whole columns gets that row as a sum of 0 * x, which is -0 for x < 0 and NaN for
+// infinite x.
+template <typename TransformType, typename Expected>
+void verify_last_row_and_value(const TransformType& t, const MatrixBase<Expected>& expected, bool compare_value) {
+  using Scalar = typename TransformType::Scalar;
+  const Index dim = TransformType::Dim;
+  if (t.matrix().rows() > dim) {
+    for (Index j = 0; j <= dim; ++j) {
+      const Scalar last = t.matrix()(dim, j);
+      VERIFY_IS_EQUAL(last, Scalar(j == dim ? 1 : 0));
+      VERIFY(!(std::signbit)(last));
+    }
+  }
+  if (compare_value) VERIFY_IS_APPROX(t.matrix(), expected.topRows(t.matrix().rows()));
+}
+
+template <typename Scalar, int Dim, int Mode, int Options>
+void transform_product_last_row() {
+  using TransformType = Transform<Scalar, Dim, Mode, Options>;
+  using AffineType = Transform<Scalar, Dim, Affine, Options>;
+  using IsometryType = Transform<Scalar, Dim, Isometry, Options>;
+  using CompactType = Transform<Scalar, Dim, AffineCompact, Options>;
+  // The other storage order and alignment.
+  using OtherAffineType = Transform<Scalar, Dim, Affine, Options ^ (RowMajor | DontAlign)>;
+  using HMatrix = Matrix<Scalar, Dim + 1, Dim + 1>;
+  using LinearType = Matrix<Scalar, Dim, Dim>;
+  using VectorType = Matrix<Scalar, Dim, 1>;
+  const Scalar inf = std::numeric_limits<Scalar>::infinity();
+
+  TransformType t0;
+  t0.linear().setRandom();
+  t0.translation().setRandom();
+  const HMatrix m0 = t0.matrix();
+
+  // Operands that are finite, all negative, and infinite.
+  for (int kind = 0; kind < 3; ++kind) {
+    const bool finite = kind < 2;
+    LinearType m = LinearType::Random();
+    VectorType v = VectorType::Random();
+    Matrix<Scalar, 1, Dim + 1> lhs_last_row = Matrix<Scalar, 1, Dim + 1>::Random();
+    if (kind == 1) {
+      m = -m.cwiseAbs() - LinearType::Ones();
+      v = -v.cwiseAbs() - VectorType::Ones();
+    } else if (kind == 2) {
+      m.setConstant(-inf);
+      m(0, 0) = inf;
+      v.setConstant(inf);
+      v(0) = -inf;
+      lhs_last_row.setConstant(inf);
+    }
+    HMatrix rhs_h = HMatrix::Identity();
+    rhs_h.template topLeftCorner<Dim, Dim>() = m;
+    rhs_h.template topRightCorner<Dim, 1>() = v;
+
+    AffineType rhs_affine;
+    rhs_affine.linear() = m;
+    rhs_affine.translation() = v;
+    IsometryType rhs_isometry;
+    rhs_isometry.linear() = m;
+    rhs_isometry.translation() = v;
+    CompactType rhs_compact;
+    rhs_compact.linear() = m;
+    rhs_compact.translation() = v;
+    OtherAffineType rhs_other;
+    rhs_other.linear() = m;
+    rhs_other.translation() = v;
+    // The product by 3-row blocks never reads the last row of its left operand, so that row must not reach the result.
+    TransformType lhs = t0;
+    lhs.matrix().row(Dim) = lhs_last_row;
+    verify_last_row_and_value(lhs * rhs_affine, m0 * rhs_h, finite);
+    verify_last_row_and_value(lhs * rhs_isometry, m0 * rhs_h, finite);
+    verify_last_row_and_value(lhs * rhs_compact, m0 * rhs_h, finite);
+    verify_last_row_and_value(lhs * rhs_other, m0 * rhs_h, finite);
+    verify_last_row_and_value(rhs_affine * t0, rhs_h * m0, finite);
+    verify_last_row_and_value(rhs_isometry * t0, rhs_h * m0, finite);
+    verify_last_row_and_value(rhs_compact * t0, rhs_h * m0, finite);
+    verify_last_row_and_value(rhs_other * t0, rhs_h * m0, finite);
+  }
+}
+
 EIGEN_DECLARE_TEST(geo_transformations) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1((transformations<double, Affine, AutoAlign>()));
@@ -1029,5 +1137,19 @@ EIGEN_DECLARE_TEST(geo_transformations) {
 
     CALL_SUBTEST_9((transformations_no_scale<double, Affine, AutoAlign>()));
     CALL_SUBTEST_9((transformations_no_scale<double, Isometry, AutoAlign>()));
+
+    CALL_SUBTEST_10(transform_packet_columns_enabled<>());
+    CALL_SUBTEST_10((transform_product_last_row<float, 3, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<float, 3, Isometry, DontAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<float, 3, Affine, RowMajor>()));
+    CALL_SUBTEST_10((transform_product_last_row<float, 2, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<float, 7, Isometry, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 3, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 3, Isometry, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 3, Affine, DontAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 3, Isometry, RowMajor | DontAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 1, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 2, Isometry, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_last_row<double, 7, Affine, AutoAlign>()));
   }
 }
