@@ -577,6 +577,35 @@ static void test_parallel_for_on_full_queue() {
   VERIFY_IS_EQUAL(sum.load(), n);
 }
 
+// ParallelFor started one level below the nesting limit, so that the right half of every fork is parked. A waiter
+// must get back the task that it parked: when it gets an older one, a larger part of the range, each wait stacks
+// another part of the loop on top of it and the stack grows with the number of iterations instead of their logarithm.
+static void test_parallel_for_at_inline_limit() {
+  FullPool pool;
+  const Index n = 1024;
+  std::atomic<Index> sum(0);
+  std::atomic<std::uintptr_t> lowest(std::numeric_limits<std::uintptr_t>::max()), highest(0);
+  std::function<void(int)> deep = [&](int levels) {
+    if (levels > 0) {
+      pool.tp.Schedule([&, levels]() { deep(levels - 1); });
+      return;
+    }
+    ForkJoinScheduler::ParallelFor(
+        0, n, 1,
+        [&](Index start, Index end) {
+          const std::uintptr_t here = reinterpret_cast<std::uintptr_t>(&start);
+          lowest = numext::mini(lowest.load(), here);
+          highest = numext::maxi(highest.load(), here);
+          sum += end - start;
+        },
+        &pool.tp);
+  };
+  run_with_watchdog([&]() { deep(kInlineLimit - 1); });
+  VERIFY_IS_EQUAL(sum.load(), n);
+  // Depth first, the frames of the loop take a few KiB; oldest first they took about 200 bytes per iteration.
+  VERIFY_LE(highest.load() - lowest.load(), std::uintptr_t(64) << 10);
+}
+
 #ifdef EIGEN_THREAD_LOCAL
 // A closure that signals from its destructor signals as soon as it has run, not when the chain that it started ends.
 // The parked task waits for that signal. libc++ keeps a closure of up to two words inside the std::function and moves
@@ -665,6 +694,7 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_wait_for_child_at_depth(kInlineLimit - 1));
   CALL_SUBTEST(test_fork_join_recursion_beyond_inline_limit());
   CALL_SUBTEST(test_parallel_for_on_full_queue());
+  CALL_SUBTEST(test_parallel_for_at_inline_limit());
 #ifdef EIGEN_THREAD_LOCAL
   CALL_SUBTEST(test_fork_join_recursion_across_pools());
   CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(true));

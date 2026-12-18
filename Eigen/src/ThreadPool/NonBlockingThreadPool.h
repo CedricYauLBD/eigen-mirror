@@ -23,27 +23,19 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   using Task = typename Environment::Task;
   using Queue = RunQueue<Task, 1024>;
 
-  // The tasks that ScheduleWithHint() has parked on a thread's stack, oldest first. Used by one thread only.
+  // The tasks that ScheduleWithHint() has parked on a thread's stack, most recent first, which keeps a recursion that
+  // waits by helping depth-first: the task that a waiter gets back is the one it parked. Used by one thread only.
   struct DeferredTasks {
-    bool Empty() const { return head_ == tasks_.size(); }
+    bool Empty() const { return tasks_.empty(); }
     void Push(Task&& t) { tasks_.push_back(std::move(t)); }
     Task Pop() {
-      Task t = std::move(tasks_[head_]);
-      tasks_[head_++] = Task();  // A moved-from Task can still own its closure; see RunQueue::PopFront().
-      if (head_ == tasks_.size()) {
-        tasks_.clear();
-        head_ = 0;
-      } else if (head_ >= 64 && 2 * head_ >= tasks_.size()) {
-        // Reclaim the consumed prefix, so that a steady stream of parked tasks does not grow the vector forever.
-        tasks_.erase(tasks_.begin(), tasks_.begin() + head_);
-        head_ = 0;
-      }
+      Task t = std::move(tasks_.back());
+      tasks_.pop_back();  // A moved-from Task can still own its closure; see RunQueue::PopFront().
       return t;
     }
 
    private:
     std::vector<Task> tasks_;
-    size_t head_ = 0;
   };
 
   // Shared by every pool of this environment type: a thread's nesting is a property of its stack, not of one pool.
@@ -435,8 +427,8 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       return;
     }
     // Outermost in-place run: also runs the tasks parked beyond the depth limit. They run one at a time on this
-    // frame, so the stack does not grow with the length of the chain. A parked task may park more, behind those that
-    // wait already.
+    // frame, so the stack does not grow with the length of the chain. A parked task may park more, which run before
+    // those that wait already.
     DeferredTasks deferred;
     pt->deferred = &deferred;
     struct Reset {
