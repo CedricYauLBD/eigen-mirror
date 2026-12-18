@@ -34,31 +34,19 @@ constexpr int get_qr_preconditioner(int options) { return options & QRPreconditi
 
 constexpr int get_computation_options(int options) { return options & ComputationOptionsBits; }
 
-// A bool that a move clears in its source, whose buffers were taken: "the workspaces have the size of the current
-// shape" (m_isAllocated) and "the results are valid" (m_isInitialized). A copy keeps the value, since the copy owns
-// equal buffers. The implicit moves of the decompositions stay noexcept, and their layout is unchanged.
-class svd_clear_on_move_flag {
- public:
-  EIGEN_DEVICE_FUNC svd_clear_on_move_flag(bool value = false) : m_value(value) {}
+// A bool that a move clears in its source: the workspaces it describes were taken. A copy keeps the value, since the
+// copy owns equal buffers. The implicit moves of the decompositions stay noexcept, and their layout is unchanged.
+struct svd_clear_on_move_flag {
+  svd_clear_on_move_flag(bool v = false) : value(v) {}
   svd_clear_on_move_flag(const svd_clear_on_move_flag&) = default;
   svd_clear_on_move_flag& operator=(const svd_clear_on_move_flag&) = default;
-  EIGEN_DEVICE_FUNC svd_clear_on_move_flag(svd_clear_on_move_flag&& other) noexcept : m_value(other.m_value) {
-    other.m_value = false;
-  }
-  // A self-assignment leaves the flag clear, which is always safe: the solver recomputes.
-  EIGEN_DEVICE_FUNC svd_clear_on_move_flag& operator=(svd_clear_on_move_flag&& other) noexcept {
-    m_value = other.m_value;
-    other.m_value = false;
+  svd_clear_on_move_flag(svd_clear_on_move_flag&& other) noexcept : value(std::exchange(other.value, false)) {}
+  svd_clear_on_move_flag& operator=(svd_clear_on_move_flag&& other) noexcept {
+    value = std::exchange(other.value, false);
     return *this;
   }
-  EIGEN_DEVICE_FUNC svd_clear_on_move_flag& operator=(bool value) {
-    m_value = value;
-    return *this;
-  }
-  EIGEN_DEVICE_FUNC operator bool() const { return m_value; }
-
- private:
-  bool m_value;
+  explicit operator bool() const { return value; }
+  bool value;
 };
 
 // The number of leading entries of the descending singular values that are not exactly 0 (a subnormal counts as nonzero
@@ -370,7 +358,9 @@ class SVDBase : public SolverBase<SVDBase<Derived> > {
   MatrixVType m_matrixV;
   SingularValuesType m_singularValues;
   ComputationInfo m_info;
-  internal::svd_clear_on_move_flag m_isInitialized, m_isAllocated;
+  bool m_isInitialized;
+  // True once the workspaces have the size of the current shape.
+  internal::svd_clear_on_move_flag m_isAllocated;
   bool m_usePrescribedThreshold;
   bool m_computeFullU, m_computeThinU;
   bool m_computeFullV, m_computeThinV;

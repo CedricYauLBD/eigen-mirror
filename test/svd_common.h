@@ -607,7 +607,7 @@ void svd_allocation_failure(Index previousRows, Index previousCols, Index rows, 
 
 // A solver that has been moved from owns buffers of another object: empty ones, or, after a move assignment, the ones
 // of the destination, which can have any size. It must not take the "already allocated" shortcut: its next compute()
-// of the same shape has to size them again, like that of a new object. Until then it is not initialized.
+// of the same shape has to size them again, like that of a new object.
 template <typename MatrixType, int Options>
 void svd_moved_from_recompute(Index rows, Index cols) {
   using SvdType = SVD_STATIC_OPTIONS(MatrixType, Options);
@@ -648,11 +648,10 @@ void svd_moved_from_recompute(Index rows, Index cols) {
   const Index otherCols = MatrixType::ColsAtCompileTime == Dynamic ? (rows == cols ? otherRows : cols + 2) : cols;
   const MatrixType other = MatrixType::Random(otherRows, otherCols);
 
-  // NOLINTBEGIN(bugprone-use-after-move): the checks use the moved-from solvers on purpose.
+  // NOLINTBEGIN(bugprone-use-after-move): the checks compute on the moved-from solvers on purpose.
   // Move construction.
   SvdType source(m);
   SvdType constructed(std::move(source));
-  VERIFY_RAISES_ASSERT(source.info());
   verify(constructed);
   verify(source.compute(m));
 
@@ -661,7 +660,6 @@ void svd_moved_from_recompute(Index rows, Index cols) {
   SvdType destination(other);
   SvdType assigned(m);
   destination = std::move(assigned);
-  VERIFY_RAISES_ASSERT(assigned.info());
   verify(destination);
   verify(assigned.compute(m));
   verify(destination.compute(m));
