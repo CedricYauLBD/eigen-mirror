@@ -147,7 +147,7 @@ class ForkJoinScheduler {
       std::forward<RightType>(right_thunk)();
     } else {
       for (int spins = 0; !right.done.load(std::memory_order_acquire);) {
-        if (typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record)) {
+        if (typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record, right.done)) {
           offer->run(offer->ctx);
           spins = 0;
         } else if (spins < kSpinsBeforeYield) {
