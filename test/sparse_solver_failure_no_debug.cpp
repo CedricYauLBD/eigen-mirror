@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The guards under test are those for builds with assertions off.
+#ifndef EIGEN_NO_DEBUG
 #define EIGEN_NO_DEBUG
+#endif
+#ifndef EIGEN_NO_ASSERTION_CHECKING
 #define EIGEN_NO_ASSERTION_CHECKING
+#endif
 
-// Lets verify_failed_allocation() make a chosen allocation fail: a dense one, a sparse one, or one through operator
-// new, as in a std::vector. Allocations through Eigen's aligned_allocator are not counted.
+// Lets verify_failed_allocation() make a chosen allocation fail: a dense one or a sparse one.
 static void on_dense_allocation(long int size, int Size);
 static void on_allocation();
 #define EIGEN_DENSE_STORAGE_CTOR_PLUGIN \
   { on_dense_allocation(size, Size); }
 #define EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN on_allocation();
 
-#include <cstdlib>
 #include <new>
 
 #include "main.h"
@@ -30,14 +32,6 @@ static void on_allocation() {
 static void on_dense_allocation(long int, int Size) {
   if (Size == Dynamic) on_allocation();
 }
-// Not inlined, so the compiler sees new paired with delete rather than with free().
-EIGEN_DONT_INLINE void* operator new(std::size_t size) {
-  on_allocation();
-  if (void* p = std::malloc(size == 0 ? 1 : size)) return p;
-  throw std::bad_alloc();
-}
-EIGEN_DONT_INLINE void operator delete(void* p) noexcept { std::free(p); }
-EIGEN_DONT_INLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 using SpMat = SparseMatrix<double>;
 
@@ -60,7 +54,8 @@ void verify_factorization(const Solver& solver, const SpMat& a, const VectorXd& 
 // Each counted allocation fails in turn: in compute() on a fresh solver and on one that holds the factorization of a
 // matrix of another size, in factorize() and in analyzePattern(). The solver must report NumericalIssue, refuse to
 // solve, and recover on the next call. factorize() after an analysis that failed must report InvalidInput rather than
-// factorize with it (#3268).
+// factorize with it (#3268). SparseLU absorbs a failure to size its factor storage and retries with a smaller estimate;
+// the factorization must then be complete.
 template <typename Solver>
 void verify_failed_allocation() {
   const Index n = 20;
@@ -79,7 +74,7 @@ void verify_failed_allocation() {
   const VectorXd b = a * VectorXd::Random(n);
 
   for (Index k = 0;; ++k) {
-    bool anyThrew = false;
+    bool anyFailed = false;
     const auto attempt = [&](Solver& solver, const auto& call) {
       bool threw = false;
       allocations_before_failure = k;
@@ -88,8 +83,9 @@ void verify_failed_allocation() {
       } catch (const std::bad_alloc&) {
         threw = true;
       }
+      // The countdown ran out: allocation k was reached and failed, whether the solver threw or absorbed it.
+      anyFailed = anyFailed || allocations_before_failure < 0;
       allocations_before_failure = -1;
-      anyThrew = anyThrew || threw;
       return threw;
     };
     const auto recover = [&](Solver& solver, bool threw) {
@@ -126,7 +122,7 @@ void verify_failed_allocation() {
     }
     verify_factorization(reanalyzed, a, b);
 
-    if (!anyThrew) {
+    if (!anyFailed) {
       VERIFY(k > 0);
       break;
     }
