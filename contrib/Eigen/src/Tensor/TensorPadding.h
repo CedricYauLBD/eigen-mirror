@@ -204,10 +204,10 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
     TensorOpCost cost = m_impl.costPerCoeff(vectorized);
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       EIGEN_UNROLL_LOOP
-      for (int i = 0; i < NumDims; ++i) updateCostPerDimension(cost, i, i == 0);
+      for (std::size_t i = 0; i < NumDims; ++i) updateCostPerDimension(cost, i, i == 0);
     } else {
       EIGEN_UNROLL_LOOP
-      for (int i = NumDims - 1; i >= 0; --i) updateCostPerDimension(cost, i, i == NumDims - 1);
+      for (std::size_t i = NumDims; i > 0; --i) updateCostPerDimension(cost, i - 1, i == NumDims);
     }
     return cost;
   }
@@ -474,9 +474,9 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
     return internal::index_pair_second_statically_eq<PaddingDimensions>(dim_index, 0);
   }
 
-  void updateCostPerDimension(TensorOpCost& cost, int i, bool first) const {
+  void updateCostPerDimension(TensorOpCost& cost, std::size_t i, bool first) const {
     const double in = static_cast<double>(m_impl.dimensions()[i]);
-    const double out = in + m_padding[i].first + m_padding[i].second;
+    const double out = static_cast<double>(m_dimensions[i]);
     if (out == 0) return;
     const double reduction = in / out;
     cost *= reduction;
