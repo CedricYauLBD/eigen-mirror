@@ -1294,7 +1294,7 @@ class aligned_allocator {
 #endif
 #elif EIGEN_COMP_MSVC
 #if EIGEN_ARCH_i386_OR_x86_64
-#define EIGEN_CPUID(abcd, func, id) __cpuidex((int*)abcd, func, id)
+#define EIGEN_CPUID(abcd, func, id) __cpuidex((int*)abcd, static_cast<int>(func), id)
 #endif
 #endif
 #endif
