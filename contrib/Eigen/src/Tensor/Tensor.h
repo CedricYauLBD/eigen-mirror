@@ -91,7 +91,9 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
   struct isOfNormalIndex {
     static constexpr bool is_array = std::is_base_of<array<Index, NumIndices>, CustomIndices>::value;
     static constexpr bool is_int = NumTraits<CustomIndices>::IsInteger;
-    static constexpr bool value = is_array | is_int;
+    static constexpr bool is_TensorIndex =
+        std::is_base_of<TensorIndexBase, internal::remove_all_t<CustomIndices>>::value;
+    static constexpr bool value = is_array | is_int | is_TensorIndex;
   };
 
  public:
@@ -178,7 +180,7 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     return m_storage.data()[index];
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   inline const Scalar& operator()(Index firstIndex, Index secondIndex, IndexTypes... otherIndices) const {
     // The number of indices used to access a tensor coefficient must be equal to the rank of the tensor.
     EIGEN_STATIC_ASSERT(sizeof...(otherIndices) + 2 == NumIndices, YOU_MADE_A_PROGRAMMING_MISTAKE)
@@ -213,13 +215,16 @@ class Tensor : public TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexTyp
     return coeff(index);
   }
 
-  template <typename... IndexTypes>
+  template <typename... IndexTypes, std::enable_if_t<!internal::has_tensor_index<IndexTypes...>::value, bool> = true>
   inline Scalar& operator()(Index firstIndex, Index secondIndex, IndexTypes... otherIndices) {
     // The number of indices used to access a tensor coefficient must be equal to the rank of the tensor.
     EIGEN_STATIC_ASSERT(sizeof...(otherIndices) + 2 == NumIndices, YOU_MADE_A_PROGRAMMING_MISTAKE)
     eigen_assert(internal::indices_fit<Index>(otherIndices...));
     return operator()(array<Index, NumIndices>{{firstIndex, secondIndex, static_cast<Index>(otherIndices)...}});
   }
+
+  // Einstein notation
+  using TensorBase<Tensor<Scalar_, NumIndices_, Options_, IndexType_>>::operator();
 
   // normal indices
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar& operator()(const array<Index, NumIndices>& indices) {
