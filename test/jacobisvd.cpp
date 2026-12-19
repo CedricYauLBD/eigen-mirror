@@ -626,8 +626,9 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_48((jacobisvd_thin_full_options<MatrixXd>(
       MatrixXd(internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 2),
                internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 2)))));
-  // Five parts, because under QEMU's SVE and SME emulation the six preconditioners together reach CI's 3000 s
-  // per-test timeout, and the thin and full options of one preconditioner are the slowest test of those jobs.
+  // Five parts: one per PreconditionSquareMatrix setting of the column-pivoting and Householder preconditioners and
+  // one for full pivoting, because under QEMU's SVE and SME emulation they together reach CI's 3000 s per-test
+  // timeout.
   const int cd_rows = internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 3);
   const int cd_cols = internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 3);
   TEST_SET_BUT_UNUSED_VARIABLE(cd_rows);

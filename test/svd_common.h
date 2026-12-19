@@ -155,10 +155,11 @@ void svd_least_square(const MatrixType& m, SvdType& svd) {
     // per neighbor instead of a product.
     RhsType r_y(r.rows(), r.cols());
     Matrix<Scalar, 1, Dynamic> dx(x.cols());
+    const RealScalar deltas[] = {2 * NumTraits<RealScalar>::epsilon(), -2 * NumTraits<RealScalar>::epsilon()};
     for (Index k = 0; k < x.rows(); ++k) {
       using std::abs;
 
-      for (RealScalar delta : {2 * NumTraits<RealScalar>::epsilon(), -2 * NumTraits<RealScalar>::epsilon()}) {
+      for (const RealScalar& delta : deltas) {
         dx = delta * x.row(k);
         r_y = r;
         r_y.noalias() += m.col(k) * dx;
