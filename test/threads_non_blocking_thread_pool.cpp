@@ -613,10 +613,12 @@ static void test_parallel_for_on_full_queue() {
   VERIFY_IS_EQUAL(sum.load(), n);
 }
 
-// ParallelFor started one level below the nesting limit, so that the right half of every fork is parked. A waiter
-// must get back the task that it parked: when it gets an older one, a larger part of the range, each wait stacks
-// another part of the loop on top of it and the stack grows with the number of iterations instead of their logarithm.
-static void test_parallel_for_at_inline_limit() {
+// ParallelFor started `nesting` in-place runs deep. From one level below the nesting limit on, the right half of every
+// fork is parked. A waiter must get back the task that it parked: when it gets an older one, a larger part of the
+// range, each wait stacks another part of the loop on top of it and the stack grows with the number of iterations
+// instead of their logarithm. At a multiple of the limit the root of the loop is parked too, and ParallelFor must run
+// it before it blocks.
+static void test_parallel_for_at_inline_limit(int nesting) {
   FullPool pool;
   const Index n = 1024;
   std::atomic<Index> sum(0);
@@ -636,7 +638,7 @@ static void test_parallel_for_at_inline_limit() {
         },
         &pool.tp);
   };
-  run_with_watchdog([&]() { deep(kInlineLimit - 1); });
+  run_with_watchdog([&]() { deep(nesting); });
   VERIFY_IS_EQUAL(sum.load(), n);
   // Depth first, the frames of the loop take a few KiB; oldest first they took about 200 bytes per iteration.
   // AddressSanitizer's stack-use-after-return detection moves `start` to a fake stack, off the call stack.
@@ -646,6 +648,46 @@ static void test_parallel_for_at_inline_limit() {
 }
 
 #ifdef EIGEN_THREAD_LOCAL
+// ParallelFor takes back only its own root. An older task that the calling thread has parked stays parked while the
+// loop runs on a worker, and runs when the nesting unwinds.
+static void test_parallel_for_leaves_older_parked_task() {
+  const Index n = 1024;
+  std::atomic<bool> release_one(false), release_all(false), claimed(false);
+  std::atomic<int> started(0), fillers(0), parked_runs(0), parked_runs_after_loop(-1);
+  std::atomic<Index> sum(0);
+  ThreadPool tp(2);
+  for (int i = 0; i < 2; ++i) {
+    tp.Schedule([&]() {
+      ++started;
+      spin_wait([&] { return release_one.load(); });
+      if (claimed.exchange(true)) spin_wait([&] { return release_all.load(); });
+    });
+  }
+  VERIFY(spin_wait([&] { return started.load() == 2; }));
+  for (int queue = 0; queue < 2; ++queue) {
+    for (int i = 0; i < kFillers; ++i) tp.ScheduleWithHint([&]() { ++fillers; }, queue, queue + 1);
+  }
+  std::function<void(int)> deep = [&](int levels) {
+    if (levels > 0) {
+      tp.Schedule([&, levels]() { deep(levels - 1); });
+      return;
+    }
+    tp.Schedule([&]() { ++parked_runs; });  // Nested at the limit with both queues full: parked.
+    // One worker goes on to empty both queues, so the root of the loop finds room in one.
+    release_one = true;
+    spin_wait([&] { return fillers.load() == 2 * kFillers; });
+    ForkJoinScheduler::ParallelFor(
+        0, n, 1, [&](Index start, Index end) { sum += end - start; }, &tp);
+    parked_runs_after_loop = parked_runs.load();
+  };
+  run_with_watchdog([&]() { deep(kInlineLimit); });
+  release_all = true;
+  VERIFY_IS_EQUAL(fillers.load(), 2 * kFillers);
+  VERIFY_IS_EQUAL(sum.load(), n);
+  VERIFY_IS_EQUAL(parked_runs_after_loop.load(), 0);
+  VERIFY_IS_EQUAL(parked_runs.load(), 1);
+}
+
 // A closure that signals from its destructor signals as soon as it has run, not when the chain that it started ends.
 // The parked task waits for that signal. libc++ keeps a closure of up to two words inside the std::function and moves
 // it by copying, so every moved-from std::function and task on the way to the outermost run holds a copy;
@@ -733,8 +775,11 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_wait_for_child_at_depth(kInlineLimit - 1));
   CALL_SUBTEST(test_fork_join_recursion_beyond_inline_limit());
   CALL_SUBTEST(test_parallel_for_on_full_queue());
-  CALL_SUBTEST(test_parallel_for_at_inline_limit());
+  for (int nesting : {kInlineLimit - 1, kInlineLimit, kInlineLimit + 1, 2 * kInlineLimit}) {
+    CALL_SUBTEST(test_parallel_for_at_inline_limit(nesting));
+  }
 #ifdef EIGEN_THREAD_LOCAL
+  CALL_SUBTEST(test_parallel_for_leaves_older_parked_task());
   CALL_SUBTEST(test_fork_join_recursion_across_pools());
   CALL_SUBTEST(test_parked_tasks_do_not_outlive_their_pool());
   CALL_SUBTEST(test_closure_destroyed_before_parked_tasks_run(true));

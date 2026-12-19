@@ -31,6 +31,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   struct DeferredTasks {
     DeferredTasks(const ThreadPoolTempl* owner, DeferredTasks* below) : pool(owner), prev(below) {}
     bool Empty() const { return tasks_.empty(); }
+    std::size_t Size() const { return tasks_.size(); }
     void Push(Task&& t) { tasks_.push_back(std::move(t)); }
     Task Pop() {
       Task t = std::move(tasks_.back());
@@ -472,6 +473,17 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     while (frame != nullptr && frame->pool != this) frame = frame->prev;
     return frame;
   }
+
+  // For ForkJoinScheduler::ParallelFor(), which schedules a task and then blocks until it has run. If Schedule() parked
+  // the task, no other thread can run it; this pool then has one more task parked on the calling thread's stack, and
+  // PopParkedTask() returns that task.
+  friend class ForkJoinScheduler;
+  std::size_t NumParkedTasks() {
+    const DeferredTasks* frame = FindDeferred(GetPerThread());
+    return frame != nullptr ? frame->Size() : 0;
+  }
+  // Requires NumParkedTasks() > 0.
+  Task PopParkedTask() { return FindDeferred(GetPerThread())->Pop(); }
 
   Environment env_;
   const int num_threads_;
