@@ -167,6 +167,11 @@ struct ThreadPoolDevice {
 
     // Compute block size and total count of blocks.
     ParallelForBlock block = CalculateParallelForBlock(n, cost, block_align);
+    // A single block schedules nothing, so a throw from it can unwind.
+    if (block.count == 1) {
+      f(0, n);
+      return;
+    }
 
     // Recursively divide size into halves until we reach block_size.
     // Division code rounds mid to block_size, so we are guaranteed to get
@@ -208,6 +213,12 @@ struct ThreadPoolDevice {
 
     // Compute block size and total count of blocks.
     ParallelForBlock block = CalculateParallelForBlock(n, cost, block_align);
+    // A single block schedules nothing, so a throw from it can unwind.
+    if (block.count == 1) {
+      f(0, n);
+      done();
+      return;
+    }
 
     ParallelForAsyncContext* const ctx =
         new ParallelForAsyncContext(block.count, block.size, pool_, std::move(f), std::move(done));
