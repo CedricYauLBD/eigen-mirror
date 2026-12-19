@@ -146,7 +146,7 @@ def test_gate_macros():
         assert gate_macros("Eigen/M", "Eigen/src/M/NotA.h", tmp) == []
         assert gate_macros("Eigen/M", "Eigen/src/M/CD.h", tmp) == []
         with open(os.path.join(tmp, "Eigen", "N"), "w") as handle:
-            handle.write("#ifdef EIGEN_X_DEFAULT\n"
+            handle.write("#if defined EIGEN_X_DEFAULT\n"
                          "#include \"src/N/X.h\"\n"
                          "#elif defined EIGEN_Y_DEFAULT\n"
                          "#include \"src/N/Y.h\"\n"

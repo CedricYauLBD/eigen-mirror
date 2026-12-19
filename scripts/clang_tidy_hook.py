@@ -371,7 +371,7 @@ def main():
     mode.add_argument("--diff", metavar="BASE", help="lint lines added since merge-base(BASE, HEAD)")
     add_hook_arguments(mode)
     mode.add_argument("--gate-macros", nargs=2, metavar=("UMBRELLA", "HEADER"),
-                      help="print the EIGEN_USE_* macros UMBRELLA needs defined to include HEADER, one per line")
+                      help="print the backend macros UMBRELLA needs defined to include HEADER, one per line")
     parser.add_argument("-b", "--binary", metavar="CLANG_TIDY",
                         help="clang-tidy executable to use, as a PATH name or a full path "
                              "(e.g. clang-tidy-19 from LLVM's version-suffixed packages); "
