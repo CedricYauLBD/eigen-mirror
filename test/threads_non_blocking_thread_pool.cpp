@@ -359,6 +359,29 @@ static void test_maybe_get_task_from_other_pool() {
   VERIFY_IS_EQUAL(taken.load(), 0);
 }
 
+// A pool that overrides only ScheduleWithHint() sees the tasks given to Schedule() as well.
+struct HintCountingPool : ThreadPool {
+  explicit HintCountingPool(int num_threads) : ThreadPool(num_threads) {}
+  void ScheduleWithHint(std::function<void()> fn, int start, int limit) override {
+    ++hinted;
+    ThreadPool::ScheduleWithHint(std::move(fn), start, limit);
+  }
+  std::atomic<int> hinted{0};
+};
+
+static void test_schedule_goes_through_schedule_with_hint() {
+  std::atomic<int> ran(0);
+  {
+    HintCountingPool tp(2);
+    tp.Schedule([&]() { ++ran; });
+    static_cast<ThreadPoolInterface&>(tp).Schedule([&]() { ++ran; });
+    VERIFY_IS_EQUAL(tp.hinted.load(), 2);
+    tp.ScheduleWithHint([&]() { ++ran; }, 0, 1);
+    VERIFY_IS_EQUAL(tp.hinted.load(), 3);
+  }
+  VERIFY_IS_EQUAL(ran.load(), 3);
+}
+
 // Creates no threads, so that a missing assertion does not start kMaxWaiters + 1 of them.
 struct NoThreadEnvironment : StlThreadEnvironment {
   struct EnvThread {
@@ -764,6 +787,7 @@ EIGEN_DECLARE_TEST(threads_non_blocking_thread_pool) {
   CALL_SUBTEST(test_cancel_races_with_idle_workers());
   CALL_SUBTEST(test_pool_partitions());
   CALL_SUBTEST(test_maybe_get_task_from_other_pool());
+  CALL_SUBTEST(test_schedule_goes_through_schedule_with_hint());
   CALL_SUBTEST(test_thread_count_limit());
   CALL_SUBTEST(test_inline_chain_from_worker());
   CALL_SUBTEST(test_inline_chain_overflows_to_other_queue());

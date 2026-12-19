@@ -154,7 +154,11 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     }
   }
 
-  void Schedule(std::function<void()> fn) EIGEN_OVERRIDE { ScheduleImpl(fn, 0, num_threads_); }
+  // Goes through the virtual ScheduleWithHint(), so that a derived pool that overrides only that function sees every
+  // task. std::exchange() empties `fn`, which a move alone might not; see ScheduleImpl().
+  void Schedule(std::function<void()> fn) EIGEN_OVERRIDE {
+    ScheduleWithHint(std::exchange(fn, nullptr), 0, num_threads_);
+  }
 
   void ScheduleWithHint(std::function<void()> fn, int start, int limit) override { ScheduleImpl(fn, start, limit); }
 
