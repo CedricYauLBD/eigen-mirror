@@ -97,22 +97,6 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
     const double* a = _a.coeffs().data();
     Packet2d b_xy = be.template packet<BAlignment, Packet2d>(0);
     Packet2d b_zw = be.template packet<BAlignment, Packet2d>(2);
-#if defined(EIGEN_VECTORIZE_AVX) && EIGEN_COMP_GNUC_STRICT
-    // The sums of the Packet2d kernel below on one Packet4d, with their signs and swaps moved to the factors from b:
-    //   res = ww*[x y z w] + yy*[z w -x -y] + zz*[-y x w -z] + xx*[w -z y -x]
-    // The result is one store, so a load of any width forwards from it. Enabled where it was measured to pay.
-    const double neg_zero = numext::bit_cast<double>(0x8000000000000000ull);
-    // Built from b_xy and b_zw, not from a Packet4d load of b, so that both kernels load b the same way.
-    const Packet4d b_xyzw = _mm256_insertf128_pd(_mm256_castpd128_pd256(b_xy), b_zw, 1);
-    const Packet4d b_zwxy = _mm256_insertf128_pd(_mm256_castpd128_pd256(b_zw), b_xy, 1);
-    const Packet4d b_yxwz = _mm256_permute_pd(b_xyzw, 5);
-    const Packet4d b_wzyx = _mm256_permute_pd(b_zwxy, 5);
-    const Packet4d t1 = pmadd(pset1<Packet4d>(a[3]), b_xyzw,
-                              pmul(pset1<Packet4d>(a[1]), pxor(b_zwxy, _mm256_setr_pd(0.0, 0.0, neg_zero, neg_zero))));
-    const Packet4d t2 = pmadd(pset1<Packet4d>(a[2]), pxor(b_yxwz, _mm256_setr_pd(neg_zero, 0.0, 0.0, neg_zero)),
-                              pmul(pset1<Packet4d>(a[0]), pxor(b_wzyx, _mm256_setr_pd(0.0, neg_zero, 0.0, neg_zero))));
-    pstoret<double, Packet4d, ResAlignment>(&res.x(), padd(t1, t2));
-#else
     Packet2d a_xx = pset1<Packet2d>(a[0]);
     Packet2d a_yy = pset1<Packet2d>(a[1]);
     Packet2d a_zz = pset1<Packet2d>(a[2]);
@@ -138,7 +122,6 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
     t1 = pmsub(a_ww, b_zw, pmul(a_yy, b_xy));
     t2 = pmadd(a_zz, b_zw, pmul(a_xx, b_xy));
     pstoret<double, Packet2d, ResAlignment>(&res.z(), preverse(paddsub(preverse(t1), t2)));
-#endif
 
     return res;
   }
