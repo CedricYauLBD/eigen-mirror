@@ -396,7 +396,11 @@ void mapQuaternion(void) {
   VERIFY_IS_APPROX(mcq3 * mq2, q3 * q2);
 
   // An aligned Map promises 16 bytes, and this one is aligned to no more. A kernel that loads a whole quaternion
-  // must not assume the alignment of a plain one.
+  // must not assume the alignment of a plain one, so the Map's traits must not report it.
+  VERIFY_IS_EQUAL(int(internal::traits<MQuaternionA>::Alignment), int(Aligned));
+  VERIFY_IS_EQUAL(int(internal::traits<MCQuaternionA>::Alignment), int(Aligned));
+  VERIFY_IS_EQUAL(int(internal::traits<MQuaternionUA>::Alignment), 0);
+  VERIFY_IS_EQUAL(int(internal::traits<MCQuaternionUA>::Alignment), 0);
   EIGEN_ALIGN_TO_BOUNDARY(64) Scalar array4[16];
   MQuaternionA mq4(array4 + 16 / sizeof(Scalar));
   mq4 = mq1;
