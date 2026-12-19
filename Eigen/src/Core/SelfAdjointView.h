@@ -341,9 +341,9 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
 
   /////////// Cholesky module ///////////
 
-  LLT<PlainObject, UpLo> llt() const;
-  LDLT<PlainObject, UpLo> ldlt() const;
-  BunchKaufman<PlainObject, UpLo> bunchKaufman() const;
+  LLT<PlainObject, static_cast<int>(UpLo)> llt() const;
+  LDLT<PlainObject, static_cast<int>(UpLo)> ldlt() const;
+  BunchKaufman<PlainObject, static_cast<int>(UpLo)> bunchKaufman() const;
 
   /////////// Eigenvalue module ///////////
 
@@ -416,7 +416,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void selfadjoint_mirror_barrier<true, doub
 }
 #endif
 
-template <int UpLo, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
+template <unsigned int UpLo, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
           int Version>
 class triangular_dense_assignment_kernel<UpLo, SelfAdjoint, SetOpposite, DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor,
                                          Version>
