@@ -398,7 +398,7 @@ class SparseMatrixBase : public EigenBase<Derived> {
   Derived& operator*=(const SparseMatrixBase<OtherDerived>& other);
 
   template <int Mode>
-  inline const TriangularView<const Derived, Mode> triangularView() const;
+  inline const TriangularView<const Derived, static_cast<unsigned int>(Mode)> triangularView() const;
 
   template <unsigned int UpLo>
   struct SelfAdjointViewReturnType {
