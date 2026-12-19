@@ -485,7 +485,7 @@ struct TensorEvaluator<const TensorSlicingOp<StartIndices, Sizes, ArgType>, Devi
       return rslt;
     } else {
       EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-      std::remove_const_t<CoeffReturnType> values[packetSize];
+      std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(packetSize)];
       values[0] = m_impl.coeff(inputIndices[0]);
       values[packetSize - 1] = m_impl.coeff(inputIndices[1]);
       EIGEN_UNROLL_LOOP
@@ -585,9 +585,9 @@ struct TensorEvaluator<const TensorSlicingOp<StartIndices, Sizes, ArgType>, Devi
     return inputIndex;
   }
 
-  array<Index, NumDims> m_outputStrides;
-  array<internal::TensorIntDivisor<Index>, NumDims> m_fastOutputStrides;
-  array<Index, NumDims> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<internal::TensorIntDivisor<Index>, static_cast<std::size_t>(NumDims)> m_fastOutputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
   TensorEvaluator<ArgType, Device> m_impl;
   const Device EIGEN_DEVICE_REF m_device;
   Dimensions m_dimensions;
@@ -676,7 +676,7 @@ struct TensorEvaluator<TensorSlicingOp<StartIndices, Sizes, ArgType>, Device>
       this->m_impl.template writePacket<StoreMode>(inputIndices[0], x);
     } else {
       EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-      CoeffReturnType values[packetSize];
+      CoeffReturnType values[static_cast<std::size_t>(packetSize)];
       internal::pstore<CoeffReturnType, PacketReturnType>(values, x);
       this->m_impl.coeffRef(inputIndices[0]) = values[0];
       this->m_impl.coeffRef(inputIndices[1]) = values[packetSize - 1];
@@ -855,7 +855,7 @@ struct TensorEvaluator<const TensorStridingSlicingOp<StartIndices, StopIndices, 
     Index inner_pos;
     const Index base = srcCoeffInner(index, inner_pos);
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     if (inner_pos + PacketSize <= inner_size) {
       const Index inner_stride = m_inputStrides[inner_dim];
       if (inner_stride == 1) {
@@ -981,9 +981,9 @@ struct TensorEvaluator<const TensorStridingSlicingOp<StartIndices, StopIndices, 
 #endif
   }
 
-  array<Index, NumDims> m_outputStrides;
-  array<internal::TensorIntDivisor<Index>, NumDims> m_fastOutputStrides;
-  array<Index, NumDims> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<internal::TensorIntDivisor<Index>, static_cast<std::size_t>(NumDims)> m_fastOutputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
   bool m_is_identity;
   TensorEvaluator<ArgType, Device> m_impl;
   const Device EIGEN_DEVICE_REF m_device;

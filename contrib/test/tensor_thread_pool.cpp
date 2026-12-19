@@ -1980,11 +1980,12 @@ void test_contraction_direct_eval_hook() {
 // A kernel that reads its operands through the mappers of the hook computes what the declined contraction does. The
 // hook runs before the evaluator chooses a path, and `path` is the one that this shape takes without it.
 template <int Layout, int LDims, int RDims, int ContractDims>
-void verify_direct_eval_matches_declined(const Eigen::array<Index, LDims>& lhs_dims,
-                                         const Eigen::array<Index, RDims>& rhs_dims,
-                                         const Eigen::array<Tensor<float, 1>::DimensionPair, ContractDims>& dims,
-                                         const Eigen::array<Index, LDims + RDims - 2 * ContractDims>& result_dims,
-                                         DeclinedPath path) {
+void verify_direct_eval_matches_declined(
+    const Eigen::array<Index, static_cast<std::size_t>(LDims)>& lhs_dims,
+    const Eigen::array<Index, static_cast<std::size_t>(RDims)>& rhs_dims,
+    const Eigen::array<Tensor<float, 1>::DimensionPair, static_cast<std::size_t>(ContractDims)>& dims,
+    const Eigen::array<Index, static_cast<std::size_t>(LDims + RDims - 2 * ContractDims)>& result_dims,
+    DeclinedPath path) {
   const ScopedCacheSizes cache_sizes;
   const PoolDevice pool(4);
   Tensor<DirectEvalScalar, LDims, Layout> lhs(lhs_dims);

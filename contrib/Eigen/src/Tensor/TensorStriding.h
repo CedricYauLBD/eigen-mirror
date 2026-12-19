@@ -145,7 +145,7 @@ struct TensorEvaluator<const TensorStridingOp<Strides, ArgType>, Device> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketReturnType loadInnerRun(Index base, Index inner_stride,
                                                                       std::false_type) const {
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = m_impl.coeff(base + i * inner_stride);
@@ -171,7 +171,7 @@ struct TensorEvaluator<const TensorStridingOp<Strides, ArgType>, Device> {
     // The packet crosses an inner-run boundary, so every lane needs its own
     // index mapping.
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = coeff(index + i);
@@ -247,8 +247,8 @@ struct TensorEvaluator<const TensorStridingOp<Strides, ArgType>, Device> {
 
   Dimensions m_dimensions;
   bool m_is_identity;
-  array<Index, NumDims> m_outputStrides;
-  array<Index, NumDims> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
   TensorEvaluator<ArgType, Device> m_impl;
 };
 
@@ -287,7 +287,8 @@ struct TensorEvaluator<TensorStridingOp<Strides, ArgType>, Device>
   // coefficients starting at `base` and stepping by `inner_stride`.
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void storeInnerRun(Index base, Index inner_stride, const PacketReturnType& x,
                                                            std::false_type) const {
-    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment) Scalar values[PacketSize];
+    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
+    Scalar values[static_cast<std::size_t>(PacketSize)];
     internal::pstore<Scalar, PacketReturnType>(values, x);
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
@@ -320,7 +321,8 @@ struct TensorEvaluator<TensorStridingOp<Strides, ArgType>, Device>
 
     // The packet crosses an inner-run boundary, so every lane needs its own
     // index mapping.
-    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment) Scalar values[PacketSize];
+    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
+    Scalar values[static_cast<std::size_t>(PacketSize)];
     internal::pstore<Scalar, PacketReturnType>(values, x);
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {

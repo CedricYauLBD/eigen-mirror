@@ -537,7 +537,7 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
 
     // Output coordinates of the block's corner.
     const DSizes<Index, NumDims> output_strides = internal::strides<Layout>(m_dimensions);
-    array<Index, NumDims> coords;
+    array<Index, static_cast<std::size_t>(NumDims)> coords;
     Index remaining = desc.offset();
     EIGEN_IF_CONSTEXPR (is_col_major) {
       for (std::size_t i = NumDims; i > 1;) {
@@ -571,9 +571,9 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
 
     // Odometer over the remaining (batch etc.) dimensions, tracking the input
     // offset they contribute.
-    array<Index, NumDims> other_sizes;
-    array<Index, NumDims> other_src_stride;
-    array<Index, NumDims> other_count;
+    array<Index, static_cast<std::size_t>(NumDims)> other_sizes;
+    array<Index, static_cast<std::size_t>(NumDims)> other_src_stride;
+    array<Index, static_cast<std::size_t>(NumDims)> other_count;
     int num_other = 0;
     Index src_other = 0;
     {
@@ -684,7 +684,7 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
  protected:
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketReturnType packetWithPossibleZero(Index index) const {
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = coeff(index + i);

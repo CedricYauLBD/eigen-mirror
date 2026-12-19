@@ -264,7 +264,7 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
 
     // Initialize output block iterator state. Dimension in this array are
     // always in inner_most -> outer_most order (col major layout).
-    array<BlockIteratorState, NumDims - 1> it;
+    array<BlockIteratorState, static_cast<std::size_t>(NumDims - 1)> it;
     for (std::size_t i = 0; i + 1 < NumDims; ++i) {
       const std::size_t dim = IsColMajor ? i + 1 : NumDims - i - 2;
       it[i].count = 0;
@@ -314,7 +314,7 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
 
     // Keep track of current coordinates and padding in the output.
     DSizes<Index, NumDims> output_coord = output_offsets;
-    array<bool, NumDims> output_padded;
+    array<bool, static_cast<std::size_t>(NumDims)> output_padded;
     for (std::size_t dim = 0; dim < NumDims; ++dim) {
       output_padded[dim] = isPaddingAtIndexForDim(output_coord[dim], dim);
     }
@@ -618,7 +618,7 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketReturnType packetWithPossibleZero(Index index) const {
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = coeff(index + i);
@@ -628,8 +628,8 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
   }
 
   Dimensions m_dimensions;
-  array<Index, NumDims + 1> m_outputStrides;
-  array<Index, NumDims> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims + 1)> m_outputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
   TensorEvaluator<ArgType, Device> m_impl;
   PaddingDimensions m_padding;
 

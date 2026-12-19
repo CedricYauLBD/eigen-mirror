@@ -717,7 +717,7 @@ struct TensorEvaluator<const internal::TensorBlockView<Scalar_, NumDims, Layout_
     if (m_expression.data() || srcCoeff(index + PacketSize - 1) == first + PacketSize - 1) {
       return internal::ploadu<PacketReturnType>(m_expression.rawData() + first);
     }
-    EIGEN_ALIGN_MAX Scalar values[PacketSize];
+    EIGEN_ALIGN_MAX Scalar values[static_cast<std::size_t>(PacketSize)];
     for (int i = 0; i < PacketSize; ++i) values[i] = coeff(index + i);
     return internal::ploadu<PacketReturnType>(values);
   }
@@ -730,7 +730,7 @@ struct TensorEvaluator<const internal::TensorBlockView<Scalar_, NumDims, Layout_
  private:
   XprType m_expression;
   Dimensions m_output_strides;
-  array<internal::TensorIntDivisor<Index>, NumDims> m_divisors;
+  array<internal::TensorIntDivisor<Index>, static_cast<std::size_t>(NumDims)> m_divisors;
 };
 
 template <typename Scalar, int Layout, typename Index, typename Device>
@@ -1393,7 +1393,7 @@ class TensorBlockIO {
     IndexType input_offset = src.offset;
     IndexType output_offset = dst.offset;
 
-    constexpr int at_least_1_dim = NumDims <= 1 ? 1 : NumDims - 1;
+    constexpr std::size_t at_least_1_dim = NumDims <= 1 ? 1 : NumDims - 1;
     array<BlockIteratorState, at_least_1_dim> it;
 
     // Initialize block iterator state. Squeeze away any dimension of size 1.
@@ -1850,7 +1850,7 @@ class TensorBlockAssignment {
 
     // Initialize output block iterator state. Dimension in this array are
     // always in inner_most -> outer_most order (col major layout).
-    array<BlockIteratorState, NumDims> it;
+    array<BlockIteratorState, static_cast<std::size_t>(NumDims)> it;
 
     std::size_t idx = 0;  // currently initialized iterator state index
     for (std::size_t i = num_squeezed_dims; i + 1 != end_dim; ++i) {

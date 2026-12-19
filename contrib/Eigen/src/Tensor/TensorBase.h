@@ -697,6 +697,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorScanOp<Reducer, const Derived>(derived(), axis, exclusive, reducer);
     }
 
+  private:
+    using AllDimensions = DimensionList<Index, static_cast<std::size_t>(NumDimensions)>;
+
+  public:
     // Reductions.
     template <typename Dims> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
     const TensorReductionOp<internal::SumReducer<CoeffReturnType>, const Dims, const Derived>
@@ -704,10 +708,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorReductionOp<internal::SumReducer<CoeffReturnType>, const Dims, const Derived>(derived(), dims, internal::SumReducer<CoeffReturnType>());
     }
 
-    const TensorReductionOp<internal::SumReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorReductionOp<internal::SumReducer<CoeffReturnType>, const AllDimensions, const Derived>
     sum() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorReductionOp<internal::SumReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims, internal::SumReducer<CoeffReturnType>());
+      AllDimensions in_dims;
+      return TensorReductionOp<internal::SumReducer<CoeffReturnType>, const AllDimensions, const Derived>(derived(), in_dims, internal::SumReducer<CoeffReturnType>());
     }
 
     template <typename Dims> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -716,10 +720,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorReductionOp<internal::MeanReducer<CoeffReturnType>, const Dims, const Derived>(derived(), dims, internal::MeanReducer<CoeffReturnType>());
     }
 
-    const TensorReductionOp<internal::MeanReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorReductionOp<internal::MeanReducer<CoeffReturnType>, const AllDimensions, const Derived>
     mean() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorReductionOp<internal::MeanReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims, internal::MeanReducer<CoeffReturnType>());
+      AllDimensions in_dims;
+      return TensorReductionOp<internal::MeanReducer<CoeffReturnType>, const AllDimensions, const Derived>(derived(), in_dims, internal::MeanReducer<CoeffReturnType>());
     }
 
     template <typename Dims> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -728,10 +732,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorReductionOp<internal::ProdReducer<CoeffReturnType>, const Dims, const Derived>(derived(), dims, internal::ProdReducer<CoeffReturnType>());
     }
 
-    const TensorReductionOp<internal::ProdReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorReductionOp<internal::ProdReducer<CoeffReturnType>, const AllDimensions, const Derived>
     prod() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorReductionOp<internal::ProdReducer<CoeffReturnType>, const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims, internal::ProdReducer<CoeffReturnType>());
+      AllDimensions in_dims;
+      return TensorReductionOp<internal::ProdReducer<CoeffReturnType>, const AllDimensions, const Derived>(derived(), in_dims, internal::ProdReducer<CoeffReturnType>());
     }
 
     template <typename Dims,int NanPropagation=PropagateFast> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -741,10 +745,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
     }
 
     template <int NanPropagation=PropagateFast>
-    const TensorReductionOp<internal::MaxReducer<CoeffReturnType,NanPropagation>, const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorReductionOp<internal::MaxReducer<CoeffReturnType,NanPropagation>, const AllDimensions, const Derived>
     maximum() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorReductionOp<internal::MaxReducer<CoeffReturnType,NanPropagation>, const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims, internal::MaxReducer<CoeffReturnType,NanPropagation>());
+      AllDimensions in_dims;
+      return TensorReductionOp<internal::MaxReducer<CoeffReturnType,NanPropagation>, const AllDimensions, const Derived>(derived(), in_dims, internal::MaxReducer<CoeffReturnType,NanPropagation>());
     }
 
     template <typename Dims,int NanPropagation=PropagateFast> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -754,10 +758,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
     }
 
     template <int NanPropagation=PropagateFast>
-    const TensorReductionOp<internal::MinReducer<CoeffReturnType,NanPropagation>, const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorReductionOp<internal::MinReducer<CoeffReturnType,NanPropagation>, const AllDimensions, const Derived>
     minimum() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorReductionOp<internal::MinReducer<CoeffReturnType,NanPropagation>, const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims, internal::MinReducer<CoeffReturnType,NanPropagation>());
+      AllDimensions in_dims;
+      return TensorReductionOp<internal::MinReducer<CoeffReturnType,NanPropagation>, const AllDimensions, const Derived>(derived(), in_dims, internal::MinReducer<CoeffReturnType,NanPropagation>());
     }
 
     template <typename Dims> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -767,9 +771,9 @@ class TensorBase<Derived, ReadOnlyAccessors>
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
-    const TensorReductionOp<internal::AndReducer, const DimensionList<Index, NumDimensions>, const std::conditional_t<std::is_same<bool, CoeffReturnType>::value, Derived, TensorConversionOp<bool, const Derived> > >
+    const TensorReductionOp<internal::AndReducer, const AllDimensions, const std::conditional_t<std::is_same<bool, CoeffReturnType>::value, Derived, TensorConversionOp<bool, const Derived> > >
     all() const {
-      DimensionList<Index, NumDimensions> in_dims;
+      AllDimensions in_dims;
       return cast<bool>().reduce(in_dims, internal::AndReducer());
     }
 
@@ -780,35 +784,35 @@ class TensorBase<Derived, ReadOnlyAccessors>
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
-    const TensorReductionOp<internal::OrReducer, const DimensionList<Index, NumDimensions>, const std::conditional_t<std::is_same<bool, CoeffReturnType>::value, Derived, TensorConversionOp<bool, const Derived> > >
+    const TensorReductionOp<internal::OrReducer, const AllDimensions, const std::conditional_t<std::is_same<bool, CoeffReturnType>::value, Derived, TensorConversionOp<bool, const Derived> > >
     any() const {
-      DimensionList<Index, NumDimensions> in_dims;
+      AllDimensions in_dims;
       return cast<bool>().reduce(in_dims, internal::OrReducer());
     }
 
    EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
     const TensorPairReducerOp<
       internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >,
-      const array<Index, NumDimensions>, const Derived>
+      const array<Index, static_cast<std::size_t>(NumDimensions)>, const Derived>
     argmax() const {
-      array<Index, NumDimensions> in_dims;
+      array<Index, static_cast<std::size_t>(NumDimensions)> in_dims;
       for (Index d = 0; d < NumDimensions; ++d) in_dims[static_cast<std::size_t>(d)] = d;
       return TensorPairReducerOp<
         internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >,
-        const array<Index, NumDimensions>,
+        const array<Index, static_cast<std::size_t>(NumDimensions)>,
         const Derived>(derived(), internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >(), static_cast<Index>(-1), in_dims);
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
     const TensorPairReducerOp<
       internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >,
-      const array<Index, NumDimensions>, const Derived>
+      const array<Index, static_cast<std::size_t>(NumDimensions)>, const Derived>
     argmin() const {
-      array<Index, NumDimensions> in_dims;
+      array<Index, static_cast<std::size_t>(NumDimensions)> in_dims;
       for (Index d = 0; d < NumDimensions; ++d) in_dims[static_cast<std::size_t>(d)] = d;
       return TensorPairReducerOp<
         internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >,
-        const array<Index, NumDimensions>,
+        const array<Index, static_cast<std::size_t>(NumDimensions)>,
         const Derived>(derived(), internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >(), static_cast<Index>(-1), in_dims);
     }
 
@@ -850,10 +854,10 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorTraceOp<const Dims, const Derived>(derived(), dims);
     }
 
-    const TensorTraceOp<const DimensionList<Index, NumDimensions>, const Derived>
+    const TensorTraceOp<const AllDimensions, const Derived>
     trace() const {
-      DimensionList<Index, NumDimensions> in_dims;
-      return TensorTraceOp<const DimensionList<Index, NumDimensions>, const Derived>(derived(), in_dims);
+      AllDimensions in_dims;
+      return TensorTraceOp<const AllDimensions, const Derived>(derived(), in_dims);
     }
 
     template <typename Broadcast> EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
