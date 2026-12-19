@@ -634,7 +634,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
 
   // Subset of strides of the input tensor for the non-reduced dimensions.
   // Indexed by output dimensions.
-  static constexpr int NumPreservedStrides = max_n_1<NumOutputDims>::size;
+  static constexpr int NumPreservedStrides = (std::max)(NumOutputDims, 1);
 
   // For full reductions
 #if defined(EIGEN_USE_GPU) && (defined(EIGEN_GPUCC))
@@ -1024,7 +1024,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
         startInput += index * m_preservedStrides[0];
       }
     } else {
-      for (std::size_t i = 0; i + 1 < NumOutputDims; ++i) {
+      for (std::size_t i = 0; i + 1 < static_cast<std::size_t>(NumPreservedStrides); ++i) {
         // This is index_i in the output tensor.
         const Index idx = index / m_outputStrides[i];
         startInput += idx * m_preservedStrides[i];

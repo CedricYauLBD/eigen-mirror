@@ -45,14 +45,14 @@ static TensorBlockParams<NumDims> RandomBlock(DSizes<Index, NumDims> dims, Index
   DSizes<Index, NumDims> sizes(randomTensorDims<NumDims>(min, max));
 
   // Make sure that offset + size do not overflow dims.
-  for (std::size_t i = 0; i < NumDims; ++i) {
+  for (std::size_t i = 0; i != NumDims; ++i) {
     offsets[i] = numext::mini(dims[i] - 1, offsets[i]);
     sizes[i] = numext::mini(sizes[i], dims[i] - offsets[i]);
   }
 
   Index offset = 0;
   DSizes<Index, NumDims> strides = Eigen::internal::strides<Layout>(dims);
-  for (std::size_t i = 0; i < NumDims; ++i) {
+  for (std::size_t i = 0; i != NumDims; ++i) {
     offset += strides[i] * offsets[i];
   }
 
@@ -99,7 +99,7 @@ static TensorBlockParams<NumDims> SkewedInnerBlock(DSizes<Index, NumDims> dims) 
       offsets[i] = idx;
     }
   } else {
-    for (std::size_t i = 0; i + 1 < NumDims; ++i) {
+    for (std::size_t i = 0; i != (NumDims > 0 ? NumDims - 1 : 0); ++i) {
       const Index idx = index / strides[i];
       index -= idx * strides[i];
       offsets[i] = idx;
@@ -113,7 +113,7 @@ static TensorBlockParams<NumDims> SkewedInnerBlock(DSizes<Index, NumDims> dims) 
 template <int NumDims>
 static TensorBlockParams<NumDims> FixedSizeBlock(DSizes<Index, NumDims> dims) {
   DSizes<Index, NumDims> offsets;
-  for (std::size_t i = 0; i < NumDims; ++i) offsets[i] = 0;
+  for (std::size_t i = 0; i != NumDims; ++i) offsets[i] = 0;
 
   return {offsets, dims, TensorBlockDescriptor<NumDims, Index>(0, dims)};
 }
@@ -179,7 +179,7 @@ static void VerifyBlockEvaluator(const Expression& expr, GenBlockParams gen_bloc
       block = dst;
     } else {
       DSizes<Index, NumDims> offsets;
-      for (std::size_t i = 0; i < NumDims; ++i) offsets[i] = 0;
+      for (std::size_t i = 0; i != NumDims; ++i) offsets[i] = 0;
       block = dst.slice(offsets, block.dimensions());
     }
 

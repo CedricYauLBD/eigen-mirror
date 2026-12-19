@@ -76,7 +76,7 @@ EIGEN_STRONG_INLINE array<IndexType, NumDims> strides(const Dimensions& dimensio
   const auto result = strides_impl<Layout, IndexType, NumDims>(dimensions);
   // The innermost coordinate is the remainder and needs no division.
   EIGEN_UNROLL_LOOP
-  for (std::size_t i = 1; i < NumDims; ++i) {
+  for (std::size_t i = 1; i < (std::max)(NumDims, std::size_t(1)); ++i) {
     const std::size_t dim = static_cast<int>(Layout) == static_cast<int>(ColMajor) ? i : NumDims - 1 - i;
     if (result[dim] > 0) divisors[dim] = TensorIntDivisor<IndexType>(result[dim]);
   }
@@ -265,7 +265,7 @@ class TensorBlockDescriptor {
     static DestinationBufferKind kind(const TensorBlockDescriptor& desc, const Dimensions& strides) {
       const Dimensions& desc_dims = desc.dimensions();
       const Dimensions& desc_strides = internal::strides<Layout>(desc_dims);
-      for (std::size_t i = 0; i < NumDims; ++i) {
+      for (std::size_t i = 0; i != NumDims; ++i) {
         if (desc_dims[i] == 1) continue;
         if (desc_strides[i] != strides[i]) return kStrided;
       }
@@ -395,7 +395,7 @@ class TensorBlockMapper {
     // Note: we must not yield blocks with zero dimensions (recipe for
     // overflows/underflows, divisions by zero and NaNs later).
     if (tensor_size == 0) {
-      for (std::size_t i = 0; i < NumDims; ++i) {
+      for (std::size_t i = 0; i != NumDims; ++i) {
         m_block_dimensions[i] = 1;
       }
       m_total_block_count = 0;
@@ -408,7 +408,7 @@ class TensorBlockMapper {
       m_total_block_count = 1;
       // The only valid block index is `0`, and in this case we do not need
       // to compute real strides for tensor or blocks (see blockDescriptor).
-      for (std::size_t i = 0; i < NumDims; ++i) {
+      for (std::size_t i = 0; i != NumDims; ++i) {
         m_tensor_strides[i] = 0;
         m_block_strides[i] = 1;
       }
@@ -440,7 +440,7 @@ class TensorBlockMapper {
                        : static_cast<IndexType>(numext::pow(static_cast<float>(target_block_size),
                                                             1.0f / static_cast<float>(m_block_dimensions.rank())));
 
-      for (std::size_t i = 0; i < NumDims; ++i) {
+      for (std::size_t i = 0; i != NumDims; ++i) {
         // TODO(andydavis): Adjust the inner most 'block_dim_size' to make it
         // a multiple of the packet size. Note that reducing
         // 'block_dim_size' in this manner can increase the number of
@@ -474,7 +474,7 @@ class TensorBlockMapper {
 
     // Calculate block counts by dimension and total block count.
     DSizes<IndexType, NumDims> block_count;
-    for (std::size_t i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i != NumDims; ++i) {
       block_count[i] = numext::div_ceil(m_tensor_dimensions[i], m_block_dimensions[i]);
     }
     m_total_block_count = array_prod(block_count);
@@ -679,7 +679,7 @@ struct TensorEvaluator<const internal::TensorBlockView<Scalar_, NumDims, Layout_
   TensorEvaluator(const XprType& expression, const Device&)
       : m_expression(expression), m_output_strides(internal::strides<Layout>(expression.dimensions())) {
     if (!expression.data()) {
-      for (std::size_t i = 0; i < NumDims; ++i) {
+      for (std::size_t i = 0; i != NumDims; ++i) {
         m_divisors[i] = internal::TensorIntDivisor<Index>(numext::maxi(Index(1), m_output_strides[i]));
       }
     }
@@ -1834,7 +1834,8 @@ class TensorBlockAssignment {
 
     // Squeeze multiple inner dims into one if they are contiguous in `target`.
     std::size_t num_squeezed_dims = 0;
-    for (std::size_t i = 1; i < NumDims; ++i) {
+    constexpr std::size_t end_dim = NumDims > 0 ? NumDims : 1;
+    for (std::size_t i = 1; i != end_dim; ++i) {
       const std::size_t dim = is_col_major ? i : NumDims - i - 1;
       const IndexType target_stride = target.strides[dim];
 
@@ -1852,7 +1853,7 @@ class TensorBlockAssignment {
     array<BlockIteratorState, NumDims> it;
 
     std::size_t idx = 0;  // currently initialized iterator state index
-    for (std::size_t i = num_squeezed_dims; i + 1 < NumDims; ++i) {
+    for (std::size_t i = num_squeezed_dims; i + 1 != end_dim; ++i) {
       const std::size_t dim = is_col_major ? i + 1 : NumDims - i - 2;
 
       it[idx].count = 0;
