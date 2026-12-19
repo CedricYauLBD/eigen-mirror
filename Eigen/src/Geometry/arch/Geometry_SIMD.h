@@ -161,9 +161,8 @@ struct quat_conj<Architecture::Target, Derived, double> {
     // having everything in one register.
     const double arr[4] = {neg_zero, neg_zero, neg_zero, 0.0};
     const Packet4d mask = ploadu<Packet4d>(arr);
-    // The alignment of the coefficients, not traits<Derived>::Alignment: an aligned Map promises 16 bytes only.
-    const Packet4d q_xyzw = qe.template packet<evaluator<typename Derived::Coefficients>::Alignment, Packet4d>(0);
-    pstoret<double, Packet4d, ResAlignment>(&res.x(), pxor(mask, q_xyzw));
+    pstoret<double, Packet4d, ResAlignment>(&res.x(),
+                                            pxor(mask, qe.template packet<traits<Derived>::Alignment, Packet4d>(0)));
 #else
     const double arr1[2] = {neg_zero, neg_zero};
     const double arr2[2] = {neg_zero, 0.0};
