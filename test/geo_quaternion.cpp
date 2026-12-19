@@ -519,7 +519,8 @@ void quaternion_product_reference() {
   const Quaternion<Scalar> products[] = {qa * qb, qa * ub, qa * mb, ua * qb, ua * ub,
                                          ua * mb, ma * qb, ma * ub, ma * mb};
   for (const Quaternion<Scalar>& product : products) {
-    VERIFY((product.coeffs() - expected).cwiseAbs().maxCoeff() <= tolerance);
+    // A coefficient-wise comparison, so that a NaN in any coefficient fails.
+    VERIFY(((product.coeffs() - expected).array().abs() <= tolerance).all());
   }
 }
 
