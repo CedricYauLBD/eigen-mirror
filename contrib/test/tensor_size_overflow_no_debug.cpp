@@ -26,10 +26,11 @@ static void check_tensor_workspace_sizes() {
   TensorMap<Tensor<float, 1, ColMajor, std::ptrdiff_t>> large(nullptr, too_many);
   check_workspace_overflow(large.eval());
 
-  // A reshape can describe more coefficients than the evaluator's index type.
+  // A reshape can describe more coefficients than the evaluator's index type. Its evaluator's constructor rejects
+  // that, before the forced evaluation sizes a workspace.
   Tensor<float, 1, ColMajor, int> small(1);
   const array<long long, 2> shape{{65536, 65536}};
-  check_workspace_overflow(small.reshape(shape).eval());
+  VERIFY(evaluator_rejects_extents(small.reshape(shape).eval()));
 
   const array<int, 1> axis{{0}};
   // The real input fits, but its complex workspace does not.
