@@ -9,11 +9,13 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
-#ifndef EIGEN_GEOMETRY_SIMD_H
-#define EIGEN_GEOMETRY_SIMD_H
+#ifndef EIGEN_GEOMETRY_ARCH_DEFAULT_GEOMETRY_H
+#define EIGEN_GEOMETRY_ARCH_DEFAULT_GEOMETRY_H
 
 // IWYU pragma: private
-#include "../InternalHeaderCheck.h"
+#include "../../InternalHeaderCheck.h"
+
+// Kernels on 128-bit packets, written in the packet API. Eigen/Geometry enables them per backend.
 
 namespace Eigen {
 
@@ -21,11 +23,9 @@ namespace internal {
 
 template <class Derived, class OtherDerived>
 struct quat_product<Architecture::Target, Derived, OtherDerived, float> {
-  enum {
-    AAlignment = traits<Derived>::Alignment,
-    BAlignment = traits<OtherDerived>::Alignment,
-    ResAlignment = traits<Quaternion<float> >::Alignment
-  };
+  static constexpr int AAlignment = traits<Derived>::Alignment;
+  static constexpr int BAlignment = traits<OtherDerived>::Alignment;
+  static constexpr int ResAlignment = traits<Quaternion<float>>::Alignment;
   static inline Quaternion<float> run(const QuaternionBase<Derived>& _a, const QuaternionBase<OtherDerived>& _b) {
     evaluator<typename Derived::Coefficients> ae(_a.coeffs());
     evaluator<typename OtherDerived::Coefficients> be(_b.coeffs());
@@ -48,7 +48,7 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, float> {
 
 template <class Derived>
 struct quat_conj<Architecture::Target, Derived, float> {
-  enum { ResAlignment = traits<Quaternion<float> >::Alignment };
+  static constexpr int ResAlignment = traits<Quaternion<float>>::Alignment;
   static inline Quaternion<float> run(const QuaternionBase<Derived>& q) {
     evaluator<typename Derived::Coefficients> qe(q.coeffs());
     Quaternion<float> res;
@@ -84,34 +84,16 @@ struct cross3_impl<Architecture::Target, VectorLhs, VectorRhs, float, true> {
 
 #if (defined EIGEN_VECTORIZE_SSE) || (EIGEN_ARCH_ARM64)
 
-template <class Derived, class OtherDerived>
-struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
-  enum { BAlignment = traits<OtherDerived>::Alignment, ResAlignment = traits<Quaternion<double> >::Alignment };
+// The kernels for double are selected by QuatPacket, the packet that holds a whole quaternion. The primary templates
+// work on Packet2d. A backend with a wider packet specializes them on it, as ../AVX/Geometry.h does.
+template <class Derived, class OtherDerived, typename QuatPacket = typename find_best_packet<double, 4>::type>
+struct quat_product_double {
+  static constexpr int BAlignment = traits<OtherDerived>::Alignment;
+  static constexpr int ResAlignment = traits<Quaternion<double>>::Alignment;
 
   static inline Quaternion<double> run(const QuaternionBase<Derived>& _a, const QuaternionBase<OtherDerived>& _b) {
     Quaternion<double> res;
 
-#if defined(EIGEN_VECTORIZE_AVX) && EIGEN_COMP_GNUC_STRICT
-    // The sums of the Packet2d kernel below on one Packet4d, with their signs and swaps moved to the coefficients of b
-    // (in brackets; the factors outside are coefficients of a):
-    //   res = w*[x y z w] + y*[z w -x -y] + z*[-y x w -z] + x*[w -z y -x]
-    // One Packet4d store, because GCC leaves the result in memory, where two Packet2d stores do not forward to a
-    // Packet4d load. The loads are those of the Packet2d kernel, so they forward from the same stores as before.
-    const double neg_zero = numext::bit_cast<double>(0x8000000000000000ull);
-    const double* a = _a.coeffs().data();
-    const double* b = _b.coeffs().data();
-    const Packet4d b_xyxy = _mm256_broadcast_pd(reinterpret_cast<const __m128d*>(static_cast<const void*>(b)));
-    const Packet4d b_zwzw = _mm256_broadcast_pd(reinterpret_cast<const __m128d*>(static_cast<const void*>(b + 2)));
-    const Packet4d b_xyzw = _mm256_blend_pd(b_xyxy, b_zwzw, 0xC);
-    const Packet4d b_zwxy = _mm256_blend_pd(b_zwzw, b_xyxy, 0xC);
-    const Packet4d b_yxwz = _mm256_permute_pd(b_xyzw, 5);
-    const Packet4d b_wzyx = _mm256_permute_pd(b_zwxy, 5);
-    const Packet4d t1 = pmadd(pset1<Packet4d>(a[3]), b_xyzw,
-                              pmul(pset1<Packet4d>(a[1]), pxor(b_zwxy, _mm256_setr_pd(0.0, 0.0, neg_zero, neg_zero))));
-    const Packet4d t2 = pmadd(pset1<Packet4d>(a[2]), pxor(b_yxwz, _mm256_setr_pd(neg_zero, 0.0, 0.0, neg_zero)),
-                              pmul(pset1<Packet4d>(a[0]), pxor(b_wzyx, _mm256_setr_pd(0.0, neg_zero, 0.0, neg_zero))));
-    pstoret<double, Packet4d, ResAlignment>(&res.x(), padd(t1, t2));
-#else
     evaluator<typename Derived::Coefficients> ae(_a.coeffs());
     evaluator<typename OtherDerived::Coefficients> be(_b.coeffs());
 
@@ -143,27 +125,18 @@ struct quat_product<Architecture::Target, Derived, OtherDerived, double> {
     t1 = pmsub(a_ww, b_zw, pmul(a_yy, b_xy));
     t2 = pmadd(a_zz, b_zw, pmul(a_xx, b_xy));
     pstoret<double, Packet2d, ResAlignment>(&res.z(), preverse(paddsub(preverse(t1), t2)));
-#endif
 
     return res;
   }
 };
 
-template <class Derived>
-struct quat_conj<Architecture::Target, Derived, double> {
-  enum { ResAlignment = traits<Quaternion<double> >::Alignment };
+template <class Derived, typename QuatPacket = typename find_best_packet<double, 4>::type>
+struct quat_conj_double {
+  static constexpr int ResAlignment = traits<Quaternion<double>>::Alignment;
   static inline Quaternion<double> run(const QuaternionBase<Derived>& q) {
     evaluator<typename Derived::Coefficients> qe(q.coeffs());
     Quaternion<double> res;
     const double neg_zero = numext::bit_cast<double>(0x8000000000000000ull);
-#ifdef EIGEN_VECTORIZE_AVX
-    // Keep the conjugate in one packet. This reduces instructions, and downstream functions like inverse() benefit from
-    // having everything in one register.
-    const double arr[4] = {neg_zero, neg_zero, neg_zero, 0.0};
-    const Packet4d mask = ploadu<Packet4d>(arr);
-    pstoret<double, Packet4d, ResAlignment>(&res.x(),
-                                            pxor(mask, qe.template packet<traits<Derived>::Alignment, Packet4d>(0)));
-#else
     const double arr1[2] = {neg_zero, neg_zero};
     const double arr2[2] = {neg_zero, 0.0};
     const Packet2d mask0 = ploadu<Packet2d>(arr1);
@@ -172,15 +145,21 @@ struct quat_conj<Architecture::Target, Derived, double> {
                                             pxor(mask0, qe.template packet<traits<Derived>::Alignment, Packet2d>(0)));
     pstoret<double, Packet2d, ResAlignment>(&res.z(),
                                             pxor(mask2, qe.template packet<traits<Derived>::Alignment, Packet2d>(2)));
-#endif
     return res;
   }
 };
 
-#endif  // end EIGEN_VECTORIZE_SSE_OR_EIGEN_ARCH_ARM64
+template <class Derived, class OtherDerived>
+struct quat_product<Architecture::Target, Derived, OtherDerived, double> : quat_product_double<Derived, OtherDerived> {
+};
+
+template <class Derived>
+struct quat_conj<Architecture::Target, Derived, double> : quat_conj_double<Derived> {};
+
+#endif  // EIGEN_VECTORIZE_SSE || EIGEN_ARCH_ARM64
 
 }  // end namespace internal
 
 }  // end namespace Eigen
 
-#endif  // EIGEN_GEOMETRY_SIMD_H
+#endif  // EIGEN_GEOMETRY_ARCH_DEFAULT_GEOMETRY_H
