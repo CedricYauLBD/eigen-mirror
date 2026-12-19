@@ -14,12 +14,12 @@ void loadquad_boundary() {
   constexpr int Count = (Size + 3) / 4;
   const test::GuardPageBuffer buffer(Count * sizeof(Scalar));
   Scalar* const data = buffer.place_at_end<Scalar>(Count);
-  for (Index i = 0; i < Count; ++i) data[i] = Scalar(i + 1);
+  for (Index i = 0; i < Count; ++i) data[i] = internal::scalar_from_index<Scalar>(i + 1);
   Scalar actual[static_cast<std::size_t>(Size)];
   internal::pstoreu(actual, internal::ploadquad<Packet>(data));
   for (Index i = 0; i < Size; ++i) {
     const Index source = i / 4;
-    VERIFY_IS_EQUAL(actual[i], Scalar(source + 1));
+    VERIFY_IS_EQUAL(actual[i], internal::scalar_from_index<Scalar>(source + 1));
   }
 }
 
@@ -29,12 +29,12 @@ void loaddup_boundary() {
   constexpr int Count = (Size + 1) / 2;
   const test::GuardPageBuffer buffer(Count * sizeof(Scalar));
   Scalar* const data = buffer.place_at_end<Scalar>(Count);
-  for (Index i = 0; i < Count; ++i) data[i] = Scalar(i + 1);
+  for (Index i = 0; i < Count; ++i) data[i] = internal::scalar_from_index<Scalar>(i + 1);
   Scalar actual[static_cast<std::size_t>(Size)];
   internal::pstoreu(actual, internal::ploaddup<Packet>(data));
   for (Index i = 0; i < Size; ++i) {
     const Index source = i / 2;
-    VERIFY_IS_EQUAL(actual[i], Scalar(source + 1));
+    VERIFY_IS_EQUAL(actual[i], internal::scalar_from_index<Scalar>(source + 1));
   }
 }
 
