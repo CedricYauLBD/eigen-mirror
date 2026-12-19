@@ -166,6 +166,8 @@ struct quat_conj<Architecture::Target, Derived, double> {
 #endif  // end EIGEN_VECTORIZE_SSE_OR_EIGEN_ARCH_ARM64
 
 #ifdef EIGEN_VECTORIZE_AVX512
+// Not with clang, where products of float transforms were measured not to pay on AVX512.
+#if EIGEN_COMP_GNUC_STRICT
 template <>
 struct transform_store_columns<float, Packet4f, Packet16f> : std::true_type {
   template <int Alignment>
@@ -178,6 +180,7 @@ struct transform_store_columns<float, Packet4f, Packet16f> : std::true_type {
     pstoret<float, Packet16f, Alignment>(dst, m);
   }
 };
+#endif
 
 template <>
 struct transform_store_columns<double, Packet4d, Packet8d> : std::true_type {

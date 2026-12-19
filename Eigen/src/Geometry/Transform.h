@@ -120,8 +120,10 @@ struct transform_store_columns<Scalar, Packet, Packet> : std::true_type {
 template <typename MatrixType, bool Vectorizable = packet_traits<typename MatrixType::Scalar>::Vectorizable>
 struct transform_has_packet_columns : std::false_type {};
 
-// Only where the kernel was measured: with GCC and clang, on SSE, AVX, AVX512 and NEON packets.
-#if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && (defined(EIGEN_VECTORIZE_SSE) || defined(EIGEN_VECTORIZE_NEON))
+// Only where the kernel was measured to pay: with GCC and clang, on SSE, AVX, AVX512 and NEON packets, but not on
+// Apple's NEON targets. arch/Geometry_SIMD.h also leaves out float on AVX512 with clang.
+#if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && \
+    (defined(EIGEN_VECTORIZE_SSE) || (defined(EIGEN_VECTORIZE_NEON) && !EIGEN_OS_MAC))
 template <typename MatrixType>
 struct transform_has_packet_columns<MatrixType, true> {
   using Scalar = typename MatrixType::Scalar;

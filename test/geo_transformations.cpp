@@ -993,10 +993,15 @@ void transform_packet_columns_enabled() {
   STATIC_CHECK((!transform_has_packet_columns<Matrix<float, 4, 4, RowMajor>>::value));
   STATIC_CHECK((!transform_has_packet_columns<Matrix<long double, 4, 4, ColMajor>>::value));
   STATIC_CHECK((!transform_has_packet_columns<Matrix<std::complex<float>, 4, 4, ColMajor>>::value));
-#if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && (defined(EIGEN_VECTORIZE_SSE) || defined(EIGEN_VECTORIZE_NEON))
+#if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && \
+    (defined(EIGEN_VECTORIZE_SSE) || (defined(EIGEN_VECTORIZE_NEON) && !EIGEN_OS_MAC))
+#if EIGEN_COMP_CLANG && defined(EIGEN_VECTORIZE_AVX512)
+  STATIC_CHECK((!transform_has_packet_columns<ColMajor4f>::value));
+#else
   STATIC_CHECK((transform_has_packet_columns<ColMajor4f>::value));
   STATIC_CHECK((transform_has_packet_columns<Matrix<float, 4, 4, ColMajor | DontAlign>>::value ==
                 bool(EIGEN_UNALIGNED_VECTORIZE)));
+#endif
 #ifdef EIGEN_VECTORIZE_AVX
   STATIC_CHECK((transform_has_packet_columns<ColMajor4d>::value));
 #else
