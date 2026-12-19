@@ -101,15 +101,20 @@ struct copy_using_evaluator_traits {
       (OuterStride != Dynamic) && (OuterStride % InnerPacketSize == 0) &&
       (EIGEN_UNALIGNED_VECTORIZE || JointAlignment >= InnerRequiredAlignment);
   static constexpr bool MayLinearize = StorageOrdersAgree && (DstFlags & SrcFlags & LinearAccessBit);
+  static constexpr bool KeepPacketAndScalar = kPacketAndScalarLazyProducts && is_lazy_product<Src>::value;
+  static constexpr bool LinearSplitsIntoPacketAndScalar =
+      !KeepPacketAndScalar && splits_into_packet_and_scalar(SizeAtCompileTime, LinearPacketSize);
+  static constexpr bool InnerSplitsIntoPacketAndScalar =
+      !KeepPacketAndScalar && splits_into_packet_and_scalar(InnerSizeAtCompileTime, InnerPacketSize);
   static constexpr bool MayLinearVectorize =
-      MightVectorize && MayLinearize && DstHasDirectAccess &&
+      MightVectorize && MayLinearize && DstHasDirectAccess && !LinearSplitsIntoPacketAndScalar &&
       (EIGEN_UNALIGNED_VECTORIZE || (DstAlignment >= LinearRequiredAlignment) || MaxSizeAtCompileTime == Dynamic) &&
       (MaxSizeAtCompileTime == Dynamic || MaxSizeAtCompileTime >= LinearPacketSize);
   /* If the destination isn't aligned, we have to do runtime checks and we don't unroll,
      so it's only good for large enough sizes. */
   static constexpr int InnerSizeThreshold = (EIGEN_UNALIGNED_VECTORIZE ? 1 : 3) * InnerPacketSize;
   static constexpr bool MaySliceVectorize =
-      MightVectorize && DstHasDirectAccess &&
+      MightVectorize && DstHasDirectAccess && !InnerSplitsIntoPacketAndScalar &&
       (MaxInnerSizeAtCompileTime == Dynamic || MaxInnerSizeAtCompileTime >= InnerSizeThreshold);
   /* slice vectorization can be slow, so we only want it if the slices are big, which is
      indicated by InnerMaxSize rather than InnerSize, think of the case of a dynamic block

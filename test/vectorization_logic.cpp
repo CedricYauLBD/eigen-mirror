@@ -465,6 +465,33 @@ struct vectorization_logic_half<Scalar, false> {
   static void run() {}
 };
 
+// A fixed size of 3 is not assigned or reduced as one 2-lane packet and one scalar. Lazy products keep that form
+// where kPacketAndScalarLazyProducts says so.
+template <typename Scalar>
+void three_vector_traversals() {
+  using Vector3 = Matrix<Scalar, 3, 1>;
+  using RowVector3 = Matrix<Scalar, 1, 3>;
+  using Matrix33 = Matrix<Scalar, 3, 3>;
+  constexpr int kPacketSize = internal::unpacket_traits<typename internal::find_best_packet<Scalar, 3>::type>::size;
+  if (kPacketSize != 2 || !EIGEN_UNALIGNED_VECTORIZE) return;
+
+  VERIFY(test_assign(Vector3(), Vector3() + Vector3(), LinearTraversal, CompleteUnrolling));
+  VERIFY(test_assign(RowVector3(), RowVector3() - RowVector3(), LinearTraversal, CompleteUnrolling));
+  VERIFY(test_assign(Matrix33().col(1), Vector3() + Vector3(), LinearTraversal, CompleteUnrolling));
+  VERIFY(test_redux(Vector3(), LinearTraversal, CompleteUnrolling));
+  VERIFY(test_redux(Vector3().cwiseProduct(Vector3()), LinearTraversal, CompleteUnrolling));
+
+  const bool packets = internal::kPacketAndScalarLazyProducts;
+  VERIFY(test_assign(Vector3(), Matrix33().lazyProduct(Vector3()),
+                     packets ? LinearVectorizedTraversal : LinearTraversal, CompleteUnrolling));
+  // The unrolling of the scalar form depends on the coefficient cost.
+  VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()),
+                     packets ? SliceVectorizedTraversal : DefaultTraversal, packets ? InnerUnrolling : -1));
+
+  // Nine coefficients take several packets, so they stay vectorized.
+  VERIFY(test_assign(Matrix33(), Matrix33() + Matrix33(), LinearVectorizedTraversal, CompleteUnrolling));
+}
+
 EIGEN_DECLARE_TEST(vectorization_logic) {
 #ifdef EIGEN_VECTORIZE
 
@@ -507,5 +534,9 @@ EIGEN_DECLARE_TEST(vectorization_logic) {
     VERIFY(test_redux(Matrix<double, 7, 3>(), EIGEN_UNALIGNED_VECTORIZE ? LinearVectorizedTraversal : LinearTraversal,
                       CompleteUnrolling));
   }
+
+  CALL_SUBTEST(three_vector_traversals<float>());
+  CALL_SUBTEST(three_vector_traversals<double>());
+  CALL_SUBTEST(three_vector_traversals<std::complex<float>>());
 #endif  // EIGEN_VECTORIZE
 }
