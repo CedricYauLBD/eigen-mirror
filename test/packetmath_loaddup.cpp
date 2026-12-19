@@ -15,7 +15,7 @@ void loadquad_boundary() {
   const test::GuardPageBuffer buffer(Count * sizeof(Scalar));
   Scalar* const data = buffer.place_at_end<Scalar>(Count);
   for (Index i = 0; i < Count; ++i) data[i] = Scalar(i + 1);
-  Scalar actual[Size];
+  Scalar actual[static_cast<std::size_t>(Size)];
   internal::pstoreu(actual, internal::ploadquad<Packet>(data));
   for (Index i = 0; i < Size; ++i) {
     const Index source = i / 4;
@@ -30,7 +30,7 @@ void loaddup_boundary() {
   const test::GuardPageBuffer buffer(Count * sizeof(Scalar));
   Scalar* const data = buffer.place_at_end<Scalar>(Count);
   for (Index i = 0; i < Count; ++i) data[i] = Scalar(i + 1);
-  Scalar actual[Size];
+  Scalar actual[static_cast<std::size_t>(Size)];
   internal::pstoreu(actual, internal::ploaddup<Packet>(data));
   for (Index i = 0; i < Size; ++i) {
     const Index source = i / 2;

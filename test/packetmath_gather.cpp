@@ -89,7 +89,7 @@ void masked_pgather_pscatter_large_stride() {
     const Index stride = runtime_stride;
     large_stride_lanes<Scalar> lanes(PacketSize, stride, mask);
     if (lanes.from == nullptr) continue;
-    Scalar actual[PacketSize], expected[PacketSize];
+    Scalar actual[static_cast<std::size_t>(PacketSize)], expected[static_cast<std::size_t>(PacketSize)];
     for (Index i = 0; i < PacketSize; ++i) expected[i] = (i % 2 == 0) ? Scalar(i + 1) : Scalar(-1);
     internal::pstoreu(actual, internal::pgather(internal::pset1<Packet>(Scalar(-1)), lanes.from, stride, mask));
     VERIFY(areEqualBits(expected, actual, PacketSize, false));
