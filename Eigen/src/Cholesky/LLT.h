@@ -672,9 +672,9 @@ inline LLT<typename MatrixBase<Derived>::PlainObject> MatrixBase<Derived>::llt()
  * \sa SelfAdjointView::llt()
  */
 template <typename MatrixType, unsigned int UpLo>
-inline LLT<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, UpLo> SelfAdjointView<MatrixType, UpLo>::llt()
-    const {
-  return LLT<PlainObject, UpLo>(m_matrix);
+inline LLT<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, static_cast<int>(UpLo)>
+SelfAdjointView<MatrixType, UpLo>::llt() const {
+  return LLT<PlainObject, static_cast<int>(UpLo)>(m_matrix);
 }
 
 }  // end namespace Eigen
