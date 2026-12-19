@@ -639,7 +639,10 @@ static void test_parallel_for_at_inline_limit() {
   run_with_watchdog([&]() { deep(kInlineLimit - 1); });
   VERIFY_IS_EQUAL(sum.load(), n);
   // Depth first, the frames of the loop take a few KiB; oldest first they took about 200 bytes per iteration.
+  // AddressSanitizer's stack-use-after-return detection moves `start` to a fake stack, off the call stack.
+#if !defined(__SANITIZE_ADDRESS__) && !__has_feature(address_sanitizer)
   VERIFY_LE(highest.load() - lowest.load(), std::uintptr_t(64) << 10);
+#endif
 }
 
 #ifdef EIGEN_THREAD_LOCAL
