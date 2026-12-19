@@ -22,6 +22,7 @@ Set the standard `CCACHE_*` environment variables in the runner's `config.toml`:
   environment = [
     "CCACHE_DIR=/ccache",
     "CCACHE_MAXSIZE=50G",
+    "EIGEN_CI_SCCACHE=off",
   ]
   [runners.docker]
     volumes = ["/var/cache/eigen-ccache:/ccache:rw", "/cache"]
@@ -35,6 +36,12 @@ standard `CCACHE_DIR`, the build scripts (`build.linux.script.sh` and
 `build.windows.script.ps1`) preserve the runner's value, leaving
 `${CI_PROJECT_DIR}/.ccache` absent so GitLab's `restore_cache` and
 `archive_cache` steps are no-ops.
+
+The build scripts prefer sccache to ccache whenever sccache starts, and sccache
+does not use `CCACHE_DIR`: its local level is `${CI_PROJECT_DIR}/.sccache`
+unless `SCCACHE_DIR` names another directory.  `EIGEN_CI_SCCACHE=off` in the
+runner's `environment` makes its jobs compile through ccache and the host
+directory.
 
 If the runner has already cached these jobs locally, `restore_cache` still
 extracts the stale pool into `${CI_PROJECT_DIR}/.ccache` on every job (and
@@ -51,9 +58,10 @@ local-only cache, where it also costs the shared pool nothing.
 A few Linux jobs turn the cache off (`EIGEN_CI_CCACHE: "off"`) because of the
 GitLab archive: the ASAN builds' instrumented objects take longer to move
 through it than to compile, and the ROCm build's cache failed whenever its image
-changed.  A runner with a host `CCACHE_DIR` has no archive, and can override
-the job's setting by adding `EIGEN_CI_RUNNER_CCACHE=on` to its `environment`
-(or `off`, to compile without the cache).
+changed.  A Linux runner with a host `CCACHE_DIR` has no archive, and can
+override the job's setting by adding `EIGEN_CI_RUNNER_CCACHE=on` to its
+`environment` (or `off`, to compile without the cache).  The Windows build
+script does not read the variable.
 
 Concurrent jobs may share one local directory on a POSIX or NTFS filesystem,
 but not over network shares.  The build scripts record per-job cache hits and
