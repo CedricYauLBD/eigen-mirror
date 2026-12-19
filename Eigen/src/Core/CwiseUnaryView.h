@@ -17,15 +17,11 @@
 namespace Eigen {
 
 namespace internal {
-// A stride counted in NestedScalar, in units of ViewScalar: stride * sizeNested / sizeView. The product
-// stride * sizeNested need not fit in T, so with stride = a * sizeView + b, |b| < sizeView, the result is formed as
-// a * sizeNested + b * sizeNested / sizeView: both terms have the sign of the result and at most its magnitude.
+// A stride counted in NestedScalar, in units of ViewScalar. traits<CwiseUnaryView> asserts that sizeof(ViewScalar)
+// divides sizeof(NestedScalar) for every view with strides. Dividing first never forms stride * sizeof(NestedScalar).
 template <typename NestedScalar, typename ViewScalar, typename T>
 EIGEN_DEVICE_FUNC constexpr T scale_view_stride(T stride) {
-  constexpr T sizeNested = static_cast<T>(sizeof(NestedScalar));
-  constexpr T sizeView = static_cast<T>(sizeof(ViewScalar));
-  return sizeNested % sizeView == 0 ? stride * (sizeNested / sizeView)
-                                    : (stride / sizeView) * sizeNested + (stride % sizeView) * sizeNested / sizeView;
+  return stride * static_cast<T>(sizeof(NestedScalar) / sizeof(ViewScalar));
 }
 
 template <typename ViewOp, typename MatrixType, typename StrideType>
