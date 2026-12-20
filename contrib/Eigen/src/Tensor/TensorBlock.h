@@ -61,13 +61,15 @@ EIGEN_ALWAYS_INLINE DSizes<IndexType, NumDims> strides(const DSizes<IndexType, N
 }
 
 template <int Layout, typename IndexType, size_t NumDims>
-EIGEN_ALWAYS_INLINE DSizes<IndexType, NumDims> strides(const Eigen::array<IndexType, NumDims>& dimensions) {
-  return strides<Layout>(DSizes<IndexType, NumDims>(dimensions));
+EIGEN_ALWAYS_INLINE DSizes<IndexType, static_cast<int>(NumDims)> strides(
+    const Eigen::array<IndexType, NumDims>& dimensions) {
+  return strides_impl<Layout, IndexType, static_cast<int>(NumDims)>(dimensions);
 }
 
 template <int Layout, std::ptrdiff_t... Indices>
-EIGEN_STRONG_INLINE DSizes<std::ptrdiff_t, sizeof...(Indices)> strides(const Sizes<Indices...>& sizes) {
-  return strides<Layout>(DSizes<std::ptrdiff_t, sizeof...(Indices)>(sizes));
+EIGEN_STRONG_INLINE DSizes<std::ptrdiff_t, static_cast<int>(sizeof...(Indices))> strides(
+    const Sizes<Indices...>& sizes) {
+  return strides_impl<Layout, std::ptrdiff_t, static_cast<int>(sizeof...(Indices))>(sizes);
 }
 
 template <int Layout, typename Dimensions, typename IndexType, std::size_t NumDims>
