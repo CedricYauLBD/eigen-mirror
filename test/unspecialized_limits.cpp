@@ -133,6 +133,34 @@ void check_corner_coupling() {
 }
 
 template <typename Scalar>
+void check_rotation() {
+  JacobiRotation<Scalar> j;
+  VERIFY(!j.makeJacobi(Scalar(1), Scalar(0), Scalar(1)));
+  VERIFY(j.makeJacobi(Scalar(1), Scalar(1), Scalar(1)));
+  VERIFY_IS_APPROX(j.c().x * j.c().x, 0.5);
+  VERIFY_IS_APPROX(j.s().x * j.s().x, 0.5);
+}
+
+template <typename Scalar>
+void check_svd() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  JacobiSVD<MatrixType> svd(MatrixType::Identity(2, 2));
+  VERIFY_IS_EQUAL(svd.rank(), 2);
+  svd.compute(MatrixType::Ones(2, 2));
+  VERIFY_IS_EQUAL(svd.info(), Success);
+  VERIFY_IS_APPROX(svd.singularValues()(0).x, 2.0);
+  VERIFY_IS_EQUAL(svd.rank(), 1);
+  MatrixType upper(2, 2);
+  upper << 1, 1, 0, 1;
+  svd.compute(upper);
+  VERIFY_IS_EQUAL(svd.info(), Success);
+  VERIFY_IS_APPROX(svd.singularValues()(0).x, (std::sqrt(5.0) + 1) / 2);
+  VERIFY_IS_APPROX(svd.singularValues()(1).x, (std::sqrt(5.0) - 1) / 2);
+  svd.compute(MatrixType::Zero(2, 2));
+  VERIFY_IS_EQUAL(svd.rank(), 0);
+}
+
+template <typename Scalar>
 void check_general_eigenvalues() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
   MatrixType a(2, 2);
@@ -182,6 +210,8 @@ EIGEN_DECLARE_TEST(unspecialized_limits) {
   CALL_SUBTEST_3((check_identity_solve<ConjugateGradient<TestMatrix, Lower | Upper, IdentityPreconditioner>>()));
   CALL_SUBTEST_3(check_cg_exact_guess<TestReal>());
   CALL_SUBTEST_4(check_corner_coupling<TestReal>());
+  CALL_SUBTEST_5(check_rotation<TestReal>());
+  CALL_SUBTEST_6(check_svd<TestReal>());
   CALL_SUBTEST_7(check_general_eigenvalues<TestReal>());
   CALL_SUBTEST_8(check_selfadjoint_eigenvalues<TestReal>());
   CALL_SUBTEST_9(check_hessenberg_and_schur<TestReal>());
