@@ -88,7 +88,7 @@ struct TensorEvaluator {
     EIGEN_IF_CONSTEXPR (!NumTraits<std::remove_const_t<Scalar>>::RequireInitialization) {
       if (dest) {
         m_device.memcpy((void*)(m_device.get(dest)), m_device.get(m_data),
-                        static_cast<std::size_t>(m_dims.TotalSize()) * sizeof(Scalar));
+                        internal::allocation_bytes<Scalar>(m_dims.TotalSize()));
         return false;
       }
     }
@@ -260,7 +260,7 @@ struct TensorEvaluator<const Derived, Device> {
     EIGEN_IF_CONSTEXPR (!NumTraits<std::remove_const_t<Scalar>>::RequireInitialization) {
       if (data) {
         m_device.memcpy((void*)(m_device.get(data)), m_device.get(m_data),
-                        static_cast<std::size_t>(m_dims.TotalSize()) * sizeof(Scalar));
+                        internal::allocation_bytes<Scalar>(m_dims.TotalSize()));
         return false;
       }
     }

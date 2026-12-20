@@ -284,12 +284,12 @@ template <typename = void>
 void test_multithread_compound_assignment() {
   Tensor<float, 3> in1(2, 3, 7);
   Tensor<float, 3> in2(2, 3, 7);
-  Tensor<float, 3> out(2, 3, 7);
 
   in1.setRandom();
   in2.setRandom();
 
   PoolDevice pool(internal::random<int>(3, 11), internal::random<int>(3, 11));
+  Tensor<float, 3> out(in1.dimensions());
   out.device(pool.device) = in1;
   out.device(pool.device) += in2 * 3.14f;
 
@@ -1275,7 +1275,7 @@ static void test_contraction_require_initialization_throws() {
     using LhsScalar = std::remove_pointer_t<decltype(lhs_tag)>;
     using BlockAllocator = internal::TensorContractionBlockMemAllocator<LhsScalar, TrackedScalar>;
     const Index bm = 3, bk = 4, bn = 5;
-    const int block_elements = lhs_constructed * bm * bk + bn * bk;
+    const Index block_elements = lhs_constructed * bm * bk + bn * bk;
     for (int count = 1; count <= block_elements; ++count) {
       LhsScalar* lhs = nullptr;
       TrackedScalar* rhs = nullptr;
@@ -1284,7 +1284,7 @@ static void test_contraction_require_initialization_throws() {
     }
 
     const Index num_lhs = 2, num_rhs = 3, num_slices = 2;
-    const int slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
+    const Index slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
     for (int count = 1; count <= slice_elements; ++count) {
       std::vector<LhsScalar*> lhs_blocks[num_slices];
       std::vector<TrackedScalar*> rhs_blocks[num_slices];
