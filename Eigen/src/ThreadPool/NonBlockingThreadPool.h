@@ -78,7 +78,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
             // threads and number of spinning threads. The constant was picked based on a fair dice roll, tune it.
             allow_spinning && num_threads_ > 0 ? kSpinCount / kMaxSpinningThreads / num_threads_ : 0),
         thread_data_(static_cast<std::size_t>(num_threads_)),
-        fork_stacks_(new ForkStack[static_cast<std::size_t>(num_threads_)]),
+        fork_stacks_(static_cast<std::size_t>(num_threads_)),
         all_coprimes_(static_cast<std::size_t>(num_threads_)),
         waiters_(static_cast<std::size_t>(num_threads_)),
         global_steal_partition_(EncodePartition(0, static_cast<unsigned>(num_threads_))),
@@ -88,6 +88,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
         cancelled_(false),
         ec_(waiters_) {
     waiters_.resize(static_cast<std::size_t>(num_threads_));
+    fork_stacks_.resize(static_cast<std::size_t>(num_threads_));
     for (int i = 0; i < num_threads_; ++i) fork_stacks_[static_cast<std::size_t>(i)].pool = this;
     // Calculate coprimes of all numbers [1, num_threads].
     // Coprimes are used for random walks over all threads in Steal
@@ -522,7 +523,10 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     }
     ThreadPoolTempl* pool = nullptr;
     ForkRecord records[kMaxDepth];
-    std::atomic<size_t> depth{0};  // Records in use. Written only by the owning worker.
+    // The owner writes `depth` and `outstanding` at every fork. They start a cache line that holds nothing else, so
+    // those writes do not invalidate `pool` and the records, which other threads read, or the next worker's stack.
+    // Records in use. Written only by the owning worker.
+    EIGEN_ALIGN_TO_AVOID_FALSE_SHARING std::atomic<size_t> depth{0};
     // Offers scheduled from this worker whose task has not started yet, claimed or not. A worker that forks faster
     // than it pops leaves claimed offers in its own queue as no-ops. Unbounded, they fill the queue, and every later
     // Schedule() from the worker, a user's included, then runs its task in place.
@@ -616,7 +620,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   const bool allow_spinning_;
   const int spin_count_;
   MaxSizeVector<ThreadData> thread_data_;
-  std::unique_ptr<ForkStack[]> fork_stacks_;
+  MaxSizeVector<ForkStack> fork_stacks_;
   MaxSizeVector<MaxSizeVector<unsigned>> all_coprimes_;
   MaxSizeVector<EventCount::Waiter> waiters_;
   unsigned global_steal_partition_;
