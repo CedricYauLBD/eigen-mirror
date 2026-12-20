@@ -98,7 +98,7 @@ struct transform_make_affine;
 
 // Stores the four columns of a 4x4 matrix with packets of type StorePacket, the type that a copy of the matrix loads,
 // so that those loads forward from the stores. The value is true if the columns can be stored that way: here if a
-// column is a StorePacket, and in arch/Geometry_SIMD.h for wider ones.
+// column is a StorePacket, and in arch/AVX and arch/AVX512 for wider ones.
 template <typename Scalar, typename Packet, typename StorePacket = typename find_best_packet<Scalar, 16>::type>
 struct transform_store_columns : std::false_type {};
 
@@ -121,7 +121,7 @@ template <typename MatrixType, bool Vectorizable = packet_traits<typename Matrix
 struct transform_has_packet_columns : std::false_type {};
 
 // Only where the kernel was measured to pay: with GCC and clang, on SSE, AVX, AVX512 and NEON packets, but not on
-// Apple's NEON targets. arch/Geometry_SIMD.h also leaves out float on AVX512 with clang.
+// Apple's NEON targets. arch/AVX512 also leaves out float with clang.
 #if (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG) && \
     (defined(EIGEN_VECTORIZE_SSE) || (defined(EIGEN_VECTORIZE_NEON) && !EIGEN_OS_MAC))
 template <typename MatrixType>

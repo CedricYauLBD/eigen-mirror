@@ -157,44 +157,6 @@ struct quat_conj<Architecture::Target, Derived, double> : quat_conj_double<Deriv
 
 #endif  // EIGEN_VECTORIZE_SSE || EIGEN_ARCH_ARM64
 
-#ifdef EIGEN_VECTORIZE_AVX512
-// Not with clang, where products of float transforms were measured not to pay on AVX512.
-#if EIGEN_COMP_GNUC_STRICT
-template <>
-struct transform_store_columns<float, Packet4f, Packet16f> : std::true_type {
-  template <int Alignment>
-  static EIGEN_STRONG_INLINE void run(float* dst, const Packet4f& c0, const Packet4f& c1, const Packet4f& c2,
-                                      const Packet4f& c3) {
-    Packet16f m = _mm512_castps128_ps512(c0);
-    m = _mm512_insertf32x4(m, c1, 1);
-    m = _mm512_insertf32x4(m, c2, 2);
-    m = _mm512_insertf32x4(m, c3, 3);
-    pstoret<float, Packet16f, Alignment>(dst, m);
-  }
-};
-#endif
-
-template <>
-struct transform_store_columns<double, Packet4d, Packet8d> : std::true_type {
-  template <int Alignment>
-  static EIGEN_STRONG_INLINE void run(double* dst, const Packet4d& c0, const Packet4d& c1, const Packet4d& c2,
-                                      const Packet4d& c3) {
-    pstoret<double, Packet8d, Alignment>(dst, _mm512_insertf64x4(_mm512_castpd256_pd512(c0), c1, 1));
-    pstoret<double, Packet8d, Alignment>(dst + 8, _mm512_insertf64x4(_mm512_castpd256_pd512(c2), c3, 1));
-  }
-};
-#elif defined(EIGEN_VECTORIZE_AVX)
-template <>
-struct transform_store_columns<float, Packet4f, Packet8f> : std::true_type {
-  template <int Alignment>
-  static EIGEN_STRONG_INLINE void run(float* dst, const Packet4f& c0, const Packet4f& c1, const Packet4f& c2,
-                                      const Packet4f& c3) {
-    pstoret<float, Packet8f, Alignment>(dst, _mm256_insertf128_ps(_mm256_castps128_ps256(c0), c1, 1));
-    pstoret<float, Packet8f, Alignment>(dst + 8, _mm256_insertf128_ps(_mm256_castps128_ps256(c2), c3, 1));
-  }
-};
-#endif
-
 }  // end namespace internal
 
 }  // end namespace Eigen
