@@ -47,7 +47,7 @@ static constexpr int kFillers = 1024 + 76;  // More than a worker's queue holds.
 // schedules. Those threads share one per-thread record, where the pool must not keep the nesting of a thread's
 // in-place runs. Under ThreadSanitizer this also checks that it does not write the record.
 static void test_concurrent_schedule_on_full_queue() {
-  constexpr int kCallers = 3, kPerCaller = 2000, kNested = 4;
+  static constexpr int kCallers = 3, kPerCaller = 2000, kNested = 4;
   std::atomic<bool> started(false), release(false);
   std::atomic<int> ran(0);
   std::function<void(int)> nest;
