@@ -857,9 +857,8 @@ MatrixType LDLT<MatrixType, UpLo_>::reconstructedMatrix() const {
  * \sa MatrixBase::ldlt()
  */
 template <typename MatrixType, unsigned int UpLo>
-inline LDLT<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, static_cast<int>(UpLo)>
-SelfAdjointView<MatrixType, UpLo>::ldlt() const {
-  return LDLT<PlainObject, static_cast<int>(UpLo)>(m_matrix);
+inline auto SelfAdjointView<MatrixType, UpLo>::ldlt() const -> LDLT<PlainObject, CholeskyUpLo> {
+  return LDLT<PlainObject, CholeskyUpLo>(m_matrix);
 }
 
 /** \cholesky_module

@@ -1198,9 +1198,8 @@ MatrixType BunchKaufman<MatrixType, UpLo_>::reconstructedMatrix() const {
  * \sa SelfAdjointView::bunchKaufman()
  */
 template <typename MatrixType, unsigned int UpLo>
-inline BunchKaufman<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, static_cast<int>(UpLo)>
-SelfAdjointView<MatrixType, UpLo>::bunchKaufman() const {
-  return BunchKaufman<PlainObject, static_cast<int>(UpLo)>(m_matrix);
+inline auto SelfAdjointView<MatrixType, UpLo>::bunchKaufman() const -> BunchKaufman<PlainObject, CholeskyUpLo> {
+  return BunchKaufman<PlainObject, CholeskyUpLo>(m_matrix);
 }
 
 /** \cholesky_module

@@ -101,6 +101,8 @@ struct traits<SelfAdjointView<MatrixType, UpLo>> : traits<MatrixType> {
 
 template <typename MatrixType_, unsigned int UpLo>
 class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo> > {
+  static constexpr int CholeskyUpLo = static_cast<int>(UpLo);
+
  public:
   EIGEN_STATIC_ASSERT(UpLo == Lower || UpLo == Upper, SELFADJOINTVIEW_ACCEPTS_UPPER_AND_LOWER_MODE_ONLY)
 
@@ -341,9 +343,9 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
 
   /////////// Cholesky module ///////////
 
-  LLT<PlainObject, static_cast<int>(UpLo)> llt() const;
-  LDLT<PlainObject, static_cast<int>(UpLo)> ldlt() const;
-  BunchKaufman<PlainObject, static_cast<int>(UpLo)> bunchKaufman() const;
+  LLT<PlainObject, CholeskyUpLo> llt() const;
+  LDLT<PlainObject, CholeskyUpLo> ldlt() const;
+  BunchKaufman<PlainObject, CholeskyUpLo> bunchKaufman() const;
 
   /////////// Eigenvalue module ///////////
 
