@@ -22,7 +22,7 @@
 //                                  observable codegen).
 //   BM_ParallelForAsync_Batch      Async API: schedule N concurrent ParallelForAsync
 //                                  calls and wait on a single Barrier.
-//   BM_ParallelFor_Unbalanced      All the work is in the upper half of the range, so
+//   BM_ParallelFor_Unbalanced      All the work is at the upper end of the range, so
 //                                  the loop scales only if threads that finish their
 //                                  part early take over parts of the rest.
 
@@ -187,34 +187,39 @@ BENCHMARK(BM_ParallelForAsync_Batch)
     ->UseRealTime();
 
 // ---------------------------------------------------------------------------
-// 5. Unbalanced loop: iterations [64, 128) spin for 100 us each and the others
-// do nothing. The time of a perfectly balanced run is 6.4 ms / num_threads.
+// 5. Unbalanced loop: the last `heavy` of `tasks` iterations spin for 100 us each
+// and the others do nothing. A balanced run takes heavy * 100 us / num_threads.
 // Define EIGEN_BENCH_FORK_JOIN_THREADS, to the machine's core count say, to add
-// a case with that many threads.
-// Args: {num_threads}
+// cases with that many threads.
+// Args: {num_threads, tasks, heavy}
 // ---------------------------------------------------------------------------
 static void BM_ParallelFor_Unbalanced(benchmark::State& state) {
-  constexpr Index kNumTasks = 128;
   const int num_threads = static_cast<int>(state.range(0));
+  const Index num_tasks = state.range(1);
+  const Index first_heavy = num_tasks - state.range(2);
   auto pool = MakePool(num_threads);
-  auto do_func = [](Index i, Index j) {
-    for (Index k = i < kNumTasks / 2 ? kNumTasks / 2 : i; k < j; ++k) {
+  auto do_func = [first_heavy](Index i, Index j) {
+    for (Index k = i < first_heavy ? first_heavy : i; k < j; ++k) {
       const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
       while (std::chrono::steady_clock::now() < end) {
       }
     }
   };
   for (auto _ : state) {
-    ForkJoinScheduler::ParallelFor(0, kNumTasks, 1, do_func, pool.get());
+    ForkJoinScheduler::ParallelFor(0, num_tasks, 1, do_func, pool.get());
   }
-  state.SetItemsProcessed(state.iterations() * (kNumTasks / 2));
+  state.SetItemsProcessed(state.iterations() * state.range(2));
 }
 BENCHMARK(BM_ParallelFor_Unbalanced)
-    ->ArgName("threads")
-    ->Arg(2)
-    ->Arg(4)
-    ->Arg(8)
+    ->ArgNames({"threads", "tasks", "heavy"})
+    ->Args({2, 128, 64})
+    ->Args({4, 128, 64})
+    ->Args({8, 128, 64})
+    ->Args({2, 1024, 128})
+    ->Args({4, 1024, 128})
+    ->Args({8, 1024, 128})
 #ifdef EIGEN_BENCH_FORK_JOIN_THREADS
-    ->Arg(EIGEN_BENCH_FORK_JOIN_THREADS)
+    ->Args({EIGEN_BENCH_FORK_JOIN_THREADS, 128, 64})
+    ->Args({EIGEN_BENCH_FORK_JOIN_THREADS, 1024, 128})
 #endif
     ->UseRealTime();

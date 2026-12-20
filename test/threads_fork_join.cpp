@@ -199,6 +199,8 @@ static void test_waiter_helps_inside_claimed_half(Index size, Index heavy_start)
             heavy_threads.insert(std::this_thread::get_id());
           }
           heavy_started = true;
+          // A bounded wait: a claimer past kMaxOutstandingForks offers only at the forks it makes once a thread
+          // waits for it, hence after this iteration.
           wait_until(std::chrono::milliseconds(50), [&]() {
             std::lock_guard<std::mutex> lock(mutex);
             return heavy_threads.size() >= 2;
@@ -222,4 +224,7 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_stale_offers_do_not_displace_tasks());
   // [0, 64) splits at 36 at granularity 1: the whole right half is heavy.
   CALL_SUBTEST(test_waiter_helps_inside_claimed_half(64, 36));
+  // [0, 512) splits at 288, and [288, 512) at 414. The claimer of the right half forks 125 times in [288, 414) before
+  // it reaches the heavy part, which is more than the offers it may leave in its queue.
+  CALL_SUBTEST(test_waiter_helps_inside_claimed_half(512, 414));
 }

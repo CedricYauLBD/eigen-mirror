@@ -120,17 +120,19 @@ class ForkJoinScheduler {
   // this call returns could never be released. A waiting thread waits only for a claimed, hence running, smaller
   // subtree, wherever the offered task sits, so no pool size deadlocks, provided the loop body waits for no other pool
   // task. A worker whose queue holds kMaxOutstandingForks
-  // offers that have not started runs both halves itself, so no-op offers cannot fill the queue and make later
-  // Schedule() calls run in place. That task can outlive this call in a queue, so it names a pool-owned record and a
-  // generation, and touches this frame only after winning the claim.
+  // offers that have not started schedules no more, so no-op offers cannot fill the queue and make later Schedule()
+  // calls run in place. It then runs both halves itself, unless a thread is waiting for a half that it runs: that
+  // thread finds the offer on the worker's stack, without a task. A scheduled task can outlive this call in a queue,
+  // so it names a pool-owned record and a generation, and touches this frame only after winning the claim.
   template <typename LeftType, typename RightType, typename ThreadPoolEnv>
   static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     using Pool = ThreadPoolTempl<ThreadPoolEnv>;
     typename Pool::ForkStack* stack = nullptr;
-    typename Pool::ForkRecord* record = thread_pool->EnterFork(&stack);
+    bool schedule = false;
+    typename Pool::ForkRecord* record = thread_pool->EnterFork(&stack, &schedule);
     if (record == nullptr) {
       // Not a worker of this pool, which happens only when a full queue ran the enclosing task in place, or too many
-      // earlier offers of this worker still sit in its queue.
+      // earlier offers of this worker still sit in its queue and no thread waits for a half that it runs.
       std::forward<LeftType>(left_thunk)();
       std::forward<RightType>(right_thunk)();
       return;
@@ -148,7 +150,7 @@ class ForkJoinScheduler {
       r->done.store(true, std::memory_order_release);
     };
     record->state.store(generation << 1, std::memory_order_release);
-    thread_pool->Schedule(ForkTask<Pool>{record, generation});
+    if (schedule) thread_pool->Schedule(ForkTask<Pool>{record, generation});
 
     std::forward<LeftType>(left_thunk)();
 
@@ -157,7 +159,9 @@ class ForkJoinScheduler {
                                               std::memory_order_relaxed)) {
       std::forward<RightType>(right_thunk)();
     } else {
+      typename Pool::ForkStack* watched = nullptr;
       for (int spins = 0; !right.done.load(std::memory_order_acquire);) {
+        if (watched == nullptr) watched = Pool::WatchClaimer(record);
         if (typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record, right.done)) {
           offer->run(offer->ctx);
           spins = 0;
@@ -167,6 +171,7 @@ class ForkJoinScheduler {
           EIGEN_THREAD_YIELD();
         }
       }
+      if (watched != nullptr) Pool::UnwatchClaimer(watched);
     }
     thread_pool->ExitFork(stack);
   }

@@ -527,24 +527,31 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     // than it pops leaves claimed offers in its own queue as no-ops. Unbounded, they fill the queue, and every later
     // Schedule() from the worker, a user's included, then runs its task in place.
     std::atomic<int> outstanding{0};
+    // Threads that wait for a right half this worker claimed, and scan this stack for offers meanwhile.
+    std::atomic<int> watchers{0};
   };
 
-  // Bound on ForkStack::outstanding, well below the queue capacity. A fork past it runs both halves itself.
+  // Bound on ForkStack::outstanding, well below the queue capacity. A fork past it schedules no task. It offers its
+  // right half on the stack alone if a thread is scanning the stack, and otherwise runs both halves itself.
   static constexpr int kMaxOutstandingForks = 64;
 
   // Returns the next free record of the calling worker's stack, or null if the caller should not offer the right half
   // of a fork: it is not a worker of this pool, its stack is full, or it already has kMaxOutstandingForks offers that
-  // have not started. Each non-null result must be paired with ExitFork() on the same thread, and with one task that
-  // calls StartForkTask() when it starts.
-  ForkRecord* EnterFork(ForkStack** stack) {
+  // have not started and no thread is scanning its stack. Each non-null result must be paired with ExitFork() on the
+  // same thread. If `*schedule` is set, it must also be paired with one task that calls StartForkTask() when it
+  // starts. Otherwise the offer stays on the stack, where only the threads scanning it find it.
+  ForkRecord* EnterFork(ForkStack** stack, bool* schedule) {
     PerThread* pt = GetPerThread();
     if (pt->pool != this) return nullptr;
     ForkStack* st = &fork_stacks_[pt->thread_id];
     const size_t depth = st->depth.load(std::memory_order_relaxed);
-    if (depth == ForkStack::kMaxDepth || st->outstanding.load(std::memory_order_relaxed) >= kMaxOutstandingForks) {
+    if (depth == ForkStack::kMaxDepth) return nullptr;
+    *schedule = st->outstanding.load(std::memory_order_relaxed) < kMaxOutstandingForks;
+    if (*schedule) {
+      st->outstanding.fetch_add(1, std::memory_order_relaxed);
+    } else if (st->watchers.load(std::memory_order_relaxed) == 0) {
       return nullptr;
     }
-    st->outstanding.fetch_add(1, std::memory_order_relaxed);
     st->depth.store(depth + 1, std::memory_order_relaxed);
     *stack = st;
     return &st->records[depth];
@@ -573,6 +580,17 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     }
     return true;
   }
+
+  // For the forker of `record`, waiting for its claimed right half: returns the claimer's stack once the claimer has
+  // published it, after registering the caller as a thread that scans it, and null before. The caller must pass a
+  // non-null result to UnwatchClaimer() when it stops waiting.
+  static ForkStack* WatchClaimer(ForkRecord* record) {
+    ForkStack* st = record->claimer.load(std::memory_order_acquire);
+    if (st != nullptr) st->watchers.fetch_add(1, std::memory_order_relaxed);
+    return st;
+  }
+
+  static void UnwatchClaimer(ForkStack* stack) { stack->watchers.fetch_sub(1, std::memory_order_relaxed); }
 
   // For the forker of `record`, waiting for its claimed right half: claims an unclaimed offer on the claimer's stack
   // above the depth at which the claimer took the half, which the caller must run, or returns null. Until the half
