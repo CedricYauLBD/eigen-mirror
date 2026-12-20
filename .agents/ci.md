@@ -153,6 +153,10 @@ Rows worth knowing before relying on them:
 - A wider x86 configuration also compiles the narrower backends' headers, so the SSE row adds three builds.
   AVX512-FP16 headers are guarded by `EIGEN_VECTORIZE_AVX512FP16`, so an AVX-512DQ build does not parse them. The
   `*FP16*` row is compile-only because no current runner can execute those instructions.
+- The `arch/AVX` and `arch/AVX512` rows also fire on `Eigen/src/Geometry/arch/AVX`, which holds the Geometry module's
+  AVX kernels. No other module's backend directory has a `changes:` entry. When you add such a directory for one ISA,
+  add it to the matching rule sets in [`ci/common.gitlab-ci.yml`](../ci/common.gitlab-ci.yml). A module's
+  `arch/Default` directory needs no entry, because the four unconditional jobs compile it.
 - SVE is a fixed-length backend, so each vector length is a separate build with different fold counts and transpose
   networks. `test/sve_vector_length` fails the run when a binary runs at a different length than it was built for.
   Without that test, such a mismatch would compute wrong answers while the suite passes.
@@ -350,9 +354,11 @@ Some headers are compiled only when the user turns on an optional backend. For e
 `PartialPivLU_LAPACKE.h` only if `EIGEN_USE_LAPACKE` is defined, and the header does not compile without it. For such
 a header the driver defines the macro before including the module, and the log heading shows it:
 `=== Eigen/src/LU/PartialPivLU_LAPACKE.h (via Eigen/LU) [with EIGEN_USE_LAPACKE] ===`. The same applies to the other
-`*_LAPACKE.h` headers, the `*_BLAS.h` headers, `Assign_MKL.h`, `ThreadedSparseProduct.h` and the GPU module. Eigen
-ships its own `lapacke.h` and `blas.h`, so the LAPACKE and BLAS headers are checked in full. `Assign_MKL.h` needs
-`<mkl.h>`, which the CI image does not have, so it is checked partially. To see which macros a header gets, run
+`*_LAPACKE.h` headers, the `*_BLAS.h` headers, `Assign_MKL.h`, `ThreadedSparseProduct.h` and the GPU module. It also
+applies to the FFT backends, which `contrib/Eigen/FFT` selects with `EIGEN_FFTW_DEFAULT`, `EIGEN_MKL_DEFAULT`,
+`EIGEN_POCKETFFT_DEFAULT` or `EIGEN_DUCCFFT_DEFAULT`. Eigen ships its own `lapacke.h` and `blas.h`, so the LAPACKE and BLAS headers are checked
+in full. `Assign_MKL.h` and the FFT backends need libraries that the CI image does not have, so they are checked
+partially. To see which macros a header gets, run
 `python3 scripts/clang_tidy_hook.py --gate-macros Eigen/LU Eigen/src/LU/PartialPivLU_LAPACKE.h`.
 
 For a split test, the driver checks only the parts that compile the added lines, and lists the parts it left out

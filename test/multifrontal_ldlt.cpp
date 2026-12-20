@@ -976,7 +976,7 @@ void test_small_and_singular() {
   }
   {
     // A 2x2 pivot with det > 0: the tiny diagonal fails the 1x1 test, and both eigenvalues have the sign of the trace.
-    const RealScalar tiny(1e-4);
+    const RealScalar tiny = RealScalar(1e-4);
     const RealScalar large(2e5);
     Mat matrix =
         fromTriplets<Mat>(2, {{0, 0, Scalar(tiny)}, {1, 0, Scalar(1)}, {0, 1, Scalar(1)}, {1, 1, Scalar(large)}});
@@ -995,8 +995,8 @@ void test_small_and_singular() {
     // Disconnected blocks with a zero diagonal, so each root must take a 2x2 pivot.
     Triplets<Mat> triplets;
     for (Index block = 0; block < 4; ++block) {
-      triplets.emplace_back(2 * block + 1, 2 * block, Scalar(block + 1));
-      triplets.emplace_back(2 * block, 2 * block + 1, Scalar(block + 1));
+      triplets.emplace_back(2 * block + 1, 2 * block, Scalar(RealScalar(block + 1)));
+      triplets.emplace_back(2 * block, 2 * block + 1, Scalar(RealScalar(block + 1)));
     }
     const Mat matrix = fromTriplets<Mat>(8, triplets);
     MultifrontalLDLT<Mat, Lower, Natural> solver(matrix);

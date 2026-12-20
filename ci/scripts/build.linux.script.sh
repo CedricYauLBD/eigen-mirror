@@ -29,7 +29,12 @@ done
 launchers=""
 compiler_launcher=""
 
-if [[ "${EIGEN_CI_CCACHE}" == "on" ]]; then
+# A runner whose cache lives in a host directory (ci/README.md) may set
+# EIGEN_CI_RUNNER_CCACHE in its config.toml to override the job's
+# EIGEN_CI_CCACHE: the jobs that turn the cache off do so because of the GitLab
+# cache archive, which such a runner does not use.
+use_compiler_cache="${EIGEN_CI_RUNNER_CCACHE:-${EIGEN_CI_CCACHE}}"
+if [[ "${use_compiler_cache}" == "on" ]]; then
   . "${rootdir}/ci/scripts/install_compiler_cache.sh"
 
   if [[ "${EIGEN_CI_SCCACHE:-on}" != "off" && -n "${sccache_bin}" ]]; then
@@ -161,7 +166,9 @@ show_ccache_stats() {
   if [[ -n "${xtrace}" ]]; then set -x; fi
 }
 
+# Build and test jobs can unpack the same tree under different absolute paths.
 cmake -G Ninja                                                   \
+  -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON                              \
   -DCMAKE_CXX_COMPILER=${EIGEN_CI_CXX_COMPILER}                  \
   -DCMAKE_C_COMPILER=${EIGEN_CI_C_COMPILER}                      \
   -DCMAKE_CXX_COMPILER_TARGET=${EIGEN_CI_CXX_COMPILER_TARGET}    \
