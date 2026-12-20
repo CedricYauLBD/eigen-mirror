@@ -152,7 +152,7 @@ struct transform_packet_columns {
     const Packet row = plset<Packet>(Scalar(0));
     m_row[0] = pcmp_eq(row, pset1<Packet>(Scalar(0)));
     m_row[1] = pcmp_eq(row, pset1<Packet>(Scalar(1)));
-    m_row[2] = pcmp_eq(row, pset1<Packet>(Scalar(2)));
+    m_row[2] = pcmp_le(pset1<Packet>(Scalar(2)), row);
     m_row[3] = pcmp_eq(row, pset1<Packet>(Scalar(3)));
   }
 
@@ -173,9 +173,9 @@ struct transform_packet_columns {
     return multiply(c, m, col, LoadsColumns<Derived>());
   }
 
-  // Stores the columns c0, c1, c2 with a zero last coefficient and t with a unit one. The products above compute
-  // that coefficient from the last coefficients of the columns of [L t], and even from zeros it is a sum of 0 * x,
-  // which is -0 or NaN for some x.
+  // Stores the columns c0, c1, c2 with a zero last coefficient and t with a unit one. The products above leave there
+  // a copy of coefficient 2, or a sum of lhs(3, k) * rhs(k, j), which is -0 or NaN for some rhs even when every
+  // lhs(3, k) is zero.
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void store(MatrixType& res, const Packet& c0, const Packet& c1,
                                                    const Packet& c2, const Packet& t) const {
     const Packet unit = pand(pset1<Packet>(Scalar(1)), m_row[3]);
@@ -185,10 +185,14 @@ struct transform_packet_columns {
   }
 
  private:
+  // Keeps the stored last coefficient, so a product can raise FE_INVALID from 0 * inf in the coefficient that
+  // store() discards.
   template <typename Derived>
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Packet column(const Derived& m, Index col, std::true_type) {
     return ploadt<Packet, evaluator<Derived>::Alignment>(m.data() + 4 * col);
   }
+  // The last coefficient repeats coefficient 2, so the last coefficient of a product repeats the arithmetic of
+  // coefficient 2 and raises no floating-point exception of its own.
   template <typename Derived>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet column(const Derived& m, Index col, std::false_type) const {
     return por(por(pand(pset1<Packet>(m.coeff(0, col)), m_row[0]), pand(pset1<Packet>(m.coeff(1, col)), m_row[1])),
@@ -210,7 +214,7 @@ struct transform_packet_columns {
                  pmadd(c[1], pset1<Packet>(m.coeff(1, col)), pmul(c[0], pset1<Packet>(m.coeff(0, col)))));
   }
 
-  // m_row[i] selects coefficient i of a column.
+  // m_row[i] selects coefficient i of a column; m_row[2] also selects coefficient 3.
   Packet m_row[4];
 };
 

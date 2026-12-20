@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "fp_control.h"
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 #include <Eigen/LU>
@@ -983,6 +984,14 @@ void transform_aligned_new() {
   }
 }
 
+// Whether a Matrix<Scalar, 4, 4, Options> may be written with the packets that a copy of it loads.
+template <typename Scalar, int Options>
+constexpr bool transform_matrix_takes_store_packets() {
+  return bool(EIGEN_UNALIGNED_VECTORIZE) ||
+         int(internal::evaluator<Matrix<Scalar, 4, 4, Options>>::Alignment) >=
+             int(internal::unpacket_traits<typename internal::find_best_packet<Scalar, 16>::type>::alignment);
+}
+
 // Which transforms take the whole-column kernel, so that the tests below are known to reach it.
 template <typename = void>
 void transform_packet_columns_enabled() {
@@ -998,12 +1007,15 @@ void transform_packet_columns_enabled() {
 #if EIGEN_COMP_CLANG && defined(EIGEN_VECTORIZE_AVX512)
   STATIC_CHECK((!transform_has_packet_columns<ColMajor4f>::value));
 #else
-  STATIC_CHECK((transform_has_packet_columns<ColMajor4f>::value));
+  // A build can cap the alignment of fixed-size matrices below that of the packets.
+  STATIC_CHECK(
+      (transform_has_packet_columns<ColMajor4f>::value == transform_matrix_takes_store_packets<float, ColMajor>()));
   STATIC_CHECK((transform_has_packet_columns<Matrix<float, 4, 4, ColMajor | DontAlign>>::value ==
                 bool(EIGEN_UNALIGNED_VECTORIZE)));
 #endif
 #ifdef EIGEN_VECTORIZE_AVX
-  STATIC_CHECK((transform_has_packet_columns<ColMajor4d>::value));
+  STATIC_CHECK(
+      (transform_has_packet_columns<ColMajor4d>::value == transform_matrix_takes_store_packets<double, ColMajor>()));
 #else
   // A column of two packets.
   STATIC_CHECK((!transform_has_packet_columns<ColMajor4d>::value));
@@ -1096,6 +1108,69 @@ void transform_product_last_row() {
   }
 }
 
+// Products of transforms that are stored one scalar past an aligned address, where an aligned load or store of a
+// packet faults.
+template <typename Scalar, int Mode>
+void transform_product_misaligned() {
+  using TransformType = Transform<Scalar, 3, Mode, DontAlign>;
+  EIGEN_ALIGN_MAX Scalar lhs_storage[16 + 1];
+  EIGEN_ALIGN_MAX Scalar rhs_storage[16 + 1];
+  EIGEN_ALIGN_MAX Scalar res_storage[16 + 1];
+  TransformType* lhs = ::new (static_cast<void*>(lhs_storage + 1)) TransformType;
+  TransformType* rhs = ::new (static_cast<void*>(rhs_storage + 1)) TransformType;
+  lhs->linear().setRandom();
+  lhs->translation().setRandom();
+  rhs->linear().setRandom();
+  rhs->translation().setRandom();
+  // The product is built in place where the compiler elides the copy.
+  TransformType* res = ::new (static_cast<void*>(res_storage + 1)) TransformType(*lhs * *rhs);
+  const Matrix<Scalar, 4, 4> expected = lhs->matrix() * rhs->matrix();
+  verify_last_row_and_value(*res, expected, true);
+  *res = *res * *rhs;
+  verify_last_row_and_value(*res, expected * rhs->matrix(), true);
+}
+
+// A product whose coefficients are all well defined raises no FE_INVALID. A kernel that computes the last row from
+// zeros gets 0 * inf there, and discarding the coefficient does not lower the flag.
+template <typename Scalar, int Mode, int Options>
+void transform_product_raises_no_invalid() {
+  using TransformType = Transform<Scalar, 3, Mode, Options>;
+  using HMatrix = Matrix<Scalar, 4, 4>;
+  using Rows = Matrix<Scalar, 3, 4>;
+  const Scalar inf = std::numeric_limits<Scalar>::infinity();
+  for (Index i = 0; i < 3; ++i) {
+    for (Index j = 0; j < 4; ++j) {
+      // Positive coefficients, so that no product is 0 * inf and no sum is inf - inf.
+      Scalar operands[32], results[16];
+      Map<HMatrix> lhs(operands), rhs(operands + 16);
+      lhs.setIdentity();
+      lhs.template topRows<3>() = Rows::Random().cwiseAbs() + Rows::Ones();
+      rhs.setIdentity();
+      rhs.template topRows<3>() = Rows::Random().cwiseAbs() + Rows::Ones();
+      rhs(i, j) = inf;
+      const int raised =
+          fp_exceptions_raised_by_staged<32, 16>(FE_INVALID, operands, results, [](const Scalar* in, Scalar* out) {
+            TransformType a, b;
+            a.matrix() = Map<const HMatrix>(in);
+            b.matrix() = Map<const HMatrix>(in + 16);
+            Map<HMatrix> res(out);
+            res = (a * b).matrix();
+          });
+      const Map<const HMatrix> res(results);
+      for (Index k = 0; k < 3; ++k) VERIFY_IS_EQUAL(res(k, j), inf);
+      VERIFY((res.array().isInf().count()) == 3);
+      VERIFY_IS_EQUAL(res.row(3).eval(), HMatrix::Identity().row(3).eval());
+      // GCC keeps the exceptions of the source unless it is told not to. Clang ignores them by default, and may then
+      // compute a discarded coefficient in any way.
+#if EIGEN_COMP_GNUC_STRICT && !defined(__NO_TRAPPING_MATH__)
+      VERIFY(raised <= 0);
+#else
+      EIGEN_UNUSED_VARIABLE(raised);
+#endif
+    }
+  }
+}
+
 EIGEN_DECLARE_TEST(geo_transformations) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1((transformations<double, Affine, AutoAlign>()));
@@ -1156,5 +1231,16 @@ EIGEN_DECLARE_TEST(geo_transformations) {
     CALL_SUBTEST_10((transform_product_last_row<double, 1, Affine, AutoAlign>()));
     CALL_SUBTEST_10((transform_product_last_row<double, 2, Isometry, AutoAlign>()));
     CALL_SUBTEST_10((transform_product_last_row<double, 7, Affine, AutoAlign>()));
+
+    CALL_SUBTEST_10((transform_product_misaligned<float, Affine>()));
+    CALL_SUBTEST_10((transform_product_misaligned<float, Isometry>()));
+    CALL_SUBTEST_10((transform_product_misaligned<double, Affine>()));
+    CALL_SUBTEST_10((transform_product_misaligned<double, Isometry>()));
+
+    CALL_SUBTEST_10((transform_product_raises_no_invalid<float, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_raises_no_invalid<float, Isometry, DontAlign>()));
+    CALL_SUBTEST_10((transform_product_raises_no_invalid<float, Affine, RowMajor>()));
+    CALL_SUBTEST_10((transform_product_raises_no_invalid<double, Affine, AutoAlign>()));
+    CALL_SUBTEST_10((transform_product_raises_no_invalid<double, Isometry, DontAlign>()));
   }
 }
