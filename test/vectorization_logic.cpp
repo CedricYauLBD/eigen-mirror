@@ -465,8 +465,8 @@ struct vectorization_logic_half<Scalar, false> {
   static void run() {}
 };
 
-// A fixed size of 3 is not assigned or reduced as one 2-lane packet and one scalar. Lazy products keep that form
-// where kPacketAndScalarLazyProducts says so.
+// Where kScalarsForPacketAndScalar holds, a fixed size of 3 is not assigned or reduced as one 2-lane packet and one
+// scalar. Lazy products follow kScalarsForPacketAndScalarProducts.
 template <typename Scalar>
 void three_vector_traversals() {
   using Vector3 = Matrix<Scalar, 3, 1>;
@@ -475,18 +475,20 @@ void three_vector_traversals() {
   constexpr int kPacketSize = internal::unpacket_traits<typename internal::find_best_packet<Scalar, 3>::type>::size;
   if (kPacketSize != 2 || !EIGEN_UNALIGNED_VECTORIZE) return;
 
-  VERIFY(test_assign(Vector3(), Vector3() + Vector3(), LinearTraversal, CompleteUnrolling));
-  VERIFY(test_assign(RowVector3(), RowVector3() - RowVector3(), LinearTraversal, CompleteUnrolling));
-  VERIFY(test_assign(Matrix33().col(1), Vector3() + Vector3(), LinearTraversal, CompleteUnrolling));
-  VERIFY(test_redux(Vector3(), LinearTraversal, CompleteUnrolling));
-  VERIFY(test_redux(Vector3().cwiseProduct(Vector3()), LinearTraversal, CompleteUnrolling));
+  const int linear = internal::kScalarsForPacketAndScalar ? LinearTraversal : LinearVectorizedTraversal;
+  VERIFY(test_assign(Vector3(), Vector3() + Vector3(), linear, CompleteUnrolling));
+  VERIFY(test_assign(RowVector3(), RowVector3() - RowVector3(), linear, CompleteUnrolling));
+  VERIFY(test_assign(Matrix33().col(1), Vector3() + Vector3(), linear, CompleteUnrolling));
+  VERIFY(test_redux(Vector3(), linear, CompleteUnrolling));
+  VERIFY(test_redux(Vector3().cwiseProduct(Vector3()), linear, CompleteUnrolling));
 
-  const bool packets = internal::kPacketAndScalarLazyProducts;
+  const bool scalar_products = internal::kScalarsForPacketAndScalarProducts;
   VERIFY(test_assign(Vector3(), Matrix33().lazyProduct(Vector3()),
-                     packets ? LinearVectorizedTraversal : LinearTraversal, CompleteUnrolling));
+                     scalar_products ? LinearTraversal : LinearVectorizedTraversal, CompleteUnrolling));
   // The unrolling of the scalar form depends on the coefficient cost.
   VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()),
-                     packets ? SliceVectorizedTraversal : DefaultTraversal, packets ? InnerUnrolling : -1));
+                     scalar_products ? DefaultTraversal : SliceVectorizedTraversal,
+                     scalar_products ? -1 : InnerUnrolling));
 
   // Nine coefficients take several packets, so they stay vectorized.
   VERIFY(test_assign(Matrix33(), Matrix33() + Matrix33(), LinearVectorizedTraversal, CompleteUnrolling));

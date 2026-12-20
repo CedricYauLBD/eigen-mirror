@@ -378,20 +378,24 @@ struct find_assign_linear_packet {
   using type = std::conditional_t<(ops<largest_type>() < ops<best_type>()), largest_type, best_type>;
 };
 
-// True when vectorizing a fixed size takes one 2-lane packet and one scalar, as for a 3-vector of double. Such objects
-// are mostly written in scalars (by constructors, cross(), toRotationMatrix()), and a packet load that spans two of
-// those stores is not store-forwarded. The packet would save one operation in three.
+// True when vectorizing a fixed size takes one 2-lane packet and one scalar, as for a 3-vector of double.
 constexpr bool splits_into_packet_and_scalar(int size, int packet_size) { return size == 3 && packet_size == 2; }
+
+// Whether such a size is evaluated in scalars instead. These objects are mostly written in scalars (by constructors,
+// cross(), toRotationMatrix()). GCC then loads the packet from the stack across two of those stores, which is not
+// store-forwarded. Clang keeps the object in registers, so the packet stays a gain there. Other architectures were
+// not measured.
+constexpr bool kScalarsForPacketAndScalar = EIGEN_COMP_GNUC_STRICT && (EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM64);
 
 template <typename Xpr>
 struct is_lazy_product : std::false_type {};
 template <typename Lhs, typename Rhs>
 struct is_lazy_product<Product<Lhs, Rhs, LazyProduct>> : std::true_type {};
 
-// A lazy product of such a size, like Matrix3d * Vector3d, keeps its packets: they pay off when the operands are read
-// from memory. GCC on x86 is the exception. It reloads an operand built in place, as in q.toRotationMatrix() * v, from
-// the stack with a packet load.
-constexpr bool kPacketAndScalarLazyProducts = !(EIGEN_COMP_GNUC_STRICT && EIGEN_ARCH_i386_OR_x86_64);
+// A lazy product of such a size, like Matrix3d * Vector3d, keeps its packets on Arm: they pay off when the operands are
+// read from memory. On x86, GCC also reloads an operand built in place, as in q.toRotationMatrix() * v, with a packet
+// load.
+constexpr bool kScalarsForPacketAndScalarProducts = kScalarsForPacketAndScalar && EIGEN_ARCH_i386_OR_x86_64;
 
 template <int Size, typename PacketType,
           bool Stop = (Size == unpacket_traits<PacketType>::size) ||
