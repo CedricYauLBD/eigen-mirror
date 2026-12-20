@@ -125,8 +125,10 @@ struct triangular_view_read<View, true> {
       : factor(Traits::extractScalarFactor(view.nestedExpression())) {}
   // A real factor scales the two parts of a coefficient separately, as the coefficient-wise -A and r * A do: the
   // complex product would turn an infinite part into NaN through 0 * inf, and -A would not be an exact negation.
+  // The real factor is the right operand, because the standard library of MSVC 14.29 evaluates real * complex as a
+  // complex product.
   EIGEN_DEVICE_FUNC Scalar apply(const Scalar& value) const {
-    if (numext::imag(factor) == RealScalar(0)) return numext::real(factor) * value;
+    if (numext::imag(factor) == RealScalar(0)) return value * numext::real(factor);
     return factor * value;
   }
   EIGEN_DEVICE_FUNC void assignCoeff(Scalar& dst, const Scalar& src) const { dst = apply(src); }
