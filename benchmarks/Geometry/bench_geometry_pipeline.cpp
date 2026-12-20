@@ -216,17 +216,9 @@ void BM_Chain(benchmark::State& state) {
   BENCHMARK_TEMPLATE(BM_Chain, OP, double);       \
   BENCHMARK_TEMPLATE(BM_Chain, OP, float)
 
-EIGEN_BENCH_PIPELINE(TransformPoint);
-EIGEN_BENCH_PIPELINE(ProductThenPoint);
-EIGEN_BENCH_PIPELINE(ThreeLinksThenPoint);
-EIGEN_BENCH_PIPELINE(InversePoint);
-EIGEN_BENCH_PIPELINE(QuatToTransformPoint);
-EIGEN_BENCH_PIPELINE(TranslationQuatPoint);
-EIGEN_BENCH_PIPELINE(QuatProductRotate);
-EIGEN_BENCH_PIPELINE(QuatProductNormalizedRotate);
-EIGEN_BENCH_PIPELINE(QuatProductMatrixTimes);
-EIGEN_BENCH_PIPELINE(ProductToQuatRotate);
-EIGEN_BENCH_PIPELINE(QuatRotateTranslate);
-EIGEN_BENCH_PIPELINE(QuatInverseRotate);
+#ifndef EIGEN_BENCH_PIPELINE_OP
+#error "Define EIGEN_BENCH_PIPELINE_OP to the name of one of the expressions above."
+#endif
+EIGEN_BENCH_PIPELINE(EIGEN_BENCH_PIPELINE_OP);
 
 }  // namespace

@@ -485,10 +485,11 @@ void three_vector_traversals() {
   const bool scalar_products = internal::kScalarsForPacketAndScalarProducts;
   VERIFY(test_assign(Vector3(), Matrix33().lazyProduct(Vector3()),
                      scalar_products ? LinearTraversal : LinearVectorizedTraversal, CompleteUnrolling));
-  // The unrolling of the scalar form depends on the coefficient cost.
-  VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()),
-                     scalar_products ? DefaultTraversal : SliceVectorizedTraversal,
-                     scalar_products ? -1 : InnerUnrolling));
+  // A product with several columns keeps its packets. A sum that holds one is no lazy product, so its columns follow
+  // the rule for assignments. The unrolling of the scalar form depends on the coefficient cost.
+  VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()), SliceVectorizedTraversal, InnerUnrolling));
+  VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()) + Matrix33(),
+                     internal::kScalarsForPacketAndScalar ? DefaultTraversal : SliceVectorizedTraversal, -1));
 
   // Nine coefficients take several packets, so they stay vectorized.
   VERIFY(test_assign(Matrix33(), Matrix33() + Matrix33(), LinearVectorizedTraversal, CompleteUnrolling));

@@ -106,7 +106,8 @@ struct copy_using_evaluator_traits {
   static constexpr bool LinearInScalars =
       ScalarsForPacketAndScalar && splits_into_packet_and_scalar(SizeAtCompileTime, LinearPacketSize);
   static constexpr bool InnerInScalars =
-      ScalarsForPacketAndScalar && splits_into_packet_and_scalar(InnerSizeAtCompileTime, InnerPacketSize);
+      LinearInScalars || (kScalarsForPacketAndScalar && !is_lazy_product<Src>::value &&
+                          splits_into_packet_and_scalar(InnerSizeAtCompileTime, InnerPacketSize));
   static constexpr bool MayLinearVectorize =
       MightVectorize && MayLinearize && DstHasDirectAccess && !LinearInScalars &&
       (EIGEN_UNALIGNED_VECTORIZE || (DstAlignment >= LinearRequiredAlignment) || MaxSizeAtCompileTime == Dynamic) &&

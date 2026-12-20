@@ -385,7 +385,8 @@ constexpr bool splits_into_packet_and_scalar(int size, int packet_size) { return
 // cross(), toRotationMatrix()). GCC then loads the packet from the stack across two of those stores, which is not
 // store-forwarded. Clang keeps the object in registers, so the packet stays a gain there. Other architectures were
 // not measured.
-constexpr bool kScalarsForPacketAndScalar = EIGEN_COMP_GNUC_STRICT && (EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM64);
+constexpr bool kScalarsForPacketAndScalar =
+    EIGEN_COMP_GNUC_STRICT && (EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM_OR_ARM64);
 
 template <typename Xpr>
 struct is_lazy_product : std::false_type {};
@@ -394,7 +395,8 @@ struct is_lazy_product<Product<Lhs, Rhs, LazyProduct>> : std::true_type {};
 
 // A lazy product of such a size, like Matrix3d * Vector3d, keeps its packets on Arm: they pay off when the operands are
 // read from memory. On x86, GCC also reloads an operand built in place, as in q.toRotationMatrix() * v, with a packet
-// load.
+// load. A lazy product with several such columns, like Matrix3d * Matrix3d, keeps its packets everywhere: it is slower
+// in scalars.
 constexpr bool kScalarsForPacketAndScalarProducts = kScalarsForPacketAndScalar && EIGEN_ARCH_i386_OR_x86_64;
 
 template <int Size, typename PacketType,
