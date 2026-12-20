@@ -759,6 +759,20 @@ EIGEN_STRONG_INLINE void dispatch_small_square(const TensorTransposePlan<NumDims
   }
 }
 
+// Page-strided source rows that pack several innermost middle-axis slices into
+// one 64-byte line are transposed in strips over both the row and the middle
+// axis. Returns the strip length along the middle axis (256 source bytes), or 0
+// when the plan has no such layout.
+template <typename Scalar, int NumDims, typename Index>
+Index transpose_middle_axis_strip(const TensorTransposePlan<NumDims, Index>& plan) {
+  if (plan.word_elems != 1 || plan.num_below_b == 0) return 0;
+  if (static_cast<size_t>(plan.src_row_stride) * sizeof(Scalar) < 4096) return 0;
+  const size_t b_stride_bytes =
+      static_cast<size_t>(plan.below_b[static_cast<size_t>(plan.num_below_b - 1)].in_stride) * sizeof(Scalar);
+  if (b_stride_bytes >= 64) return 0;
+  return static_cast<Index>(numext::div_ceil<size_t>(256, b_stride_bytes));
+}
+
 template <typename Scalar, int NumDims, typename Index>
 void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan, const Scalar* src, Scalar* dst,
                                 Index a_begin, Index a_end, Index b_begin, Index b_end, Index r_begin, Index r_end,
@@ -807,8 +821,7 @@ void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan,
     return;
   }
 
-  // When page-strided source rows pack multiple innermost middle-axis slices into
-  // one 64-byte line, tile both axes into 256-byte strips (peeling dst to 64-byte
+  // Tile the row and middle axes into 256-byte strips (peeling dst to 64-byte
   // alignment when strides preserve it) to reuse source lines without 4 KiB TLB
   // scatter or split cache-line writes on 16- or 32-byte-aligned tensors.
   constexpr size_t kLineBytes = 64;
@@ -816,43 +829,38 @@ void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan,
   constexpr Index kLineElems = static_cast<Index>(kLineBytes / sizeof(Scalar));
   constexpr Index kLineDiv = (kLineElems > 0) ? kLineElems : Index(1);
   const Index r_strip = numext::maxi<Index>(kTile, (static_cast<Index>(kStripBytes / sizeof(Scalar)) / kTile) * kTile);
-  if (plan.num_below_b > 0 && (b_end - b_begin) > 1 && r_count > r_strip &&
-      static_cast<size_t>(src_rs) * sizeof(Scalar) >= 4096) {
-    const size_t b_stride_bytes =
-        static_cast<size_t>(plan.below_b[static_cast<size_t>(plan.num_below_b - 1)].in_stride) * sizeof(Scalar);
-    if (b_stride_bytes < kLineBytes) {
-      const Index b_strip = static_cast<Index>(numext::div_ceil<size_t>(kStripBytes, b_stride_bytes));
-      bool can_peel = (kLineElems > 1) && (kLineBytes % sizeof(Scalar)) == 0 && (r_strip % kLineDiv) == 0 &&
-                      (static_cast<size_t>(dst_rs) * sizeof(Scalar)) % kLineBytes == 0;
-      for (int i = 0; can_peel && i < plan.num_below_b; ++i) {
-        can_peel =
-            (static_cast<size_t>(plan.below_b[static_cast<size_t>(i)].out_stride) * sizeof(Scalar)) % kLineBytes == 0;
-      }
-      for_each_outer_offset(plan.above_b, plan.num_above_b, a_begin, a_end, [&](Index src_a, Index dst_a) {
-        const Scalar* sa = s_base + src_a;
-        Scalar* da = d_base + dst_a;
-        Index lead = 0;
-        if (can_peel) {
-          const Index aligned = first_aligned<static_cast<int>(kLineBytes)>(da, kLineElems);
-          if (aligned > 0 && aligned < kLineElems) lead = aligned;
-        }
-        for (Index b0 = b_begin; b0 < b_end;) {
-          const Index b1 = (b_end - b0 > b_strip) ? (b0 + b_strip) : b_end;
-          for (Index r0 = 0; r0 < r_count;) {
-            const Index step = (r0 == 0 && lead > 0) ? lead : r_strip;
-            const Index r_len = (r_count - r0 > step) ? step : (r_count - r0);
-            const Scalar* sr = sa + r0 * src_rs;
-            Scalar* dr = da + r0;
-            for_each_outer_offset(plan.below_b, plan.num_below_b, b0, b1, [&](Index src_b, Index dst_b) {
-              Transpose2DKernel<Scalar, Index>::run(sr + src_b, src_rs, dr + dst_b, dst_rs, r_len, c_count);
-            });
-            r0 += r_len;
-          }
-          b0 = b1;
-        }
-      });
-      return;
+  const Index b_strip = transpose_middle_axis_strip<Scalar>(plan);
+  if (b_strip > 0 && (b_end - b_begin) > 1 && r_count > r_strip) {
+    bool can_peel = (kLineElems > 1) && (kLineBytes % sizeof(Scalar)) == 0 && (r_strip % kLineDiv) == 0 &&
+                    (static_cast<size_t>(dst_rs) * sizeof(Scalar)) % kLineBytes == 0;
+    for (int i = 0; can_peel && i < plan.num_below_b; ++i) {
+      can_peel =
+          (static_cast<size_t>(plan.below_b[static_cast<size_t>(i)].out_stride) * sizeof(Scalar)) % kLineBytes == 0;
     }
+    for_each_outer_offset(plan.above_b, plan.num_above_b, a_begin, a_end, [&](Index src_a, Index dst_a) {
+      const Scalar* sa = s_base + src_a;
+      Scalar* da = d_base + dst_a;
+      Index lead = 0;
+      if (can_peel) {
+        const Index aligned = first_aligned<static_cast<int>(kLineBytes)>(da, kLineElems);
+        if (aligned > 0 && aligned < kLineElems) lead = aligned;
+      }
+      for (Index b0 = b_begin; b0 < b_end;) {
+        const Index b1 = (b_end - b0 > b_strip) ? (b0 + b_strip) : b_end;
+        for (Index r0 = 0; r0 < r_count;) {
+          const Index step = (r0 == 0 && lead > 0) ? lead : r_strip;
+          const Index r_len = (r_count - r0 > step) ? step : (r_count - r0);
+          const Scalar* sr = sa + r0 * src_rs;
+          Scalar* dr = da + r0;
+          for_each_outer_offset(plan.below_b, plan.num_below_b, b0, b1, [&](Index src_b, Index dst_b) {
+            Transpose2DKernel<Scalar, Index>::run(sr + src_b, src_rs, dr + dst_b, dst_rs, r_len, c_count);
+          });
+          r0 += r_len;
+        }
+        b0 = b1;
+      }
+    });
+    return;
   }
 
   dispatch_over_slabs(plan, s_base, d_base, a_begin, a_end, b_begin, b_end, [&](const Scalar* s, Scalar* d) {
@@ -947,20 +955,19 @@ struct TransposeTaskPartition {
     return static_cast<size_t>(units) >= want_units;
   }
 
+  // Units are page-sized strips of words in destination order: fine enough for
+  // parallelFor to cut equal blocks at any thread count, and contiguous in dst.
   bool tryWords(const TensorTransposePlan<NumDims, Index>& plan, size_t scalar_bytes, size_t elem_bytes,
                 size_t want_units) {
     if (plan.word_elems <= 1 || elem_bytes < 64) return false;
+    constexpr size_t kStripBytes = 4096;
     const Index total_words = plan.total_above_b * plan.src_cols * plan.total_below_b * plan.dst_cols;
-    const size_t w_step = alignedStep(scalar_bytes, 1);
+    const size_t line_elems = alignedStep(scalar_bytes, 1);
     const size_t word_u = static_cast<size_t>(plan.word_elems);
-    const size_t max_w_strips = numext::div_ceil<size_t>(word_u, w_step);
-    size_t target_w_strips = 1;
-    if (static_cast<size_t>(total_words) < want_units) {
-      target_w_strips = numext::mini<size_t>(max_w_strips, numext::div_ceil<size_t>(want_units, total_words));
-    }
     const size_t s_u = numext::mini<size_t>(
-        word_u, numext::div_ceil<size_t>(numext::div_ceil<size_t>(word_u, target_w_strips), w_step) * w_step);
+        word_u, numext::div_ceil<size_t>(numext::div_ceil<size_t>(kStripBytes, scalar_bytes), line_elems) * line_elems);
     const size_t n_strips_u = numext::div_ceil<size_t>(word_u, s_u);
+    // n_strips_u <= word_elems, so units <= total_size.
     const Index units = total_words * static_cast<Index>(n_strips_u);
     if (units < 2) return false;
     recordIfBetter(Mode::kWords, static_cast<Index>(s_u), static_cast<Index>(n_strips_u), units);
@@ -979,19 +986,24 @@ struct TransposeTaskPartition {
     const size_t tile_align =
         (plan.word_elems == 1) ? static_cast<size_t>(Transpose2DBlockedScalar<Scalar, Index>::kTile) : size_t(1);
 
+    // Large contiguous words (e.g. swapping small batch/time axes) are plain copies.
+    if (elem_bytes >= 4096 && tryWords(plan, scalar_bytes, elem_bytes, want_threads * 4)) return;
+
     if (plan.total_above_b >= 2) {
       recordIfBetter(Mode::kAboveB, Index(1), Index(1), plan.total_above_b);
       if (static_cast<size_t>(plan.total_above_b) >= want_threads) return;
     }
 
-    // For large contiguous words (e.g. swapping small batch/time axes), split across
-    // words and word sub-ranges directly so all threads get balanced chunks.
-    if (elem_bytes >= 4096 &&
-        static_cast<size_t>(plan.total_above_b) * static_cast<size_t>(plan.src_cols) < want_threads * 2) {
-      if (tryWords(plan, scalar_bytes, elem_bytes, want_threads * 4)) return;
+    if (tryStrips(Mode::kCStrips, plan.src_cols, dst_row_bytes, tile_align, plan.total_above_b, want_threads * 2)) {
+      return;
     }
 
-    if (tryStrips(Mode::kCStrips, plan.src_cols, dst_row_bytes, tile_align, plan.total_above_b, want_threads * 2)) {
+    // With middle-axis strips, split across whole strips of that axis: each task
+    // writes whole, contiguous output rows and keeps the full row range, which
+    // the strip kernel needs.
+    const Index b_strip = transpose_middle_axis_strip<Scalar>(plan);
+    if (b_strip > 0 && tryStrips(Mode::kBelowB, plan.total_below_b, below_row_bytes, static_cast<size_t>(b_strip),
+                                 plan.total_above_b, want_threads)) {
       return;
     }
 

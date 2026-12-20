@@ -14,6 +14,7 @@
 #include <atomic>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <Eigen/Tensor>
@@ -1533,6 +1534,9 @@ void test_multithread_shuffle_fast_path() {
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(8, 129, 80, 8), array<int, 4>{2, 1, 0, 3});
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(8, 10, 4096), array<int, 3>{1, 0, 2});
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(2, 3, 65536), array<int, 3>{1, 0, 2});
+  // Words whose length is not a multiple of the partition's word strip.
+  check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(3, 5, 40003), array<int, 3>{1, 0, 2});
+  check_mt_shuffle<std::string, 3, DataLayout, Async>(pool, DSizes<Index, 3>(3, 5, 2003), array<int, 3>{1, 0, 2});
   // Non-trivially copyable scalars both below and above the parallel threshold, plus contiguous copy.
   check_mt_shuffle<std::string, 3, DataLayout, Async>(pool, DSizes<Index, 3>(4, 5, 7), array<int, 3>{2, 0, 1});
   check_mt_shuffle<std::string, 2, DataLayout, Async>(pool, DSizes<Index, 2>(256, 257), array<int, 2>{1, 0});
@@ -1568,6 +1572,48 @@ void test_multithread_shuffle_partitioning() {
   expect_parallel(DSizes<Index, 4>(4, 128, 256, 4), array<int, 4>{0, 3, 2, 1});
   expect_parallel(DSizes<Index, 4>(3, 256, 128, 4), array<int, 4>{3, 2, 1, 0});
   expect_parallel(DSizes<Index, 4>(8, 80, 129, 8), array<int, 4>{0, 3, 2, 1});
+
+  // The blocks parallelFor cuts must be even at thread counts that do not divide
+  // the number of words or slabs. Dealt in rounds of `threads`, the blocks give
+  // a parallel efficiency of total_units / (rounds * threads * max_block).
+  auto expect_balanced = [](auto dims, auto perm, int threads) {
+    constexpr int N = internal::array_size<decltype(perm)>::value;
+    using Executor = internal::TensorTransposeExecutor<float, N, Index, Eigen::ThreadPoolDevice>;
+    Eigen::ThreadPool pool(threads);
+    Eigen::ThreadPoolDevice dev(&pool, threads);
+    internal::TensorTransposePlan<N, Index> balanced_plan;
+    balanced_plan.build(dims, perm, RowMajor);
+    internal::TransposeTaskPartition<N, Index> balanced_part;
+    TensorOpCost unit_cost;
+    VERIFY(Executor::buildParallelPlan(dev, balanced_plan, balanced_part, unit_cost));
+    std::mutex mu;
+    Index blocks = 0;
+    Index max_block = 0;
+    dev.parallelFor(balanced_part.total_units, unit_cost, [&](Index first, Index last) {
+      std::lock_guard<std::mutex> lock(mu);
+      ++blocks;
+      max_block = numext::maxi(max_block, last - first);
+    });
+    const Index rounds = numext::div_ceil<Index>(blocks, threads);
+    VERIFY(10 * balanced_part.total_units >= 9 * rounds * threads * max_block);
+  };
+  for (int threads : {2, 3, 4, 6, 8}) {
+    expect_balanced(DSizes<Index, 3>(8, 10, 32768), array<int, 3>{1, 0, 2}, threads);
+    expect_balanced(DSizes<Index, 3>(2, 3, 262144), array<int, 3>{1, 0, 2}, threads);
+    expect_balanced(DSizes<Index, 4>(5, 2, 3, 262144), array<int, 4>{0, 2, 1, 3}, threads);
+  }
+
+  // Page-strided rows with several middle-axis slices per cache line are split
+  // across whole middle-axis strips, not across rows.
+  {
+    internal::TensorTransposePlan<3, Index> strip_plan;
+    strip_plan.build(DSizes<Index, 3>(1024, 1024, 8), array<int, 3>{2, 1, 0}, RowMajor);
+    using StripPartition = internal::TransposeTaskPartition<3, Index>;
+    StripPartition strip_part;
+    strip_part.template init<float>(strip_plan, 8);
+    VERIFY(strip_part.mode == StripPartition::Mode::kBelowB);
+    VERIFY_IS_EQUAL(strip_part.strip_size, internal::transpose_middle_axis_strip<float>(strip_plan));
+  }
 
   // Ensure 32-bit signed Index partitioning does not overflow on many outer slabs.
   internal::TensorTransposePlan<3, int> plan;
