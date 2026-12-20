@@ -523,9 +523,9 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     }
     ThreadPoolTempl* pool = nullptr;
     ForkRecord records[kMaxDepth];
-    // The owner writes `depth` and `outstanding` at every fork. They start a cache line that holds nothing else, so
-    // those writes do not invalidate `pool` and the records, which other threads read, or the next worker's stack.
-    // Records in use. Written only by the owning worker.
+    // Records in use. Written only by the owner, which also writes `outstanding` at every fork. The alignment puts
+    // both, and `watchers`, on a cache line apart from `pool` and the records, which other threads read, and from the
+    // next worker's stack.
     EIGEN_ALIGN_TO_AVOID_FALSE_SHARING std::atomic<size_t> depth{0};
     // Offers scheduled from this worker whose task has not started yet, claimed or not. A worker that forks faster
     // than it pops leaves claimed offers in its own queue as no-ops. Unbounded, they fill the queue, and every later
@@ -535,19 +535,18 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     std::atomic<int> watchers{0};
   };
 
-  // Bound on ForkStack::outstanding, well below the queue capacity. A fork past it schedules no task. It offers its
-  // right half on the stack alone if a thread is scanning the stack, and otherwise runs both halves itself.
+  // Bound on ForkStack::outstanding, well below the queue capacity. See EnterFork() for a fork past it.
   static constexpr int kMaxOutstandingForks = 64;
 
   // Returns the next free record of the calling worker's stack, or null if the caller should not offer the right half
   // of a fork: it is not a worker of this pool, its stack is full, or it already has kMaxOutstandingForks offers that
   // have not started and no thread is scanning its stack. Each non-null result must be paired with ExitFork() on the
-  // same thread. If `*schedule` is set, it must also be paired with one task that calls StartForkTask() when it
+  // same thread. If `*schedule` is true, it must also be paired with one task that calls StartForkTask() when it
   // starts. Otherwise the offer stays on the stack, where only the threads scanning it find it.
   ForkRecord* EnterFork(ForkStack** stack, bool* schedule) {
     PerThread* pt = GetPerThread();
     if (pt->pool != this) return nullptr;
-    ForkStack* st = &fork_stacks_[pt->thread_id];
+    ForkStack* st = &fork_stacks_[static_cast<std::size_t>(pt->thread_id)];
     const size_t depth = st->depth.load(std::memory_order_relaxed);
     if (depth == ForkStack::kMaxDepth) return nullptr;
     *schedule = st->outstanding.load(std::memory_order_relaxed) < kMaxOutstandingForks;
@@ -578,7 +577,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     ThreadPoolTempl* pool = record->stack->pool;
     PerThread* pt = pool->GetPerThread();
     if (pt->pool == pool) {
-      ForkStack* st = &pool->fork_stacks_[pt->thread_id];
+      ForkStack* st = &pool->fork_stacks_[static_cast<std::size_t>(pt->thread_id)];
       record->claimer_depth.store(st->depth.load(std::memory_order_relaxed), std::memory_order_relaxed);
       record->claimer.store(st, std::memory_order_release);
     }

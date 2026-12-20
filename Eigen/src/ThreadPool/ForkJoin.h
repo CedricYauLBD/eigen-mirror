@@ -119,11 +119,11 @@ class ForkJoinScheduler {
   // meanwhile the offers that thread makes inside the half. It never runs unrelated pool tasks: one that blocks until
   // this call returns could never be released. A waiting thread waits only for a claimed, hence running, smaller
   // subtree, wherever the offered task sits, so no pool size deadlocks, provided the loop body waits for no other pool
-  // task. A worker whose queue holds kMaxOutstandingForks
-  // offers that have not started schedules no more, so no-op offers cannot fill the queue and make later Schedule()
-  // calls run in place. It then runs both halves itself, unless a thread is waiting for a half that it runs: that
-  // thread finds the offer on the worker's stack, without a task. A scheduled task can outlive this call in a queue,
-  // so it names a pool-owned record and a generation, and touches this frame only after winning the claim.
+  // task. A worker whose queue holds kMaxOutstandingForks offers that have not started schedules no more, so no-op
+  // offers cannot fill the queue and make later Schedule() calls run in place. It then runs both halves itself, unless
+  // a thread is waiting for a half that it runs: that thread finds the offer on the worker's stack, without a task. A
+  // scheduled task can outlive this call in a queue, so it names a pool-owned record and a generation, and touches this
+  // frame only after winning the claim.
   template <typename LeftType, typename RightType, typename ThreadPoolEnv>
   static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     using Pool = ThreadPoolTempl<ThreadPoolEnv>;
@@ -131,8 +131,7 @@ class ForkJoinScheduler {
     bool schedule = false;
     typename Pool::ForkRecord* record = thread_pool->EnterFork(&stack, &schedule);
     if (record == nullptr) {
-      // Not a worker of this pool, which happens only when a full queue ran the enclosing task in place, or too many
-      // earlier offers of this worker still sit in its queue and no thread waits for a half that it runs.
+      // EnterFork() lists the cases. A non-worker gets here only when a full queue ran the enclosing task in place.
       std::forward<LeftType>(left_thunk)();
       std::forward<RightType>(right_thunk)();
       return;
