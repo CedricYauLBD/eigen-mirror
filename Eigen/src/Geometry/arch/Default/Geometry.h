@@ -94,7 +94,6 @@ struct quat_product_double {
   static inline Quaternion<double> run(const QuaternionBase<Derived>& _a, const QuaternionBase<OtherDerived>& _b) {
     Quaternion<double> res;
 
-    evaluator<typename Derived::Coefficients> ae(_a.coeffs());
     evaluator<typename OtherDerived::Coefficients> be(_b.coeffs());
 
     const double* a = _a.coeffs().data();
