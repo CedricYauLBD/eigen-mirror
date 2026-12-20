@@ -187,7 +187,8 @@ void size_gate(std::true_type) {
   VERIFY(contiguous(min_rows, min_cols, 1));
   VERIFY(!contiguous(min_rows - 1, min_cols, 1));
   VERIFY(!contiguous(min_rows, min_cols - 1, 1));
-  // Either operand can be larger, depending on the packet width.
+  // The wider of the lhs (rows x depth) and the rhs (depth x cols) reaches L1 first. min_rows is a quarter packet,
+  // which exceeds min_cols on SVE and RVV, so there the lhs is the wider.
   const Index max_depth = bound / numext::maxi(min_rows, min_cols);
   VERIFY(contiguous(min_rows, min_cols, max_depth));
   VERIFY(!contiguous(min_rows, min_cols, max_depth + 1));
