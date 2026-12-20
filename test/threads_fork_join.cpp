@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <set>
@@ -174,44 +175,38 @@ static void test_stale_offers_do_not_displace_tasks() {
   VERIFY_IS_EQUAL(ran_in_place.load(), 0);
 }
 
-// A thread waiting for a right half that another thread claimed helps with the offers made inside that half. Each
-// iteration of the right half waits until a second thread has started one, which happens on two workers only if the
-// waiting thread claims an offer inside the half. The left half is slow, so the other worker claims the right half.
-static void test_waiter_helps_inside_claimed_half() {
-  const Index kSize = 64, kMid = 36;  // The first split point of [0, 64) at granularity 1.
+// A thread waiting for a right half that another thread claimed helps with the offers made inside that half. The
+// iterations from `heavy_start` on, all in the right half, each wait a while for a second thread to start one, which
+// happens on two workers only if the waiting thread claims an offer inside the half. The first iteration waits until
+// one of them has started, so the worker that runs it cannot have claimed the right half itself.
+static void test_waiter_helps_inside_claimed_half(Index size, Index heavy_start) {
   std::mutex mutex;
-  std::set<std::thread::id> right_threads;
-  std::atomic<bool> timed_out(false);
+  std::set<std::thread::id> heavy_threads;
+  std::atomic<bool> heavy_started(false);
+  auto wait_until = [](std::chrono::milliseconds timeout, const std::function<bool()>& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  };
   ThreadPool tp(2);
   ForkJoinScheduler::ParallelFor(
-      0, kSize, /*granularity=*/1,
+      0, size, /*granularity=*/1,
       [&](Index i, Index j) {
         for (Index k = i; k < j; ++k) {
-          if (k < kMid) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
-          }
+          if (k == 0) wait_until(std::chrono::seconds(10), [&]() { return heavy_started.load(); });
+          if (k < heavy_start) continue;
           {
             std::lock_guard<std::mutex> lock(mutex);
-            right_threads.insert(std::this_thread::get_id());
+            heavy_threads.insert(std::this_thread::get_id());
           }
-          const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-          while (!timed_out) {
-            {
-              std::lock_guard<std::mutex> lock(mutex);
-              if (right_threads.size() >= 2) break;
-            }
-            if (std::chrono::steady_clock::now() > deadline) {
-              timed_out = true;
-              break;
-            }
-            std::this_thread::yield();
-          }
+          heavy_started = true;
+          wait_until(std::chrono::milliseconds(50), [&]() {
+            std::lock_guard<std::mutex> lock(mutex);
+            return heavy_threads.size() >= 2;
+          });
         }
       },
       &tp);
-  VERIFY(!timed_out.load());
-  VERIFY_IS_EQUAL(right_threads.size(), 2u);
+  VERIFY_IS_EQUAL(heavy_threads.size(), 2u);
 }
 
 EIGEN_DECLARE_TEST(fork_join) {
@@ -225,5 +220,6 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_task_waits_for_loop());
   CALL_SUBTEST(test_stale_offers_do_not_displace_tasks());
-  CALL_SUBTEST(test_waiter_helps_inside_claimed_half());
+  // [0, 64) splits at 36 at granularity 1: the whole right half is heavy.
+  CALL_SUBTEST(test_waiter_helps_inside_claimed_half(64, 36));
 }
