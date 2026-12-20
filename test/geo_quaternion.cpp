@@ -401,6 +401,8 @@ void mapQuaternion(void) {
   VERIFY_IS_EQUAL(int(internal::traits<MCQuaternionA>::Alignment), int(Aligned));
   VERIFY_IS_EQUAL(int(internal::traits<MQuaternionUA>::Alignment), 0);
   VERIFY_IS_EQUAL(int(internal::traits<MCQuaternionUA>::Alignment), 0);
+  VERIFY_IS_EQUAL(int(internal::traits<Map<Quaternion<Scalar>, Aligned32>>::Alignment), int(Aligned32));
+  VERIFY_IS_EQUAL(int(internal::traits<Map<const Quaternion<Scalar>, Aligned32>>::Alignment), int(Aligned32));
   EIGEN_ALIGN_TO_BOUNDARY(64) Scalar array4[16];
   MQuaternionA mq4(array4 + 16 / sizeof(Scalar));
   mq4 = mq1;
