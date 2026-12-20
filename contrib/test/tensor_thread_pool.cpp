@@ -1528,8 +1528,8 @@ void test_multithread_shuffle_fast_path() {
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(256, 256, 8), array<int, 3>{2, 1, 0});
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 128, 256, 4), array<int, 4>{0, 3, 2, 1});
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(3, 256, 128, 4), array<int, 4>{3, 2, 1, 0});
-  // Outer-slab partition keeps full 80-row slabs per task so each layout enters the
-  // page-strided middle-axis strip path on the 8-thread pool.
+  // Middle-axis strip partitioning keeps full 80-row ranges per task so each
+  // layout enters the page-strided middle-axis strip path on the 8-thread pool.
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(8, 80, 129, 8), array<int, 4>{0, 3, 2, 1});
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(8, 129, 80, 8), array<int, 4>{2, 1, 0, 3});
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(8, 10, 4096), array<int, 3>{1, 0, 2});
@@ -1601,10 +1601,13 @@ void test_multithread_shuffle_partitioning() {
     expect_balanced(DSizes<Index, 3>(8, 10, 32768), array<int, 3>{1, 0, 2}, threads);
     expect_balanced(DSizes<Index, 3>(2, 3, 262144), array<int, 3>{1, 0, 2}, threads);
     expect_balanced(DSizes<Index, 4>(5, 2, 3, 262144), array<int, 4>{0, 2, 1, 3}, threads);
+    expect_balanced(DSizes<Index, 3>(5, 512, 512), array<int, 3>{0, 2, 1}, threads);
+    expect_balanced(DSizes<Index, 3>(9, 512, 512), array<int, 3>{0, 2, 1}, threads);
+    expect_balanced(DSizes<Index, 4>(5, 1024, 1024, 8), array<int, 4>{0, 3, 2, 1}, threads);
   }
 
   // Page-strided rows with several middle-axis slices per cache line are split
-  // across whole middle-axis strips, not across rows.
+  // across whole middle-axis strips, not across rows or narrow column strips.
   {
     internal::TensorTransposePlan<3, Index> strip_plan;
     strip_plan.build(DSizes<Index, 3>(1024, 1024, 8), array<int, 3>{2, 1, 0}, RowMajor);
@@ -1613,6 +1616,25 @@ void test_multithread_shuffle_partitioning() {
     strip_part.template init<float>(strip_plan, 8);
     VERIFY(strip_part.mode == StripPartition::Mode::kBelowB);
     VERIFY_IS_EQUAL(strip_part.strip_size, internal::transpose_middle_axis_strip<float>(strip_plan));
+
+    internal::TensorTransposePlan<4, Index> batch_strip_plan;
+    batch_strip_plan.build(DSizes<Index, 4>(5, 1024, 1024, 8), array<int, 4>{0, 3, 2, 1}, RowMajor);
+    using BatchStripPartition = internal::TransposeTaskPartition<4, Index>;
+    BatchStripPartition batch_strip_part;
+    batch_strip_part.template init<float>(batch_strip_plan, 4);
+    VERIFY(batch_strip_part.mode == BatchStripPartition::Mode::kBelowB);
+    VERIFY_IS_EQUAL(batch_strip_part.strip_size, internal::transpose_middle_axis_strip<float>(batch_strip_plan));
+  }
+
+  // Large batches of small matrices still keep whole outer slabs per unit.
+  {
+    internal::TensorTransposePlan<3, Index> batch_plan;
+    batch_plan.build(DSizes<Index, 3>(65536, 16, 16), array<int, 3>{0, 2, 1}, RowMajor);
+    using BatchPartition = internal::TransposeTaskPartition<3, Index>;
+    BatchPartition batch_part;
+    batch_part.template init<float>(batch_plan, 8);
+    VERIFY(batch_part.mode == BatchPartition::Mode::kAboveB);
+    VERIFY_IS_EQUAL(batch_part.total_units, 65536);
   }
 
   // Ensure 32-bit signed Index partitioning does not overflow on many outer slabs.

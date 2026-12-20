@@ -991,11 +991,9 @@ struct TransposeTaskPartition {
 
     if (plan.total_above_b >= 2) {
       recordIfBetter(Mode::kAboveB, Index(1), Index(1), plan.total_above_b);
-      if (static_cast<size_t>(plan.total_above_b) >= want_threads) return;
-    }
-
-    if (tryStrips(Mode::kCStrips, plan.src_cols, dst_row_bytes, tile_align, plan.total_above_b, want_threads * 2)) {
-      return;
+      // Require enough slabs for parallelFor to balance across threads while
+      // keeping large batches of small matrices in single-call slab ranges.
+      if (static_cast<size_t>(plan.total_above_b) >= want_threads * 32) return;
     }
 
     // With middle-axis strips, split across whole strips of that axis: each task
@@ -1004,6 +1002,10 @@ struct TransposeTaskPartition {
     const Index b_strip = transpose_middle_axis_strip<Scalar>(plan);
     if (b_strip > 0 && tryStrips(Mode::kBelowB, plan.total_below_b, below_row_bytes, static_cast<size_t>(b_strip),
                                  plan.total_above_b, want_threads)) {
+      return;
+    }
+
+    if (tryStrips(Mode::kCStrips, plan.src_cols, dst_row_bytes, tile_align, plan.total_above_b, want_threads * 2)) {
       return;
     }
 

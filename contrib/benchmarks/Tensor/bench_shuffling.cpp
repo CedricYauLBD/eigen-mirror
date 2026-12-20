@@ -339,6 +339,43 @@ static void BM_Shuffle3D_RowMajor_ThreadPool(benchmark::State& state) {
   state.counters["threads"] = threads;
 }
 
+// Row-major batched rank-2 transposes ({0, 2, 1}) exercising outer-slab
+// partitioning when the batch size is not a multiple of the thread count.
+static void BM_ShuffleBatch2D_ThreadPool(benchmark::State& state) {
+  const int batch = static_cast<int>(state.range(0));
+  const int M = static_cast<int>(state.range(1));
+  const int N = static_cast<int>(state.range(2));
+  const int threads = static_cast<int>(state.range(3));
+
+  Tensor<Scalar, 3, RowMajor> A(batch, M, N);
+  Tensor<Scalar, 3, RowMajor> B(batch, N, M);
+  A.setRandom();
+
+  ThreadPool tp(threads);
+  ThreadPoolDevice dev(&tp, threads);
+
+  const Eigen::array<int, 3> perm = {0, 2, 1};
+
+  for (auto _ : state) {
+    B.device(dev) = A.shuffle(perm);
+    benchmark::DoNotOptimize(B.data());
+    benchmark::ClobberMemory();
+  }
+
+  for (int b = 0; b < batch; ++b) {
+    for (int i = 0; i < M; ++i) {
+      for (int j = 0; j < N; ++j) {
+        if (B(b, j, i) != A(b, i, j)) {
+          state.SkipWithError("validation failed");
+          return;
+        }
+      }
+    }
+  }
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * batch * M * N * sizeof(Scalar) * 2);
+  state.counters["threads"] = threads;
+}
+
 // clang-format off
 #define SHUFFLE_2D_SIZES \
   ->Args({256, 256})->Args({512, 512})->Args({1024, 1024})->Args({2048, 2048}) \
@@ -370,6 +407,8 @@ static void BM_Shuffle3D_RowMajor_ThreadPool(benchmark::State& state) {
   ->ArgsProduct({{1024}, {1024}, {8}, {1}, {1, 2, 4, 8, 12, 16}}) \
   ->ArgsProduct({{8}, {10}, {32768}, {0}, {1, 2, 4, 8, 12, 16}}) \
   ->ArgsProduct({{2}, {3}, {262144}, {0}, {1, 2, 4, 8, 12, 16}})
+
+#define SHUFFLE_BATCH2D_THREADPOOL_SIZES ->ArgsProduct({{5, 9}, {512}, {512}, {1, 2, 4, 8, 12, 16}})
 // clang-format on
 
 BENCHMARK(BM_Shuffle2D) SHUFFLE_2D_SIZES;
@@ -385,3 +424,4 @@ BENCHMARK(BM_Shuffle2D_ThreadPool) SHUFFLE_2D_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK_TEMPLATE(BM_Shuffle2D_ThreadPool_Typed, double) SHUFFLE_2D_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK(BM_Shuffle4D_NCHW_to_NHWC_ThreadPool) SHUFFLE_4D_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK(BM_Shuffle3D_RowMajor_ThreadPool) SHUFFLE_3D_ROWMAJOR_THREADPOOL_SIZES->UseRealTime();
+BENCHMARK(BM_ShuffleBatch2D_ThreadPool) SHUFFLE_BATCH2D_THREADPOOL_SIZES->UseRealTime();
