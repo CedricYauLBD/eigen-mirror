@@ -127,6 +127,14 @@ EIGEN_DEVICE_FUNC constexpr T min_or_zero() {
   return Limits::is_specialized ? (Limits::min)() : T(0);
 }
 
+// A strict comparison against min_or_zero() would miss zero for unspecialized types.
+// Keep the smallest normal magnitude on the nonzero path for specialized types.
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr bool is_zero_or_below_min(const T& magnitude) {
+  using Limits = std::numeric_limits<T>;
+  return Limits::is_specialized ? magnitude < (Limits::min)() : magnitude == T(0);
+}
+
 // Default infinity() and quiet_NaN(). A partial numeric_limits<T> specialization may omit them; the fallback is T(),
 // which is what the primary numeric_limits template returns.
 template <typename T, typename = void>

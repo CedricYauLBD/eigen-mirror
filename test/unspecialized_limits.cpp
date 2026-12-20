@@ -122,10 +122,67 @@ void check_cg_exact_guess() {
   VERIFY_IS_EQUAL(from_zero(1).x, 0.0);
 }
 
+template <typename Scalar>
+void check_corner_coupling() {
+  using Mat3 = Matrix<Scalar, 3, 3>;
+  Mat3 a;
+  a << 0, 0, 1, 0, 0, 0, 1, 0, 0;
+  SelfAdjointEigenSolver<Mat3> solver(a);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  for (Index i = 0; i < 3; ++i) VERIFY_IS_APPROX(solver.eigenvalues()(i).x, double(i - 1));
+}
+
+template <typename Scalar>
+void check_general_eigenvalues() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixType a(2, 2);
+  a << 1, 0, 0, 2;
+  EigenSolver<MatrixType> solver(a, false);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_EQUAL(solver.eigenvalues().real().minCoeff().x, 1.0);
+  VERIFY_IS_EQUAL(solver.eigenvalues().real().maxCoeff().x, 2.0);
+  VERIFY_IS_EQUAL(solver.eigenvalues().imag().template cast<double>().norm(), 0.0);
+  RealSchur<MatrixType> schur(MatrixType::Zero(2, 2));
+  VERIFY_IS_EQUAL(schur.info(), Success);
+  VERIFY_IS_EQUAL(schur.matrixT().template cast<double>().norm(), 0.0);
+}
+
+template <typename Scalar>
+void check_selfadjoint_eigenvalues() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixXd a = MatrixXd::Ones(6, 6);
+  a.diagonal() = VectorXd::LinSpaced(6, 1, 6);
+  const MatrixType input = a.cast<Scalar>();
+  SelfAdjointEigenSolver<MatrixType> solver(input);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_APPROX(solver.eigenvalues().template cast<double>(), a.selfadjointView<Lower>().eigenvalues());
+}
+
+template <typename Scalar>
+void check_hessenberg_and_schur() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixXd a(3, 3);
+  a << 1, 2, 3, 3, 1, 2, 2, 3, 1;
+  const MatrixType input = a.cast<Scalar>();
+  HessenbergDecomposition<MatrixType> hess(input);
+  const MatrixType q = hess.matrixQ();
+  const MatrixType h = hess.matrixH();
+  VERIFY_IS_APPROX((q * h * q.transpose()).template cast<double>(), a);
+  RealSchur<MatrixType> schur;
+  schur.computeFromHessenberg(h, q, true);
+  VERIFY_IS_EQUAL(schur.info(), Success);
+  const MatrixXd u = schur.matrixU().template cast<double>();
+  VERIFY_IS_APPROX(u * schur.matrixT().template cast<double>() * u.transpose(), a);
+}
+
 EIGEN_DECLARE_TEST(unspecialized_limits) {
   CALL_SUBTEST_1((check_identity_solve<GMRES<TestMatrix, IdentityPreconditioner>>()));
   CALL_SUBTEST_1(check_gmres_exact_guess<TestReal>());
   CALL_SUBTEST_2((check_identity_solve<DGMRES<TestMatrix, IdentityPreconditioner>>()));
   CALL_SUBTEST_3((check_identity_solve<ConjugateGradient<TestMatrix, Lower | Upper, IdentityPreconditioner>>()));
   CALL_SUBTEST_3(check_cg_exact_guess<TestReal>());
+  CALL_SUBTEST_4(check_corner_coupling<TestReal>());
+  CALL_SUBTEST_7(check_general_eigenvalues<TestReal>());
+  CALL_SUBTEST_8(check_selfadjoint_eigenvalues<TestReal>());
+  CALL_SUBTEST_9(check_hessenberg_and_schur<TestReal>());
 }
