@@ -386,7 +386,7 @@ pgather<std::complex<float>, Packet2Xcf>(const std::complex<float>* from, Index 
   }
   constexpr int n = unpacket_traits<Packet2Xcf>::size;
   const float* parts = reinterpret_cast<const float*>(from);
-  const Index byte_stride = stride * Index(sizeof(std::complex<float>));
+  const std::ptrdiff_t byte_stride = std::ptrdiff_t(stride) * std::ptrdiff_t(sizeof(std::complex<float>));
   const Packet1Xu re = __riscv_vreinterpret_v_f32m1_u32m1(__riscv_vlse32_v_f32m1(parts, byte_stride, n));
   const Packet1Xu im = __riscv_vreinterpret_v_f32m1_u32m1(__riscv_vlse32_v_f32m1(parts + 1, byte_stride, n));
   // re + im + (2^32 - 1) * im = re + 2^32 * im: the 64-bit lane (re, im).
@@ -405,7 +405,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void pscatter<std::complex<float>, Packet2
   }
   constexpr int n = unpacket_traits<Packet2Xcf>::size;
   float* parts = reinterpret_cast<float*>(to);
-  const Index byte_stride = stride * Index(sizeof(std::complex<float>));
+  const std::ptrdiff_t byte_stride = std::ptrdiff_t(stride) * std::ptrdiff_t(sizeof(std::complex<float>));
   const Packet2Xul pairs = __riscv_vreinterpret_v_f32m2_u64m2(from.v);
   __riscv_vsse32(parts, byte_stride, __riscv_vreinterpret_v_u32m1_f32m1(__riscv_vnsrl_wx_u32m1(pairs, 0, n)), n);
   __riscv_vsse32(parts + 1, byte_stride, __riscv_vreinterpret_v_u32m1_f32m1(__riscv_vnsrl_wx_u32m1(pairs, 32, n)), n);
