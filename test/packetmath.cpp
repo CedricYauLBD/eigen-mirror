@@ -4489,6 +4489,8 @@ EIGEN_DECLARE_TEST(packetmath) {
   CALL_SUBTEST_15(packetmath_with_flushed_inputs(packetmath_float16_compare_bits<internal::Packet8bf>));
 #endif
 #if defined(EIGEN_VECTORIZE_AVX512)
+  CALL_SUBTEST_13(packetmath_float16_compare_bits<internal::Packet16h>());
+  CALL_SUBTEST_13(packetmath_with_flushed_inputs(packetmath_float16_compare_bits<internal::Packet16h>));
   CALL_SUBTEST_15(packetmath_float16_compare_bits<internal::Packet16bf>());
   CALL_SUBTEST_15(packetmath_with_flushed_inputs(packetmath_float16_compare_bits<internal::Packet16bf>));
 #endif
