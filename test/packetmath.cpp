@@ -2807,6 +2807,24 @@ void packetmath_redux_infinities() {
   VERIFY_IS_EQUAL(internal::predux_max(negative_infinity), -infinity);
 }
 
+#if defined(EIGEN_VECTORIZE_RVV10)
+// predux_half halves a packet whose size is a multiple of 8 and returns any other packet unchanged.
+template <typename Scalar, typename Packet>
+void packetmath_rvv_predux_half() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  using Result = decltype(internal::predux_half(std::declval<Packet>()));
+  constexpr int ResultSize = internal::unpacket_traits<Result>::size;
+  VERIFY_IS_EQUAL(ResultSize, PacketSize % 8 == 0 ? PacketSize / 2 : PacketSize);
+  Scalar data[PacketSize], actual[PacketSize];
+  for (int i = 0; i < PacketSize; ++i) data[i] = Scalar(RealScalar(i + 1), RealScalar(-2 * (i + 1)));
+  internal::pstoreu(actual, internal::predux_half(internal::ploadu<Packet>(data)));
+  for (int i = 0; i < ResultSize; ++i) {
+    VERIFY_IS_EQUAL(actual[i], ResultSize == PacketSize ? data[i] : data[i] + data[i + ResultSize]);
+  }
+}
+#endif
+
 #if defined(EIGEN_VECTORIZE_SSE2)
 void packetmath_packet16b_reductions() {
   const internal::Packet16b packet(_mm_setr_epi8(0, 1, -1, 2, 0, -128, 127, 0, 0, 0, 3, -2, 0, 42, 0, -1));
@@ -4477,6 +4495,10 @@ EIGEN_DECLARE_TEST(packetmath) {
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet1Xd>()));
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet2Xd>()));
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet4Xd>()));
+  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet2Xcf>()));
+  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet4Xcf>()));
+  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet2Xcd>()));
+  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet4Xcd>()));
 #endif
 
 #if defined(EIGEN_VECTORIZE_RVV10FP16)
