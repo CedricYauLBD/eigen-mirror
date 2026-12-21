@@ -66,13 +66,16 @@ static void test_async_parallel_for() {
 // Pools too small to run both halves of a split at once: a thread that finds its right half unclaimed must run it.
 static void test_parallel_for_small_pools() {
   for (int num_threads : {1, 2}) {
-    const int kNumTasks = 10000;
-    TestData test_data = make_test_data(num_threads, kNumTasks);
-    std::atomic<uint64_t> sum(0);
+    constexpr int kNumTasks = 10000;
+    std::atomic<int> visits[kNumTasks]{};
+    ThreadPool tp(num_threads);
     ForkJoinScheduler::ParallelFor(
-        0, kNumTasks, /*granularity=*/1, [&](Index i, Index j) { sum += static_cast<uint64_t>(j - i); },
-        test_data.tp.get());
-    VERIFY_IS_EQUAL(sum.load(), kNumTasks);
+        0, kNumTasks, /*granularity=*/1,
+        [&](Index i, Index j) {
+          for (Index k = i; k < j; ++k) ++visits[k];
+        },
+        &tp);
+    for (const auto& count : visits) VERIFY_IS_EQUAL(count.load(), 1);
   }
 }
 
@@ -89,20 +92,43 @@ static void test_nested_parallel_for() {
       },
       tp);
   VERIFY_IS_EQUAL(sum.load(), 2000);
+}
 
-  // The async variant does not block, so the inner loops may outnumber the workers.
-  const int kOuter = 16;
-  Barrier barrier(kOuter);
-  sum = 0;
-  ForkJoinScheduler::ParallelForAsync(
-      0, kOuter, /*granularity=*/1,
-      [&](Index, Index) {
-        ForkJoinScheduler::ParallelForAsync(
-            0, 100, 1, [&](Index i, Index j) { sum += static_cast<uint64_t>(j - i); }, [&]() { barrier.Notify(); }, tp);
-      },
-      []() {}, tp);
-  barrier.Wait();
-  VERIFY_IS_EQUAL(sum.load(), kOuter * 100);
+// The inner loops outnumber the workers. Check each loop when its callback runs and again after queued offers drain.
+static void test_nested_parallel_for_async() {
+  constexpr int kOuter = 16, kInner = 100;
+  std::atomic<int> visits[kOuter][kInner]{};
+  std::atomic<int> completions[kOuter]{};
+  std::atomic<bool> incomplete(false);
+  Barrier barrier(kOuter + 1);
+  {
+    ThreadPool tp(4);
+    ForkJoinScheduler::ParallelForAsync(
+        0, kOuter, /*granularity=*/1,
+        [&](Index start, Index end) {
+          for (Index outer = start; outer < end; ++outer) {
+            ForkJoinScheduler::ParallelForAsync(
+                0, kInner, /*granularity=*/1,
+                [&, outer](Index i, Index j) {
+                  for (Index k = i; k < j; ++k) ++visits[outer][k];
+                },
+                [&, outer]() {
+                  for (const auto& count : visits[outer]) {
+                    if (count.load() != 1) incomplete = true;
+                  }
+                  if (++completions[outer] == 1) barrier.Notify();
+                },
+                &tp);
+          }
+        },
+        [&]() { barrier.Notify(); }, &tp);
+    barrier.Wait();
+  }
+  VERIFY(!incomplete.load());
+  for (int outer = 0; outer < kOuter; ++outer) {
+    VERIFY_IS_EQUAL(completions[outer].load(), 1);
+    for (const auto& count : visits[outer]) VERIFY_IS_EQUAL(count.load(), 1);
+  }
 }
 
 // A pool task that waits for a loop to finish must not be run by a thread that is inside that loop: the loop could
@@ -142,6 +168,39 @@ static void test_pool_task_waits_for_loop() {
   release_blocker = true;
   VERIFY(waiter_finished.load());
   VERIFY_IS_EQUAL(covered.load(), 2);
+}
+
+// With one worker, the first loop leaves its offer queued and the next loop reuses the same fork record.
+// Running the old task while the new right half is unclaimed must leave that half for the new loop.
+static void test_stale_offer_cannot_claim_new_generation() {
+  ThreadPool tp(1);
+  ThreadPool::Task stale;
+  Notification ready;
+  ForkJoinScheduler::ParallelForAsync(
+      0, 2, 1, [](Index, Index) {},
+      [&]() {
+        tp.MaybeGetTask(&stale);
+        ready.Notify();
+      },
+      &tp);
+  ready.Wait();
+  VERIFY(bool(stale.f));
+
+  int right_runs = 0;
+  int runs_after_stale = -1;
+  ForkJoinScheduler::ParallelFor(
+      0, 2, 1,
+      [&](Index i, Index) {
+        if (i == 0) {
+          stale.f();
+          runs_after_stale = right_runs;
+        } else {
+          ++right_runs;
+        }
+      },
+      &tp);
+  VERIFY_IS_EQUAL(runs_after_stale, 0);
+  VERIFY_IS_EQUAL(right_runs, 1);
 }
 
 // Forks that the owner claims itself leave no-op offers in its queue. They must not fill it: a task that a loop body
@@ -220,7 +279,9 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_async_parallel_for());
   CALL_SUBTEST(test_parallel_for_small_pools());
   CALL_SUBTEST(test_nested_parallel_for());
+  CALL_SUBTEST(test_nested_parallel_for_async());
   CALL_SUBTEST(test_pool_task_waits_for_loop());
+  CALL_SUBTEST(test_stale_offer_cannot_claim_new_generation());
   CALL_SUBTEST(test_stale_offers_do_not_displace_tasks());
   // [0, 64) splits at 36 at granularity 1: the whole right half is heavy.
   CALL_SUBTEST(test_waiter_helps_inside_claimed_half(64, 36));
