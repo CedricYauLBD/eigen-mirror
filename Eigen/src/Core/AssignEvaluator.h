@@ -103,11 +103,14 @@ struct copy_using_evaluator_traits {
   static constexpr bool MayLinearize = StorageOrdersAgree && (DstFlags & SrcFlags & LinearAccessBit);
   static constexpr bool ScalarsForPacketAndScalar =
       is_lazy_product<Src>::value ? kScalarsForPacketAndScalarProducts : kScalarsForPacketAndScalar;
-  static constexpr bool LinearInScalars =
-      ScalarsForPacketAndScalar && splits_into_packet_and_scalar(SizeAtCompileTime, LinearPacketSize);
+  static constexpr bool SmallCheapSource =
+      is_small_cheap_fixed_object(MaxSizeAtCompileTime, int(SrcEvaluator::CoeffReadCost));
+  static constexpr bool LinearInScalars = ScalarsForPacketAndScalar && SmallCheapSource &&
+                                          splits_into_packet_and_scalar(SizeAtCompileTime, LinearPacketSize);
   static constexpr bool InnerInScalars =
-      LinearInScalars || (kScalarsForPacketAndScalar && !is_lazy_product<Src>::value &&
-                          splits_into_packet_and_scalar(InnerSizeAtCompileTime, InnerPacketSize));
+      LinearInScalars ||
+      (!is_lazy_product<Src>::value && reads_in_scalars(InnerSizeAtCompileTime, InnerPacketSize, MaxSizeAtCompileTime,
+                                                        int(SrcEvaluator::CoeffReadCost)));
   static constexpr bool MayLinearVectorize =
       MightVectorize && MayLinearize && DstHasDirectAccess && !LinearInScalars &&
       (EIGEN_UNALIGNED_VECTORIZE || (DstAlignment >= LinearRequiredAlignment) || MaxSizeAtCompileTime == Dynamic) &&

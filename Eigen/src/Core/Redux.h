@@ -83,9 +83,9 @@ struct redux_traits {
   enum {
     MayLinearize = (int(Evaluator::Flags) & LinearAccessBit),
     MightVectorize = (int(Evaluator::Flags) & ActualPacketAccessBit) && (functor_traits<Func>::PacketAccess),
-    MayLinearVectorize =
-        bool(MightVectorize) && bool(MayLinearize) &&
-        !(kScalarsForPacketAndScalar && splits_into_packet_and_scalar(Evaluator::SizeAtCompileTime, PacketSize)),
+    MayLinearVectorize = bool(MightVectorize) && bool(MayLinearize) &&
+                         !reads_in_scalars(Evaluator::SizeAtCompileTime, PacketSize,
+                                           Evaluator::XprType::MaxSizeAtCompileTime, Evaluator::CoeffReadCost),
     MaySliceVectorize = bool(MightVectorize) && (int(SliceVectorizedWork) == Dynamic || int(SliceVectorizedWork) >= 3)
   };
 
