@@ -96,7 +96,10 @@ class IncompleteCholesky : public SparseSolverBase<IncompleteCholesky<Scalar, Up
    * or a call to compute() or analyzePattern().
    *
    * \returns \c Success if computation was successful,
-   *          \c NumericalIssue if the matrix appears to be negative, or if the previous computation threw.
+   *          \c NumericalIssue if the matrix appears to be negative, or if the previous computation threw,
+   *          \c InvalidInput if factorize() followed an analyzePattern() that threw.
+   *
+   * Unless factorize() reported \c Success, solve() asserts, and where assertions are off the solution is zero.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "IncompleteCholesky is not initialized.");
@@ -155,6 +158,11 @@ class IncompleteCholesky : public SparseSolverBase<IncompleteCholesky<Scalar, Up
   template <typename Rhs, typename Dest>
   void _solve_impl(const Rhs& b, Dest& x) const {
     eigen_assert(m_factorizationIsOk && "factorize() should be called first");
+    // Where assertions are off: the factor and scaling of a computation that threw can disagree in size.
+    if (!m_factorizationIsOk) {
+      x.setZero();
+      return;
+    }
     if (m_perm.rows() == b.rows())
       x = m_perm * b;
     else
@@ -214,6 +222,11 @@ void IncompleteCholesky<Scalar, UpLo_, OrderingType>::factorize(const MatrixType
   // The previous factorization ends here, also if an allocation below throws.
   m_factorizationIsOk = false;
   m_info = NumericalIssue;
+  // Where assertions are off: an analysis that threw leaves nothing consistent to factorize with.
+  if (!m_analysisIsOk) {
+    m_info = InvalidInput;
+    return;
+  }
 
   // Dropping strategy : Keep only the p largest elements per column, where p is the number of elements in the column of
   // the original matrix. Other strategies will be added

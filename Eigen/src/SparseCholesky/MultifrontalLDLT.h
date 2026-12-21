@@ -150,7 +150,7 @@ class MultifrontalLDLT : public SparseSolverBase<MultifrontalLDLT<MatrixType_, U
    *          computed or the previous computation threw. The imaginary part of a diagonal entry isn't read, so it
    *          doesn't affect the result. A zero pivot gets a zero solution, so solve() still returns the solution of
    *          the remaining blocks if every pivot is finite. If a pivot isn't finite, the result of solve() isn't
-   *          meaningful.
+   *          meaningful. On \c InvalidInput, solve() asserts, and where assertions are off the solution is zero.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "Decomposition is not initialized.");
@@ -1006,6 +1006,8 @@ void MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::factorize(const MatrixType
 
   // The previous factorization ends here, also if an allocation below throws.
   m_info = InvalidInput;
+  // Where assertions are off: an analysis that threw leaves nothing consistent to factorize with.
+  if (!m_analysisIsOk) return;
 
   // A compressed matrix is read in place.
   const Scalar* values = matrix.valuePtr();
@@ -1659,6 +1661,11 @@ void MultifrontalLDLT<MatrixType_, UpLo_, Ordering_>::_solve_impl(const MatrixBa
   eigen_assert(m_isInitialized && "Decomposition is not initialized.");
   eigen_assert(m_info != InvalidInput && "factorize() must be called before solve().");
   eigen_assert(rhs.rows() == rows());
+  // Where assertions are off: the factors of a computation that threw can disagree in size with the permutation.
+  if (m_info == InvalidInput) {
+    dest.setZero();
+    return;
+  }
 
   const typename internal::nested_eval<Rhs, Dynamic>::type actualRhs(rhs.derived());
   const Index numRhs = rhs.cols();

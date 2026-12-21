@@ -185,6 +185,11 @@ class SPQR : public SparseSolverBase<SPQR<MatrixType_> > {
   void _solve_impl(const MatrixBase<Rhs>& b, MatrixBase<Dest>& dest) const {
     eigen_assert(m_factorizationIsOk && " The QR factorization should be computed first, call compute()");
     eigen_assert(b.cols() == 1 && "This method is for vectors only");
+    // Where assertions are off: a compute() that threw has freed the factors.
+    if (!m_factorizationIsOk) {
+      dest.setZero();
+      return;
+    }
 
     // A dead column can precede a live pivot (fixed ordering, or SPQR_NO_TOL with other orderings). The leading
     // block then cannot be used for triangular substitution, even if the reported rank is correct.
@@ -226,7 +231,10 @@ class SPQR : public SparseSolverBase<SPQR<MatrixType_> > {
     return m_R;
   }
   /// Get an expression of the matrix Q
-  SPQRMatrixQReturnType<SPQR> matrixQ() const { return SPQRMatrixQReturnType<SPQR>(*this); }
+  SPQRMatrixQReturnType<SPQR> matrixQ() const {
+    eigen_assert(m_factorizationIsOk && "The QR factorization should be computed first, call compute()");
+    return SPQRMatrixQReturnType<SPQR>(*this);
+  }
   /// Get the permutation that was applied to columns of A
   PermutationType colsPermutation() const {
     eigen_assert(m_factorizationIsOk && "The QR factorization should be computed first, call compute()");
@@ -256,6 +264,8 @@ class SPQR : public SparseSolverBase<SPQR<MatrixType_> > {
    *
    * \returns \c Success if computation was successful,
    *          \c NumericalIssue if the sparse QR can not be computed, or if the previous compute() threw
+   *
+   * Unless compute() reported \c Success, solve() asserts, and where assertions are off the solution is zero.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "Decomposition is not initialized.");

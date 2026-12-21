@@ -280,6 +280,7 @@ void test_spqr_failed_allocation() {
     VERIFY_RAISES_ASSERT(solver.rank());
     VERIFY_RAISES_ASSERT(solver.matrixR());
     VERIFY_RAISES_ASSERT(solver.colsPermutation());
+    VERIFY_RAISES_ASSERT(solver.matrixQ());
     VERIFY_RAISES_ASSERT(solver.solve(b).eval());
   };
   bool anyThrew = true;

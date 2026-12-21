@@ -146,7 +146,11 @@ class IncompleteLUT : public SparseSolverBase<IncompleteLUT<Scalar_, StorageInde
    *          factorization (the resulting preconditioner is unlikely to be
    *          usable; the input matrix typically has zero diagonal entries
    *          that cannot be moved by a static row permutation, e.g. it is
-   *          structurally singular), or if the previous computation threw.
+   *          structurally singular), or if the previous computation threw,
+   *          \c InvalidInput if factorize() followed an analyzePattern() that threw.
+   *
+   * Unless factorize() ran to the end, solve() asserts, and where assertions are off the solution is zero. It stops
+   * early on a zero row and when an allocation throws.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "IncompleteLUT is not initialized.");
@@ -181,6 +185,11 @@ class IncompleteLUT : public SparseSolverBase<IncompleteLUT<Scalar_, StorageInde
   template <typename Rhs, typename Dest>
   void _solve_impl(const Rhs& b, Dest& x) const {
     eigen_assert(m_factorizationIsOk && "factorize() should be called first");
+    // Where assertions are off: the factors and permutations of a computation that threw can disagree in size.
+    if (!m_factorizationIsOk) {
+      x.setZero();
+      return;
+    }
     x = m_PinvPr * b;
     x = m_lu.template triangularView<UnitLower>().solve(x);
     x = m_lu.template triangularView<Upper>().solve(x);
@@ -441,6 +450,11 @@ void IncompleteLUT<Scalar, StorageIndex>::factorize(const MatrixType_& amat) {
   // The previous factorization ends here, also if an allocation below throws.
   m_factorizationIsOk = false;
   m_info = NumericalIssue;
+  // Where assertions are off: an analysis that threw leaves nothing consistent to factorize with.
+  if (!m_analysisIsOk) {
+    m_info = InvalidInput;
+    return;
+  }
   Index n = amat.cols();  // Size of the matrix
   m_lu.resize(n, n);
   // Declare Working vectors and variables
