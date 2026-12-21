@@ -450,20 +450,22 @@ def test_configured_selection():
     targets = {}
     commands = []
 
-    def target(name, sources=(), deps=(), kind="EXECUTABLE"):
+    def target(name, sources=(), deps=(), kind="EXECUTABLE", directory="test"):
         targets[name] = {
             "id": "id-" + name,
-            "paths": {"source": "test"},
+            "paths": {"source": directory},
             "type": kind,
             "dependencies": [{"id": "id-" + dep} for dep in deps],
+            # The File API spells a source outside the source tree as an absolute path.
             "sources": [{"path": src, "compileGroupIndex": 0} for src in sources],
         }
         for src in sources:
-            commands.append({"directory": "/build", "file": "/src/" + src,
-                             "arguments": ["c++", "-D" + name, "-o", "test/CMakeFiles/%s.dir/%s.o" % (name, src),
-                                           "-c", "/src/" + src]})
+            path = os.path.join("/src", src)
+            output = "%s/CMakeFiles/%s.dir/%s.o" % (directory, name, os.path.basename(src))
+            commands.append({"directory": "/build", "file": path,
+                             "arguments": ["c++", "-D" + name, "-o", output, "-c", path]})
 
-    target("buildtests", deps=["foo_1", "foo_2", "linked", "unrelated"], kind="UTILITY")
+    target("buildtests", deps=["foo_1", "foo_2", "linked", "unrelated", "fft", "buildtests_lapack"], kind="UTILITY")
     target("buildfailtests", deps=["bad_ok", "bad_ko"], kind="UTILITY")
     target("bad_ok", ["bad.cpp"])
     target("bad_ko", ["bad.cpp"])
@@ -473,25 +475,41 @@ def test_configured_selection():
     target("lapack", ["lapack.cpp"], ["blas"], "STATIC_LIBRARY")
     target("blas", ["blas.cpp"], kind="SHARED_LIBRARY")
     target("unrelated", ["other.cpp"])
+    target("fft", ["fft.cpp"], ["ducc"])
+    target("ducc", ["/ext/ducc.cc"], kind="STATIC_LIBRARY")
+    # An aggregate that compiles nothing, and a driver that CTest runs under other names.
+    target("buildtests_lapack", deps=["xlintsts"], kind="UTILITY", directory="lapack")
+    target("xlintsts", ["xlintsts.f"], ["tmglib"], directory="lapack")
+    target("tmglib", deps=["tmglib_obj"], kind="STATIC_LIBRARY", directory="lapack")
+    target("tmglib_obj", ["matgen.f"], kind="OBJECT_LIBRARY", directory="lapack")
     target("link_check", ["first.cpp", "second.cpp"])
+    names = {"foo_1", "foo_2", "linked", "unrelated", "fft", "bad_ok", "bad_ko", "LAPACK-xlintsts_stest_in"}
 
     def preprocess(args, **kwargs):
         check("-c" not in args and "-o" not in args and "-M" in args, "probe only emits dependencies")
         deps = "deps: " + args[2]
         if args[1] in ("-Dfoo_2", "-Dbad_ko", "-Dblas") or args[2] == "/src/second.cpp":
             deps += " \\\n /src/dir/../changed.h"
+        if args[1] in ("-Dducc", "-Dtmglib_obj"):
+            deps += " /src/%s.h" % args[1][2:]
         return subprocess.CompletedProcess(args, 0, deps + "\n")
 
     with mock.patch("configured_tests.subprocess.run", side_effect=preprocess):
-        build, tests = configured_tests.affected_targets("/src", targets, commands, {"/src/changed.h"}, 2)
+        build, tests = configured_tests.affected_targets("/src", targets, commands, {"/src/changed.h"}, 2, names)
         check(build == {"foo_2", "linked", "link_check"}, "configured build targets: %s" % build)
         check(tests == {"foo_2", "linked", "bad_ok", "bad_ko"}, "configured CTest names: %s" % tests)
-        empty = configured_tests.affected_targets("/src", targets, commands, {"/src/other.h"}, 2)
+        empty = configured_tests.affected_targets("/src", targets, commands, {"/src/other.h"}, 2, names)
         check(empty == (set(), set()), "an inactive include selects nothing")
+        external = configured_tests.affected_targets("/src", targets, commands, {"/src/ducc.h"}, 2, names)
+        check(external == ({"fft"}, {"fft"}), "follow a library built outside the source tree: %s" % (external,))
+        full = configured_tests.affected_targets("/src", targets, commands, {"/src/tmglib_obj.h"}, 2, names)
+        check(full == ({"buildtests", "link_check"}, None),
+              "a test target without a CTest test of its name selects the full suite: %s" % (full,))
         broken = dict(targets, buildtests=dict(targets["buildtests"], dependencies=[]))
-        for model, database in ((targets, commands[:-1]), (broken, commands)):
+        no_objects = dict(targets, tmglib=dict(targets["tmglib"], dependencies=[]))
+        for model, database in ((targets, commands[:-1]), (broken, commands), (no_objects, commands)):
             try:
-                configured_tests.affected_targets("/src", model, database, {"/src/changed.h"}, 2)
+                configured_tests.affected_targets("/src", model, database, {"/src/changed.h"}, 2, names)
                 check(False, "incomplete build metadata must fail selection")
             except ValueError:
                 pass
@@ -669,6 +687,12 @@ def test_real_tree():
     check(sel.targets == {"dense_storage_compile"}, "select the object library compile check")
     sel = select(graph, ["test/blas_vendor_header.h"])
     check(sel.targets == {"blas_vendor_header"}, "resolve the macro include of the vendor header")
+
+    # Only existing BLAS and LAPACK C++ sources skip the full suite.
+    sources = ["blas/level3_impl.h", "lapack/double.cpp"]
+    check(configuration_inputs(graph, sources) == sources, "refine existing BLAS and LAPACK sources")
+    for path in ("blas/testing/runblastest.sh", "lapack/testing/dtest_large.in", "blas/deleted.cpp", "Eigen/Version"):
+        check(configuration_inputs(graph, sources + [path]) == [], "preserve full rebuild for " + path)
 
     # test/buildsystem/ is under a test root but is not part of this build.
     check(not any(rel.startswith("test/buildsystem/") for rel in source_targets),

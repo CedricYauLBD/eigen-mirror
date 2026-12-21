@@ -151,9 +151,13 @@ full suite. [`ci.md`](ci.md#test-tiers-on-merge-requests) describes the other fa
 
 For a nonempty list, [`configured_tests.py`](../scripts/configured_tests.py) runs in each Linux build directory.
 It matches CMake File API targets to `compile_commands.json` and runs the compiler with `-M` for each translation
-unit. A failed probe keeps that target. An incomplete compilation database fails the job. The script follows
-dependencies through static and shared libraries and verifies the resulting filter with CTest. Linux test jobs
-read `affected-regex.txt` from their paired build even when it contains `NONE`. Windows reads the portable filter.
+unit. A failed probe keeps that target. An incomplete compilation database fails the job. Linux test jobs read
+`affected-regex.txt` from their paired build even when it contains `NONE`. Windows reads the portable filter.
+
+The test targets are the dependencies of `buildtests`. The script descends through dependencies that compile nothing,
+such as `buildtests_lapack` and `doc`. From each test target, it follows static, shared, and object libraries. CTest
+runs some test targets under other names, such as the reference LAPACK drivers in `LAPACK-<driver>_<input>`. When
+such a target is affected, the build selects the full suite. Otherwise the script verifies the filter with CTest.
 
 The selector maps sources to targets by reading the test registrations in the CMake files. The registrations include
 executables built from several translation units, and the GPU tests. GPU test sources are `.cu`, because `ei_add_test`

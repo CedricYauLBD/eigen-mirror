@@ -70,15 +70,34 @@ def load_targets():
     return model["paths"]["source"], targets
 
 
-def affected_targets(source_dir, targets, commands, changed, jobs):
-    """Return build targets and CTest names, with both halves of each failtest."""
+def compiles(target):
+    return any("compileGroupIndex" in source for source in target.get("sources", []))
+
+
+def affected_targets(source_dir, targets, commands, changed, jobs, names):
+    """Return build targets and CTest names, with both halves of each failtest.
+
+    The CTest names are None when the selection needs the full suite.
+    """
     by_id = {target["id"]: name for name, target in targets.items()}
 
     def dependencies(target):
         return {by_id[dep["id"]] for dep in target.get("dependencies", [])}
 
-    tests = dependencies(targets["buildtests"])
-    failtests = dependencies(targets["buildfailtests"]) if "buildfailtests" in targets else set()
+    def compiled_dependencies(name):
+        # Descend through aggregates that compile nothing, such as buildtests_lapack and doc.
+        found, seen, stack = set(), set(), [name]
+        while stack:
+            for dep in dependencies(targets[stack.pop()]) - seen:
+                seen.add(dep)
+                if compiles(targets[dep]):
+                    found.add(dep)
+                else:
+                    stack.append(dep)
+        return found
+
+    tests = compiled_dependencies("buildtests")
+    failtests = compiled_dependencies("buildfailtests") if "buildfailtests" in targets else set()
     if not tests or ("buildfailtests" in targets and not failtests):
         raise ValueError("missing test dependencies in the CMake File API reply")
     # Include standalone link regressions and compile-only object libraries.
@@ -92,8 +111,9 @@ def affected_targets(source_dir, targets, commands, changed, jobs):
         name = stack.pop()
         for dep in dependencies(targets[name]):
             # add_dependencies also orders independent compile regressions.
-            # Only a library contributes code to the consuming executable.
-            if targets[dep]["type"] not in ("STATIC_LIBRARY", "SHARED_LIBRARY"):
+            # Only a library contributes code to the consuming target. An
+            # object library can make up all of it, as tmglib_obj does for tmglib.
+            if targets[dep]["type"] not in ("STATIC_LIBRARY", "SHARED_LIBRARY", "OBJECT_LIBRARY"):
                 continue
             consumers[dep].add(name)
             if dep not in relevant:
@@ -109,15 +129,17 @@ def affected_targets(source_dir, targets, commands, changed, jobs):
         if not match or match[1] not in relevant:
             continue
         name = match[1]
-        source = absolute_path(entry["directory"], entry["file"])
-        sources[name].add(os.path.relpath(source, start=source_dir))
+        sources[name].add(absolute_path(entry["directory"], entry["file"]))
         probes.append((name, entry))
 
     # Validate the join against CMake. A missing command must never mean
-    # that its source has no dependencies.
+    # that its source has no dependencies. The File API gives a source
+    # outside the source tree, such as DUCC's, as an absolute path.
+    with_objects = {name for dep in relevant if targets[dep]["type"] == "OBJECT_LIBRARY" for name in consumers[dep]}
     for name in relevant:
-        expected = {s["path"] for s in targets[name].get("sources", []) if "compileGroupIndex" in s}
-        if not expected or expected != sources[name]:
+        expected = {absolute_path(source_dir, s["path"])
+                    for s in targets[name].get("sources", []) if "compileGroupIndex" in s}
+        if not (expected or name in with_objects) or expected != sources[name]:
             raise ValueError("incomplete compilation database for " + name)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -129,6 +151,14 @@ def affected_targets(source_dir, targets, commands, changed, jobs):
         for name in consumers[stack.pop()] - affected:
             affected.add(name)
             stack.append(name)
+
+    # A test target can run under other CTest names, as the reference LAPACK
+    # drivers do in LAPACK-<driver>_<input>. Never drop those tests.
+    unnamed = affected & tests - names
+    if unnamed:
+        print("Selecting the full suite: no CTest test is named after %d affected targets, such as %s"
+              % (len(unnamed), ", ".join(sorted(unnamed)[:3])), file=sys.stderr)
+        return {"buildtests"} | standalone, None
 
     pairs = {name[:-3] for name in affected & failtests}
     checks = {name for name in failtests if name[:-3] in pairs}
@@ -163,11 +193,15 @@ if __name__ == "__main__":
     commands = json.loads(Path("compile_commands.json").read_text())
     paths = json.loads(Path(sys.argv[1]).read_text())
     changed = {os.path.join(source_dir, path) for path in paths}
-    build, tests = affected_targets(source_dir, targets, commands, changed, int(sys.argv[2]))
-    regex = test_regex(tests, ctest_names())
-    # Check CTest's own regex engine and size limits, without automatic fixtures.
-    if tests and ctest_names("-R", regex, "-FA", ".*") != tests:
-        raise ValueError("CTest filter does not match the selected targets")
-    print("Configured selection: %d build targets, %d tests" % (len(build), len(tests)))
+    names = ctest_names()
+    build, tests = affected_targets(source_dir, targets, commands, changed, int(sys.argv[2]), names)
+    if tests is None:
+        regex = "ALL"
+    else:
+        regex = test_regex(tests, names)
+        # Check CTest's own regex engine and size limits, without automatic fixtures.
+        if tests and ctest_names("-R", regex, "-FA", ".*") != tests:
+            raise ValueError("CTest filter does not match the selected targets")
+    print("Configured selection: %d build targets, %s tests" % (len(build), "all" if tests is None else len(tests)))
     Path("affected-targets.txt").write_text("".join(name + "\n" for name in sorted(build)))
     Path("affected-regex.txt").write_text(regex + "\n")

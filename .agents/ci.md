@@ -115,9 +115,15 @@ their own selection after configure. Each job checks which files its compiler re
 library. A change to an AVX-512 header can therefore select nothing on Arm. A shared Core header can still reach
 almost every test. This tracks compilation dependencies. It cannot tell which templates a test instantiates.
 
-Changes to CMake, `Eigen/Version`, `ci/scripts/`, `ci/docker/`, and deleted source paths force the full suite.
-Changes to the `ci/*.gitlab-ci.yml` files or to the clang-tidy and lint images under `ci/tidy/` and `ci/lint/`
-select no tests.
+These changes force the full suite:
+
+- CMake files, `Eigen/Version`, `.gitlab-ci.yml`, `scripts/`, `ci/scripts/`, and `ci/docker/`;
+- a deleted file, or any other path outside the include graph;
+- files under `blas/` and `lapack/` other than existing C++ sources (`.cpp`, `.h`, `.inc`).
+
+On Windows, every change under `blas/` or `lapack/` forces the full suite, because Windows keeps the portable
+selection. Changes to the `ci/*.gitlab-ci.yml` files or to the clang-tidy and lint images under `ci/tidy/` and
+`ci/lint/` select no tests.
 
 ### Platform-Triggered Configurations
 
