@@ -375,8 +375,8 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_sum(Extent 
 
 /** \internal The extent of \a extent elements spaced \a factor apart: (extent - 1) * factor + 1, or 0 if \a extent is
  * 0. Used for inflated inputs and dilated patches. Throws std::bad_alloc if it does not fit in an Index. */
-template <typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent, Index factor) {
+template <typename Index, typename Factor>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent, Factor factor) {
   return extent > 0 ? checked_extent_sum<Index>(checked_extent_product<Index>(extent - 1, factor), 1) : Index(0);
 }
 
