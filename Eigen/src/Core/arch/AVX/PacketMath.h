@@ -2720,9 +2720,9 @@ EIGEN_STRONG_INLINE Packet8bf pcmp_lt(const Packet8bf& a, const Packet8bf& b) {
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pcmp_lt_or_nan(const Packet8bf& a, const Packet8bf& b) {
-  __m128i isOrdered = pisordered(a, b);
+  __m128i isUnordered = por(pisnan(a), pisnan(b));
   __m128i isLess = _mm_cmplt_epi16(pmaptosigned(a), pmaptosigned(b));
-  return _mm_or_si128(isLess, _mm_xor_si128(isOrdered, _mm_set1_epi16(-1)));
+  return _mm_or_si128(isUnordered, isLess);
 }
 
 // Classify on the raw bits, as the scalar isinf/isnan/isfinite do: |a| ==, >, < 0x7f80.
