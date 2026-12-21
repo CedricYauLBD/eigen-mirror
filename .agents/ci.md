@@ -28,7 +28,8 @@ Three things to know when reading a test report:
 3. In merge request pipelines, the Linux test jobs skip a test if an earlier merge request pipeline ran the same binary
    in the same environment and the test passed on its first attempt. A test count that falls between pipelines, or a
    test job that reports "No tests were found", is therefore expected rather than a regression. Scheduled and web
-   pipelines never skip tests, and setting `EIGEN_CI_TEST_CACHE: "off"` in a job opts it out.
+   pipelines never skip tests, and setting `EIGEN_CI_TEST_CACHE: "off"` in a job opts it out. The ASan/UBSan test jobs
+   opt out, so they run every test with a fresh seed.
 
 Build jobs also restore a ccache pool. [`ci-internals.md`](ci-internals.md#the-ccache-pool) explains how it is keyed and
 why a merge request pipeline cannot read every pool.
