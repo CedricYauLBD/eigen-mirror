@@ -104,13 +104,17 @@ struct TensorEvaluator<const TensorStridingOp<Strides, ArgType>, Device> {
     m_is_identity = true;
     for (std::size_t i = 0; i < NumDims; ++i) {
       eigen_assert(op.strides()[i] > 0);
-      m_dimensions[i] = numext::div_ceil<Index>(m_dimensions[i], op.strides()[i]);
+      using StrideIndex = std::common_type_t<Index, internal::remove_all_t<decltype(op.strides()[i])>>;
+      m_dimensions[i] = static_cast<Index>(numext::div_ceil<StrideIndex>(m_dimensions[i], op.strides()[i]));
       if (op.strides()[i] != 1) m_is_identity = false;
     }
 
     m_outputStrides = internal::strides<Layout>(m_dimensions);
     m_inputStrides = internal::strides_impl<Layout, Index, NumDims>(m_impl.dimensions());
-    for (std::size_t i = 0; i < NumDims; ++i) m_inputStrides[i] *= op.strides()[i];
+    // Singleton axes never advance, and their strides may exceed the range of Index.
+    for (std::size_t i = 0; i < NumDims; ++i) {
+      if (m_dimensions[i] > 1) m_inputStrides[i] *= static_cast<Index>(op.strides()[i]);
+    }
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
