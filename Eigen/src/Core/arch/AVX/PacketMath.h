@@ -2295,7 +2295,8 @@ EIGEN_STRONG_INLINE Packet8h pisordered(const Packet8h& a, const Packet8h& b) {
 
 template <>
 EIGEN_STRONG_INLINE Packet8h pcmp_eq(const Packet8h& a, const Packet8h& b) {
-  // a == b implies |a| == |b|, so one NaN check suffices. Check `b`: a constant right-hand side folds it.
+  // a == b implies |a| == |b|, so checking either operand for NaN suffices.
+  // Callers put constants on the right, where the check folds away.
   __m128i isEqual = _mm_cmpeq_epi16(pmaptosigned(a.m_val), pmaptosigned(b.m_val));
   return _mm_andnot_si128(pisnan(b), isEqual);
 }
@@ -2697,7 +2698,8 @@ EIGEN_STRONG_INLINE Packet8bf pisordered(const Packet8bf& a, const Packet8bf& b)
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pcmp_eq(const Packet8bf& a, const Packet8bf& b) {
-  // a == b implies |a| == |b|, so one NaN check suffices. Check `b`: a constant right-hand side folds it.
+  // a == b implies |a| == |b|, so checking either operand for NaN suffices.
+  // Callers put constants on the right, where the check folds away.
   __m128i isEqual = _mm_cmpeq_epi16(pmaptosigned(a), pmaptosigned(b));
   return _mm_andnot_si128(pisnan(b), isEqual);
 }
