@@ -43,12 +43,13 @@ bool column_norms_with_fallback(const BlockType& block, NormsType& norms) {
 }
 
 /** \internal Whether a pivot of the given magnitude is treated as zero for nonzeroPivots(): magnitude < cutoff,
- * or magnitude == 0, so that a zero pivot is zero where the cutoff is 0 (a zero matrix, eps * maxnorm underflowing,
- * flush-to-zero) and an infinite pivot is not zero where the cutoff is infinite.
+ * or magnitude == cutoff == 0, so that a zero pivot is zero where the cutoff is 0 (a zero matrix, eps * maxnorm
+ * underflowing, flush-to-zero). Otherwise this is magnitude < cutoff: an infinite pivot is not zero where the cutoff is
+ * infinite, and no pivot is zero where the cutoff is NaN.
  */
 template <typename RealScalar>
 inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& cutoff) {
-  return magnitude < cutoff || numext::is_exactly_zero(magnitude);
+  return magnitude < cutoff || (numext::is_exactly_zero(magnitude) && numext::is_exactly_zero(cutoff));
 }
 
 }  // end namespace internal

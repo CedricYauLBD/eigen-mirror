@@ -516,6 +516,7 @@ void qr_subnormal_matrix() {
   using RealScalar = typename MatrixType::RealScalar;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
   ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
   const RealScalar s = std::ldexp((std::numeric_limits<RealScalar>::denorm_min)(), 14);
   // Blocked: at least two panels of the width 4 that qr_configure_blocking sets, so that the blocked path runs, and
   // cols <= rows, so that the last columns go to the unblocked tail.
