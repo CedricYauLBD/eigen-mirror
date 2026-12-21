@@ -828,6 +828,8 @@ void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan,
   constexpr size_t kStripBytes = 256;
   constexpr Index kLineElems = static_cast<Index>(kLineBytes / sizeof(Scalar));
   constexpr Index kLineDiv = (kLineElems > 0) ? kLineElems : Index(1);
+  // MSVC 14.29 rejects a constexpr local as a template argument inside a lambda; a type's static member works.
+  using LineAlignment = std::integral_constant<int, static_cast<int>(kLineBytes)>;
   const Index r_strip = numext::maxi<Index>(kTile, (static_cast<Index>(kStripBytes / sizeof(Scalar)) / kTile) * kTile);
   const Index b_strip = transpose_middle_axis_strip<Scalar>(plan);
   if (b_strip > 0 && (b_end - b_begin) > 1 && r_count > r_strip) {
@@ -842,7 +844,7 @@ void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan,
       Scalar* da = d_base + dst_a;
       Index lead = 0;
       if (can_peel) {
-        const Index aligned = first_aligned<static_cast<int>(kLineBytes)>(da, kLineElems);
+        const Index aligned = first_aligned<LineAlignment::value>(da, kLineElems);
         if (aligned > 0 && aligned < kLineElems) lead = aligned;
       }
       for (Index b0 = b_begin; b0 < b_end;) {
