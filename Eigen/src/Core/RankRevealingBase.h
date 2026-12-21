@@ -56,8 +56,8 @@ inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& c
  * Where \a cutoff_scale, the magnitude below which the decomposition treats a pivot as negligible, is below min(), the
  * cutoff is subnormal or zero, and so are many entries, whose arithmetic loses relative precision: then the magnitude
  * is the largest real or imaginary part of an entry, recovered from the representation where flush-to-zero hardware
- * read the matrix as zero. As xGELSY scales its input, safe_scaling then brings it to at least eps, where the entries
- * and the cutoff are normal. A NaN or infinite entry is not scaled.
+ * read the matrix as zero. safe_scaling then brings it to at least eps, where the entries and the cutoff are normal.
+ * A NaN or infinite entry is not scaled.
  */
 template <typename QRMatrix, typename RealScalar>
 RealScalar pivoted_qr_scaling_reference(const QRMatrix& qr, const RealScalar& cutoff_scale) {
