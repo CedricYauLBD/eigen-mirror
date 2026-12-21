@@ -12,18 +12,22 @@ Usage: python3 scripts/test_affected_tests.py
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import configured_tests
 from affected_tests import (
     INCLUDE_RE,
     IncludeGraph,
     Selection,
     changed_files_from_git,
+    configuration_inputs,
     full_suite,
     select,
     test_registrations,
@@ -100,6 +104,12 @@ def test_fixture_graph(root):
                       "test/block.cpp", "test/dense.cpp", "test/gpu_basic.cu",
                       "test/multitu.cpp", "test/multitu_main.cpp"],
           "test sources discovered in both trees, got %s" % sources)
+
+    header = "Eigen/src/SVD/BDCSVD.h"
+    check(configuration_inputs(graph, [header, "README.md"]) == [header], "headers use compiler dependencies")
+    check(configuration_inputs(graph, ["test/block.cpp"]) == [], "test sources need no extra scan")
+    for path in ("Eigen/deleted", "CMakeLists.txt", "test/CMakeLists.txt", "ci/scripts/build.linux.script.sh"):
+        check(configuration_inputs(graph, [header, path]) == [], "preserve full rebuild for " + path)
 
     # A leaf header reaches only the tests whose closure includes it.
     sel = select(graph, ["Eigen/src/SVD/BDCSVD.h"])
@@ -435,6 +445,79 @@ def test_include_dirs():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_configured_selection():
+    """Use the actual command per part, follow linked libraries and keep failtest pairs."""
+    targets = {}
+    commands = []
+
+    def target(name, sources=(), deps=(), kind="EXECUTABLE"):
+        targets[name] = {
+            "id": "id-" + name,
+            "paths": {"source": "test"},
+            "type": kind,
+            "dependencies": [{"id": "id-" + dep} for dep in deps],
+            "sources": [{"path": src, "compileGroupIndex": 0} for src in sources],
+        }
+        for src in sources:
+            commands.append({"directory": "/build", "file": "/src/" + src,
+                             "arguments": ["c++", "-D" + name, "-o", "test/CMakeFiles/%s.dir/%s.o" % (name, src),
+                                           "-c", "/src/" + src]})
+
+    target("buildtests", deps=["foo_1", "foo_2", "linked", "unrelated"], kind="UTILITY")
+    target("buildfailtests", deps=["bad_ok", "bad_ko"], kind="UTILITY")
+    target("bad_ok", ["bad.cpp"])
+    target("bad_ko", ["bad.cpp"])
+    target("foo_1", ["foo.cpp"])
+    target("foo_2", ["foo.cpp"])
+    target("linked", ["linked.cpp"], ["lapack"])
+    target("lapack", ["lapack.cpp"], ["blas"], "STATIC_LIBRARY")
+    target("blas", ["blas.cpp"], kind="SHARED_LIBRARY")
+    target("unrelated", ["other.cpp"])
+    target("link_check", ["first.cpp", "second.cpp"])
+
+    def preprocess(args, **kwargs):
+        check("-c" not in args and "-o" not in args and "-M" in args, "probe only emits dependencies")
+        deps = "deps: " + args[2]
+        if args[1] in ("-Dfoo_2", "-Dbad_ko", "-Dblas") or args[2] == "/src/second.cpp":
+            deps += " \\\n /src/dir/../changed.h"
+        return subprocess.CompletedProcess(args, 0, deps + "\n")
+
+    with mock.patch("configured_tests.subprocess.run", side_effect=preprocess):
+        build, tests = configured_tests.affected_targets("/src", targets, commands, {"/src/changed.h"}, 2)
+        check(build == {"foo_2", "linked", "link_check"}, "configured build targets: %s" % build)
+        check(tests == {"foo_2", "linked", "bad_ok", "bad_ko"}, "configured CTest names: %s" % tests)
+        empty = configured_tests.affected_targets("/src", targets, commands, {"/src/other.h"}, 2)
+        check(empty == (set(), set()), "an inactive include selects nothing")
+        broken = dict(targets, buildtests=dict(targets["buildtests"], dependencies=[]))
+        for model, database in ((targets, commands[:-1]), (broken, commands)):
+            try:
+                configured_tests.affected_targets("/src", model, database, {"/src/changed.h"}, 2)
+                check(False, "incomplete build metadata must fail selection")
+            except ValueError:
+                pass
+
+    for result in (subprocess.CompletedProcess([], 1, ""), subprocess.CompletedProcess([], 0, "unexpected"),
+                   subprocess.CompletedProcess([], 0, "deps: /src/unrelated.cpp\n"),
+                   subprocess.CompletedProcess([], 0, "deps: /src/bad.cpp\nsecond: /src/other.cpp\n")):
+        with mock.patch("configured_tests.subprocess.run", return_value=result):
+            check(configured_tests.reads_change(commands[0], set()), "keep an inconclusive compile")
+    driver = {"directory": "/build", "file": "../src/driver.f",
+              "arguments": ["gfortran", "-o", "driver.o", "-c", "../src/driver.f"]}
+    with mock.patch("configured_tests.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 0, "deps: ../src/driver.f\n")) as run:
+        check(configured_tests.reads_change(driver, {"/src/driver.f"}), "keep a changed source")
+        run.assert_not_called()
+        check(not configured_tests.reads_change(driver, {"/src/unrelated.h"}), "an unrelated Fortran driver")
+        args = run.call_args[0][0]
+        check("-cpp" in args and "-MF" not in args, "gfortran must write its dependencies to stdout")
+    names = tests | {"foo_1", "foo_20", "bar_1", "bar_2", "bar_extra"}
+    selected = tests | {"bar_1", "bar_2"}
+    regex = configured_tests.test_regex(selected, names)
+    check({name for name in names if re.match(regex, name)} == selected,
+          "only complete families share a regex, got %s" % regex)
+    check(configured_tests.test_regex(set(), names) == "NONE", "empty filter skips CTest")
+
+
 def test_output_encoding():
     sel = Selection("targets", ["adjoint", "bdcsvd"])
     check(sel.targets_file == "adjoint\nbdcsvd\n",
@@ -565,7 +648,7 @@ def test_real_tree():
     # name that reaches this set without belonging in it makes the build jobs'
     # "not configured in this build" diagnostic permanently non-empty.
     compile_targets = {"redux_bounded_compile", "redux_bounded_compile_vectorized"}
-    check(registered.standalone == {"bug1213", "ulp_accuracy"} | compile_targets,
+    check(registered.standalone == {"bug1213", "ulp_accuracy", "dense_storage_compile"} | compile_targets,
           "unexpected standalone target set, got %s" % sorted(registered.standalone))
     if "test/bug1213.cpp" in graph.files:
         check("\nbug1213\n" in full_suite(graph, []).targets_file,
@@ -581,6 +664,11 @@ def test_real_tree():
     check(sel.mode == "targets" and sel.targets == {"redux_bounded_compile_vectorized"},
           "compile regression wrapper selects only its target, got %s (%s)"
           % (sorted(sel.targets), sel.mode))
+
+    sel = select(graph, ["test/dense_storage_compile.cpp"])
+    check(sel.targets == {"dense_storage_compile"}, "select the object library compile check")
+    sel = select(graph, ["test/blas_vendor_header.h"])
+    check(sel.targets == {"blas_vendor_header"}, "resolve the macro include of the vendor header")
 
     # test/buildsystem/ is under a test root but is not part of this build.
     check(not any(rel.startswith("test/buildsystem/") for rel in source_targets),
@@ -680,6 +768,7 @@ def main():
     test_foreach_registrations()
     test_include_dirs()
     test_output_encoding()
+    test_configured_selection()
     test_git_rename_paths()
     test_git_shallow_base()
     test_git_merge_base()
