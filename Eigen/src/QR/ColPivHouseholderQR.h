@@ -419,7 +419,8 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 
     // Track the number of meaningful pivots but do not stop the decomposition to make
     // sure that the initial matrix is properly reproduced. See bug 941.
-    if (this->m_nonzero_pivots == size && biggest_col_norm < threshold_helper * numext::sqrt(RealScalar(rows - k)))
+    if (this->m_nonzero_pivots == size &&
+        internal::is_negligible_pivot(biggest_col_norm, threshold_helper * numext::sqrt(RealScalar(rows - k))))
       this->m_nonzero_pivots = k;
 
     // apply the transposition to the columns

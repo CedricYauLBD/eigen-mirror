@@ -42,6 +42,15 @@ bool column_norms_with_fallback(const BlockType& block, NormsType& norms) {
   return false;
 }
 
+/** \internal Whether a pivot of the given magnitude is treated as zero for nonzeroPivots(): magnitude < cutoff,
+ * or magnitude == 0, so that a zero pivot is zero where the cutoff is 0 (a zero matrix, eps * maxnorm underflowing,
+ * flush-to-zero) and an infinite pivot is not zero where the cutoff is infinite.
+ */
+template <typename RealScalar>
+inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& cutoff) {
+  return magnitude < cutoff || numext::is_exactly_zero(magnitude);
+}
+
 }  // end namespace internal
 
 /** \brief CRTP mixin providing threshold management, rank computation, and rank-derived queries

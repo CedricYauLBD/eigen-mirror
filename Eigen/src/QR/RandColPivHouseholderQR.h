@@ -457,7 +457,7 @@ Index RandColPivHouseholderQR<MatrixType, PermutationIndex>::unblocked_pivoted_q
     biggest += k;
 
     if (this->m_nonzero_pivots == m_qr.diagonalSize() &&
-        biggest_norm < threshold_helper * numext::sqrt(RealScalar(rows - row0 - k)))
+        internal::is_negligible_pivot(biggest_norm, threshold_helper * numext::sqrt(RealScalar(rows - row0 - k))))
       this->m_nonzero_pivots = col0 + k;
 
     if (k != biggest) {
@@ -509,7 +509,7 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::finalize_rank(RealSc
   if (this->m_nonzero_pivots == size) {
     for (Index i = 0; i < size; ++i) {
       RealScalar a = numext::abs(m_qr.coeff(i, i));
-      if (a < threshold_helper * numext::sqrt(RealScalar(rows - i))) {
+      if (internal::is_negligible_pivot(a, threshold_helper * numext::sqrt(RealScalar(rows - i)))) {
         this->m_nonzero_pivots = i;
         break;
       }
