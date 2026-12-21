@@ -411,20 +411,30 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
 
   this->m_nonzero_pivots = size;  // the generic case is that in which all pivots are nonzero (invertible case)
   this->m_maxpivot = RealScalar(0);
+  RealScalar scaling_reference(0);
+  internal::safe_scaling_factors<RealScalar> scaling;
 
   for (Index k = 0; k < size; ++k) {
     Index row_of_biggest_in_corner, col_of_biggest_in_corner;
     using Scoring = internal::scalar_score_coeff_op<Scalar>;
     using Score = typename Scoring::result_type;
+    const auto find_biggest_in_corner = [&]() {
+      Score score = m_qr.bottomRightCorner(rows - k, cols - k)
+                        .unaryExpr(Scoring())
+                        .maxCoeff(&row_of_biggest_in_corner, &col_of_biggest_in_corner);
+      row_of_biggest_in_corner += k;
+      col_of_biggest_in_corner += k;
+      return internal::abs_knowing_score<Scalar>()(m_qr(row_of_biggest_in_corner, col_of_biggest_in_corner), score);
+    };
 
-    Score score = m_qr.bottomRightCorner(rows - k, cols - k)
-                      .unaryExpr(Scoring())
-                      .maxCoeff(&row_of_biggest_in_corner, &col_of_biggest_in_corner);
-    row_of_biggest_in_corner += k;
-    col_of_biggest_in_corner += k;
-    RealScalar biggest_in_corner =
-        internal::abs_knowing_score<Scalar>()(m_qr(row_of_biggest_in_corner, col_of_biggest_in_corner), score);
-    if (k == 0) biggest = biggest_in_corner;
+    RealScalar biggest_in_corner = find_biggest_in_corner();
+    if (k == 0) {
+      // Under flush-to-zero, the search may have read a subnormal matrix as zero, so it is repeated after scaling.
+      scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, biggest_in_corner * m_precision);
+      scaling = internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
+      if (!internal::is_identity_scaling(scaling)) biggest_in_corner = find_biggest_in_corner();
+      biggest = biggest_in_corner;
+    }
 
     // if the corner is negligible, then we have less than full rank, and we can finish early
     if (internal::isMuchSmallerThan(biggest_in_corner, biggest, m_precision)) {
@@ -458,6 +468,8 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
     m_qr.bottomRightCorner(rows - k, cols - k - 1)
         .applyHouseholderOnTheLeft(m_qr.col(k).tail(rows - k - 1), m_hCoeffs.coeffRef(k), &m_temp.coeffRef(k + 1));
   }
+
+  internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
 
   m_cols_permutation.setIdentity(cols);
   for (Index k = 0; k < size; ++k) m_cols_permutation.applyTranspositionOnTheRight(k, m_cols_transpositions.coeff(k));

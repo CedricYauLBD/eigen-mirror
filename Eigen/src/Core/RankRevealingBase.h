@@ -52,6 +52,46 @@ inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& c
   return magnitude < cutoff || (numext::is_exactly_zero(magnitude) && numext::is_exactly_zero(cutoff));
 }
 
+/** \internal The magnitude that a pivoting QR of \a qr is scaled by through safe_scaling, or 0 where it is not scaled.
+ * Where \a cutoff_scale, the magnitude below which the decomposition treats a pivot as negligible, is below min(), the
+ * cutoff is subnormal or zero, and so are many entries, whose arithmetic loses relative precision: then the magnitude
+ * is the largest real or imaginary part of an entry, recovered from the representation where flush-to-zero hardware
+ * read the matrix as zero. As xGELSY scales its input, safe_scaling then brings it to at least eps, where the entries
+ * and the cutoff are normal. A NaN or infinite entry is not scaled.
+ */
+template <typename QRMatrix, typename RealScalar>
+RealScalar pivoted_qr_scaling_reference(const QRMatrix& qr, const RealScalar& cutoff_scale) {
+  if (!(cutoff_scale < (std::numeric_limits<RealScalar>::min)())) return RealScalar(0);
+  return safe_scaling<RealScalar>::max_abs_component(qr);
+}
+
+template <typename RealScalar>
+bool is_identity_scaling(const safe_scaling_factors<RealScalar>& factors) {
+  return factors.scale == RealScalar(1) && factors.invScale == RealScalar(1);
+}
+
+/** \internal Undoes the safe_scaling \a factors with \a reference on the R factor stored in the upper trapezoid of \a
+ * qr and on \a maxpivot; the Householder vectors below the diagonal and their coefficients do not depend on the scale.
+ * Scaled back, a pivot that nonzeroPivots() counts can round to 0, so the count stops at the first zero pivot.
+ */
+template <typename QRMatrix, typename RealScalar>
+void undo_pivoted_qr_scaling(QRMatrix& qr, const RealScalar& reference, const safe_scaling_factors<RealScalar>& factors,
+                             RealScalar& maxpivot, Index& nonzero_pivots) {
+  if (is_identity_scaling(factors)) return;
+  const Index size = qr.diagonalSize();
+  safe_scaling<RealScalar>::unscale_to(qr.topRows(size).template triangularView<Upper>(), qr.topRows(size), reference,
+                                       factors);
+  Matrix<RealScalar, 1, 1> pivot(maxpivot);
+  safe_scaling<RealScalar>::unscale_in_place(pivot, reference, factors);
+  maxpivot = pivot(0);
+  for (Index i = 0; i < nonzero_pivots; ++i) {
+    if (numext::is_exactly_zero(numext::abs(qr.coeff(i, i)))) {
+      nonzero_pivots = i;
+      break;
+    }
+  }
+}
+
 }  // end namespace internal
 
 /** \brief CRTP mixin providing threshold management, rank computation, and rank-derived queries

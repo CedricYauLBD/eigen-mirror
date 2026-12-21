@@ -14,6 +14,7 @@
 #include <Eigen/SVD>
 #include "solverbase.h"
 #include "fp_control.h"
+#include "qr_test_helpers.h"
 
 template <typename MatrixType>
 void cod() {
@@ -446,15 +447,6 @@ void qr_empty() {
 
 // Column norms and the rank threshold must not square the entries: pivoting and rank detection have to work for entries
 // whose squares overflow or underflow.
-template <typename MatrixType>
-void qr_configure_blocking(ColPivHouseholderQR<MatrixType>&) {}
-template <typename QRType>
-void qr_configure_blocking(QRType&) {}
-template <typename MatrixType>
-void qr_configure_blocking(RandColPivHouseholderQR<MatrixType>& qr) {
-  qr.setBlockSize(4).setSeed(0x5ca1e);
-}
-
 template <typename QRType>
 void qr_extreme_scale() {
   using MatrixType = typename QRType::MatrixType;
@@ -486,82 +478,6 @@ void qr_extreme_scale() {
     VERIFY_IS_EQUAL(qr2.rank(), Index(12));
     const MatrixType R = qr2.matrixR().template triangularView<Upper>();
     VERIFY((qr2.householderQ() * R - B * qr2.colsPermutation()).stableNorm() <= Scalar(1024) * eps * B.stableNorm());
-  }
-}
-
-template <typename QRType, bool Blocked>
-void qr_zero_matrix() {
-  using MatrixType = typename QRType::MatrixType;
-  const Index shapes[][2] = {{5, 4}, {4, 4}, {3, 7}, {40, 30}};
-  for (const auto& shape : shapes) {
-    const Index rows = shape[0], cols = shape[1];
-    QRType qr;
-    EIGEN_IF_CONSTEXPR (Blocked) qr_configure_blocking(qr);
-    qr.compute(MatrixType::Zero(rows, cols));
-    VERIFY_IS_EQUAL(qr.rank(), Index(0));
-    VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(0));
-    const MatrixType x = qr.solve(MatrixType::Random(rows, 2));
-    VERIFY_IS_EQUAL(x.rows(), cols);
-    VERIFY(x.isZero(0));
-    VERIFY(MatrixType(qr.adjoint().solve(MatrixType::Random(cols, 2))).isZero(0));
-  }
-}
-
-// Column pivoting looks at the max column norm of the matrix, and the threshold to determine if a pivot is negligible
-// may underflow if the entire matrix is subnormal.
-template <typename QRType, bool Blocked>
-void qr_subnormal_matrix() {
-  using MatrixType = typename QRType::MatrixType;
-  using Scalar = typename MatrixType::Scalar;
-  using RealScalar = typename MatrixType::RealScalar;
-  using VectorType = Matrix<Scalar, Dynamic, 1>;
-  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
-  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
-  const RealScalar s = std::ldexp((std::numeric_limits<RealScalar>::denorm_min)(), 14);
-  // Blocked: at least two panels of the width 4 that qr_configure_blocking sets, so that the blocked path runs, and
-  // cols <= rows, so that the last columns go to the unblocked tail.
-  const Index rows = internal::random<Index>(Blocked ? 8 : 2, 20);
-  const Index cols = Blocked ? internal::random<Index>(8, rows) : internal::random<Index>(2, 20);
-  std::vector<Index> p(rows), q(cols);
-  for (Index i = 0; i < rows; ++i) p[i] = i;
-  for (Index j = 0; j < cols; ++j) q[j] = j;
-  for (Index i = rows - 1; i > 0; --i) std::swap(p[i], p[internal::random<Index>(0, i)]);
-  for (Index j = cols - 1; j > 0; --j) std::swap(q[j], q[internal::random<Index>(0, j)]);
-  MatrixType a = MatrixType::Zero(rows, cols);
-  // Every count of nonzeros, so that the first zero pivot falls in each panel and in the unblocked tail.
-  for (Index nonzeros = 1; nonzeros < (std::min)(rows, cols); ++nonzeros) {
-    const Index n = nonzeros - 1;
-    a(p[n], q[n]) = Scalar((internal::random<bool>() ? s : -s) * (RealScalar(1) - RealScalar(n) / RealScalar(128)));
-    QRType qr;
-    EIGEN_IF_CONSTEXPR (Blocked) qr_configure_blocking(qr);
-    qr.compute(a);
-    VERIFY_IS_EQUAL(qr.rank(), nonzeros);
-    VERIFY_IS_EQUAL(qr.nonzeroPivots(), nonzeros);
-    // A x = A e_q(i) and A^* y = A^* e_p(i) have the exact solutions e_q(i) and e_p(i).
-    const Index i = internal::random<Index>(0, nonzeros - 1);
-    const VectorType b = a.col(q[i]);
-    const VectorType x = qr.solve(b);
-    VERIFY(x.allFinite());
-    VERIFY((a * x - b).isZero(RealScalar(0)));
-    const VectorType c = a.row(p[i]).adjoint();
-    const VectorType y = qr.adjoint().solve(c);
-    VERIFY(y.allFinite());
-    VERIFY((a.adjoint() * y - c).isZero(RealScalar(0)));
-
-    // Right-hand sides s * ones are outside the range, so that no triangular solve can skip the rows of the zero pivots
-    // as zero entries of the right-hand side. The least-squares solutions are s / a(p(k), q(k)) at q(k), and
-    // s / conj(a(p(k), q(k))) at p(k), for k < nonzeros; the basic solutions are 0 elsewhere.
-    const VectorType x_ls = qr.solve(VectorType::Constant(rows, Scalar(s)));
-    const VectorType y_ls = qr.adjoint().solve(VectorType::Constant(cols, Scalar(s)));
-    VERIFY(x_ls.allFinite());
-    VERIFY(y_ls.allFinite());
-    VectorType x_expected = VectorType::Zero(cols), y_expected = VectorType::Zero(rows);
-    for (Index k = 0; k < nonzeros; ++k) {
-      x_expected(q[k]) = Scalar(s) / a(p[k], q[k]);
-      y_expected(p[k]) = Scalar(s) / numext::conj(a(p[k], q[k]));
-    }
-    VERIFY_IS_APPROX(x_ls, x_expected);
-    VERIFY_IS_APPROX(y_ls, y_expected);
   }
 }
 
@@ -777,6 +693,34 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_3((qr_flush_band<ColPivHouseholderQR<MatrixXcf>, false>()));
   CALL_SUBTEST_10((qr_flush_band<ColPivHouseholderQR<Matrix<float, Dynamic, Dynamic, RowMajor>>, false>()));
   CALL_SUBTEST_10((qr_flush_band<RandColPivHouseholderQR<Matrix<float, Dynamic, Dynamic, RowMajor>>, true>()));
+  CALL_SUBTEST_1((qr_underflow_scaling<ColPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_1((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_1((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXf>, true>()));
+  CALL_SUBTEST_2((qr_underflow_scaling<ColPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_2((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_2((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXd>, true>()));
+  CALL_SUBTEST_3((qr_underflow_scaling<ColPivHouseholderQR<MatrixXcd>, false>()));
+  CALL_SUBTEST_3((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXcd>, false>()));
+  CALL_SUBTEST_3((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXcd>, true>()));
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<RandColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXd>>());
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<RandCompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<RandCompleteOrthogonalDecomposition<MatrixXd>>());
+  CALL_SUBTEST_2((qr_zero_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
+  CALL_SUBTEST_1((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXf>, true>()));
+  CALL_SUBTEST_2((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandCompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXd>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<RandCompleteOrthogonalDecomposition<MatrixXd>>());
   CALL_SUBTEST_1(cod_extreme_scale<MatrixXf>());
   CALL_SUBTEST_2(cod_extreme_scale<MatrixXd>());
   CALL_SUBTEST_2(cod_set_threshold_after_compute<MatrixXd>());

@@ -398,7 +398,16 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   // m_colNormsDirect caches the most recent directly computed column norms.
   m_colNormsDirect.resize(cols);
   m_colNormsUpdated.resize(cols);
-  const bool stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
+  bool stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
+  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(
+      m_qr, cols == 0 ? RealScalar(0)
+                      : RealScalar(m_colNormsDirect.maxCoeff()) * NumTraits<RealScalar>::epsilon() /
+                            numext::sqrt(RealScalar(rows)));
+  const internal::safe_scaling_factors<RealScalar> scaling =
+      internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
+  if (!internal::is_identity_scaling(scaling)) {
+    stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
+  }
   m_colNormsUpdated = m_colNormsDirect;
 
   // A column is negligible when its norm is below eps * maxnorm * sqrt((rows - k) / rows). The test is written without
@@ -474,6 +483,8 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   m_colsPermutation.setIdentity(cols);
   for (Index k = 0; k < size; ++k)
     m_colsPermutation.applyTranspositionOnTheRight(k, static_cast<Index>(m_colsTranspositions.coeff(k)));
+
+  internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
 
   m_det_p = (number_of_transpositions % 2) ? -1 : 1;
   m_isInitialized = true;
