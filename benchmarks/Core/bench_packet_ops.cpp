@@ -189,8 +189,10 @@ void BM_Pcmp(benchmark::State& state) {
   Packet a = ploadu<Packet>(a_in);
   Packet b = ploadu<Packet>(b_in);
   pstoreu(out, compare(a, b));
+  // A true lane is all ones in a packet, but Scalar(1) when the packet is the scalar itself.
+  numext::uint16_t true_bits = numext::bit_cast<numext::uint16_t>(pfirst<Packet>(internal::ptrue(a)));
   for (int i = 0; i < N; ++i) {
-    numext::uint16_t expected = compare(a_in[i], b_in[i]) != Scalar(0) ? 0xffff : 0;
+    numext::uint16_t expected = compare(a_in[i], b_in[i]) != Scalar(0) ? true_bits : 0;
     if (numext::bit_cast<numext::uint16_t>(out[i]) != expected) {
       state.SkipWithError("Pcmp: packet result does not match the scalar comparison");
       return;
