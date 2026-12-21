@@ -430,7 +430,8 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
     RealScalar biggest_in_corner = find_biggest_in_corner();
     if (k == 0) {
       // Under flush-to-zero, the search may have read a subnormal matrix as zero, so it is repeated after scaling.
-      scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, biggest_in_corner * m_precision);
+      const RealScalar cutoff = biggest_in_corner * m_precision;
+      scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, cutoff);
       scaling = internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
       if (!internal::is_identity_scaling(scaling)) biggest_in_corner = find_biggest_in_corner();
       biggest = biggest_in_corner;
