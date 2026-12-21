@@ -157,7 +157,23 @@ static void test_trace_in_expr() {
   }
 }
 
+template <int Layout>
+static void test_trace_boundary_extents() {
+  const array<Index, 2> axes{{0, 2}};
+  for (int extent : {0, 1, 2}) {
+    // All valid offsets fit in int16_t, but advancing past the final diagonal entry can overflow it.
+    const int size = extent == 1 ? 32767 : 8191;
+    Tensor<float, 3, Layout, std::int16_t> input(extent, size, extent);
+    input.setConstant(1.0f);
+    Tensor<float, 1, Layout, std::int16_t> result = input.trace(axes);
+    VERIFY_IS_EQUAL(result.size(), size);
+    for (std::int16_t i = 0; i < size; ++i) VERIFY_IS_EQUAL(result(i), static_cast<float>(extent));
+  }
+}
+
 EIGEN_DECLARE_TEST(tensor_trace) {
+  CALL_SUBTEST(test_trace_boundary_extents<ColMajor>());
+  CALL_SUBTEST(test_trace_boundary_extents<RowMajor>());
   CALL_SUBTEST(test_0D_trace<ColMajor>());
   CALL_SUBTEST(test_0D_trace<RowMajor>());
   CALL_SUBTEST(test_all_dimensions_trace<ColMajor>());
