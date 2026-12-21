@@ -486,6 +486,8 @@ void three_vector_traversals() {
   using RowVector3 = Matrix<Scalar, 1, 3>;
   using Matrix33 = Matrix<Scalar, 3, 3>;
   using Matrix34 = Matrix<Scalar, 3, 4>;
+  using Wide = Matrix<Scalar, 3, 4096, ColMajor>;
+  using Tall = Matrix<Scalar, 1024, 3, RowMajor>;
   using Matrix3X = Matrix<Scalar, 3, Dynamic>;
   using Matrix4X = Matrix<Scalar, 4, Dynamic>;
   constexpr int kPacketSize = internal::unpacket_traits<typename internal::find_best_packet<Scalar, 3>::type>::size;
@@ -507,6 +509,8 @@ void three_vector_traversals() {
   if (internal::functor_traits<internal::count_visitor<Scalar>>::PacketAccess)
     VERIFY(Count::Vectorize == !(scalars && internal::packet_traits<Scalar>::size == 2));
 
+  // Long fixed reductions can cost less than HugeCost and still need a packet pass.
+  VERIFY(test_redux(Wide().rowwise().sum(), LinearVectorizedTraversal, NoUnrolling));
   if (!EIGEN_UNALIGNED_VECTORIZE) return;
   VERIFY(test_redux(Vector3(), linear, CompleteUnrolling));
   VERIFY(test_redux(Vector3().cwiseProduct(Vector3()), linear, CompleteUnrolling));
@@ -518,6 +522,9 @@ void three_vector_traversals() {
   VERIFY(
       test_assign(Matrix4X(4, 8).template topRows<3>(), Matrix3X(3, 8) + Matrix3X(3, 8), SliceVectorizedTraversal, -1));
   VERIFY(test_assign(Vector3(), Matrix3X(3, 8).rowwise().sum(), LinearVectorizedTraversal, NoUnrolling));
+  VERIFY(test_assign(Vector3(), Wide().rowwise().sum(), LinearVectorizedTraversal, NoUnrolling));
+  VERIFY(test_assign(RowVector3(), Tall().colwise().sum(), LinearVectorizedTraversal, NoUnrolling));
+  VERIFY(test_assign(Vector3(), Matrix34().rowwise().sum(), linear, CompleteUnrolling));
 
   const bool scalar_products = internal::kScalarsForPacketAndScalarProducts;
   VERIFY(test_assign(Vector3(), Matrix33().lazyProduct(Vector3()),

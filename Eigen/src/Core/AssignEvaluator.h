@@ -26,6 +26,41 @@ namespace internal {
  * Part 1 : the logic deciding a strategy for traversal and unrolling       *
  ***************************************************************************/
 
+// True when vectorizing a fixed size takes one 2-lane packet and one scalar, as for a 3-vector of double.
+constexpr bool splits_into_packet_and_scalar(int size, int packet_size) { return size == 3 && packet_size == 2; }
+
+// Whether such a size is evaluated in scalars instead. These objects are mostly written in scalars (by constructors,
+// cross(), toRotationMatrix()). GCC then loads the packet from the stack across two of those stores, which is not
+// store-forwarded. Clang keeps the object in registers, so the packet stays a gain there. Measured on x86-64 and on
+// 32- and 64-bit Arm only.
+constexpr bool kScalarsForPacketAndScalar = EIGEN_COMP_GNUC_STRICT && (EIGEN_ARCH_x86_64 || EIGEN_ARCH_ARM_OR_ARM64);
+
+// Use the same per-coefficient budget as packetwise_redux_traits. A long fixed rowwise().sum() can cost less
+// than HugeCost, yet scalar traversal reads a 3xN matrix in three strided passes instead of two. Keep the
+// HugeCost check for runtime reductions even when the user raises the unrolling limit.
+constexpr bool is_small_cheap_fixed_object(int max_size, int coeff_cost) {
+  return max_size != Dynamic && max_size <= 16 && coeff_cost < HugeCost && coeff_cost <= EIGEN_UNROLLING_LIMIT;
+}
+
+// Whether segments of segment_size coefficients of such an object are read in scalars. Every reader of such an object
+// has to follow the rule, not just assignment: a packet load of an object the assignment wrote in scalars stalls.
+constexpr bool reads_in_scalars(int segment_size, int packet_size, int max_size, int coeff_cost) {
+  return kScalarsForPacketAndScalar && splits_into_packet_and_scalar(segment_size, packet_size) &&
+         is_small_cheap_fixed_object(max_size, coeff_cost);
+}
+
+template <typename Xpr>
+struct is_lazy_product : std::false_type {};
+template <typename Lhs, typename Rhs>
+struct is_lazy_product<Product<Lhs, Rhs, LazyProduct>> : std::true_type {};
+
+// A lazy product of such a size whose evaluator is vectorized, like Matrix3d * Vector3d, keeps its packets on Arm:
+// they pay off when the operands are read from memory. On x86, GCC also reloads an operand built in place, as in
+// q.toRotationMatrix() * v, with a packet load. A lazy product with several such columns, like Matrix3d * Matrix3d,
+// keeps its packets everywhere: it is slower in scalars. A product whose coefficients are dot products, like
+// Matrix3d.transpose() * Vector3d, reduces them in scalars on Arm too, like any other reduction of that size.
+constexpr bool kScalarsForPacketAndScalarProducts = kScalarsForPacketAndScalar && EIGEN_ARCH_x86_64;
+
 // copy_using_evaluator_traits is based on assign_traits
 
 template <typename DstEvaluator, typename SrcEvaluator, typename AssignFunc, int MaxPacketSize = Dynamic>
