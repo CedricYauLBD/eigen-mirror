@@ -72,7 +72,8 @@ bool is_identity_scaling(const safe_scaling_factors<RealScalar>& factors) {
 
 /** \internal Undoes the safe_scaling \a factors with \a reference on the R factor stored in the upper trapezoid of \a
  * qr and on \a maxpivot; the Householder vectors below the diagonal and their coefficients do not depend on the scale.
- * Scaled back, a pivot that nonzeroPivots() counts can round to 0, so the count stops at the first zero pivot.
+ * Scaled back, a pivot that nonzeroPivots() counts can round to 0. The count stops at the first stored zero and
+ * retains subnormal pivots even when input flushing is enabled.
  */
 template <typename QRMatrix, typename RealScalar>
 void undo_pivoted_qr_scaling(QRMatrix& qr, const RealScalar& reference, const safe_scaling_factors<RealScalar>& factors,
@@ -85,11 +86,46 @@ void undo_pivoted_qr_scaling(QRMatrix& qr, const RealScalar& reference, const sa
   safe_scaling<RealScalar>::unscale_in_place(pivot, reference, factors);
   maxpivot = pivot(0);
   for (Index i = 0; i < nonzero_pivots; ++i) {
-    if (numext::is_exactly_zero(numext::abs(qr.coeff(i, i)))) {
+    const auto& diagonal = qr.coeff(i, i);
+    if (numext::is_exactly_zero_no_flush(numext::real(diagonal)) &&
+        (!NumTraits<typename QRMatrix::Scalar>::IsComplex ||
+         numext::is_exactly_zero_no_flush(numext::imag(diagonal)))) {
       nonzero_pivots = i;
       break;
     }
   }
+}
+
+template <typename QRMatrix>
+Index pivoted_qr_solve_pivots(const QRMatrix&, Index nonzero_pivots, false_type) {
+  return nonzero_pivots;
+}
+
+template <typename QRMatrix>
+Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots, true_type) {
+  if (nonzero_pivots == 0) return 0;
+  using RealScalar = typename NumTraits<typename QRMatrix::Scalar>::Real;
+  using Binary = binary_floating_point_traits<RealScalar>;
+  // The product is normal unless the subnormal operand is flushed on input. Keep the operands volatile so the
+  // probe runs in the current mode, which may differ from the mode used for factorization.
+  const typename Binary::Bits half_min_bits = Binary::kExponentUnit >> 1;
+  volatile RealScalar half_min = numext::bit_cast<RealScalar>(half_min_bits);
+  volatile RealScalar two = RealScalar(2);
+  if (EIGEN_PREDICT_TRUE(!numext::is_exactly_zero(half_min * two))) return nonzero_pivots;
+
+  // The triangular solve and the Householder sequence must use the same leading pivots.
+  for (Index i = 0; i < nonzero_pivots; ++i) {
+    if (is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) return i;
+  }
+  return nonzero_pivots;
+}
+
+/** \internal Size of the leading triangular system with divisors usable in the current floating-point mode. */
+template <typename QRMatrix>
+Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
+  using Scalar = typename QRMatrix::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  return pivoted_qr_solve_pivots(qr, nonzero_pivots, use_subnormal_preserving_scaling<RealScalar, Scalar>());
 }
 
 }  // end namespace internal

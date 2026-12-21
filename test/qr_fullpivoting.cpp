@@ -260,6 +260,7 @@ EIGEN_DECLARE_TEST(qr_fullpivoting) {
     CALL_SUBTEST_2((qr_underflow_scaling<FullPivHouseholderQR<MatrixXd>, false>()));
     CALL_SUBTEST_3((qr_underflow_scaling<FullPivHouseholderQR<MatrixXcd>, false>()));
   }
+  CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<FullPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<FullPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<FullPivHouseholderQR<MatrixXd>>());
   CALL_SUBTEST_1(qr_rank_one_denorm_min<FullPivHouseholderQR<MatrixXf>>());

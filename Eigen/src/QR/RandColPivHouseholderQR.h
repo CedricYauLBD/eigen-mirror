@@ -259,6 +259,9 @@ class RandColPivHouseholderQR : public SolverBase<RandColPivHouseholderQR<Matrix
   }
 
 #ifdef EIGEN_PARSED_BY_DOXYGEN
+  /** Finds a solution to \f$ Ax = b \f$ using the leading nonzero pivots. The solve stops at the first pivot
+   * that is zero in the active arithmetic mode, including subnormal pivots when subnormal inputs are flushed to zero.
+   */
   template <typename Rhs>
   inline Solve<RandColPivHouseholderQR, Rhs> solve(const MatrixBase<Rhs>& b) const;
 #endif
@@ -541,19 +544,19 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
   // overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
   Matrix<RealScalar, 1, Dynamic> initial_norms;
   internal::column_norms_with_fallback(m_qr, initial_norms);
+  const auto compute_threshold_helper = [&]() -> RealScalar {
+    if (cols == 0) return RealScalar(0);
+    return RealScalar(initial_norms.maxCoeff()) * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
+  };
+  RealScalar threshold_helper = compute_threshold_helper();
   // The sketch is linear in the matrix, so that scaling the matrix scales it too.
-  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(
-      m_qr, cols == 0 ? RealScalar(0)
-                      : RealScalar(initial_norms.maxCoeff()) * NumTraits<RealScalar>::epsilon() /
-                            numext::sqrt(RealScalar(rows)));
+  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, threshold_helper);
   const internal::safe_scaling_factors<RealScalar> scaling =
       internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
   if (!internal::is_identity_scaling(scaling)) {
     internal::column_norms_with_fallback(m_qr, initial_norms);
+    threshold_helper = compute_threshold_helper();
   }
-  const RealScalar threshold_helper =
-      cols == 0 ? RealScalar(0)
-                : initial_norms.maxCoeff() * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
 
   const bool auto_block = (m_blockSize == kAutoBlockSize);
   const Index requested_b = auto_block ? computeAutoBlockSize(rows, size) : m_blockSize;
@@ -764,7 +767,7 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
 template <typename MatrixType_, typename PermutationIndex_>
 template <typename RhsType, typename DstType>
 void RandColPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, DstType& dst) const {
-  const Index nonzero_pivots = nonzeroPivots();
+  const Index nonzero_pivots = internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots());
 
   if (nonzero_pivots == 0) {
     dst.setZero();
@@ -787,7 +790,7 @@ template <typename MatrixType_, typename PermutationIndex_>
 template <bool Conjugate, typename RhsType, typename DstType>
 void RandColPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const RhsType& rhs,
                                                                                      DstType& dst) const {
-  const Index nonzero_pivots = nonzeroPivots();
+  const Index nonzero_pivots = internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots());
 
   if (nonzero_pivots == 0) {
     dst.setZero();

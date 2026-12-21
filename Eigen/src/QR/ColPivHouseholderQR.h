@@ -165,6 +165,9 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
    *
    * \note_about_arbitrary_choice_of_solution
    *
+   * \note The solve stops at the first pivot that is zero in the active arithmetic mode, including subnormal pivots
+   * when subnormal inputs are flushed to zero.
+   *
    * Example: \include ColPivHouseholderQR_solve.cpp
    * Output: \verbinclude ColPivHouseholderQR_solve.out
    */
@@ -399,22 +402,22 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   m_colNormsDirect.resize(cols);
   m_colNormsUpdated.resize(cols);
   bool stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
-  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(
-      m_qr, cols == 0 ? RealScalar(0)
-                      : RealScalar(m_colNormsDirect.maxCoeff()) * NumTraits<RealScalar>::epsilon() /
-                            numext::sqrt(RealScalar(rows)));
+
+  // A column is negligible when its norm is below eps * maxnorm * sqrt((rows - k) / rows). The test is written without
+  // squaring the norms, which overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
+  const auto compute_threshold_helper = [&]() -> RealScalar {
+    if (cols == 0) return RealScalar(0);
+    return RealScalar(m_colNormsDirect.maxCoeff()) * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
+  };
+  RealScalar threshold_helper = compute_threshold_helper();
+  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, threshold_helper);
   const internal::safe_scaling_factors<RealScalar> scaling =
       internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
   if (!internal::is_identity_scaling(scaling)) {
     stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
+    threshold_helper = compute_threshold_helper();
   }
   m_colNormsUpdated = m_colNormsDirect;
-
-  // A column is negligible when its norm is below eps * maxnorm * sqrt((rows - k) / rows). The test is written without
-  // squaring the norms, which overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
-  RealScalar threshold_helper =
-      cols == 0 ? RealScalar(0)
-                : m_colNormsUpdated.maxCoeff() * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
   RealScalar norm_downdate_threshold = numext::sqrt(NumTraits<RealScalar>::epsilon());
 
   this->m_nonzero_pivots = size;  // the generic case is that in which all pivots are nonzero (invertible case)
@@ -494,7 +497,7 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 template <typename MatrixType_, typename PermutationIndex_>
 template <typename RhsType, typename DstType>
 void ColPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, DstType& dst) const {
-  const Index nonzero_pivots = nonzeroPivots();
+  const Index nonzero_pivots = internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots());
 
   if (nonzero_pivots == 0) {
     dst.setZero();
@@ -517,7 +520,7 @@ template <typename MatrixType_, typename PermutationIndex_>
 template <bool Conjugate, typename RhsType, typename DstType>
 void ColPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const RhsType& rhs,
                                                                                  DstType& dst) const {
-  const Index nonzero_pivots = nonzeroPivots();
+  const Index nonzero_pivots = internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots());
 
   if (nonzero_pivots == 0) {
     dst.setZero();

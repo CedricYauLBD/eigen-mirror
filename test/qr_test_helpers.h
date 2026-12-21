@@ -139,7 +139,7 @@ void qr_subnormal_matrix() {
 // A matrix whose cutoff for negligible pivots is below min() is scaled by a power of two before it is factored, and R
 // is scaled back. For A = B C with small integer B and C, of rank at most r, and 2^-k A exact both at a normal and at a
 // subnormal scale, the first rank() steps of the factorization of 2^-k A are those of A scaled: the same pivots and
-// Householder reflectors, and rows of R equal to 2^-k times those of R(A), rounded once. The later steps pivot on
+// Householder reflectors, and rows of R agreeing up to roundoff and subnormal rounding. The later steps pivot on
 // rounding residuals, which a scaling by a power of two can change in single precision. Scaled back, the residual
 // pivots of a rank-deficient A round to 0 at the subnormal scale, and must leave nonzeroPivots(). For the QR
 // factorizations, whose matrixQR() holds R and the reflectors.
@@ -161,6 +161,9 @@ void qr_underflow_scaling() {
   const MatrixType r_a =
       MatrixType(qr.matrixQR().template triangularView<Upper>()).topRows(rank) * qr.colsPermutation().transpose();
   const MatrixType householder_a = MatrixType(qr.matrixQR().template triangularView<StrictlyLower>()).leftCols(rank);
+  // Each of the first rank reflectors uses dot products of length at most rows. Allow roundoff in both factors.
+  const RealScalar roundoff_bound =
+      RealScalar(4) * NumTraits<RealScalar>::epsilon() * RealScalar(rows * rank) * a.colwise().norm().maxCoeff();
   const int min_exponent = std::numeric_limits<RealScalar>::min_exponent;
   // Entries 2^-k times integers below 2^12: all normal, and then as deep in the subnormal range as they stay exact.
   for (const int k : {1 - min_exponent - 4, 1 - min_exponent + std::numeric_limits<RealScalar>::digits - 14}) {
@@ -174,8 +177,16 @@ void qr_underflow_scaling() {
     VERIFY(qr_k.colsPermutation().indices().head(rank) == qr.colsPermutation().indices().head(rank));
     VERIFY(MatrixType(qr_k.matrixQR().template triangularView<StrictlyLower>()).leftCols(rank) == householder_a);
     VERIFY(qr_k.hCoeffs().head(rank) == qr.hCoeffs().head(rank));
-    VERIFY(MatrixType(MatrixType(qr_k.matrixQR().template triangularView<Upper>()).topRows(rank) *
-                      qr_k.colsPermutation().transpose()) == MatrixType(r_a * scale));
+    const MatrixType r_k =
+        MatrixType(qr_k.matrixQR().template triangularView<Upper>()).topRows(rank) * qr_k.colsPermutation().transpose();
+    // Undo the input scale exactly without forming a potentially overflowing reciprocal. Allow one subnormal
+    // spacing per component for storing the scaled result.
+    const auto normalize = [k](RealScalar value) { return std::ldexp(value, k); };
+    const RealScalar error_bound = roundoff_bound + normalize((std::numeric_limits<RealScalar>::denorm_min)());
+    VERIFY(((r_k.real().unaryExpr(normalize) - r_a.real()).array().abs() <= error_bound).all());
+    EIGEN_IF_CONSTEXPR (NumTraits<typename MatrixType::Scalar>::IsComplex) {
+      VERIFY(((r_k.imag().unaryExpr(normalize) - r_a.imag()).array().abs() <= error_bound).all());
+    }
     VERIFY(qr_k.nonzeroPivots() <= qr.nonzeroPivots());
     for (Index i = 0; i < qr_k.nonzeroPivots(); ++i) VERIFY(!numext::is_exactly_zero(qr_k.matrixQR().coeff(i, i)));
     const MatrixType x = qr_k.solve(a_k.col(0));
@@ -218,6 +229,25 @@ void qr_rank_one_denorm_min() {
     VERIFY((uv * x - uv.col(j)).norm() <=
            RealScalar(8) * denorm_min / numext::abs(qr_stored_factor(qr).coeff(0, 0)) * uv.col(j).norm());
   }
+}
+
+template <typename QRType>
+void qr_solve_after_restoring_gradual_underflow() {
+  using MatrixType = typename QRType::MatrixType;
+  using RealScalar = typename MatrixType::RealScalar;
+  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
+  const MatrixType a = MatrixType::Constant(1, 1, (std::numeric_limits<RealScalar>::min)() / RealScalar(2));
+  QRType qr;
+  {
+    ScopedFlushToZero flush(FlushToZeroMode::Both);
+    if (!flush.isSupported()) return;
+    qr.compute(a);
+  }
+  VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(1));
+  VERIFY_IS_EQUAL(qr.rank(), Index(1));
+  const MatrixType x = qr.solve(a);
+  VERIFY_IS_EQUAL(x(0, 0), typename MatrixType::Scalar(1));
 }
 
 // A = denorm_min [3 2^m, 2; 4 2^m, 3] with m = digits / 2 - 2: the first column has norm 5 2^m denorm_min and

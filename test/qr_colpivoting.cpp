@@ -542,6 +542,33 @@ void qr_flush_band() {
   }
 }
 
+template <typename QRType>
+void qr_solve_with_input_flushing() {
+  using MatrixType = typename QRType::MatrixType;
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
+  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
+  for (const Index size : {1, 2}) {
+    MatrixType a = MatrixType::Zero(size, size);
+    a(0, 0) = Scalar(normal_min / RealScalar(2));
+    if (size == 2) a(1, 1) = Scalar(normal_min * RealScalar(8));
+    const VectorType rhs = VectorType::Constant(size, Scalar(normal_min));
+    VectorType expected = VectorType::Zero(size);
+    if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
+
+    ScopedFlushToZero flush(FlushToZeroMode::Both);
+    if (!flush.isSupported()) return;
+    const QRType qr(a);
+    VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
+    VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
+    VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
+    VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
+  }
+}
+
 template <typename MatrixType>
 void cod_extreme_scale() {
   using Scalar = typename MatrixType::Scalar;
@@ -713,6 +740,12 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_2((qr_zero_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
   CALL_SUBTEST_1((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXf>, true>()));
   CALL_SUBTEST_2((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
+  CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_solve_with_input_flushing<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_solve_with_input_flushing<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_3(qr_solve_with_input_flushing<ColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_3(qr_solve_with_input_flushing<RandColPivHouseholderQR<MatrixXcd>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());
