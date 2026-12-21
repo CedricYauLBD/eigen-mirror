@@ -253,7 +253,21 @@ static void test_argmin_dim() {
   }
 }
 
+template <int Layout>
+static void test_unsigned_flat_index() {
+  Tensor<float, 2, Layout, unsigned> input(2, 2);
+  input.setZero();
+  input.data()[2] = -2;
+  input.data()[3] = 3;
+  const Tensor<unsigned, 0, Layout, unsigned> maximum = input.argmax();
+  const Tensor<unsigned, 0, Layout, unsigned> minimum = input.argmin();
+  VERIFY_IS_EQUAL(maximum(), 3u);
+  VERIFY_IS_EQUAL(minimum(), 2u);
+}
+
 EIGEN_DECLARE_TEST(tensor_argmax) {
+  CALL_SUBTEST(test_unsigned_flat_index<ColMajor>());
+  CALL_SUBTEST(test_unsigned_flat_index<RowMajor>());
   CALL_SUBTEST(test_simple_index_pairs<RowMajor>());
   CALL_SUBTEST(test_simple_index_pairs<ColMajor>());
   CALL_SUBTEST(test_argmax_pair_reducer<RowMajor>());

@@ -796,7 +796,7 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorPairReducerOp<
         internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >,
         const array<Index, NumDimensions>,
-        const Derived>(derived(), internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >(), -1, in_dims);
+        const Derived>(derived(), internal::ArgMaxPairReducer<Pair<Index, CoeffReturnType> >(), static_cast<Index>(-1), in_dims);
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -809,7 +809,7 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorPairReducerOp<
         internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >,
         const array<Index, NumDimensions>,
-        const Derived>(derived(), internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >(), -1, in_dims);
+        const Derived>(derived(), internal::ArgMinPairReducer<Pair<Index, CoeffReturnType> >(), static_cast<Index>(-1), in_dims);
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
