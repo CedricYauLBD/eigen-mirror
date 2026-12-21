@@ -369,9 +369,9 @@ std::string make_test_val<std::string>(Index i) {
 }
 
 template <typename T, int N, int DataLayout>
-static void check_raw_shuffle(const DSizes<Index, N>& dims, const array<int, N>& perm) {
+static void check_raw_shuffle(const DSizes<Index, N>& dims, const array<int, static_cast<std::size_t>(N)>& perm) {
   DSizes<Index, N> out_dims;
-  for (int i = 0; i < N; ++i) out_dims[i] = dims[perm[i]];
+  for (std::size_t i = 0; i < N; ++i) out_dims[i] = dims[static_cast<std::size_t>(perm[i])];
 
   const Index total = dims.TotalSize();
   const T kGuard = make_test_val<T>(999);
@@ -383,23 +383,23 @@ static void check_raw_shuffle(const DSizes<Index, N>& dims, const array<int, N>&
   Eigen::TensorMap<Eigen::Tensor<T, N, DataLayout>> out_map(out_buf.data() + 1, out_dims);
   out_map = in_map.shuffle(perm);
 
-  array<Index, N> in_strides, out_strides;
+  array<Index, static_cast<std::size_t>(N)> in_strides, out_strides;
   const bool rm = (DataLayout == RowMajor);
   in_strides[rm ? N - 1 : 0] = 1;
   out_strides[rm ? N - 1 : 0] = 1;
-  for (int k = 1; k < N; ++k) {
-    const int d = rm ? (N - 1 - k) : k;
-    const int prev = rm ? (d + 1) : (d - 1);
+  for (std::size_t k = 1; k < N; ++k) {
+    const std::size_t d = rm ? (N - 1 - k) : k;
+    const std::size_t prev = rm ? (d + 1) : (d - 1);
     in_strides[d] = in_strides[prev] * dims[prev];
     out_strides[d] = out_strides[prev] * out_dims[prev];
   }
   for (Index o = 0; o < total; ++o) {
     Index rem = o, s = 0;
-    for (int k = 0; k < N; ++k) {
-      const int d = rm ? k : (N - 1 - k);
+    for (std::size_t k = 0; k < N; ++k) {
+      const std::size_t d = rm ? k : (N - 1 - k);
       const Index coord = rem / out_strides[d];
       rem -= coord * out_strides[d];
-      s += coord * in_strides[perm[d]];
+      s += coord * in_strides[static_cast<std::size_t>(perm[d])];
     }
     VERIFY_IS_EQUAL(out_buf[static_cast<size_t>(o + 1)], in_buf[static_cast<size_t>(s + 1)]);
   }
