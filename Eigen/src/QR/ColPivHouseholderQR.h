@@ -407,7 +407,8 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   // squaring the norms, which overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
   const auto compute_threshold_helper = [&]() -> RealScalar {
     if (cols == 0) return RealScalar(0);
-    return RealScalar(m_colNormsDirect.maxCoeff()) * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
+    return RealScalar(m_colNormsDirect.template maxCoeff<PropagateNaN>()) * NumTraits<RealScalar>::epsilon() /
+           numext::sqrt(RealScalar(rows));
   };
   RealScalar threshold_helper = compute_threshold_helper();
   const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, threshold_helper);

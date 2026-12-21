@@ -532,18 +532,17 @@ void qr_flush_band() {
   const RealScalar maxnorm = A.colwise().norm().maxCoeff();
   for (const RealScalar factor : {RealScalar(2e4), RealScalar(3e4), RealScalar(4.5e4)}) {
     const MatrixType scaled = A * Scalar(factor * numext::sqrt((std::numeric_limits<RealScalar>::min)()) / maxnorm);
-    for (const FlushToZeroMode mode : {FlushToZeroMode::None, FlushToZeroMode::Both}) {
-      ScopedFlushToZero flush(mode);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
       QRType qr;
       EIGEN_IF_CONSTEXPR (Blocked) qr_configure_blocking(qr);
       qr.compute(scaled);
       VERIFY_IS_EQUAL(qr.rank(), cols);
-    }
+    });
   }
 }
 
 template <typename QRType>
-void qr_solve_with_input_flushing() {
+void qr_solve_in_flush_to_zero_modes() {
   using MatrixType = typename QRType::MatrixType;
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
@@ -556,16 +555,17 @@ void qr_solve_with_input_flushing() {
     a(0, 0) = Scalar(normal_min / RealScalar(2));
     if (size == 2) a(1, 1) = Scalar(normal_min * RealScalar(8));
     const VectorType rhs = VectorType::Constant(size, Scalar(normal_min));
-    VectorType expected = VectorType::Zero(size);
-    if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
+    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+      VectorType expected(size);
+      expected(0) = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs) ? Scalar(0) : Scalar(2);
+      if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
 
-    ScopedFlushToZero flush(FlushToZeroMode::Both);
-    if (!flush.isSupported()) return;
-    const QRType qr(a);
-    VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
-    VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
-    VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
-    VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
+      const QRType qr(a);
+      VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
+      VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
+      VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
+      VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
+    });
   }
 }
 
@@ -742,10 +742,10 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_2((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
   CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_1(qr_solve_with_input_flushing<ColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_1(qr_solve_with_input_flushing<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_3(qr_solve_with_input_flushing<ColPivHouseholderQR<MatrixXcd>>());
-  CALL_SUBTEST_3(qr_solve_with_input_flushing<RandColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXcd>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());

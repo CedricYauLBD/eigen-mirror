@@ -546,7 +546,8 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
   internal::column_norms_with_fallback(m_qr, initial_norms);
   const auto compute_threshold_helper = [&]() -> RealScalar {
     if (cols == 0) return RealScalar(0);
-    return RealScalar(initial_norms.maxCoeff()) * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
+    return RealScalar(initial_norms.template maxCoeff<PropagateNaN>()) * NumTraits<RealScalar>::epsilon() /
+           numext::sqrt(RealScalar(rows));
   };
   RealScalar threshold_helper = compute_threshold_helper();
   // The sketch is linear in the matrix, so that scaling the matrix scales it too.
