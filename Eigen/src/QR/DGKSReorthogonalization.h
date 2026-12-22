@@ -6,6 +6,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 #ifndef EIGEN_DGKS_REORTHOGONALIZATION_H
 #define EIGEN_DGKS_REORTHOGONALIZATION_H
@@ -17,11 +18,11 @@ namespace Eigen {
 
 namespace internal {
 
-template <bool AccumCoeffs, typename MatrixType, typename VectorType, typename CoeffVectorType>
-typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize_impl(const MatrixType& Q, VectorType& v,
-                                                                               Index numCols, CoeffVectorType& coeffs,
-                                                                               Index maxIter) {
-  using Scalar = typename VectorType::Scalar;
+template <bool AccumCoeffs, typename MatrixType>
+typename NumTraits<typename MatrixType::Scalar>::Real dgks_orthogonalize_impl(
+    const MatrixType& Q, Ref<Vector<typename MatrixType::Scalar, Dynamic>> v, Index numCols,
+    Ref<Vector<typename MatrixType::Scalar, Dynamic>> coeffs, Index maxIter) {
+  using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
 
   eigen_assert(numCols >= 0 && numCols <= Q.cols());
@@ -36,7 +37,7 @@ typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize_impl(co
   for (Index iter = 0; iter < maxIter; ++iter) {
     auto Qblock = Q.leftCols(numCols);
     h.noalias() = Qblock.adjoint() * v;
-    v -= Qblock * h;
+    v.noalias() -= Qblock * h;
 
     EIGEN_IF_CONSTEXPR(AccumCoeffs) { coeffs += h; }
 
@@ -74,10 +75,10 @@ typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize_impl(co
  *            "Reorthogonalization and stable algorithms for updating the
  *            Gram-Schmidt QR factorization", Math. Comp. 30 (1976), 772-795.
  */
-template <typename MatrixType, typename VectorType, typename CoeffVectorType>
-typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize(const MatrixType& Q, VectorType& v,
-                                                                          Index numCols, CoeffVectorType& coeffs,
-                                                                          Index maxIter = 2) {
+template <typename MatrixType>
+typename NumTraits<typename MatrixType::Scalar>::Real dgks_orthogonalize(
+    const MatrixType& Q, Ref<Vector<typename MatrixType::Scalar, Dynamic>> v, Index numCols,
+    Ref<Vector<typename MatrixType::Scalar, Dynamic>> coeffs, Index maxIter = 2) {
   eigen_assert(coeffs.size() == numCols);
   return dgks_orthogonalize_impl<true>(Q, v, numCols, coeffs, maxIter);
 }
@@ -85,10 +86,10 @@ typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize(const M
 /** \internal
  * \brief Simplified overload without coefficient accumulation.
  */
-template <typename MatrixType, typename VectorType>
-typename NumTraits<typename VectorType::Scalar>::Real dgks_orthogonalize(const MatrixType& Q, VectorType& v,
-                                                                          Index numCols, Index maxIter = 2) {
-  using Scalar = typename VectorType::Scalar;
+template <typename MatrixType>
+typename NumTraits<typename MatrixType::Scalar>::Real dgks_orthogonalize(
+    const MatrixType& Q, Ref<Vector<typename MatrixType::Scalar, Dynamic>> v, Index numCols, Index maxIter = 2) {
+  using Scalar = typename MatrixType::Scalar;
   Vector<Scalar, Dynamic> dummy;
   return dgks_orthogonalize_impl<false>(Q, v, numCols, dummy, maxIter);
 }

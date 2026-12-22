@@ -6,6 +6,7 @@
 // This Source Code Form is subject to the terms of the Mozilla
 // Public License v. 2.0. If a copy of the MPL was not distributed
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
 #include <Eigen/QR>
@@ -147,7 +148,7 @@ void dgks_nearly_dependent() {
 
   // Should be orthogonal to Q.
   VectorType projections = Q.adjoint() * v;
-  VERIFY(projections.stableNorm() < tol);
+  VERIFY(projections.stableNorm() < RealScalar(n) * NumTraits<RealScalar>::epsilon() * norm);
 }
 
 template <typename Scalar>
@@ -204,6 +205,27 @@ void dgks_single_column() {
 }
 
 template <typename Scalar>
+void dgks_krylov_basis_in_place() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+
+  Index n = 8;
+  Index k = 4;
+
+  MatrixType V = MatrixType::Random(n, k + 1);
+  HouseholderQR<MatrixType> qr(V.leftCols(k));
+  V.leftCols(k) = qr.householderQ() * MatrixType::Identity(n, k);
+  MatrixType V_orig = V;
+  MatrixType H = MatrixType::Zero(k + 1, k);
+
+  RealScalar norm = internal::dgks_orthogonalize(V, V.col(k), k, H.col(k - 1).head(k));
+
+  VERIFY_IS_APPROX(norm, V.col(k).stableNorm());
+  VERIFY_IS_EQUAL(V.leftCols(k), V_orig.leftCols(k));
+  VERIFY_IS_APPROX(V.leftCols(k) * H.col(k - 1).head(k) + V.col(k), V_orig.col(k));
+}
+
+template <typename Scalar>
 void dgks_zero_columns() {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
@@ -243,4 +265,6 @@ EIGEN_DECLARE_TEST(dgks_reorthogonalization) {
   CALL_SUBTEST_11(dgks_extreme_magnitudes<float>());
   CALL_SUBTEST_12(dgks_single_column<double>());
   CALL_SUBTEST_13(dgks_zero_columns<double>());
+  CALL_SUBTEST_14(dgks_krylov_basis_in_place<double>());
+  CALL_SUBTEST_15(dgks_krylov_basis_in_place<std::complex<double>>());
 }
