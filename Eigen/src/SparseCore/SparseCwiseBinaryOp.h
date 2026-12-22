@@ -846,28 +846,17 @@ struct binary_evaluator<CwiseBinaryOp<scalar_disjunction_op<DupFunc, T1, T2>, Lh
  * Implementation of SparseMatrixBase and SparseCwise functions/operators
  ***************************************************************************/
 
-namespace internal {
-// Scalar type of the coefficients of a structured operand met by a sparse one of scalar type SparseScalar: its own,
-// or SparseScalar for a permutation, whose scalar type is void. The compound assignment functors, unlike
-// assign_op, cannot be instantiated with void.
-template <typename SparseScalar, typename StructuredScalar>
-using structured_operand_scalar =
-    std::conditional_t<std::is_void<StructuredScalar>::value, SparseScalar, StructuredScalar>;
-}  // namespace internal
-
 template <typename Derived>
 template <typename OtherDerived>
 Derived& SparseMatrixBase<Derived>::operator+=(const EigenBase<OtherDerived>& other) {
-  using SrcScalar = internal::structured_operand_scalar<Scalar, typename OtherDerived::Scalar>;
-  call_assignment(derived(), other.derived(), internal::add_assign_op<Scalar, SrcScalar>());
+  call_assignment(derived(), other.derived(), internal::add_assign_op<Scalar, typename OtherDerived::Scalar>());
   return derived();
 }
 
 template <typename Derived>
 template <typename OtherDerived>
 Derived& SparseMatrixBase<Derived>::operator-=(const EigenBase<OtherDerived>& other) {
-  using SrcScalar = internal::structured_operand_scalar<Scalar, typename OtherDerived::Scalar>;
-  call_assignment(derived(), other.derived(), internal::sub_assign_op<Scalar, SrcScalar>());
+  call_assignment(derived(), other.derived(), internal::sub_assign_op<Scalar, typename OtherDerived::Scalar>());
   return derived();
 }
 
@@ -963,7 +952,9 @@ namespace internal {
 template <typename SparseDerived, typename StructuredDerived>
 struct sparse_structured_sum {
   using SparseScalar = typename traits<SparseDerived>::Scalar;
-  using StructuredScalar = structured_operand_scalar<SparseScalar, typename traits<StructuredDerived>::Scalar>;
+  using OwnScalar = typename traits<StructuredDerived>::Scalar;
+  // The scalar type of a permutation is void.
+  using StructuredScalar = std::conditional_t<std::is_void<OwnScalar>::value, SparseScalar, OwnScalar>;
   using Scalar = typename ScalarBinaryOpTraits<SparseScalar, StructuredScalar>::ReturnType;
   using StorageIndex = typename traits<SparseDerived>::StorageIndex;
   static constexpr int Options = SparseDerived::IsRowMajor ? RowMajor : ColMajor;
@@ -979,7 +970,7 @@ struct sparse_structured_sum {
  * \a structured, as a sparse matrix with the storage order of \a sparse.
  *
  * The result has sorted inner indices and stores the coefficients of both operands. It costs one merge,
- * \f$O(\mathrm{nnz} + n)\f$.
+ * \f$O(\mathrm{nnz} + n)\f$. As for a sum of two sparse matrices, the inner indices of \a sparse must be sorted.
  *
  * \relates SparseMatrixBase
  */

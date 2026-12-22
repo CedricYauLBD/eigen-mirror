@@ -4,6 +4,7 @@
 // Sparse matrices assigned from and summed with diagonal, permutation and scaled permutation matrices.
 
 #include "sparse.h"
+#include "sparse_test_helpers.h"
 
 template <typename SparseType>
 Matrix<bool, Dynamic, Dynamic> stored_pattern(const SparseType& sparse) {
@@ -139,7 +140,7 @@ void init_operand(SparseType& sparse, DenseType& reference, const PermutationTyp
   Index shared = (emptied + 2) % n;
   // The stored coefficient must not be the one removed from the diagonal or lie in the emptied row or column.
   for (Index tries = 0; tries < n; ++tries, shared = (shared + 1) % n) {
-    const Index row = Index(permutation.indices()(shared));
+    const Index row = internal::convert_index<Index>(permutation.indices()(shared));
     if (shared != emptied && row != emptied && !(row == noDiagonal && shared == noDiagonal)) break;
   }
   sparse.prune([&](Index row, Index col, const Scalar&) {
@@ -148,7 +149,7 @@ void init_operand(SparseType& sparse, DenseType& reference, const PermutationTyp
   reference.row(emptied).setZero();
   reference.col(emptied).setZero();
   reference(noDiagonal, noDiagonal) = Scalar(0);
-  const Index sharedRow = Index(permutation.indices()(shared));
+  const Index sharedRow = internal::convert_index<Index>(permutation.indices()(shared));
   if (shared != emptied && sharedRow != emptied && !(sharedRow == noDiagonal && shared == noDiagonal)) {
     sparse.coeffRef(sharedRow, shared) = Scalar(3);
     reference(sharedRow, shared) = Scalar(3);
@@ -245,6 +246,43 @@ void sparse_structured_sums_fixed_size() {
                    Pattern(permutationPattern.transpose()));
 }
 
+#ifdef EIGEN_EXCEPTIONS
+// An 8-bit StorageIndex holds at most 127 entries. A structured operand with more, or a sum whose merged pattern has
+// more, throws and leaves the destination as it was.
+template <int Options>
+void sparse_structured_sums_index_overflow() {
+  using SparseType = SparseMatrix<double, Options, signed char>;
+  const auto check = [](const SparseType& initial, const auto& structured) {
+    SparseType dst = initial;
+    if (structured.rows() > 127) {
+      verify_bad_alloc_keeps(dst, [&] { dst = structured; });
+    } else {
+      VERIFY(!throws_bad_alloc([&] { dst = structured; }));
+      VERIFY_IS_EQUAL(dst.nonZeros(), structured.rows());
+      dst = initial;
+    }
+    verify_bad_alloc_keeps(dst, [&] { dst += structured; });
+    verify_bad_alloc_keeps(dst, [&] { dst -= structured; });
+    verify_bad_alloc_keeps(dst, [&] { dst = dst + structured; });
+    verify_bad_alloc_keeps(dst, [&] { dst = structured - dst; });
+  };
+
+  for (const Index n : {Index(100), Index(200)}) {
+    // Neither the cyclic shift by one nor its inverse shares a coefficient with `sparse`: 100 + 60 > 127.
+    PermutationMatrix<Dynamic> shift(n);
+    std::vector<Triplet<double>> triplets;
+    for (Index k = 0; k < n; ++k) shift.indices()(k) = static_cast<int>((k + 1) % n);
+    for (Index k = 0; k < 60; ++k) triplets.emplace_back(static_cast<int>(k + 2), static_cast<int>(k), 1.0 + double(k));
+    SparseType sparse(n, n);
+    sparse.setFromTriplets(triplets.begin(), triplets.end());
+    const VectorXd scales = VectorXd::LinSpaced(n, 1.0, 2.0);
+    check(sparse, shift);
+    check(sparse, shift.inverse());
+    check(sparse, ScaledPermutationMatrix<double, Dynamic>(shift.indices(), scales));
+  }
+}
+#endif
+
 void structured_shape_traits() {
   using internal::is_sparse_assignable_structured;
   STATIC_CHECK((is_sparse_assignable_structured<DiagonalMatrix<double, 3>>::value));
@@ -285,4 +323,8 @@ EIGEN_DECLARE_TEST(sparse_structured_sums) {
     CALL_SUBTEST_5((sparse_structured_sums_fixed_size<std::complex<double>, RowMajor>()));
   }
   CALL_SUBTEST_5((structured_shape_traits()));
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_5((sparse_structured_sums_index_overflow<ColMajor>()));
+  CALL_SUBTEST_5((sparse_structured_sums_index_overflow<RowMajor>()));
+#endif
 }

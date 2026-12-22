@@ -410,7 +410,6 @@ struct Assignment<DstXprType, SrcXprType, Functor, Permutation2Sparse> {
 
   // P = P * I and Q = P D = P * sparse(D), through the sparse permutation product: O(n) in either storage order.
   static PlainObject toSparse(const SrcXprType &src) {
-    eigen_assert(src.rows() <= Index(NumTraits<StorageIndex>::highest()));
     return toSparse(src, typename evaluator_traits<SrcXprType>::Shape());
   }
 
