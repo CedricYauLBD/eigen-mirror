@@ -361,3 +361,50 @@ EIGEN_DEVICE_FUNC constexpr inline const CwiseBinaryOp<internal::scalar_zeta_op<
 zeta(const EIGEN_CURRENT_STORAGE_BASE_CLASS<DerivedQ> &q) const {
   return CwiseBinaryOp<internal::scalar_zeta_op<Scalar>, const Derived, const DerivedQ>(this->derived(), q.derived());
 }
+
+/** \returns an expression of the coefficient-wise multiply-add <tt>*this * b + c</tt>.
+ *
+ * The three arrays must have the same scalar type. Use cast() on the operands to accumulate in a wider one.
+ *
+ * How often a real coefficient is rounded depends on the scalar type and on the target, but not on its position:
+ *  - \c float and \c double: once where Eigen uses fused multiply-add instructions, as on AArch64 or on x86-64 with FMA
+ *    enabled. Elsewhere the result is that of <tt>*this * b + c</tt>: two roundings, unless the compiler contracts it.
+ *  - \c half: once where Eigen vectorizes with native \c half arithmetic. Elsewhere the product is exact, and the sum
+ *    is rounded to \c float and then to \c half.
+ *  - \c bfloat16: computed in \c float as above, and then rounded to \c bfloat16.
+ *  - <tt>long double</tt>: once only where it has a fused multiply-add instruction, else twice.
+ *
+ * The rounding is unspecified, and may also depend on the position, for complex types and in SYCL device code.
+ *
+ * <tt>a.madd(b, -p)</tt> is the rounding error of the product \c p only where the result is rounded once.
+ *
+ * \sa Eigen::madd()
+ */
+template <typename Arg2Derived, typename Arg3Derived,
+          std::enable_if_t<std::is_same<Scalar, typename Arg2Derived::Scalar>::value &&
+                               std::is_same<Scalar, typename Arg3Derived::Scalar>::value,
+                           int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const
+    CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived, const Arg2Derived, const Arg3Derived>
+    madd(const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg2Derived> &b,
+         const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg3Derived> &c) const {
+  return CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived, const Arg2Derived, const Arg3Derived>(
+      derived(), b.derived(), c.derived());
+}
+
+/** \returns an expression of the coefficient-wise multiply-add <tt>*this * b + c</tt> for a scalar \a b.
+ *
+ * The two arrays must have the same scalar type, to which \a b is converted. The result is rounded as in the overload
+ * that takes two arrays.
+ *
+ * \sa Eigen::madd()
+ */
+template <typename Arg3Derived, std::enable_if_t<std::is_same<Scalar, typename Arg3Derived::Scalar>::value, int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const
+    CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived,
+                   const typename internal::plain_constant_type<Derived, Scalar>::type, const Arg3Derived>
+    madd(const Scalar &b, const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg3Derived> &c) const {
+  using ConstantExpr = typename internal::plain_constant_type<Derived, Scalar>::type;
+  return CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived, const ConstantExpr, const Arg3Derived>(
+      derived(), ConstantExpr(rows(), cols(), internal::scalar_constant_op<Scalar>(b)), c.derived());
+}
