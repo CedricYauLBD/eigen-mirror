@@ -196,7 +196,7 @@ void qr_underflow_scaling() {
   }
 }
 
-// Exactly rank-one matrices denorm_min u v^T with small integer u and v, whose entries are exact multiples of
+// Exactly rank-one matrices `denorm_min u v^T` with small integer u and v, whose entries are exact multiples of
 // denorm_min. Factored in subnormal arithmetic, the residuals after the first pivot are a few denorm_min rather than
 // 0: they must not count as pivots, so the factorization runs on the matrix scaled to 1, where they are of order eps,
 // and round to 0 when R is scaled back. The solution of A x = A e_j is then accurate to the spacing of the subnormal
@@ -209,13 +209,17 @@ void qr_rank_one_denorm_min() {
   ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
   if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
   const RealScalar denorm_min = (std::numeric_limits<RealScalar>::denorm_min)();
+  const auto sample_nonzero_vector = [](Index size) {
+    VectorType vector;
+    do {
+      vector = qr_integer_matrix<VectorType>(size, 1);
+    } while (vector.isZero(RealScalar(0)));
+    return vector;
+  };
   for (int trial = 0; trial < 200; ++trial) {
     const Index rows = internal::random<Index>(6, 10), cols = 3;
-    VectorType u(rows), v(cols);
-    do u = VectorType::NullaryExpr(rows, [] { return RealScalar(internal::random<int>(-8, 8)); });
-    while (u.isZero(RealScalar(0)));
-    do v = VectorType::NullaryExpr(cols, [] { return RealScalar(internal::random<int>(-8, 8)); });
-    while (v.isZero(RealScalar(0)));
+    const VectorType u = sample_nonzero_vector(rows);
+    const VectorType v = sample_nonzero_vector(cols);
     const MatrixType uv = u * v.transpose();
     const MatrixType a = uv * denorm_min;
     const QRType qr(a);
@@ -229,6 +233,65 @@ void qr_rank_one_denorm_min() {
     VERIFY((uv * x - uv.col(j)).norm() <=
            RealScalar(8) * denorm_min / numext::abs(qr_stored_factor(qr).coeff(0, 0)) * uv.col(j).norm());
   }
+}
+
+template <typename QRType>
+void qr_solve_in_flush_to_zero_modes() {
+  using MatrixType = typename QRType::MatrixType;
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
+  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
+  for (const Index size : {1, 2}) {
+    MatrixType a = MatrixType::Zero(size, size);
+    a(0, 0) = Scalar(normal_min / RealScalar(2));
+    if (size == 2) a(1, 1) = Scalar(normal_min * RealScalar(8));
+    const VectorType rhs = VectorType::Constant(size, Scalar(normal_min));
+    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+      VectorType expected(size);
+      expected(0) = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs) ? Scalar(0) : Scalar(2);
+      if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
+
+      const QRType qr(a);
+      VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
+      VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
+      VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
+      VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
+    });
+  }
+
+  // `a` has two columns: the first column has the largest value, but subnormal norm.
+  // The second column has smaller values, but a normal norm.
+  // Full pivoting chooses the column with the largest entry first. Its smaller norm is subnormal, so
+  // flushing can make the first pivot unusable even though the second pivot contributes to rank().
+  MatrixType a = MatrixType::Zero(3, 2);
+  a(0, 0) = Scalar(RealScalar(0.9));
+  a.col(1).tail(2).setConstant(Scalar(RealScalar(0.8)));
+  a *= Scalar(normal_min);
+  VectorType rhs = VectorType::Zero(a.rows());
+  rhs(0) = Scalar(normal_min);
+  const VectorType transposed_rhs = rhs.head(a.cols());
+  forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+    const QRType qr(a);
+    VERIFY_IS_EQUAL(qr.nonzeroPivots(), a.cols());
+    const auto check_solution = [&](const auto& solution) {
+      const VectorType x = solution;
+      VERIFY(x.allFinite());
+      // Results-only flushing can drop subnormal intermediates when applying Q to the right-hand side.
+      if (mode == FlushToZeroMode::None) {
+        VectorType expected = VectorType::Zero(x.size());
+        expected(0) = Scalar(RealScalar(1) / RealScalar(0.9));
+        VERIFY_IS_APPROX(x, expected);
+      } else if (flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) {
+        VERIFY_IS_APPROX(x, VectorType::Zero(x.size()));
+      }
+    };
+    check_solution(qr.solve(rhs));
+    check_solution(qr.transpose().solve(transposed_rhs));
+    check_solution(qr.adjoint().solve(transposed_rhs));
+  });
 }
 
 template <typename QRType>

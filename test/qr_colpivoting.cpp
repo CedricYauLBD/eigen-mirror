@@ -541,34 +541,6 @@ void qr_flush_band() {
   }
 }
 
-template <typename QRType>
-void qr_solve_in_flush_to_zero_modes() {
-  using MatrixType = typename QRType::MatrixType;
-  using Scalar = typename MatrixType::Scalar;
-  using RealScalar = typename MatrixType::RealScalar;
-  using VectorType = Matrix<Scalar, Dynamic, 1>;
-  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
-  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
-  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
-  for (const Index size : {1, 2}) {
-    MatrixType a = MatrixType::Zero(size, size);
-    a(0, 0) = Scalar(normal_min / RealScalar(2));
-    if (size == 2) a(1, 1) = Scalar(normal_min * RealScalar(8));
-    const VectorType rhs = VectorType::Constant(size, Scalar(normal_min));
-    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-      VectorType expected(size);
-      expected(0) = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs) ? Scalar(0) : Scalar(2);
-      if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
-
-      const QRType qr(a);
-      VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
-      VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
-      VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
-      VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
-    });
-  }
-}
-
 template <typename MatrixType>
 void cod_extreme_scale() {
   using Scalar = typename MatrixType::Scalar;
@@ -693,14 +665,10 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_2((qr_zero_matrix<RandColPivHouseholderQR<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_zero_matrix<RandColPivHouseholderQR<MatrixXd>, true>()));
   CALL_SUBTEST_2((qr_zero_matrix<CompleteOrthogonalDecomposition<MatrixXd>, false>()));
-  CALL_SUBTEST_1((qr_subnormal_matrix<ColPivHouseholderQR<MatrixXf>, false>()));
   CALL_SUBTEST_1((qr_subnormal_matrix<RandColPivHouseholderQR<MatrixXf>, false>()));
   CALL_SUBTEST_1((qr_subnormal_matrix<RandColPivHouseholderQR<MatrixXf>, true>()));
-  CALL_SUBTEST_1((qr_subnormal_matrix<CompleteOrthogonalDecomposition<MatrixXf>, false>()));
-  CALL_SUBTEST_2((qr_subnormal_matrix<ColPivHouseholderQR<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_subnormal_matrix<RandColPivHouseholderQR<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_subnormal_matrix<RandColPivHouseholderQR<MatrixXd>, true>()));
-  CALL_SUBTEST_2((qr_subnormal_matrix<CompleteOrthogonalDecomposition<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_empty_rhs<ColPivHouseholderQR<MatrixXd>, MatrixXd>()));
   CALL_SUBTEST_2((qr_empty_rhs<CompleteOrthogonalDecomposition<MatrixXd>, MatrixXd>()));
   CALL_SUBTEST_3((qr_empty_rhs<ColPivHouseholderQR<MatrixXcd>, MatrixXcd>()));
@@ -720,40 +688,49 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_3((qr_flush_band<ColPivHouseholderQR<MatrixXcf>, false>()));
   CALL_SUBTEST_10((qr_flush_band<ColPivHouseholderQR<Matrix<float, Dynamic, Dynamic, RowMajor>>, false>()));
   CALL_SUBTEST_10((qr_flush_band<RandColPivHouseholderQR<Matrix<float, Dynamic, Dynamic, RowMajor>>, true>()));
-  CALL_SUBTEST_1((qr_underflow_scaling<ColPivHouseholderQR<MatrixXf>, false>()));
   CALL_SUBTEST_1((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXf>, false>()));
   CALL_SUBTEST_1((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXf>, true>()));
-  CALL_SUBTEST_2((qr_underflow_scaling<ColPivHouseholderQR<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXd>, false>()));
   CALL_SUBTEST_2((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXd>, true>()));
-  CALL_SUBTEST_3((qr_underflow_scaling<ColPivHouseholderQR<MatrixXcd>, false>()));
   CALL_SUBTEST_3((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXcd>, false>()));
   CALL_SUBTEST_3((qr_underflow_scaling<RandColPivHouseholderQR<MatrixXcd>, true>()));
-  CALL_SUBTEST_1(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_rank_one_denorm_min<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_1(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXf>>());
-  CALL_SUBTEST_2(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXd>>());
   CALL_SUBTEST_2(qr_rank_one_denorm_min<RandColPivHouseholderQR<MatrixXd>>());
-  CALL_SUBTEST_2(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXd>>());
   CALL_SUBTEST_1(qr_rank_one_denorm_min<RandCompleteOrthogonalDecomposition<MatrixXf>>());
   CALL_SUBTEST_2(qr_rank_one_denorm_min<RandCompleteOrthogonalDecomposition<MatrixXd>>());
   CALL_SUBTEST_2((qr_zero_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
   CALL_SUBTEST_1((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXf>, true>()));
   CALL_SUBTEST_2((qr_subnormal_matrix<RandCompleteOrthogonalDecomposition<MatrixXd>, true>()));
-  CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXcd>>());
   CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXcd>>());
-  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXf>>());
-  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandCompleteOrthogonalDecomposition<MatrixXf>>());
-  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXd>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXd>>());
-  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXd>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<RandCompleteOrthogonalDecomposition<MatrixXd>>());
+
+#ifndef EIGEN_USE_LAPACKE
+  // Standard COD uses ColPivHouseholderQR, whose LAPACKE path omits Eigen's underflow scaling.
+  CALL_SUBTEST_1((qr_subnormal_matrix<ColPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_1((qr_subnormal_matrix<CompleteOrthogonalDecomposition<MatrixXf>, false>()));
+  CALL_SUBTEST_2((qr_subnormal_matrix<ColPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_2((qr_subnormal_matrix<CompleteOrthogonalDecomposition<MatrixXd>, false>()));
+  CALL_SUBTEST_1((qr_underflow_scaling<ColPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_2((qr_underflow_scaling<ColPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_3((qr_underflow_scaling<ColPivHouseholderQR<MatrixXcd>, false>()));
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<ColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_rank_one_denorm_min<CompleteOrthogonalDecomposition<MatrixXd>>());
+  CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXd>>());
+#endif
+
   CALL_SUBTEST_1(cod_extreme_scale<MatrixXf>());
   CALL_SUBTEST_2(cod_extreme_scale<MatrixXd>());
   CALL_SUBTEST_2(cod_set_threshold_after_compute<MatrixXd>());

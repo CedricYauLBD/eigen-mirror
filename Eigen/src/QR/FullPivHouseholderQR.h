@@ -200,6 +200,9 @@ class FullPivHouseholderQR : public SolverBase<FullPivHouseholderQR<MatrixType_,
    *
    * \note_about_arbitrary_choice_of_solution
    *
+   * \note The solve stops at the first pivot that is zero in the active arithmetic mode, including subnormal pivots
+   * when subnormal inputs are flushed to zero.
+   *
    * Example: \include FullPivHouseholderQR_solve.cpp
    * Output: \verbinclude FullPivHouseholderQR_solve.out
    */
@@ -292,7 +295,14 @@ class FullPivHouseholderQR : public SolverBase<FullPivHouseholderQR<MatrixType_,
   typename MatrixType::Scalar signDeterminant() const;
 
   /** \returns the absolute value of the i-th pivot coefficient (for RankRevealingBase). */
-  RealScalar pivotCoeff(Index i) const { return numext::abs(m_qr.coeff(i, i)); }
+  RealScalar pivotCoeff(Index i) const {
+    const auto& pivot = m_qr.coeff(i, i);
+    EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+      // Each computed pivot is a real Householder beta. A complex modulus can flush a subnormal beta on output.
+      if (i < this->m_nonzero_pivots) return numext::abs(numext::real(pivot));
+    }
+    return numext::abs(pivot);
+  }
 
   /** \returns the inverse of the matrix of which *this is the QR decomposition.
    *
@@ -483,9 +493,8 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
 template <typename MatrixType_, typename PermutationIndex_>
 template <typename RhsType, typename DstType>
 void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, DstType& dst) const {
-  const Index l_rank = rank();
+  const Index l_rank = internal::pivoted_qr_solve_pivots(m_qr, rank());
 
-  // FIXME: introduce nonzeroPivots() and apply the same improvements as in FullPivLU.
   if (l_rank == 0) {
     dst.setZero();
     return;
@@ -511,7 +520,7 @@ template <typename MatrixType_, typename PermutationIndex_>
 template <bool Conjugate, typename RhsType, typename DstType>
 void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const RhsType& rhs,
                                                                                   DstType& dst) const {
-  const Index l_rank = rank();
+  const Index l_rank = internal::pivoted_qr_solve_pivots(m_qr, rank());
 
   if (l_rank == 0) {
     dst.setZero();
