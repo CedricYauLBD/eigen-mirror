@@ -126,6 +126,11 @@ class AlignedBox {
 
   // User-provided to keep the ABI of Eigen 5.0: a trivial destructor changes how functions take and return the box.
   EIGEN_DEVICE_FUNC ~AlignedBox() {}
+  // Explicit because the destructor suppresses the implicit moves, and copying a dynamic dimension allocates.
+  EIGEN_DEVICE_FUNC AlignedBox(const AlignedBox&) = default;
+  EIGEN_DEVICE_FUNC AlignedBox(AlignedBox&&) = default;
+  EIGEN_DEVICE_FUNC AlignedBox& operator=(const AlignedBox&) = default;
+  EIGEN_DEVICE_FUNC AlignedBox& operator=(AlignedBox&&) = default;
 
   /** \returns the dimension in which the box holds */
   EIGEN_DEVICE_FUNC inline Index dim() const {

@@ -6,8 +6,11 @@
 
 #include "main.h"
 
+#include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <Eigen/IterativeLinearSolvers>
+#include <Eigen/LU>
+#include <Eigen/QR>
 #include <Eigen/SVD>
 #include <Eigen/SparseCholesky>
 
@@ -29,10 +32,23 @@ static_assert(!has_trivial_copy<Ref<MatrixXd>>(), "Ref of a matrix changed its A
 static_assert(!has_trivial_copy<AlignedBox3d>(), "AlignedBox changed its ABI");
 static_assert(!has_trivial_copy<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
 static_assert(!has_trivial_copy<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
+static_assert(!has_trivial_copy<LLT<Matrix3d>>(), "Fixed-size LLT changed its ABI");
+static_assert(!has_trivial_copy<PartialPivLU<Matrix3d>>(), "Fixed-size PartialPivLU changed its ABI");
+static_assert(!has_trivial_copy<HouseholderQR<Matrix3d>>(), "Fixed-size HouseholderQR changed its ABI");
 static_assert(has_trivial_copy<Matrix3d>(), "Fixed-size Matrix changed its ABI");
 static_assert(has_trivial_copy<AngleAxisd>(), "AngleAxis changed its ABI");
 static_assert(has_trivial_copy<Translation3d>(), "Translation changed its ABI");
 static_assert(has_trivial_copy<Affine3d>(), "Transform changed its ABI");
+
+// Copying these types can allocate, so a move that falls back to a copy is not noexcept.
+template <typename T>
+constexpr bool has_nothrow_move() {
+  return std::is_nothrow_move_constructible<T>::value && std::is_nothrow_move_assignable<T>::value;
+}
+static_assert(has_nothrow_move<AlignedBox<double, Dynamic>>(), "AlignedBox should be nothrow movable");
+static_assert(has_nothrow_move<Hyperplane<double, Dynamic>>(), "Hyperplane should be nothrow movable");
+static_assert(has_nothrow_move<ParametrizedLine<double, Dynamic>>(), "ParametrizedLine should be nothrow movable");
+static_assert(has_nothrow_move<LLT<MatrixXd>>(), "LLT should be nothrow movable");
 
 static_assert(std::is_move_constructible<SimplicialLLT<SparseMatrix<double>>>::value,
               "SimplicialLLT should be move constructible");
