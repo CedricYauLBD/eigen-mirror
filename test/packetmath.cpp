@@ -2795,18 +2795,6 @@ std::enable_if_t<std::is_same<Scalar, float>::value, void> packetmath_flushed_su
 #endif
 }
 
-template <typename Scalar, typename Packet>
-void packetmath_redux_infinities() {
-  const Scalar infinity = NumTraits<Scalar>::infinity();
-  const Packet positive_infinity = internal::pset1<Packet>(infinity);
-  VERIFY_IS_EQUAL(internal::predux_min(positive_infinity), infinity);
-  VERIFY_IS_EQUAL(internal::predux_max(positive_infinity), infinity);
-
-  const Packet negative_infinity = internal::pset1<Packet>(-infinity);
-  VERIFY_IS_EQUAL(internal::predux_min(negative_infinity), -infinity);
-  VERIFY_IS_EQUAL(internal::predux_max(negative_infinity), -infinity);
-}
-
 #if defined(EIGEN_VECTORIZE_RVV10)
 // predux_half halves a packet whose size is a multiple of 8 and returns any other packet unchanged.
 template <typename Scalar, typename Packet>
@@ -2824,6 +2812,18 @@ void packetmath_rvv_predux_half() {
   }
 }
 #endif
+
+template <typename Scalar, typename Packet>
+void packetmath_redux_infinities() {
+  const Scalar infinity = NumTraits<Scalar>::infinity();
+  const Packet positive_infinity = internal::pset1<Packet>(infinity);
+  VERIFY_IS_EQUAL(internal::predux_min(positive_infinity), infinity);
+  VERIFY_IS_EQUAL(internal::predux_max(positive_infinity), infinity);
+
+  const Packet negative_infinity = internal::pset1<Packet>(-infinity);
+  VERIFY_IS_EQUAL(internal::predux_min(negative_infinity), -infinity);
+  VERIFY_IS_EQUAL(internal::predux_max(negative_infinity), -infinity);
+}
 
 #if defined(EIGEN_VECTORIZE_SSE2)
 void packetmath_packet16b_reductions() {
@@ -4489,16 +4489,16 @@ EIGEN_DECLARE_TEST(packetmath) {
 #endif
 
 #if defined(EIGEN_VECTORIZE_RVV10)
+  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet2Xcf>()));
+  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet4Xcf>()));
+  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet2Xcd>()));
+  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet4Xcd>()));
   CALL_SUBTEST_1((packetmath_redux_infinities<float, internal::Packet1Xf>()));
   CALL_SUBTEST_1((packetmath_redux_infinities<float, internal::Packet2Xf>()));
   CALL_SUBTEST_1((packetmath_redux_infinities<float, internal::Packet4Xf>()));
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet1Xd>()));
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet2Xd>()));
   CALL_SUBTEST_2((packetmath_redux_infinities<double, internal::Packet4Xd>()));
-  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet2Xcf>()));
-  CALL_SUBTEST_11((packetmath_rvv_predux_half<std::complex<float>, internal::Packet4Xcf>()));
-  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet2Xcd>()));
-  CALL_SUBTEST_12((packetmath_rvv_predux_half<std::complex<double>, internal::Packet4Xcd>()));
 #endif
 
 #if defined(EIGEN_VECTORIZE_RVV10FP16)
