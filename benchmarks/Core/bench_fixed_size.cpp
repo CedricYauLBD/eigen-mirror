@@ -92,7 +92,7 @@ static void fixed_product(benchmark::State& state) {
   Res c, ref;
 
   ref.noalias() = a.lazyProduct(b);
-  if (Lazy)
+  EIGEN_IF_CONSTEXPR (Lazy)
     c.noalias() = a.lazyProduct(b);
   else
     c.noalias() = a * b;
@@ -106,7 +106,7 @@ static void fixed_product(benchmark::State& state) {
   for (auto _ : state) {
     benchmark::DoNotOptimize(a.data());
     benchmark::DoNotOptimize(b.data());
-    if (Lazy)
+    EIGEN_IF_CONSTEXPR (Lazy)
       c.noalias() = a.lazyProduct(b);
     else
       c.noalias() = a * b;
