@@ -157,7 +157,7 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
 
     // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
     if (internal::checked_array_prod(m_dimensions) == 0) {
-      for (int j = 0; j < NumDims; ++j) m_leftStrides[j] = m_rightStrides[j] = m_outputStrides[j] = 0;
+      for (std::size_t j = 0; j < NumDims; ++j) m_leftStrides[j] = m_rightStrides[j] = m_outputStrides[j] = 0;
       return;
     }
 

@@ -117,13 +117,13 @@ struct TensorEvaluator<const TensorInflationOp<Strides, ArgType>, Device> {
     }
     // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
     if (internal::checked_array_prod(m_dimensions) == 0) {
-      for (int i = 0; i < NumDims; ++i) m_outputStrides[i] = m_inputStrides[i] = 0;
+      for (std::size_t i = 0; i < NumDims; ++i) m_outputStrides[i] = m_inputStrides[i] = 0;
       return;
     }
 
     // Remember the strides for fast division.
     for (std::size_t i = 0; i < NumDims; ++i) {
-      m_fastStrides[i] = internal::TensorIntDivisor<Index>(m_strides[i]);
+      m_fastStrides[i] = internal::TensorIntDivisor<Index>(internal::checked_tensor_dimension<Index>(m_strides[i]));
     }
 
     m_inputStrides = internal::strides_impl<Layout, Index, NumDims>(m_impl.dimensions());

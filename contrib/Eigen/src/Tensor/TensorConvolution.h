@@ -296,8 +296,8 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       internal::convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, op.indices(), m_dimensions);
       // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
       if (internal::checked_array_prod(m_dimensions) == 0) {
-        for (int i = 0; i < NumDims; ++i) m_inputStride[i] = m_outputStride[i] = 0;
-        for (int i = 0; i < NumKernelDims; ++i) m_indexStride[i] = m_kernelStride[i] = 0;
+        for (std::size_t i = 0; i < NumDims; ++i) m_inputStride[i] = m_outputStride[i] = 0;
+        for (std::size_t i = 0; i < NumKernelDims; ++i) m_indexStride[i] = m_kernelStride[i] = 0;
         return;
       }
 

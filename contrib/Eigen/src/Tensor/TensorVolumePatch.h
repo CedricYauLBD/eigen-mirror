@@ -222,20 +222,20 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
       m_inputCols = input_dims[NumInputDims - 4];
     }
 
-    const Index patch_planes = op.patch_planes();
-    const Index patch_rows = op.patch_rows();
-    const Index patch_cols = op.patch_cols();
-    m_plane_strides = op.plane_strides();
-    m_row_strides = op.row_strides();
-    m_col_strides = op.col_strides();
+    const Index patch_planes = internal::checked_tensor_dimension<Index>(op.patch_planes());
+    const Index patch_rows = internal::checked_tensor_dimension<Index>(op.patch_rows());
+    const Index patch_cols = internal::checked_tensor_dimension<Index>(op.patch_cols());
+    m_plane_strides = internal::checked_tensor_dimension<Index>(op.plane_strides());
+    m_row_strides = internal::checked_tensor_dimension<Index>(op.row_strides());
+    m_col_strides = internal::checked_tensor_dimension<Index>(op.col_strides());
 
     // Input strides and effective input/patch size
-    m_in_plane_strides = op.in_plane_strides();
-    m_in_row_strides = op.in_row_strides();
-    m_in_col_strides = op.in_col_strides();
-    m_plane_inflate_strides = op.plane_inflate_strides();
-    m_row_inflate_strides = op.row_inflate_strides();
-    m_col_inflate_strides = op.col_inflate_strides();
+    m_in_plane_strides = internal::checked_tensor_dimension<Index>(op.in_plane_strides());
+    m_in_row_strides = internal::checked_tensor_dimension<Index>(op.in_row_strides());
+    m_in_col_strides = internal::checked_tensor_dimension<Index>(op.in_col_strides());
+    m_plane_inflate_strides = internal::checked_tensor_dimension<Index>(op.plane_inflate_strides());
+    m_row_inflate_strides = internal::checked_tensor_dimension<Index>(op.row_inflate_strides());
+    m_col_inflate_strides = internal::checked_tensor_dimension<Index>(op.col_inflate_strides());
 
     // The "effective" spatial size after inflating data with zeros.
     m_input_planes_eff = internal::checked_inflated_extent<Index>(m_inputPlanes, m_plane_inflate_strides);

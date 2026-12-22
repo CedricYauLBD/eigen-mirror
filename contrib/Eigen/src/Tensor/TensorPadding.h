@@ -115,8 +115,8 @@ struct TensorEvaluator<const TensorPaddingOp<PaddingDimensions, ArgType>, Device
     }
     // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
     if (internal::checked_array_prod(m_dimensions) == 0) {
-      for (int i = 0; i <= NumDims; ++i) m_outputStrides[i] = 0;
-      for (int i = 0; i < NumDims; ++i) m_inputStrides[i] = 0;
+      for (std::size_t i = 0; i <= NumDims; ++i) m_outputStrides[i] = 0;
+      for (std::size_t i = 0; i < NumDims; ++i) m_inputStrides[i] = 0;
       return;
     }
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();

@@ -878,14 +878,22 @@ class TensorBase<Derived, ReadOnlyAccessors>
       return TensorPatchOp<const PatchDims, const Derived>(derived(), patch_dims);
     }
 
+  private:
+    // Patch expressions store their parameters as DenseIndex, even for tensors with a different Index.
+    EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE DenseIndex patchIndex(Index value) {
+      return internal::checked_tensor_dimension<DenseIndex>(value);
+    }
+
+  public:
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
     const TensorImagePatchOp<Dynamic, Dynamic, const Derived>
     extract_image_patches(const Index patch_rows = 1, const Index patch_cols = 1,
                           const Index row_stride = 1, const Index col_stride = 1,
                           const Index in_row_stride = 1, const Index in_col_stride = 1,
                           const PaddingType padding_type = PADDING_SAME, const Scalar padding_value = Scalar(0)) const {
-      return TensorImagePatchOp<Dynamic, Dynamic, const Derived>(derived(), patch_rows, patch_cols, row_stride, col_stride,
-                                                                 in_row_stride, in_col_stride, 1, 1, padding_type, padding_value);
+      return TensorImagePatchOp<Dynamic, Dynamic, const Derived>(
+          derived(), patchIndex(patch_rows), patchIndex(patch_cols), patchIndex(row_stride), patchIndex(col_stride),
+          patchIndex(in_row_stride), patchIndex(in_col_stride), 1, 1, padding_type, padding_value);
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -897,9 +905,11 @@ class TensorBase<Derived, ReadOnlyAccessors>
                           const Index padding_top, const Index padding_bottom,
                           const Index padding_left,const Index padding_right,
                           const Scalar padding_value) const {
-      return TensorImagePatchOp<Dynamic, Dynamic, const Derived>(derived(), patch_rows, patch_cols, row_stride, col_stride,
-                                                                 in_row_stride, in_col_stride, row_inflate_stride, col_inflate_stride,
-                                                                 padding_top, padding_bottom, padding_left, padding_right, padding_value);
+      return TensorImagePatchOp<Dynamic, Dynamic, const Derived>(
+          derived(), patchIndex(patch_rows), patchIndex(patch_cols), patchIndex(row_stride), patchIndex(col_stride),
+          patchIndex(in_row_stride), patchIndex(in_col_stride), patchIndex(row_inflate_stride),
+          patchIndex(col_inflate_stride), static_cast<DenseIndex>(padding_top), static_cast<DenseIndex>(padding_bottom),
+          static_cast<DenseIndex>(padding_left), static_cast<DenseIndex>(padding_right), padding_value);
     }
 
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE
@@ -907,7 +917,9 @@ class TensorBase<Derived, ReadOnlyAccessors>
     extract_volume_patches(const Index patch_planes, const Index patch_rows, const Index patch_cols,
                            const Index plane_stride = 1, const Index row_stride = 1, const Index col_stride = 1,
                            const PaddingType padding_type = PADDING_SAME, const Scalar padding_value = Scalar(0)) const {
-      return TensorVolumePatchOp<Dynamic, Dynamic, Dynamic, const Derived>(derived(), patch_planes, patch_rows, patch_cols, plane_stride, row_stride, col_stride, 1, 1, 1, 1, 1, 1, padding_type, padding_value);
+      return TensorVolumePatchOp<Dynamic, Dynamic, Dynamic, const Derived>(
+          derived(), patchIndex(patch_planes), patchIndex(patch_rows), patchIndex(patch_cols), patchIndex(plane_stride),
+          patchIndex(row_stride), patchIndex(col_stride), 1, 1, 1, 1, 1, 1, padding_type, padding_value);
     }
 
 
@@ -919,7 +931,13 @@ class TensorBase<Derived, ReadOnlyAccessors>
                            const Index padding_top_z, const Index padding_bottom_z,
                            const Index padding_top, const Index padding_bottom,
                            const Index padding_left, const Index padding_right, const Scalar padding_value = Scalar(0)) const {
-      return TensorVolumePatchOp<Dynamic, Dynamic, Dynamic, const Derived>(derived(), patch_planes, patch_rows, patch_cols, plane_stride, row_stride, col_stride, 1, 1, 1, plane_inflate_stride, row_inflate_stride, col_inflate_stride, padding_top_z, padding_bottom_z, padding_top, padding_bottom, padding_left, padding_right, padding_value);
+      return TensorVolumePatchOp<Dynamic, Dynamic, Dynamic, const Derived>(
+          derived(), patchIndex(patch_planes), patchIndex(patch_rows), patchIndex(patch_cols), patchIndex(plane_stride),
+          patchIndex(row_stride), patchIndex(col_stride), 1, 1, 1, patchIndex(plane_inflate_stride),
+          patchIndex(row_inflate_stride), patchIndex(col_inflate_stride),
+          static_cast<DenseIndex>(padding_top_z), static_cast<DenseIndex>(padding_bottom_z),
+          static_cast<DenseIndex>(padding_top), static_cast<DenseIndex>(padding_bottom),
+          static_cast<DenseIndex>(padding_left), static_cast<DenseIndex>(padding_right), padding_value);
     }
 
     // Morphing operators.

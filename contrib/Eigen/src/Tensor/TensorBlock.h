@@ -1096,7 +1096,7 @@ class StridedLinearBufferCopy {
     Scalar* dst = &dst_data[dst_offset];
 
     EIGEN_IF_CONSTEXPR (!Vectorizable) {
-      for (Index i = 0; i < count; ++i) {
+      for (IndexType i = 0; i < count; ++i) {
         dst[i * dst_stride] = src[i * src_stride];
       }
       return;
@@ -1114,7 +1114,8 @@ class StridedLinearBufferCopy {
       // the low end of its run. No evaluator produces a reversed run on both
       // sides today; the kind exists so that such a run does not fall back to
       // `Random`.
-      constexpr IndexType run_stride = kind == StridedLinearBufferCopy::Kind::ReverseBoth ? -1 : 1;
+      constexpr IndexType run_stride =
+          kind == StridedLinearBufferCopy::Kind::ReverseBoth ? IndexType(-1) : IndexType(1);
       eigen_assert(src_stride == run_stride && dst_stride == run_stride);
       const IndexType run_offset = run_stride == 1 ? 0 : count - 1;
       const Scalar* run_src = src - run_offset;
@@ -1147,13 +1148,13 @@ class StridedLinearBufferCopy {
       eigen_assert(src_stride == 1 && dst_stride != 1);
       for (; i < vectorized_size; i += PacketSize) {
         Packet p = ploadu<Packet>(src + i);
-        pscatter<Scalar, Packet>(dst + i * dst_stride, p, dst_stride);
+        pscatter<Scalar, Packet>(dst + i * dst_stride, p, static_cast<Index>(dst_stride));
       }
       EIGEN_IF_CONSTEXPR (HasHalfPacket) {
         const IndexType vectorized_half_size = HalfPacketSize * (count / HalfPacketSize);
         if (i < vectorized_half_size) {
           HalfPacket p = ploadu<HalfPacket>(src + i);
-          pscatter<Scalar, HalfPacket>(dst + i * dst_stride, p, dst_stride);
+          pscatter<Scalar, HalfPacket>(dst + i * dst_stride, p, static_cast<Index>(dst_stride));
           i += HalfPacketSize;
         }
       }
@@ -1194,13 +1195,13 @@ class StridedLinearBufferCopy {
       Scalar s = *src;
       Packet p = pset1<Packet>(s);
       for (; i < vectorized_size; i += PacketSize) {
-        pscatter<Scalar, Packet>(dst + i * dst_stride, p, dst_stride);
+        pscatter<Scalar, Packet>(dst + i * dst_stride, p, static_cast<Index>(dst_stride));
       }
       EIGEN_IF_CONSTEXPR (HasHalfPacket) {
         const IndexType vectorized_half_size = HalfPacketSize * (count / HalfPacketSize);
         if (i < vectorized_half_size) {
           HalfPacket hp = pset1<HalfPacket>(s);
-          pscatter<Scalar, HalfPacket>(dst + i * dst_stride, hp, dst_stride);
+          pscatter<Scalar, HalfPacket>(dst + i * dst_stride, hp, static_cast<Index>(dst_stride));
           i += HalfPacketSize;
         }
       }
@@ -1212,13 +1213,13 @@ class StridedLinearBufferCopy {
       // Gather from `src` into `dst`.
       eigen_assert(dst_stride == 1);
       for (; i < vectorized_size; i += PacketSize) {
-        Packet p = pgather<Scalar, Packet>(src + i * src_stride, src_stride);
+        Packet p = pgather<Scalar, Packet>(src + i * src_stride, static_cast<Index>(src_stride));
         pstoreu<Scalar, Packet>(dst + i, p);
       }
       EIGEN_IF_CONSTEXPR (HasHalfPacket) {
         const IndexType vectorized_half_size = HalfPacketSize * (count / HalfPacketSize);
         if (i < vectorized_half_size) {
-          HalfPacket p = pgather<Scalar, HalfPacket>(src + i * src_stride, src_stride);
+          HalfPacket p = pgather<Scalar, HalfPacket>(src + i * src_stride, static_cast<Index>(src_stride));
           pstoreu<Scalar, HalfPacket>(dst + i, p);
           i += HalfPacketSize;
         }
@@ -1730,7 +1731,7 @@ class TensorBlockAssignment {
       IndexType i = 0;
 
       for (; i < unrolled_size; i += 4 * PacketSize) {
-        for (int j = 0; j < 4; ++j) {
+        for (IndexType j = 0; j < 4; ++j) {
           const IndexType idx = eval_offset + i + j * PacketSize;
           Packet p = eval.template packet<Unaligned>(idx);
           pstoreu<Scalar>(target + i + j * PacketSize, p);

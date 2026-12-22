@@ -118,26 +118,21 @@ struct TensorEvaluator<const TensorPatchOp<PatchDim, ArgType>, Device> {
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();
     const PatchDim& patch_dims = op.patch_dims();
     // The number of patch positions along each input dimension. A patch larger than the input has no positions.
-    array<Index, NumDims - 1> patch_counts;
-    for (int i = 0; i < NumDims - 1; ++i) {
-      const Index patch_dim = internal::checked_tensor_dimension<Index>(patch_dims[i]);
+    constexpr bool kColMajor = static_cast<int>(Layout) == static_cast<int>(ColMajor);
+    array<Index, static_cast<std::size_t>(NumDims - 1)> patch_counts;
+    for (std::size_t i = 0; i < NumDims - 1; ++i) {
+      const Index patch_dim = internal::checked_tensor_dimension<Index>(internal::dimension_at(patch_dims, i));
       if (patch_dim < 0) internal::throw_std_bad_alloc();
+      m_dimensions[kColMajor ? i : i + 1] = patch_dim;
       patch_counts[i] =
           input_dims[i] < patch_dim ? Index(0) : internal::checked_extent_sum<Index>(input_dims[i] - patch_dim, 1);
     }
-    const Index num_patches = internal::checked_array_prod(patch_counts);
-    EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-      for (int i = 0; i < NumDims - 1; ++i) m_dimensions[i] = patch_dims[i];
-      m_dimensions[NumDims - 1] = num_patches;
-    } else {
-      for (int i = 0; i < NumDims - 1; ++i) m_dimensions[i + 1] = patch_dims[i];
-      m_dimensions[0] = num_patches;
-    }
+    m_dimensions[kColMajor ? NumDims - 1 : 0] = internal::checked_array_prod(patch_counts);
 
     // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
     if (internal::checked_array_prod(m_dimensions) == 0) {
-      for (int i = 0; i < NumDims; ++i) m_outputStrides[i] = 0;
-      for (int i = 0; i < NumDims - 1; ++i) m_inputStrides[i] = m_patchStrides[i] = 0;
+      for (std::size_t i = 0; i < NumDims; ++i) m_outputStrides[i] = 0;
+      for (std::size_t i = 0; i < NumDims - 1; ++i) m_inputStrides[i] = m_patchStrides[i] = 0;
       return;
     }
 

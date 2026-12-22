@@ -201,16 +201,16 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
       m_inputCols = input_dims[NumInputDims - 3];
     }
 
-    const Index patch_rows = op.patch_rows();
-    const Index patch_cols = op.patch_cols();
-    m_row_strides = op.row_strides();
-    m_col_strides = op.col_strides();
+    const Index patch_rows = internal::checked_tensor_dimension<Index>(op.patch_rows());
+    const Index patch_cols = internal::checked_tensor_dimension<Index>(op.patch_cols());
+    m_row_strides = internal::checked_tensor_dimension<Index>(op.row_strides());
+    m_col_strides = internal::checked_tensor_dimension<Index>(op.col_strides());
 
     // Input strides and effective input/patch size
-    m_in_row_strides = op.in_row_strides();
-    m_in_col_strides = op.in_col_strides();
-    m_row_inflate_strides = op.row_inflate_strides();
-    m_col_inflate_strides = op.col_inflate_strides();
+    m_in_row_strides = internal::checked_tensor_dimension<Index>(op.in_row_strides());
+    m_in_col_strides = internal::checked_tensor_dimension<Index>(op.in_col_strides());
+    m_row_inflate_strides = internal::checked_tensor_dimension<Index>(op.row_inflate_strides());
+    m_col_inflate_strides = internal::checked_tensor_dimension<Index>(op.col_inflate_strides());
     // The "effective" input rows and input cols are the input rows and cols
     // after inflating them with zeros.
     // For example, a 2x3 matrix with row_inflate_strides and
@@ -278,18 +278,18 @@ struct TensorEvaluator<const TensorImagePatchOp<Rows, Cols, ArgType>, Device> {
     // Strides for moving the patch in various dimensions.
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       m_colStride = m_dimensions[1];
-      m_patchStride = m_colStride * m_dimensions[2] * m_dimensions[0];
+      m_patchStride = static_cast<Index>(m_colStride * m_dimensions[2] * m_dimensions[0]);
       m_otherStride = m_patchStride * m_dimensions[3];
     } else {
       m_colStride = m_dimensions[NumDims - 2];
-      m_patchStride = m_colStride * m_dimensions[NumDims - 3] * m_dimensions[NumDims - 1];
+      m_patchStride = static_cast<Index>(m_colStride * m_dimensions[NumDims - 3] * m_dimensions[NumDims - 1]);
       m_otherStride = m_patchStride * m_dimensions[NumDims - 4];
     }
 
     // Strides for navigating through the input tensor.
     m_rowInputStride = m_inputDepth;
     m_colInputStride = m_inputDepth * m_inputRows;
-    m_patchInputStride = m_inputDepth * m_inputRows * m_inputCols;
+    m_patchInputStride = static_cast<Index>(m_inputDepth * m_inputRows * m_inputCols);
 
     // Fast representations of different variables.
     m_fastOtherStride = internal::TensorIntDivisor<Index>(m_otherStride);
