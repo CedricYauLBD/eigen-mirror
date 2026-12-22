@@ -1,0 +1,418 @@
+// This file is part of Eigen, a lightweight C++ template library
+// for linear algebra.
+//
+// SPDX-FileCopyrightText: The Eigen Authors
+// SPDX-License-Identifier: MPL-2.0
+
+// Records the largest heap-allocated dense object, in coefficients.
+static long largest_temporary = 0;
+inline void on_dense_storage(long size, int capacity) {
+  if (capacity == -1 && size > largest_temporary) largest_temporary = size;
+}
+#define EIGEN_DENSE_STORAGE_CTOR_PLUGIN \
+  { on_dense_storage(static_cast<long>(size), Size); }
+
+#include "main.h"
+#include "product_test_helpers.h"
+#include "NonCommutativeScalar.h"
+
+#include <Eigen/SparseCore>
+
+// The coefficients that view<Mode> represents.
+template <unsigned int Mode, typename MatrixType>
+MatrixType dense_triangle(const MatrixType& a) {
+  using Scalar = typename MatrixType::Scalar;
+  MatrixType t = MatrixType::Zero(a.rows(), a.cols());
+  for (Index j = 0; j < a.cols(); ++j)
+    for (Index i = 0; i < a.rows(); ++i) {
+      const bool strictlyInside = (Mode & Upper) ? i < j : i > j;
+      if (i == j && (Mode & UnitDiag))
+        t(i, j) = Scalar(1);
+      else if (strictlyInside || (i == j && !(Mode & ZeroDiag)))
+        t(i, j) = a(i, j);
+    }
+  return t;
+}
+
+// a and b agree outside the UpLo part.
+template <unsigned int UpLo, typename A, typename B>
+bool same_outside_triangle(const A& a, const B& b) {
+  for (Index j = 0; j < a.cols(); ++j)
+    for (Index i = 0; i < a.rows(); ++i)
+      if (((UpLo & Upper) ? i > j : i < j) && !(a(i, j) == b(i, j))) return false;
+  return true;
+}
+
+template <typename Scalar, unsigned int LhsMode, unsigned int RhsMode, int LhsOrder, int RhsOrder, int DstOrder>
+void triangular_product(Index rows, Index depth, Index cols) {
+  constexpr unsigned int UpLo = LhsMode & (Upper | Lower);
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using LhsMat = Matrix<Scalar, Dynamic, Dynamic, LhsOrder>;
+  using RhsMat = Matrix<Scalar, Dynamic, Dynamic, RhsOrder>;
+  using DstMat = Matrix<Scalar, Dynamic, Dynamic, DstOrder>;
+
+  LhsMat a = LhsMat::Random(rows, depth);
+  RhsMat b = RhsMat::Random(depth, cols);
+  const Mat ta = dense_triangle<LhsMode>(Mat(a)), tb = dense_triangle<RhsMode>(Mat(b));
+  const Mat expected = ta.lazyProduct(tb);
+  poison_outside_triangle<LhsMode>(a);
+  poison_outside_triangle<RhsMode>(b);
+  const auto lhs = a.template triangularView<LhsMode>();
+  const auto rhs = b.template triangularView<RhsMode>();
+
+  // No operand is copied whole. A block with a single row or column can still need a vector.
+  const Index vectorSize = (std::max)(rows, (std::max)(depth, cols));
+  DstMat dst(rows, cols);
+  largest_temporary = 0;
+  dst.noalias() = lhs * rhs;
+  VERIFY(largest_temporary <= vectorSize);
+  VERIFY(verifyProduct(dst, expected, ta, tb));
+  VERIFY(same_outside_triangle<UpLo>(dst, Mat::Zero(rows, cols)));
+  if ((LhsMode & RhsMode & UnitDiag) && depth >= (std::min)(rows, cols))
+    for (Index i = 0; i < (std::min)(rows, cols); ++i) VERIFY_IS_EQUAL(dst(i, i), Scalar(1));
+
+  const DstMat saved = DstMat::Random(rows, cols);
+  const Scalar s = internal::random<Scalar>();
+  dst = saved;
+  dst.noalias() += lhs * rhs;
+  VERIFY(verifyProductUpdate(dst, (saved + expected).eval(), Scalar(1), ta, tb, saved));
+  dst = saved;
+  dst.noalias() -= s * (lhs * rhs);
+  VERIFY(verifyProductUpdate(dst, (saved - s * expected).eval(), Scalar(-s), ta, tb, saved));
+
+  // Only the product's triangle is written when it is assigned to a triangular view.
+  dst = saved;
+  largest_temporary = 0;
+  dst.template triangularView<UpLo>() = lhs * rhs;
+  VERIFY(largest_temporary <= vectorSize);
+  VERIFY(same_outside_triangle<UpLo>(dst, saved));
+  VERIFY(verifyProduct(dense_triangle<UpLo>(Mat(dst)), expected, ta, tb));
+  dst = saved;
+  dst.template triangularView<UpLo>() -= lhs * rhs;
+  VERIFY(same_outside_triangle<UpLo>(dst, saved));
+  const Mat savedTriangle = dense_triangle<UpLo>(Mat(saved));
+  VERIFY(verifyProductUpdate(dense_triangle<UpLo>(Mat(dst)), (savedTriangle - expected).eval(), Scalar(-1), ta, tb,
+                             savedTriangle));
+
+  // A destination with an inner stride, whose gaps are left alone.
+  using ColMat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  ColMat storage = ColMat::Random(2 * rows, 2 * cols);
+  const ColMat original = storage;
+  Map<ColMat, 0, Stride<Dynamic, 2>> strided(storage.data(), rows, cols, Stride<Dynamic, 2>(2 * storage.rows(), 2));
+  strided.noalias() = lhs * rhs;
+  VERIFY(verifyProduct(strided, expected, ta, tb));
+  VERIFY(strided_block_gaps_untouched(storage, original, 0, rows, cols, 2, 2 * storage.rows()));
+}
+
+template <typename Scalar, unsigned int LhsMode, unsigned int RhsMode, int LhsOrder, int RhsOrder, int DstOrder>
+void triangular_product_sizes() {
+  const Index leaf = internal::triangular_triangular_product<Scalar, Upper, 0, false, 0, false>::LeafSize;
+  for (Index n : {Index(1), Index(2), leaf, leaf + 1, 2 * leaf + 3, 5 * leaf - 1})
+    triangular_product<Scalar, LhsMode, RhsMode, LhsOrder, RhsOrder, DstOrder>(n, n, n);
+  const Index sizes[] = {1, leaf - 1, leaf + 2, 3 * leaf + 1};
+  for (Index rows : sizes)
+    for (Index depth : sizes)
+      for (Index cols : sizes)
+        triangular_product<Scalar, LhsMode, RhsMode, LhsOrder, RhsOrder, DstOrder>(rows, depth, cols);
+  triangular_product<Scalar, LhsMode, RhsMode, LhsOrder, RhsOrder, DstOrder>(0, 0, 0);
+  triangular_product<Scalar, LhsMode, RhsMode, LhsOrder, RhsOrder, DstOrder>(3, 0, 4);
+}
+
+template <typename Scalar, unsigned int UpLo>
+void triangular_product_modes() {
+  constexpr unsigned int Unit = UpLo | UnitDiag, Strict = UpLo | ZeroDiag;
+  triangular_product_sizes<Scalar, UpLo, UpLo, ColMajor, ColMajor, ColMajor>();
+  triangular_product_sizes<Scalar, UpLo, UpLo, RowMajor, ColMajor, RowMajor>();
+  triangular_product_sizes<Scalar, UpLo, UpLo, ColMajor, RowMajor, ColMajor>();
+  triangular_product_sizes<Scalar, Unit, Unit, ColMajor, ColMajor, RowMajor>();
+  triangular_product_sizes<Scalar, Unit, UpLo, RowMajor, RowMajor, ColMajor>();
+  triangular_product_sizes<Scalar, UpLo, Unit, ColMajor, ColMajor, ColMajor>();
+  triangular_product_sizes<Scalar, Strict, Unit, RowMajor, ColMajor, ColMajor>();
+  triangular_product_sizes<Scalar, UpLo, Strict, ColMajor, ColMajor, RowMajor>();
+  triangular_product_sizes<Scalar, Strict, Strict, ColMajor, RowMajor, ColMajor>();
+}
+
+// Conjugated, transposed, scaled and lazy operands.
+template <typename Scalar, unsigned int UpLo>
+void triangular_product_operands(Index n) {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  constexpr unsigned int Opposite = UpLo == Upper ? Lower : Upper;
+  const Mat a = Mat::Random(n, n), b = Mat::Random(n, n);
+  const Scalar s = internal::random<Scalar>(), t = internal::random<Scalar>();
+  const Mat ta = dense_triangle<UpLo>(a), tb = dense_triangle<UpLo>(b), ub = dense_triangle<UpLo | UnitDiag>(b);
+  const Mat ah = a.adjoint(), bt = b.transpose();
+  Mat dst;
+
+  dst = a.template triangularView<UpLo>() * bt.template triangularView<Opposite>().transpose();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb).eval(), ta, tb));
+  dst = ah.template triangularView<Opposite>().adjoint() * bt.adjoint().template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb.conjugate()).eval(), ta, tb));
+  dst = (s * a.conjugate()).template triangularView<UpLo>() * (b * t).template triangularView<UpLo>();
+  const Mat sta = s * t * ta.conjugate();
+  VERIFY(verifyProduct(dst, sta.lazyProduct(tb).eval(), sta, tb, 3));
+  dst = (a + b).template triangularView<UpLo>() * (a - b).template triangularView<UpLo>();
+  const Mat sum = ta + tb, difference = ta - tb;
+  VERIFY(verifyProduct(dst, sum.lazyProduct(difference).eval(), sum, difference, 3));
+
+  // A factor nested in a unit triangle scales only its strict part.
+  const Mat sub = dense_triangle<UpLo | UnitDiag>(Mat(s * b));
+  dst = (s * b).template triangularView<(UpLo | UnitDiag)>() * a.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, sub.lazyProduct(ta).eval(), sub, ta, 3));
+  dst = a.template triangularView<UpLo>() * (s * b).template triangularView<(UpLo | UnitDiag)>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(sub).eval(), ta, sub, 3));
+
+  // A zero factor annihilates stored coefficients that are not finite, but no implicit 1.
+  const Mat nan = Mat::Constant(n, n, Scalar(NumTraits<typename NumTraits<Scalar>::Real>::quiet_NaN()));
+  const Scalar zero(0);
+  dst = (zero * nan).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, Mat(Mat::Zero(n, n)));
+  dst = b.template triangularView<UpLo>() * (zero * nan).template triangularView<(UpLo | UnitDiag)>();
+  VERIFY(verifyProduct(dst, tb, tb, Mat(Mat::Identity(n, n))));
+
+  // The destination is an operand.
+  dst = a;
+  dst = dst.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb).eval(), ta, tb));
+  dst = a;
+  dst.template triangularView<UpLo>() = dst.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(same_outside_triangle<UpLo>(dst, a));
+  VERIFY(verifyProduct(dense_triangle<UpLo>(dst), ta.lazyProduct(tb).eval(), ta, tb));
+  dst = b;
+  dst.template triangularView<UpLo>() += a.template triangularView<UpLo>() * dst.template triangularView<UpLo>();
+  VERIFY(same_outside_triangle<UpLo>(dst, b));
+  VERIFY(verifyProductUpdate(dense_triangle<UpLo>(dst), (tb + ta.lazyProduct(tb)).eval(), Scalar(1), ta, tb, tb));
+
+  // A factor refers to the destination through an expression that has no direct access, or overlaps it without starting
+  // at the same coefficient.
+  dst = a;
+  dst.template triangularView<UpLo>() = (dst + b).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(same_outside_triangle<UpLo>(dst, a));
+  VERIFY(verifyProduct(dense_triangle<UpLo>(dst), sum.lazyProduct(tb).eval(), sum, tb, 2));
+  dst = b;
+  dst.template triangularView<UpLo>() -= a.template triangularView<UpLo>() * (a - dst).template triangularView<UpLo>();
+  VERIFY(verifyProductUpdate(dense_triangle<UpLo>(dst), (tb - ta.lazyProduct(difference)).eval(), Scalar(-1), ta,
+                             difference, tb));
+  dst = a;
+  dst.template triangularView<UpLo>() =
+      dst.template triangularView<UpLo>() * b.template triangularView<UpLo>() * a.template triangularView<UpLo>();
+  const Mat product = ta.lazyProduct(tb), chain = product.lazyProduct(ta);
+  VERIFY((dense_triangle<UpLo>(dst) - chain).norm() <=
+         10 * numext::sqrt(RealScalar(n)) * NumTraits<RealScalar>::epsilon() * ta.norm() * tb.norm() * ta.norm());
+  Mat storage = Mat::Random(n + 1, n + 1);
+  storage.bottomRightCorner(n, n) = a;
+  storage.topLeftCorner(n, n).template triangularView<UpLo>() =
+      storage.bottomRightCorner(n, n).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dense_triangle<UpLo>(Mat(storage.topLeftCorner(n, n))), ta.lazyProduct(tb).eval(), ta, tb));
+  storage.bottomRightCorner(n, n) = b;
+  storage.topLeftCorner(n, n).template triangularView<UpLo>() =
+      a.template triangularView<UpLo>() * storage.bottomRightCorner(n, n).template triangularView<UpLo>();
+  VERIFY(verifyProduct(dense_triangle<UpLo>(Mat(storage.topLeftCorner(n, n))), ta.lazyProduct(tb).eval(), ta, tb));
+
+  // Views of the other parts of a destination take the product's coefficients there.
+  dst = a;
+  dst.template triangularView<(UpLo | ZeroDiag)>() =
+      a.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(
+      verifyProduct(dense_triangle<(UpLo | ZeroDiag)>(dst), dense_triangle<(UpLo | ZeroDiag)>(Mat(ta * tb)), ta, tb));
+  VERIFY_IS_EQUAL(dst.diagonal().eval(), a.diagonal().eval());
+  VERIFY(same_outside_triangle<UpLo>(dst, a));
+}
+
+template <typename Scalar, unsigned int UpLo>
+void triangular_product_chains(Index n) {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using View = TriangularView<Mat, UpLo>;
+  using UnitView = TriangularView<Mat, (UpLo | UnitDiag)>;
+  using OtherView = TriangularView<Mat, UpLo == Upper ? Lower : Upper>;
+  using SparseView = TriangularView<SparseMatrix<Scalar>, UpLo>;
+  STATIC_CHECK((internal::triangular_product_side<View, UnitView>::value == UpLo));
+  STATIC_CHECK((internal::triangular_product_side<View, OtherView>::value == 0));
+  STATIC_CHECK((internal::triangular_product_side<View, Mat>::value == 0));
+  STATIC_CHECK((internal::triangular_product_side<View, SelfAdjointView<Mat, UpLo>>::value == 0));
+  STATIC_CHECK((internal::triangular_product_side<View, SparseView>::value == 0));
+
+  // Unit off-diagonal parts of norm < 1/2 keep every factor and product well conditioned.
+  Mat a = Mat::Random(n, n) / RealScalar(4 * n), b = Mat::Random(n, n) / RealScalar(4 * n),
+      c = Mat::Random(n, n) / RealScalar(4 * n);
+  a.diagonal().setOnes();
+  c.diagonal().setConstant(Scalar(2));
+  const auto ta = a.template triangularView<UpLo>();
+  const auto tb = b.template triangularView<(UpLo | UnitDiag)>();
+  const auto tc = c.template triangularView<UpLo>();
+  const Mat da = dense_triangle<UpLo>(a), db = dense_triangle<(UpLo | UnitDiag)>(b), dc = dense_triangle<UpLo>(c);
+
+  const auto isTriangular = [](const auto& product) {
+    using Xpr = internal::remove_all_t<decltype(product)>;
+    return internal::triangular_product_side<typename Xpr::Lhs, typename Xpr::Rhs>::value == UpLo;
+  };
+  VERIFY(isTriangular(ta * tb));
+  VERIFY(isTriangular((ta * tb) * tc));
+  VERIFY(isTriangular(ta * (tb * tc)));
+  VERIFY(isTriangular((ta * tb) * (tc * ta)));
+  VERIFY(isTriangular(ta * tb * tc * ta));
+
+  // Each of the at most three products contributes an error of about eps * sqrt(n) * |A| |B|, with norms of O(sqrt(n)).
+  const RealScalar tolerance = RealScalar(10) * RealScalar(n) * NumTraits<RealScalar>::epsilon();
+  const Mat abc = da.lazyProduct(db).eval().lazyProduct(dc), abca = abc.lazyProduct(da);
+  const auto close = [&](const Mat& x, const Mat& y) { return (x - y).norm() <= tolerance * y.norm(); };
+  VERIFY(close((ta * tb) * tc, abc));
+  VERIFY(close(ta * (tb * tc), abc));
+  VERIFY(close((ta * tb) * (tc * ta), abca));
+  VERIFY(close(ta * tb * tc * ta, abca));
+  VERIFY(same_outside_triangle<UpLo>(Mat(ta * tb * tc), Mat::Zero(n, n)));
+  // Products with other operands stay dense.
+  const Mat dense = Mat::Random(n, n);
+  VERIFY(close((ta * tb) * dense, da.lazyProduct(db).eval().lazyProduct(dense)));
+  VERIFY(close(dense * (ta * tb), dense.lazyProduct(da).eval().lazyProduct(db)));
+  VERIFY(close((ta * tb) * dense.template selfadjointView<Lower>(),
+               da.lazyProduct(db).eval().lazyProduct(Mat(dense.template selfadjointView<Lower>()))));
+
+  const Mat rhs = Mat::Random(n, 3), lhs = Mat::Random(3, n);
+  const Mat ab = da.lazyProduct(db);
+  Mat x = (ta * tb).solve(rhs);
+  VERIFY(close(ab.lazyProduct(x), rhs));
+  x = (ta * tb * tc).solve(rhs);
+  VERIFY(close(abc.lazyProduct(x), rhs));
+  x = rhs;
+  x = (ta * tb).solve(x);
+  VERIFY(close(ab.lazyProduct(x), rhs));
+  x = rhs;
+  (ta * tc).solveInPlace(x);
+  VERIFY(close(da.lazyProduct(dc.lazyProduct(x).eval()), rhs));
+  x = (ta * tb).template solve<OnTheRight>(lhs);
+  VERIFY(close(x.lazyProduct(ab), lhs));
+  x = lhs;
+  (tb * tc).template solveInPlace<OnTheRight>(x);
+  VERIFY(close(x.lazyProduct(db.lazyProduct(dc).eval()), lhs));
+  const Vec v = rhs.col(0), y = (ta * tb).solve(v);
+  VERIFY(close(ab.lazyProduct(y), v));
+  x = (ta * tb * tc).template solve<OnTheRight>(lhs);
+  VERIFY(close(x.lazyProduct(abc), lhs));
+
+  // Solving with a chain forms no product: this one overflows.
+  const RealScalar big = numext::sqrt(NumTraits<RealScalar>::highest());
+  const Mat d1 = RealScalar(4) * big * Mat::Identity(n, n), d2 = Mat::Identity(n, n) / big;
+  x = (d1.template triangularView<UpLo>() * d1.template triangularView<UpLo>() * d2.template triangularView<UpLo>())
+          .solve(Mat(big * Mat::Identity(n, n)));
+  VERIFY_IS_APPROX(x, Mat(Mat::Identity(n, n) / RealScalar(16)));
+}
+
+// Operands of small integers, for which every sum is exact.
+template <typename Scalar, unsigned int LhsMode, unsigned int RhsMode, int LhsOrder, int RhsOrder>
+void triangular_product_exact(Index rows, Index depth, Index cols) {
+  constexpr unsigned int UpLo = LhsMode & (Upper | Lower);
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const auto integer = []() { return Scalar(internal::random<int>(-8, 8)); };
+  Matrix<Scalar, Dynamic, Dynamic, LhsOrder> a = Mat::NullaryExpr(rows, depth, integer);
+  Matrix<Scalar, Dynamic, Dynamic, RhsOrder> b = Mat::NullaryExpr(depth, cols, integer);
+  const Mat expected = dense_triangle<LhsMode>(Mat(a)).lazyProduct(dense_triangle<RhsMode>(Mat(b)));
+  poison_outside_triangle<LhsMode>(a);
+  poison_outside_triangle<RhsMode>(b);
+  const auto lhs = a.template triangularView<LhsMode>();
+  const auto rhs = b.template triangularView<RhsMode>();
+  Mat dst(rows, cols);
+  dst.noalias() = lhs * rhs;
+  VERIFY_IS_EQUAL(dst, expected);
+  dst.template triangularView<UpLo>() -= Scalar(2) * (lhs * rhs);
+  VERIFY_IS_EQUAL(dst, Mat(-expected));
+}
+
+template <typename Scalar, unsigned int UpLo>
+void triangular_product_exact_shapes() {
+  constexpr unsigned int Unit = UpLo | UnitDiag, Strict = UpLo | ZeroDiag;
+  // The last three leave factors that are trapezoidal, and too large to be copied, on either side of a split.
+  const Index shapes[][3] = {{7, 8, 9}, {20, 20, 20}, {70, 70, 70}, {40, 90, 130}, {130, 90, 40}, {90, 130, 40}};
+  for (const auto& s : shapes) {
+    triangular_product_exact<Scalar, UpLo, UpLo, ColMajor, ColMajor>(s[0], s[1], s[2]);
+    triangular_product_exact<Scalar, Unit, Strict, RowMajor, ColMajor>(s[0], s[1], s[2]);
+    triangular_product_exact<Scalar, UpLo, Unit, ColMajor, RowMajor>(s[0], s[1], s[2]);
+  }
+}
+
+// A scalar factor keeps its place when the scalars do not commute.
+template <unsigned int UpLo>
+void triangular_product_noncommutative(Index n) {
+  using Scalar = noncommutative_scalar::Quaternion;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const auto integer = []() {
+    const auto r = []() { return double(internal::random<int>(-4, 4)); };
+    return Scalar(r(), r(), r(), r());
+  };
+  const Mat a = Mat::NullaryExpr(n, n, integer), b = Mat::NullaryExpr(n, n, integer);
+  const Scalar s(1, 2, 0, -1), t(0, 1, 3, 1);
+  const Mat ta = dense_triangle<UpLo>(a), tb = dense_triangle<UpLo>(b), sa = s * ta, tbt = t * tb;
+  const auto equal = [](const Mat& x, const Mat& y) { return x.cwiseEqual(y).all(); };
+  Mat dst = a.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(equal(dst, ta.lazyProduct(tb)));
+  dst = a.template triangularView<UpLo>() * (t * b).template triangularView<UpLo>();
+  VERIFY(equal(dst, ta.lazyProduct(tbt)));
+  dst = (s * a).template triangularView<UpLo>() * (t * b).template triangularView<UpLo>();
+  VERIFY(equal(dst, sa.lazyProduct(tbt)));
+}
+
+template <typename MatrixType, unsigned int UpLo>
+void triangular_product_fixed() {
+  using Scalar = typename MatrixType::Scalar;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixType a = MatrixType::Random(), b = MatrixType::Random(), dst;
+  const Mat ta = dense_triangle<UpLo>(Mat(a)), tb = dense_triangle<UpLo>(Mat(b));
+  dst.noalias() = a.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb).eval(), ta, tb));
+  a.diagonal().array() += Scalar(2);
+  b.diagonal().array() += Scalar(2);
+  const Matrix<Scalar, MatrixType::RowsAtCompileTime, 1> v = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>::Random();
+  VERIFY_IS_APPROX((a.template triangularView<UpLo>() * b.template triangularView<UpLo>()).solve(v).eval(),
+                   b.template triangularView<UpLo>().solve(a.template triangularView<UpLo>().solve(v).eval()).eval());
+  const auto chain =
+      a.template triangularView<UpLo>() * b.template triangularView<UpLo>() * a.template triangularView<UpLo>();
+  const Matrix<Scalar, MatrixType::RowsAtCompileTime, 1> x = chain.solve(v);
+  const Mat fa = dense_triangle<UpLo>(Mat(a)), fb = dense_triangle<UpLo>(Mat(b));
+  VERIFY_IS_APPROX(fa.lazyProduct(fb.lazyProduct(fa.lazyProduct(x).eval()).eval()).eval(), v);
+}
+
+template <typename Scalar>
+void triangular_product_asserts() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Mat wide = Mat::Ones(3, 5), tall = Mat::Ones(5, 3);
+  Mat b = Mat::Ones(3, 2);
+  VERIFY_RAISES_ASSERT((wide.template triangularView<Upper>() * tall.template triangularView<Upper>()).solveInPlace(b));
+}
+
+EIGEN_DECLARE_TEST(product_triangular_triangular) {
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_1((triangular_product_modes<float, Upper>()));
+    CALL_SUBTEST_2((triangular_product_modes<float, Lower>()));
+    CALL_SUBTEST_3((triangular_product_modes<double, Upper>()));
+    CALL_SUBTEST_4((triangular_product_modes<double, Lower>()));
+    CALL_SUBTEST_5((triangular_product_modes<std::complex<float>, Upper>()));
+    CALL_SUBTEST_6((triangular_product_modes<std::complex<double>, Lower>()));
+    for (Index n : {1, 5, 8, 37}) {
+      TEST_SET_BUT_UNUSED_VARIABLE(n);
+      CALL_SUBTEST_7((triangular_product_operands<float, Upper>(n)));
+      CALL_SUBTEST_7((triangular_product_chains<float, Upper>(n)));
+      CALL_SUBTEST_8((triangular_product_operands<std::complex<double>, Upper>(n)));
+      CALL_SUBTEST_8((triangular_product_chains<std::complex<double>, Upper>(n)));
+      CALL_SUBTEST_9((triangular_product_operands<double, Lower>(n)));
+      CALL_SUBTEST_9((triangular_product_chains<double, Lower>(n)));
+      CALL_SUBTEST_10((triangular_product_operands<std::complex<float>, Lower>(n)));
+      CALL_SUBTEST_10((triangular_product_chains<std::complex<float>, Lower>(n)));
+    }
+    CALL_SUBTEST_7((triangular_product_exact_shapes<float, Upper>()));
+    CALL_SUBTEST_8((triangular_product_exact_shapes<std::complex<double>, Upper>()));
+    CALL_SUBTEST_9((triangular_product_exact_shapes<double, Lower>()));
+    CALL_SUBTEST_10((triangular_product_exact_shapes<float, Lower>()));
+    CALL_SUBTEST_7((triangular_product_noncommutative<Upper>(21)));
+    CALL_SUBTEST_9((triangular_product_noncommutative<Lower>(21)));
+    CALL_SUBTEST_7((triangular_product_fixed<Matrix3f, Upper>()));
+    CALL_SUBTEST_9((triangular_product_fixed<Matrix<double, 1, 1>, Lower>()));
+    CALL_SUBTEST_9((triangular_product_fixed<Matrix4d, Lower>()));
+    CALL_SUBTEST_9((triangular_product_fixed<Matrix<double, 11, 11, RowMajor>, Lower>()));
+  }
+  CALL_SUBTEST_9(triangular_product_asserts<double>());
+  // Large enough for several depth blocks of the TRMM kernels.
+  CALL_SUBTEST_1((triangular_product<float, Upper, Upper, ColMajor, ColMajor, ColMajor>(261, 259, 270)));
+  CALL_SUBTEST_4((triangular_product<double, UnitLower, Lower, RowMajor, ColMajor, RowMajor>(270, 259, 261)));
+}
