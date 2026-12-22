@@ -477,9 +477,9 @@ STATIC_CHECK(!internal::kScalarsForPacketAndScalar);
 STATIC_CHECK(!internal::kScalarsForPacketAndScalarProducts);
 #endif
 
-// Where kScalarsForPacketAndScalar holds, a small fixed object of size 3 is not assigned, reduced or read as one
-// 2-lane packet and one scalar. Lazy products follow kScalarsForPacketAndScalarProducts. Bulk data and long
-// reductions keep their packets.
+// Where kScalarsForPacketAndScalar holds, a small fixed object of three real coefficients is not assigned, reduced or
+// read as one 2-lane packet and one scalar. Lazy products follow kScalarsForPacketAndScalarProducts. Complex types,
+// bulk data and long reductions keep their packets.
 template <typename Scalar>
 void three_vector_traversals() {
   using Vector3 = Matrix<Scalar, 3, 1>;
@@ -492,7 +492,8 @@ void three_vector_traversals() {
   using Matrix4X = Matrix<Scalar, 4, Dynamic>;
   constexpr int kPacketSize = internal::unpacket_traits<typename internal::find_best_packet<Scalar, 3>::type>::size;
   if (kPacketSize != 2) return;
-  const bool scalars = internal::kScalarsForPacketAndScalar;
+  const bool real = !NumTraits<Scalar>::IsComplex;
+  const bool scalars = real && internal::kScalarsForPacketAndScalar;
   const int linear = scalars ? LinearTraversal : LinearVectorizedTraversal;
 
   // A column of a 3x4 matrix has packet access even without EIGEN_UNALIGNED_VECTORIZE, which a Vector3 lacks.
@@ -526,14 +527,14 @@ void three_vector_traversals() {
   VERIFY(test_assign(RowVector3(), Tall().colwise().sum(), LinearVectorizedTraversal, NoUnrolling));
   VERIFY(test_assign(Vector3(), Matrix34().rowwise().sum(), linear, CompleteUnrolling));
 
-  const bool scalar_products = internal::kScalarsForPacketAndScalarProducts;
+  const bool scalar_products = real && internal::kScalarsForPacketAndScalarProducts;
   VERIFY(test_assign(Vector3(), Matrix33().lazyProduct(Vector3()),
                      scalar_products ? LinearTraversal : LinearVectorizedTraversal, CompleteUnrolling));
   // A product with several columns keeps its packets. A sum that holds one is no lazy product, so its columns follow
   // the rule for assignments. The unrolling of the scalar form depends on the coefficient cost.
   VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()), SliceVectorizedTraversal, InnerUnrolling));
   VERIFY(test_assign(Matrix33(), Matrix33().lazyProduct(Matrix33()) + Matrix33(),
-                     internal::kScalarsForPacketAndScalar ? DefaultTraversal : SliceVectorizedTraversal, -1));
+                     scalars ? DefaultTraversal : SliceVectorizedTraversal, -1));
 
   // Nine coefficients take several packets, so they stay vectorized.
   VERIFY(test_assign(Matrix33(), Matrix33() + Matrix33(), LinearVectorizedTraversal, CompleteUnrolling));
@@ -584,6 +585,7 @@ EIGEN_DECLARE_TEST(vectorization_logic) {
 
   CALL_SUBTEST(three_vector_traversals<float>());
   CALL_SUBTEST(three_vector_traversals<double>());
+  CALL_SUBTEST(three_vector_traversals<std::int64_t>());
   CALL_SUBTEST(three_vector_traversals<std::complex<float>>());
 #endif  // EIGEN_VECTORIZE
 }

@@ -510,8 +510,8 @@ struct predicate_reduction {
   static constexpr bool Vectorize = Evaluator::PacketAccess && packet_traits<Scalar>::Vectorizable &&
                                     (unpacket_traits<Packet>::size > 1) &&
                                     static_cast<bool>(functor_traits<Predicate>::PacketAccess) &&
-                                    !reads_in_scalars(SegmentSizeAtCompileTime, unpacket_traits<Packet>::size,
-                                                      Derived::MaxSizeAtCompileTime, Evaluator::CoeffReadCost);
+                                    !reads_in_scalars<Scalar>(SegmentSizeAtCompileTime, unpacket_traits<Packet>::size,
+                                                              Derived::MaxSizeAtCompileTime, Evaluator::CoeffReadCost);
   using Segment = predicate_segment<Evaluator>;
 
   template <bool Target>

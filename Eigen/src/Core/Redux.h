@@ -84,8 +84,9 @@ struct redux_traits {
     MayLinearize = (int(Evaluator::Flags) & LinearAccessBit),
     MightVectorize = (int(Evaluator::Flags) & ActualPacketAccessBit) && (functor_traits<Func>::PacketAccess),
     MayLinearVectorize = bool(MightVectorize) && bool(MayLinearize) &&
-                         !reads_in_scalars(Evaluator::SizeAtCompileTime, PacketSize,
-                                           Evaluator::XprType::MaxSizeAtCompileTime, Evaluator::CoeffReadCost),
+                         !reads_in_scalars<typename Evaluator::Scalar>(Evaluator::SizeAtCompileTime, PacketSize,
+                                                                       Evaluator::XprType::MaxSizeAtCompileTime,
+                                                                       Evaluator::CoeffReadCost),
     MaySliceVectorize = bool(MightVectorize) && (int(SliceVectorizedWork) == Dynamic || int(SliceVectorizedWork) >= 3)
   };
 

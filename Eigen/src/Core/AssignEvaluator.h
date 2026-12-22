@@ -26,8 +26,12 @@ namespace internal {
  * Part 1 : the logic deciding a strategy for traversal and unrolling       *
  ***************************************************************************/
 
-// True when vectorizing a fixed size takes one 2-lane packet and one scalar, as for a 3-vector of double.
-constexpr bool splits_into_packet_and_scalar(int size, int packet_size) { return size == 3 && packet_size == 2; }
+// True when vectorizing a fixed size takes one 2-lane packet and one real scalar, as for a 3-vector of double. Complex
+// types are left out: with operands in memory, R * x + b takes 1.6x to 1.9x as long in scalars on x86-64.
+template <typename Scalar>
+constexpr bool splits_into_packet_and_scalar(int size, int packet_size) {
+  return !NumTraits<Scalar>::IsComplex && size == 3 && packet_size == 2;
+}
 
 // Whether such a size is evaluated in scalars instead. These objects are mostly written in scalars (by constructors,
 // cross(), toRotationMatrix()). GCC then loads the packet from the stack across two of those stores, which is not
@@ -44,8 +48,9 @@ constexpr bool is_small_cheap_fixed_object(int max_size, int coeff_cost) {
 
 // Whether segments of segment_size coefficients of such an object are read in scalars. Every reader of such an object
 // has to follow the rule, not just assignment: a packet load of an object the assignment wrote in scalars stalls.
+template <typename Scalar>
 constexpr bool reads_in_scalars(int segment_size, int packet_size, int max_size, int coeff_cost) {
-  return kScalarsForPacketAndScalar && splits_into_packet_and_scalar(segment_size, packet_size) &&
+  return kScalarsForPacketAndScalar && splits_into_packet_and_scalar<Scalar>(segment_size, packet_size) &&
          is_small_cheap_fixed_object(max_size, coeff_cost);
 }
 
@@ -141,11 +146,11 @@ struct copy_using_evaluator_traits {
   static constexpr bool SmallCheapSource =
       is_small_cheap_fixed_object(MaxSizeAtCompileTime, int(SrcEvaluator::CoeffReadCost));
   static constexpr bool LinearInScalars = ScalarsForPacketAndScalar && SmallCheapSource &&
-                                          splits_into_packet_and_scalar(SizeAtCompileTime, LinearPacketSize);
+                                          splits_into_packet_and_scalar<DstScalar>(SizeAtCompileTime, LinearPacketSize);
   static constexpr bool InnerInScalars =
-      LinearInScalars ||
-      (!is_lazy_product<Src>::value && reads_in_scalars(InnerSizeAtCompileTime, InnerPacketSize, MaxSizeAtCompileTime,
-                                                        int(SrcEvaluator::CoeffReadCost)));
+      LinearInScalars || (!is_lazy_product<Src>::value &&
+                          reads_in_scalars<DstScalar>(InnerSizeAtCompileTime, InnerPacketSize, MaxSizeAtCompileTime,
+                                                      int(SrcEvaluator::CoeffReadCost)));
   static constexpr bool MayLinearVectorize =
       MightVectorize && MayLinearize && DstHasDirectAccess && !LinearInScalars &&
       (EIGEN_UNALIGNED_VECTORIZE || (DstAlignment >= LinearRequiredAlignment) || MaxSizeAtCompileTime == Dynamic) &&

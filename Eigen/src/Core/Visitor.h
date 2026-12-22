@@ -385,8 +385,8 @@ struct visit_impl {
   static constexpr int PacketSize = packet_traits<Scalar>::size;
   static constexpr bool Vectorize =
       Evaluator::PacketAccess && static_cast<bool>(functor_traits<Visitor>::PacketAccess) &&
-      !reads_in_scalars(LinearAccess ? SizeAtCompileTime : InnerSizeAtCompileTime, PacketSize,
-                        DenseBase<Derived>::MaxSizeAtCompileTime, Evaluator::CoeffReadCost);
+      !reads_in_scalars<Scalar>(LinearAccess ? SizeAtCompileTime : InnerSizeAtCompileTime, PacketSize,
+                                DenseBase<Derived>::MaxSizeAtCompileTime, Evaluator::CoeffReadCost);
   static constexpr int VectorOps =
       Vectorize ? (LinearAccess ? (SizeAtCompileTime / PacketSize)
                                 : (OuterSizeAtCompileTime * (InnerSizeAtCompileTime / PacketSize)))
