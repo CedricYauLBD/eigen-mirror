@@ -302,6 +302,37 @@ static void test_stale_offers_do_not_displace_tasks() {
   VERIFY_IS_EQUAL(ran_in_place.load(), 0);
 }
 
+// A loop on a worker whose queue is full, so each offer runs in place: the worker claims its own right half, before it
+// runs the left one. `depth` more in-place runs lie around the loop, so that near the limit on them offers are parked.
+static void test_parallel_for_on_worker_with_full_queue(int depth) {
+  constexpr int kNumTasks = 1024;
+  std::atomic<int> visits[kNumTasks]{};
+  std::atomic<Index> first(-1);
+  Barrier barrier(1);
+  ThreadPool tp(1);
+  std::function<void(int)> run_at_depth = [&](int d) {
+    if (d > 0) {
+      tp.Schedule([&, d]() { run_at_depth(d - 1); });
+      return;
+    }
+    ForkJoinScheduler::ParallelForAsync(
+        0, kNumTasks, /*granularity=*/1,
+        [&](Index i, Index j) {
+          Index none = -1;
+          first.compare_exchange_strong(none, i);
+          for (Index k = i; k < j; ++k) ++visits[k];
+        },
+        [&]() { barrier.Notify(); }, &tp);
+  };
+  tp.Schedule([&]() {
+    for (int i = 0; i < 1024; ++i) tp.Schedule([]() {});  // The capacity of a queue.
+    run_at_depth(depth);
+  });
+  barrier.Wait();
+  if (depth == 0) VERIFY_IS_EQUAL(first.load(), Index(kNumTasks - 1));
+  for (const auto& count : visits) VERIFY_IS_EQUAL(count.load(), 1);
+}
+
 // A thread waiting for a right half that another thread claimed helps with the offers made inside that half. The
 // iterations from `heavy_start` on, all in the right half, each wait a while for a second thread to start one, which
 // happens on two workers only if the waiting thread claims an offer inside the half. The first iteration waits until
@@ -386,4 +417,6 @@ EIGEN_DECLARE_TEST(fork_join) {
   // it reaches the heavy part, which is more than the offers it may leave in its queue.
   CALL_SUBTEST(test_waiter_helps_inside_claimed_half(512, 414));
   CALL_SUBTEST(test_waiter_helps_outside_claimed_half());
+  // In-place runs nest at most 128 deep on a thread.
+  for (int depth : {0, 100, 126, 127, 128}) CALL_SUBTEST(test_parallel_for_on_worker_with_full_queue(depth));
 }
