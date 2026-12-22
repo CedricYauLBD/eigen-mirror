@@ -68,6 +68,9 @@ class ParametrizedLine {
     return ParametrizedLine(p0, (p1 - p0).normalized());
   }
 
+  // User-provided to keep the ABI of Eigen 5.0: a trivial destructor changes how functions take and return the line.
+  EIGEN_DEVICE_FUNC ~ParametrizedLine() {}
+
   /** \returns the dimension in which the line holds */
   EIGEN_DEVICE_FUNC inline Index dim() const { return m_direction.size(); }
 

@@ -11,12 +11,28 @@
 #include <Eigen/SVD>
 #include <Eigen/SparseCholesky>
 
-static_assert(std::is_trivially_destructible<AlignedBox<double, 3>>::value,
-              "AlignedBox should have a trivial destructor");
-static_assert(std::is_trivially_destructible<Hyperplane<double, 3>>::value,
-              "Hyperplane should have a trivial destructor");
-static_assert(std::is_trivially_destructible<ParametrizedLine<double, 3>>::value,
-              "ParametrizedLine should have a trivial destructor");
+// A non-trivial copy constructor or destructor changes how functions take and return a type by value, so these values
+// must match Eigen 5.0. std::is_trivially_copy_constructible is false if either one is non-trivial.
+template <typename T>
+constexpr bool has_trivial_copy() {
+  return std::is_trivially_copy_constructible<T>::value;
+}
+static_assert(!has_trivial_copy<Stride<Dynamic, Dynamic>>(), "Stride changed its ABI");
+static_assert(!has_trivial_copy<InnerStride<>>(), "InnerStride changed its ABI");
+static_assert(!has_trivial_copy<OuterStride<>>(), "OuterStride changed its ABI");
+static_assert(!has_trivial_copy<Map<Matrix3d>>(), "Map of a fixed-size matrix changed its ABI");
+static_assert(!has_trivial_copy<Map<const MatrixXd>>(), "Map of a dynamic matrix changed its ABI");
+static_assert(!has_trivial_copy<Map<Quaterniond>>(), "Map of a quaternion changed its ABI");
+static_assert(!has_trivial_copy<Map<PermutationMatrix<3>>>(), "Map of a permutation changed its ABI");
+static_assert(!has_trivial_copy<Ref<VectorXd>>(), "Ref of a vector changed its ABI");
+static_assert(!has_trivial_copy<Ref<MatrixXd>>(), "Ref of a matrix changed its ABI");
+static_assert(!has_trivial_copy<AlignedBox3d>(), "AlignedBox changed its ABI");
+static_assert(!has_trivial_copy<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
+static_assert(!has_trivial_copy<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
+static_assert(has_trivial_copy<Matrix3d>(), "Fixed-size Matrix changed its ABI");
+static_assert(has_trivial_copy<AngleAxisd>(), "AngleAxis changed its ABI");
+static_assert(has_trivial_copy<Translation3d>(), "Translation changed its ABI");
+static_assert(has_trivial_copy<Affine3d>(), "Transform changed its ABI");
 
 static_assert(std::is_move_constructible<SimplicialLLT<SparseMatrix<double>>>::value,
               "SimplicialLLT should be move constructible");
