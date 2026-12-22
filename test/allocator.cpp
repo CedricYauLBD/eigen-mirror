@@ -54,14 +54,8 @@ static bool is_aligned(const void* ptr, std::size_t alignment) {
   return (reinterpret_cast<std::uintptr_t>(ptr) % alignment) == 0;
 }
 
-// Alignment requested by a one-argument memory_resource::allocate: alignof(max_align_t)
-// for std::pmr under C++17, Eigen's default alignment in the C++14 fallback.
-static constexpr std::size_t resource_default_alignment =
-#if EIGEN_HAS_CXX17_PMR
-    alignof(std::max_align_t);
-#else
-    Eigen::internal::pmr_default_alignment;
-#endif
+// Alignment requested by a one-argument memory_resource::allocate.
+static constexpr std::size_t resource_default_alignment = alignof(std::max_align_t);
 
 // ---------------------------------------------------------------------------
 // 1. new_delete_resource basics
@@ -448,6 +442,13 @@ static void test_empty_monotonic() {
   }
   VERIFY_IS_EQUAL(counter.alloc_count(), 0);
   VERIFY_IS_EQUAL(counter.dealloc_count(), 0);
+
+#if !EIGEN_HAS_CXX17_PMR
+  // Null buffer: the size is only a hint for the first upstream block.
+  Eigen::monotonic_buffer_resource arena(nullptr, 1024, &counter);
+  VERIFY(arena.allocate(64) != nullptr);
+  VERIFY_IS_EQUAL(counter.total_bytes(), std::size_t(1024));
+#endif
 }
 
 // ---------------------------------------------------------------------------

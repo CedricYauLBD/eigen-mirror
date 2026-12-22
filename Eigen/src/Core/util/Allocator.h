@@ -34,8 +34,6 @@
 #endif
 #endif
 
-#ifndef EIGEN_GPU_COMPILE_PHASE
-
 #include <atomic>
 #include <cstddef>
 
@@ -111,12 +109,12 @@ class memory_resource {
   virtual ~memory_resource() = default;
 
   /** Allocate \a bytes bytes of memory with the given \a alignment. */
-  void* allocate(std::size_t bytes, std::size_t alignment = internal::pmr_default_alignment) {
+  void* allocate(std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) {
     return do_allocate(bytes, alignment);
   }
 
   /** Deallocate memory previously obtained from allocate(). */
-  void deallocate(void* p, std::size_t bytes, std::size_t alignment = internal::pmr_default_alignment) {
+  void deallocate(void* p, std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) {
     do_deallocate(p, bytes, alignment);
   }
 
@@ -176,7 +174,7 @@ class monotonic_buffer_resource : public memory_resource {
         m_initial_buffer(static_cast<char*>(buffer)),
         m_initial_size(buffer_size),
         m_current_buffer(static_cast<char*>(buffer)),
-        m_current_size(buffer_size) {}
+        m_current_size(buffer ? buffer_size : 0) {}
 
   ~monotonic_buffer_resource() override { release(); }
 
@@ -208,11 +206,6 @@ class monotonic_buffer_resource : public memory_resource {
     std::size_t size;
   };
 
-  // Round up to alignment boundary.
-  static constexpr std::size_t header_aligned_size(std::size_t align) {
-    return (sizeof(block_header) + align - 1) & ~(align - 1);
-  }
-
   void* do_allocate(std::size_t bytes, std::size_t alignment) override {
     eigen_assert(alignment != 0 && (alignment & (alignment - 1)) == 0 && "alignment must be a power of two");
     // C++ standard: allocate(0) must return a non-null pointer.
@@ -237,8 +230,7 @@ class monotonic_buffer_resource : public memory_resource {
   bool do_is_equal(const memory_resource& other) const noexcept override { return this == &other; }
 
   void* allocate_from_new_block(std::size_t bytes, std::size_t alignment) {
-    const std::size_t hdr_align = alignment > alignof(block_header) ? alignment : alignof(block_header);
-    const std::size_t hdr_size = header_aligned_size(hdr_align);
+    constexpr std::size_t hdr_size = sizeof(block_header);
 
     // Overflow-safe computation of minimum block size.
     if (internal::size_add_overflows(hdr_size, bytes) || internal::size_add_overflows(hdr_size + bytes, alignment)) {
@@ -423,7 +415,5 @@ class byte_allocator {
 };
 
 }  // namespace Eigen
-
-#endif  // EIGEN_GPU_COMPILE_PHASE
 
 #endif  // EIGEN_ALLOCATOR_H

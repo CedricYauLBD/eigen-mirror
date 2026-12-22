@@ -43,7 +43,7 @@ static void BM_MonotonicBatch(benchmark::State& state) {
   monotonic_buffer_resource arena(2 * bytes * count);
   for (auto _ : state) {
     for (std::size_t i = 0; i < count; ++i) {
-      void* p = arena.allocate(bytes);
+      void* p = arena.allocate(bytes, internal::pmr_default_alignment);
       benchmark::DoNotOptimize(p);
     }
     arena.release();
