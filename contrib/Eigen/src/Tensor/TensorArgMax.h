@@ -205,11 +205,12 @@ struct TensorEvaluator<const TensorPairReducerOp<ReduceOp, Dims, ArgType>, Devic
         m_flat_index(op.return_dim() == static_cast<Index>(-1)) {
     const auto dim = static_cast<std::size_t>(op.return_dim());
     eigen_assert((m_flat_index || dim < NumDims) && "Asking to convert index to a dimension outside of the rank");
-    if (m_flat_index || dim >= NumDims) {
+    const auto& dims = m_orig_impl.dimensions();
+    // An empty reduction keeps the initial index zero and has no coordinate to decode.
+    if (m_flat_index || dim >= NumDims || internal::dimension_at(dims, dim) == 0) {
       m_stride_div = m_stride_mod = 1;
       return;
     }
-    const auto& dims = m_orig_impl.dimensions();
     const auto strides = internal::strides_impl<Layout, Index, NumDims>(dims);
     m_stride_div = strides[dim];
     m_stride_mod = m_stride_div * static_cast<Index>(internal::dimension_at(dims, dim));
