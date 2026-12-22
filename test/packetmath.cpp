@@ -2834,37 +2834,37 @@ std::enable_if_t<std::is_same<Scalar, float>::value, void> packetmath_flushed_su
 template <typename Packet>
 void packetmath_rvv_bfloat16_short_cast() {
   using ShortPacket = typename internal::unpacket_traits<Packet>::integer_packet;
-  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  constexpr std::size_t PacketSize = internal::unpacket_traits<Packet>::size;
   bfloat16 input[PacketSize], output[PacketSize];
   int16_t shorts[PacketSize], result[PacketSize];
-  for (int first = 0; first < 65536; first += PacketSize) {
-    for (int i = 0; i < PacketSize; ++i) {
+  for (std::size_t first = 0; first < 65536; first += PacketSize) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       const uint16_t bits = static_cast<uint16_t>(first + i);
       shorts[i] = numext::bit_cast<int16_t>(bits);
       input[i] = numext::bit_cast<bfloat16>(bits);
     }
 
     internal::pstoreu(output, internal::pcast<ShortPacket, Packet>(internal::ploadu<ShortPacket>(shorts)));
-    for (int i = 0; i < PacketSize; ++i) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       VERIFY_IS_EQUAL(numext::bit_cast<uint16_t>(output[i]),
                       numext::bit_cast<uint16_t>(static_cast<bfloat16>(shorts[i])));
     }
     internal::pstoreu(output, internal::preinterpret<Packet>(internal::ploadu<ShortPacket>(shorts)));
-    for (int i = 0; i < PacketSize; ++i) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       VERIFY_IS_EQUAL(numext::bit_cast<int16_t>(output[i]), shorts[i]);
     }
     internal::pstoreu(result, internal::preinterpret<ShortPacket>(internal::ploadu<Packet>(input)));
-    for (int i = 0; i < PacketSize; ++i) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       VERIFY_IS_EQUAL(result[i], shorts[i]);
     }
 
     // The conversion to int16 is undefined for NaN and out-of-range values.
-    for (int i = 0; i < PacketSize; ++i) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       const float value = static_cast<float>(input[i]);
       if (!(value >= -32768.0f && value < 32768.0f)) input[i] = bfloat16(0);
     }
     internal::pstoreu(result, internal::pcast<Packet, ShortPacket>(internal::ploadu<Packet>(input)));
-    for (int i = 0; i < PacketSize; ++i) {
+    for (std::size_t i = 0; i < PacketSize; ++i) {
       VERIFY_IS_EQUAL(result[i], static_cast<int16_t>(input[i]));
     }
   }
@@ -2880,7 +2880,7 @@ void packetmath_rvv_predux_half() {
   using Result = decltype(internal::predux_half(std::declval<Packet>()));
   constexpr int ResultSize = internal::unpacket_traits<Result>::size;
   VERIFY_IS_EQUAL(ResultSize, PacketSize % 8 == 0 ? PacketSize / 2 : PacketSize);
-  Scalar data[PacketSize], actual[PacketSize];
+  Scalar data[static_cast<std::size_t>(PacketSize)], actual[static_cast<std::size_t>(PacketSize)];
   for (int i = 0; i < PacketSize; ++i) data[i] = Scalar(RealScalar(i + 1), RealScalar(-2 * (i + 1)));
   internal::pstoreu(actual, internal::predux_half(internal::ploadu<Packet>(data)));
   for (int i = 0; i < ResultSize; ++i) {
@@ -4330,7 +4330,7 @@ void packetmath_float16_compare_bits() {
   const int magnitudes[] = {0, 1, 2, min_normal - 1, min_normal, one, infinity - 1, infinity, infinity + 1, 0x7fff};
   auto is_nan = [infinity](int bits) { return (bits & 0x7fff) > infinity; };
   auto order = [](int bits) { return bits & 0x8000 ? -(bits & 0x7fff) : bits; };
-  EIGEN_ALIGN_MAX Scalar input[packet_size], output[packet_size];
+  EIGEN_ALIGN_MAX Scalar input[static_cast<std::size_t>(packet_size)], output[static_cast<std::size_t>(packet_size)];
   for (int magnitude : magnitudes) {
     for (int b : {magnitude, magnitude | 0x8000}) {
       Packet rhs = internal::pset1<Packet>(numext::bit_cast<Scalar>(static_cast<uint16_t>(b)));
@@ -4363,7 +4363,7 @@ void packetmath_predux_count_single_bits() {
   using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
   constexpr int packet_size = internal::unpacket_traits<Packet>::size;
   constexpr int num_bits = int(sizeof(Scalar)) * 8;
-  EIGEN_ALIGN_MAX Scalar input[packet_size];
+  EIGEN_ALIGN_MAX Scalar input[static_cast<std::size_t>(packet_size)];
   for (int bit = 0; bit < num_bits; ++bit) {
     Scalar value = numext::bit_cast<Scalar>(static_cast<Bits>(Bits(1) << bit));
     bool nonzero = NumTraits<Scalar>::IsInteger || bit != num_bits - 1;
