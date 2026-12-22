@@ -190,6 +190,10 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     // model is not tuned. Remove this when the cost model is tuned.
     if (n == 1) num_threads = 1;
 
+    // The sharding below waits for tasks in the queue of the pool. If every thread of the pool waited like that, none
+    // would be left to run them, so a synchronous evaluation on one of them is sequential.
+    if (IsEvalInSyncMode && this->m_device.currentThreadId() != -1) num_threads = 1;
+
     if (num_threads == 1) {
       dispatchContraction(
           [&](auto lhs_c, auto rhs_c, auto rhs_r) {
@@ -521,10 +525,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       // In async mode, last task when completed will call done callback from
       // the same thread, and will delete this context.
       //
-      // TODO(dvyukov): This wait can lead to deadlock if contraction is
-      // evaluated in synchronous mode. If nthreads contractions are
-      // concurrently submitted from worker threads, this wait will block all
-      // worker threads and the system will deadlock.
+      // A synchronous evaluation does not get here on a thread of the pool, which has to stay free to run the tasks.
       done_.Wait();
     }
 
@@ -1121,8 +1122,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
 
     template <int Alignment>
     void run() {
-      Barrier barrier(internal::convert_index<unsigned int>(num_blocks));
-      evalBlocks<Alignment>(barrier);
+      internal::parallel_blocks(evaluator->m_device.getPool(), num_blocks, evaluator->m_device.numThreads(),
+                                [this](Index block_idx) { evalBlock<Alignment>(block_idx); });
 
       // Aggregate partial sums from l0 ranges.
       aggregateL0Blocks<Alignment>();
@@ -1131,14 +1132,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       applyOutputKernel();
     }
 
-    // The calling thread evaluates a block after tasks are enqueued, and those tasks use this context and the barrier.
-    // A throw here cannot unwind safely, so it terminates, as a throw on a worker does.
-    template <int Alignment>
-    void evalBlocks(Barrier& barrier) noexcept {
-      eval<Alignment>(barrier, 0, num_blocks);
-      barrier.Wait();
-    }
-
+    // The calling thread evaluates a block after tasks are enqueued, and those tasks use this context. A throw here
+    // cannot unwind safely, so it terminates, as a throw on a worker does.
     template <int Alignment>
     void runAsync() noexcept {
       evalAsync<Alignment>(0, num_blocks);
@@ -1318,21 +1313,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     }
 
     template <int Alignment>
-    void eval(Barrier& barrier, Index start_block_idx, Index end_block_idx) {
-      while (end_block_idx - start_block_idx > 1) {
-        Index mid_block_idx = (start_block_idx + end_block_idx) / 2;
-        evaluator->m_device.enqueue([this, &barrier, mid_block_idx, end_block_idx]() {
-          eval<Alignment>(barrier, mid_block_idx, end_block_idx);
-        });
-        end_block_idx = mid_block_idx;
-      }
-
-      Index block_idx = start_block_idx;
-      Index block_start = block_idx * block_size;
-      Index block_end = block_start + actualBlockSize(block_idx);
-
-      processBlock<Alignment>(block_idx, block_start, block_end);
-      barrier.Notify();
+    void evalBlock(Index block_idx) {
+      const Index block_start = block_idx * block_size;
+      processBlock<Alignment>(block_idx, block_start, block_start + actualBlockSize(block_idx));
     }
 
     template <int Alignment>
@@ -1344,12 +1327,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         end_block_idx = mid_block_idx;
       }
 
-      Index block_idx = start_block_idx;
-
-      Index block_start = block_idx * block_size;
-      Index block_end = block_start + actualBlockSize(block_idx);
-
-      processBlock<Alignment>(block_idx, block_start, block_end);
+      evalBlock<Alignment>(start_block_idx);
 
       int v = num_pending_blocks.fetch_sub(1);
       eigen_assert(v >= 1);
