@@ -110,7 +110,8 @@ if [[ "${EIGEN_CI_CTEST_PARALLEL}" =~ ^[0-9]+$ && "${NPROC}" =~ ^[0-9]+$ \
   EIGEN_CI_CTEST_PARALLEL=${NPROC}
 fi
 # Total attempts for flaky tests (passed to ctest --repeat until-pass:N); 0
-# disables the retry, so a failed first attempt fails the job.
+# disables the retry, so a failed first attempt fails the job. A project CI/CD
+# variable of this name overrides the values that jobs set in the YAML.
 EIGEN_CI_CTEST_REPEAT=${EIGEN_CI_CTEST_REPEAT:-3}
 # Per-test timeout for the retry phase. Retries exist to absorb seed-dependent
 # flakes, which pass quickly when they pass; a test that hit the initial
