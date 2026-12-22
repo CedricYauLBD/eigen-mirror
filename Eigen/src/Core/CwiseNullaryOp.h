@@ -67,6 +67,11 @@ class CwiseNullaryOp : public internal::dense_xpr_base<CwiseNullaryOp<NullaryOp,
   using Base = typename internal::dense_xpr_base<CwiseNullaryOp>::type;
   EIGEN_DENSE_PUBLIC_INTERFACE(CwiseNullaryOp)
 
+  // User-provided, so that no enclosing expression is trivially copyable: GCC copies such an expression as one block of
+  // memory, with loads that are wider than the stores that just wrote the scalar factor and therefore stall.
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CwiseNullaryOp(const CwiseNullaryOp& other)
+      : Base(other), m_rows(other.m_rows), m_cols(other.m_cols), m_functor(other.m_functor) {}
+
   EIGEN_DEVICE_FUNC constexpr CwiseNullaryOp(Index rows, Index cols, const NullaryOp& func = NullaryOp())
       : m_rows(rows), m_cols(cols), m_functor(func) {
     eigen_assert(rows >= 0 && (RowsAtCompileTime == Dynamic || RowsAtCompileTime == rows) && cols >= 0 &&
