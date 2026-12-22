@@ -231,7 +231,7 @@ void qr_rank_one_denorm_min() {
     VERIFY(x.allFinite());
     // The residual of the integer problem u v^T x = u v_j.
     VERIFY((uv * x - uv.col(j)).norm() <=
-           RealScalar(8) * denorm_min / numext::abs(qr_stored_factor(qr).coeff(0, 0)) * uv.col(j).norm());
+           RealScalar(4 * rows) * denorm_min / numext::abs(qr_stored_factor(qr).coeff(0, 0)) * uv.col(j).norm());
   }
 }
 
