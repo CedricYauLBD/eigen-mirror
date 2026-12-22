@@ -70,8 +70,8 @@ class ForkJoinScheduler {
   // Tensor expression that it evaluates on a `ThreadPoolDevice` over `thread_pool`, which schedules nothing visibly but
   // waits for them. A thread that has finished its part of the loop waits for the threads still running the rest, and
   // runs no pool task meanwhile except parts of the loop (one that waits for the loop to finish could never be
-  // released). If every other worker is busy, a task
-  // that `do_func` waits for may therefore never run.
+  // released). If every other worker is busy, a task that `do_func` waits for may therefore never run. `do_func` may
+  // call `ParallelFor` on `thread_pool`, which then waits only for threads that already run parts of the inner loop.
   template <typename DoFnType, typename DoneFnType, typename ThreadPoolEnv>
   static void ParallelForAsync(Index start, Index end, Index granularity, DoFnType&& do_func, DoneFnType&& done,
                                ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
@@ -82,20 +82,22 @@ class ForkJoinScheduler {
     granularity = numext::maxi<Index>(granularity, 1);
     thread_pool->Schedule([start, end, granularity, thread_pool, do_func = std::forward<DoFnType>(do_func),
                            done = std::forward<DoneFnType>(done)]() {
-      RunParallelFor(start, end, granularity, do_func, thread_pool);
+      RunLoop(start, end, granularity, do_func, thread_pool);
       done();
     });
   }
 
   // Synchronous variant of ParallelForAsync. The same restriction applies to `do_func`: it must not wait for other
-  // tasks of `thread_pool`.
-  // WARNING: Making nested calls to `ParallelFor`, e.g., calling `ParallelFor` inside a task passed into another
-  // `ParallelFor` call, may lead to deadlocks: the calling worker blocks until the loop finishes, and when every worker
-  // of the pool does so, none is left to run the loop's tasks.
+  // tasks of `thread_pool`. Calls may nest: on a worker of `thread_pool`, the loop starts on the calling thread, so
+  // it finishes even if no other worker is free.
   template <typename DoFnType, typename ThreadPoolEnv>
   static void ParallelFor(Index start, Index end, Index granularity, DoFnType&& do_func,
                           ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     if (start >= end) return;
+    if (thread_pool->CurrentThreadId() != -1) {
+      RunLoop(start, end, numext::maxi<Index>(granularity, 1), do_func, thread_pool);
+      return;
+    }
     std::atomic<bool> finished(false);
     Barrier barrier(1);
     auto done = [&finished, &barrier]() {
@@ -116,16 +118,22 @@ class ForkJoinScheduler {
  private:
   // Runs `left_thunk` and `right_thunk`, possibly in parallel. `right_thunk` is offered to the pool; after
   // `left_thunk` the caller runs it unless another thread has claimed it, and then waits for that thread, running
-  // meanwhile the offers that thread makes inside the half. It never runs unrelated pool tasks: one that blocks until
-  // this call returns could never be released. A waiting thread waits only for a claimed, hence running, smaller
-  // subtree, wherever the offered task sits, so no pool size deadlocks, provided the loop body waits for no other pool
-  // task. A worker whose queue holds kMaxOutstandingForks offers that have not started schedules no more, so no-op
+  // meanwhile the offers that thread makes inside the half, or else any offer of the loop that `loop` identifies. It
+  // never runs unrelated pool tasks: one that blocks until this call returns could never be released. Nor does it run
+  // offers of a loop around this one: the body that made this loop may hold a lock that they take.
+  //
+  // No pool size deadlocks, provided the loop body waits for no other pool task: if the innermost call F of a thread
+  // waits for a half S, and the innermost call F' of the thread that claimed S waits too, then
+  // start(F) < claim(S) < start(F'), so such waits cannot form a cycle.
+  //
+  // A worker whose queue holds kMaxOutstandingForks offers that have not started schedules no more, so no-op
   // offers cannot fill the queue and make later Schedule() calls run in place. It then runs both halves itself, unless
   // a thread is waiting for a half that it runs: that thread finds the offer on the worker's stack, without a task. A
   // scheduled task can outlive this call in a queue, so it names a pool-owned record and a generation, and touches this
   // frame only after winning the claim.
   template <typename LeftType, typename RightType, typename ThreadPoolEnv>
-  static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
+  static void ForkJoin(LeftType&& left_thunk, RightType&& right_thunk, const void* loop,
+                       ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     using Pool = ThreadPoolTempl<ThreadPoolEnv>;
     typename Pool::ForkStack* stack = nullptr;
     bool schedule = false;
@@ -142,6 +150,7 @@ class ForkJoinScheduler {
     } right{&right_thunk, {false}};
     const uint64_t generation = (record->state.load(std::memory_order_relaxed) >> 1) + 1;
     record->claimer.store(nullptr, std::memory_order_relaxed);
+    record->loop.store(loop, std::memory_order_relaxed);
     record->ctx = &right;
     record->run = [](void* ctx) {
       Right* r = static_cast<Right*>(ctx);
@@ -161,7 +170,10 @@ class ForkJoinScheduler {
       typename Pool::ForkStack* watched = nullptr;
       for (int spins = 0; !right.done.load(std::memory_order_acquire);) {
         if (watched == nullptr) watched = Pool::WatchClaimer(record);
-        if (typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record, right.done)) {
+        typename Pool::ForkRecord* offer = Pool::ClaimOfferInside(record, right.done);
+        // Scanning every worker's stack costs their forks cache misses, so do it only when the wait is not short.
+        if (offer == nullptr && spins == kSpinsBeforeYield) offer = thread_pool->ClaimOfferOfLoop(stack, loop);
+        if (offer != nullptr) {
           offer->run(offer->ctx);
           spins = 0;
         } else if (spins < kSpinsBeforeYield) {
@@ -199,20 +211,29 @@ class ForkJoinScheduler {
     return start + offset;
   }
 
+  // Runs a whole loop, starting on the calling thread.
   template <typename DoFnType, typename ThreadPoolEnv>
-  static void RunParallelFor(Index start, Index end, Index granularity, DoFnType&& do_func,
+  static void RunLoop(Index start, Index end, Index granularity, DoFnType&& do_func,
+                      ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
+    // Its address identifies the loop while it runs. That of `do_func` would not: loops can share one.
+    char loop = 0;
+    RunParallelFor(start, end, granularity, do_func, &loop, thread_pool);
+  }
+
+  template <typename DoFnType, typename ThreadPoolEnv>
+  static void RunParallelFor(Index start, Index end, Index granularity, DoFnType&& do_func, const void* loop,
                              ThreadPoolTempl<ThreadPoolEnv>* thread_pool) {
     Index mid = ComputeMidpoint(start, end, granularity);
     if ((end - start) < granularity || mid == start || mid == end) {
       do_func(start, end);
       return;
     }
-    ForkJoin([start, mid, granularity, &do_func,
-              thread_pool]() { RunParallelFor(start, mid, granularity, do_func, thread_pool); },
-             [mid, end, granularity, &do_func, thread_pool]() {
-               RunParallelFor(mid, end, granularity, do_func, thread_pool);
+    ForkJoin([start, mid, granularity, &do_func, loop,
+              thread_pool]() { RunParallelFor(start, mid, granularity, do_func, loop, thread_pool); },
+             [mid, end, granularity, &do_func, loop, thread_pool]() {
+               RunParallelFor(mid, end, granularity, do_func, loop, thread_pool);
              },
-             thread_pool);
+             loop, thread_pool);
   }
 };
 

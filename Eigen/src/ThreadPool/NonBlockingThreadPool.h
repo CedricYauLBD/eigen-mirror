@@ -483,9 +483,9 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     return frame;
   }
 
-  // For ForkJoinScheduler::ParallelFor(), which schedules a task and then blocks until it has run. If Schedule() parked
-  // the task, no other thread can run it; this pool then has one more task parked on the calling thread's stack, and
-  // PopParkedTask() returns that task.
+  // For ForkJoinScheduler::ParallelFor(), which, called from outside the pool, schedules a task and then blocks until
+  // it has run. If Schedule() parked the task, no other thread can run it; this pool then has one more task parked on
+  // the calling thread's stack, and PopParkedTask() returns that task.
   std::size_t NumParkedTasks() {
     const DeferredTasks* frame = FindDeferred(GetPerThread());
     return frame != nullptr ? frame->Size() : 0;
@@ -510,6 +510,8 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     // made since lie inside the half. Null until the claimer has published it, and for a claimer that is not a worker.
     std::atomic<ForkStack*> claimer{nullptr};
     std::atomic<size_t> claimer_depth{0};
+    // Identifies the loop that made the offer. Written before `state` is published, but read before the claim.
+    std::atomic<const void*> loop{nullptr};
     // Written before `state` is published, read only after winning the claim.
     void* ctx = nullptr;
     void (*run)(void*) = nullptr;
@@ -566,7 +568,7 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
     stack->depth.store(stack->depth.load(std::memory_order_relaxed) - 1, std::memory_order_relaxed);
   }
 
-  // Claims the right half that `record` offers in `generation` for a thread other than its forker, and publishes the
+  // Claims the right half that `record` offers in `generation` for a queued task or a waiting thread, and publishes the
   // claimer for the forker's wait. On success, the caller must run the half.
   static bool ClaimFork(ForkRecord* record, uint64_t generation) {
     uint64_t unclaimed = generation << 1;
@@ -610,6 +612,36 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
       // load of `state` that read such an offer makes this load return true.
       if (done.load(std::memory_order_acquire)) return nullptr;
       if (ClaimFork(offer, state >> 1)) return offer;
+    }
+    return nullptr;
+  }
+
+  // Claims the half that `offer` offers if it is unclaimed and belongs to the running loop `loop`.
+  static bool ClaimIfOfLoop(ForkRecord* offer, const void* loop) {
+    const uint64_t state = offer->state.load(std::memory_order_acquire);
+    if ((state & 1) != 0 || offer->loop.load(std::memory_order_relaxed) != loop) return false;
+    // The tag just read can be that of a later generation, but then this claim fails.
+    return ClaimFork(offer, state >> 1);
+  }
+
+  // For a waiting worker, whose stack is `own`: claims an unclaimed offer of the running loop `loop` on any stack,
+  // which the caller must run, or returns null. Like the queues, it takes the worker's own newest offer first, which
+  // nests the least work on its stack, and another worker's oldest, which is the largest.
+  ForkRecord* ClaimOfferOfLoop(ForkStack* own, const void* loop) {
+    for (size_t d = own->depth.load(std::memory_order_relaxed); d > 0; --d) {
+      ForkRecord* offer = &own->records[d - 1];
+      if (ClaimIfOfLoop(offer, loop)) return offer;
+    }
+    const std::size_t size = fork_stacks_.size();
+    std::size_t victim = static_cast<std::size_t>(own - fork_stacks_.data());
+    for (std::size_t i = 1; i < size; ++i) {
+      if (++victim == size) victim = 0;
+      ForkStack* st = &fork_stacks_[victim];
+      const size_t end = st->depth.load(std::memory_order_relaxed);
+      for (size_t d = 0; d < end; ++d) {
+        ForkRecord* offer = &st->records[d];
+        if (ClaimIfOfLoop(offer, loop)) return offer;
+      }
     }
     return nullptr;
   }

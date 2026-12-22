@@ -79,7 +79,7 @@ static void test_parallel_for_small_pools() {
   }
 }
 
-// A loop started from a task of the loop's own pool. The inner loops need workers the outer ones do not hold.
+// Loops started from the body of a loop on the same pool.
 static void test_nested_parallel_for() {
   TestData test_data = make_test_data(/*num_threads=*/4, /*num_shards=*/1);
   std::atomic<uint64_t> sum(0);
@@ -92,6 +92,74 @@ static void test_nested_parallel_for() {
       },
       tp);
   VERIFY_IS_EQUAL(sum.load(), 2000);
+}
+
+// Runs `f` on a thread of its own and ends the test program if it does not return.
+static void run_with_watchdog(const char* what, const std::function<void()>& f) {
+  std::future<void> finished = std::async(std::launch::async, f);
+  if (finished.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::fprintf(stderr, "%s hung\n", what);
+    std::_Exit(EXIT_FAILURE);
+  }
+  finished.get();
+}
+
+// One nested loop on two workers: the other worker waits for the half that made it, so no worker is free to start it.
+static void test_nested_parallel_for_without_free_worker() {
+  std::atomic<bool> right_started(false);
+  std::atomic<int> sum(0);
+  ThreadPool tp(2);
+  run_with_watchdog("One nested ParallelFor", [&]() {
+    ForkJoinScheduler::ParallelFor(
+        0, 2, /*granularity=*/1,
+        [&](Index i, Index) {
+          if (i == 0) {
+            while (!right_started) std::this_thread::yield();
+            return;
+          }
+          right_started = true;
+          ForkJoinScheduler::ParallelFor(
+              0, 100, 1, [&](Index a, Index b) { sum += static_cast<int>(b - a); }, &tp);
+        },
+        &tp);
+  });
+  VERIFY_IS_EQUAL(sum.load(), 100);
+}
+
+// Every iteration makes a nested loop, so all workers can be inside one. A worker that waits in a nested loop must not
+// run another iteration of the outer one: the body may hold a lock across the nested call.
+static thread_local bool in_nested_loop = false;
+
+static void test_nested_parallel_for_in_every_iteration(int num_threads) {
+  constexpr int kOuter = 512, kInner = 32;
+  std::atomic<int> visits[kOuter][kInner]{};
+  std::atomic<bool> reentered(false);
+  ThreadPool tp(num_threads);
+  run_with_watchdog("ParallelFor nested in every iteration", [&]() {
+    ForkJoinScheduler::ParallelFor(
+        0, kOuter, /*granularity=*/1,
+        [&](Index start, Index end) {
+          for (Index outer = start; outer < end; ++outer) {
+            if (in_nested_loop) reentered = true;
+            in_nested_loop = true;
+            ForkJoinScheduler::ParallelFor(
+                0, kInner, 1,
+                [&, outer](Index i, Index j) {
+                  for (Index k = i; k < j; ++k) {
+                    ++visits[outer][k];
+                    std::this_thread::yield();
+                  }
+                },
+                &tp);
+            in_nested_loop = false;
+          }
+        },
+        &tp);
+  });
+  VERIFY(!reentered.load());
+  for (const auto& inner : visits) {
+    for (const auto& count : inner) VERIFY_IS_EQUAL(count.load(), 1);
+  }
 }
 
 // The inner loops outnumber the workers. Check each loop when its callback runs and again after queued offers drain.
@@ -270,6 +338,33 @@ static void test_waiter_helps_inside_claimed_half(Index size, Index heavy_start)
   VERIFY_IS_EQUAL(heavy_threads.size(), 2u);
 }
 
+// Three workers and [0, 16), which splits at 9, 13, 15 and 14. The first iterations of [0, 9) and [9, 13) wait until 13
+// has started, so three threads run [0, 9), [9, 13) and [13, 14), and the first then waits for a half whose claimer
+// has no unclaimed offer: 14 and 15 are offered by the third. They, and 13, wait for each other.
+static void test_waiter_helps_outside_claimed_half() {
+  std::atomic<bool> heavy_started(false);
+  std::atomic<int> heavy(0), max_heavy(0);
+  auto wait_until = [](const std::function<bool()>& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  };
+  ThreadPool tp(3);
+  ForkJoinScheduler::ParallelFor(
+      0, 16, /*granularity=*/1,
+      [&](Index i, Index j) {
+        for (Index k = i; k < j; ++k) {
+          if (k == 0 || k == 9) wait_until([&]() { return heavy_started.load(); });
+          if (k < 13) continue;
+          if (++heavy == 3) max_heavy = 3;
+          heavy_started = true;
+          wait_until([&]() { return max_heavy.load() == 3; });
+          --heavy;
+        }
+      },
+      &tp);
+  VERIFY_IS_EQUAL(max_heavy.load(), 3);
+}
+
 EIGEN_DECLARE_TEST(fork_join) {
   // A granularity below 1 is treated as 1.
   CALL_SUBTEST(test_parallel_for(0));
@@ -279,6 +374,8 @@ EIGEN_DECLARE_TEST(fork_join) {
   CALL_SUBTEST(test_async_parallel_for());
   CALL_SUBTEST(test_parallel_for_small_pools());
   CALL_SUBTEST(test_nested_parallel_for());
+  CALL_SUBTEST(test_nested_parallel_for_without_free_worker());
+  for (int num_threads : {1, 2, 4}) CALL_SUBTEST(test_nested_parallel_for_in_every_iteration(num_threads));
   CALL_SUBTEST(test_nested_parallel_for_async());
   CALL_SUBTEST(test_pool_task_waits_for_loop());
   CALL_SUBTEST(test_stale_offer_cannot_claim_new_generation());
@@ -288,4 +385,5 @@ EIGEN_DECLARE_TEST(fork_join) {
   // [0, 512) splits at 288, and [288, 512) at 414. The claimer of the right half forks 125 times in [288, 414) before
   // it reaches the heavy part, which is more than the offers it may leave in its queue.
   CALL_SUBTEST(test_waiter_helps_inside_claimed_half(512, 414));
+  CALL_SUBTEST(test_waiter_helps_outside_claimed_half());
 }
