@@ -11,11 +11,13 @@ select:tests:
   image: ${EIGEN_CI_IMAGE_LINUX_LINT}
   needs: []
   rules: !reference [.rules:libeigen:affected-tests, rules]
-  before_script: !reference [.fetch:diff-base, script]
+  # Probe only: diff against the head of !3828 rather than master.
+  before_script:
+    - git fetch --quiet --depth=1 origin 8b915684e851c418c506c9958d953d9e99112e8a
   script:
     - python3 scripts/test_affected_tests.py
     - python3 scripts/affected_tests.py
-        --base-sha "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+        --base-sha 8b915684e851c418c506c9958d953d9e99112e8a
         --output-dir affected
     - echo "Portable selection:" && cat affected/targets.txt
     # A compiler probe can find a dependency the portable graph missed.

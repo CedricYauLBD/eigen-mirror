@@ -61,7 +61,7 @@ struct traits<
       traits<LeftArgType_>::NumDimensions + traits<RightArgType_>::NumDimensions - 2 * array_size<Indices_>::value;
 };
 
-// Helper class to allocate and deallocate temporary memory for packed buffers.
+// Helper class that allocates and deallocates temporary memory for packed buffers.
 template <typename LhsScalar, typename RhsScalar,
           bool RequireInitialization =
               NumTraits<LhsScalar>::RequireInitialization || NumTraits<RhsScalar>::RequireInitialization>
