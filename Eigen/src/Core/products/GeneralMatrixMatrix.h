@@ -56,8 +56,6 @@ class gemm_packing_space {
                                                    RhsScalar*& blockB) {
     if (blockA != nullptr || blockB != nullptr || sizeA == 0 || sizeB == 0) return nullptr;
 #if defined(EIGEN_GPU_COMPILE_PHASE)
-    // Device code takes caller-supplied (fixed-size) blocks only: no heap.
-    // Return nullptr so callers fall back to per-call aligned scratch storage.
     return nullptr;
 #else
 #if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
@@ -90,14 +88,14 @@ class gemm_packing_space {
 // clones a policy (IPA-SRA) with the kernel call still in it, and emits kernels that only that call's dead branches
 // reach (the AVX-512 kernel's non-unit-increment ones).
 template <typename Gebp, typename... Args>
-EIGEN_ALWAYS_INLINE void gebp_run(std::true_type, Gebp& gebp, bool overwrite, const Args&... args) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_run(std::true_type, Gebp& gebp, bool overwrite, const Args&... args) {
   if (overwrite)
     gebp(gebp_overwrite_t(), args...);
   else
     gebp(args...);
 }
 template <typename Gebp, typename... Args>
-EIGEN_ALWAYS_INLINE void gebp_run(std::false_type, Gebp& gebp, bool, const Args&... args) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_run(std::false_type, Gebp& gebp, bool, const Args&... args) {
   gebp(args...);
 }
 
@@ -838,7 +836,7 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
   std::size_t m_sizeA;
   std::size_t m_sizeB;
 
-  void updateBufferSizes() {
+  EIGEN_DEVICE_FUNC void updateBufferSizes() {
     const auto kc = static_cast<std::size_t>(this->m_kc);
     m_sizeA = static_cast<std::size_t>(this->m_mc) * kc;
     m_sizeB = kc * static_cast<std::size_t>(this->m_nc);

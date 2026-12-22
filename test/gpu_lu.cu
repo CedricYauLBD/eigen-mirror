@@ -19,7 +19,8 @@
 // on general (non-symmetric) invertible matrices
 template <typename MatrixType>
 struct partial_piv_lu_kernel {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -31,7 +32,8 @@ struct partial_piv_lu_kernel {
 
 template <typename MatrixType>
 struct full_piv_lu_kernel {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -43,7 +45,8 @@ struct full_piv_lu_kernel {
 
 template <typename MatrixType>
 struct partial_piv_lu_solve_kernel {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -56,7 +59,8 @@ struct partial_piv_lu_solve_kernel {
 
 template <typename MatrixType>
 struct full_piv_lu_solve_kernel {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -69,7 +73,8 @@ struct full_piv_lu_solve_kernel {
 
 template <typename MatrixType>
 struct matrix_inverse_via_lu_kernel {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -140,9 +145,11 @@ EIGEN_DECLARE_TEST(gpu_lu) {
     generate_invertible_inputs<Matrix<float, 5, 5>>(nthreads, in);
     CALL_SUBTEST_2((run_and_compare_to_gpu(partial_piv_lu_solve_kernel<Matrix<float, 5, 5>>(), nthreads, in, out)));
     generate_invertible_inputs<Matrix<double, 5, 5>>(nthreads, in_d);
-    CALL_SUBTEST_2((run_and_compare_to_gpu(partial_piv_lu_solve_kernel<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
+    CALL_SUBTEST_2(
+        (run_and_compare_to_gpu(partial_piv_lu_solve_kernel<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
     generate_invertible_inputs<Matrix<Eigen::half, 5, 5>>(nthreads, in_h);
-    CALL_SUBTEST_2((run_and_compare_to_gpu(partial_piv_lu_solve_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
+    CALL_SUBTEST_2(
+        (run_and_compare_to_gpu(partial_piv_lu_solve_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
 
     generate_invertible_inputs<Matrix2f>(nthreads, in);
     CALL_SUBTEST_3(run_and_compare_to_gpu(full_piv_lu_kernel<Matrix2f>(), nthreads, in, out));
@@ -168,7 +175,8 @@ EIGEN_DECLARE_TEST(gpu_lu) {
     generate_invertible_inputs<Matrix<double, 5, 5>>(nthreads, in_d);
     CALL_SUBTEST_4((run_and_compare_to_gpu(full_piv_lu_solve_kernel<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
     generate_invertible_inputs<Matrix<Eigen::half, 5, 5>>(nthreads, in_h);
-    CALL_SUBTEST_4((run_and_compare_to_gpu(full_piv_lu_solve_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
+    CALL_SUBTEST_4(
+        (run_and_compare_to_gpu(full_piv_lu_solve_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
 
     generate_invertible_inputs<Matrix2f>(nthreads, in);
     CALL_SUBTEST_5(run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix2f>(), nthreads, in, out));
@@ -179,8 +187,10 @@ EIGEN_DECLARE_TEST(gpu_lu) {
     generate_invertible_inputs<Matrix<float, 5, 5>>(nthreads, in);
     CALL_SUBTEST_5((run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix<float, 5, 5>>(), nthreads, in, out)));
     generate_invertible_inputs<Matrix<double, 5, 5>>(nthreads, in_d);
-    CALL_SUBTEST_5((run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
+    CALL_SUBTEST_5(
+        (run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
     generate_invertible_inputs<Matrix<Eigen::half, 5, 5>>(nthreads, in_h);
-    CALL_SUBTEST_5((run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
+    CALL_SUBTEST_5(
+        (run_and_compare_to_gpu(matrix_inverse_via_lu_kernel<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
   }
 }

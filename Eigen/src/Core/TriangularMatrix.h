@@ -569,7 +569,7 @@ class TriangularBase : public EigenBase<Derived> {
 #ifdef EIGEN_INTERNAL_DEBUGGING
   EIGEN_DEVICE_FUNC void check_coordinates_internal(Index row, Index col) const { check_coordinates(row, col); }
 #else
- EIGEN_DEVICE_FUNC void check_coordinates_internal(Index, Index) const {}
+  EIGEN_DEVICE_FUNC void check_coordinates_internal(Index, Index) const {}
 #endif
 };
 
@@ -1431,7 +1431,8 @@ namespace internal {
 template <bool UseTriangularAssignmentLoop>
 struct triangular_product_assignment_dispatcher {
   template <typename DstXprType, typename SrcXprType, typename Functor, typename Scalar>
-  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src, const Functor&, const Scalar& alpha, bool beta) {
+  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src, const Functor&, const Scalar& alpha,
+                                    bool beta) {
     if (!beta) {
       Index dstRows = src.rows();
       Index dstCols = src.cols();

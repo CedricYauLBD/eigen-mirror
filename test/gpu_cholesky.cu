@@ -19,13 +19,15 @@
 // positive-definite (and, for BunchKaufman, indefinite) matrices
 template <typename MatrixType>
 struct llt_reconstruct {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A_raw(in + offset);
 
     MatrixType A = A_raw * A_raw.transpose();
-    A.diagonal().array() += typename MatrixType::Scalar(static_cast<typename NumTraits<typename MatrixType::Scalar>::Real>(MatrixType::RowsAtCompileTime));
+    A.diagonal().array() += typename MatrixType::Scalar(
+        static_cast<typename NumTraits<typename MatrixType::Scalar>::Real>(MatrixType::RowsAtCompileTime));
 
     Map<MatrixType> C(out + offset);
     C = A.llt().reconstructedMatrix();
@@ -34,13 +36,15 @@ struct llt_reconstruct {
 
 template <typename MatrixType>
 struct ldlt_reconstruct {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A_raw(in + offset);
 
     MatrixType A = A_raw * A_raw.transpose();
-    A.diagonal().array() += typename MatrixType::Scalar(static_cast<typename NumTraits<typename MatrixType::Scalar>::Real>(MatrixType::RowsAtCompileTime));
+    A.diagonal().array() += typename MatrixType::Scalar(
+        static_cast<typename NumTraits<typename MatrixType::Scalar>::Real>(MatrixType::RowsAtCompileTime));
 
     Map<MatrixType> C(out + offset);
     C = A.ldlt().reconstructedMatrix();
@@ -49,7 +53,8 @@ struct ldlt_reconstruct {
 
 template <typename MatrixType>
 struct bunch_kaufman_reconstruct {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A_raw(in + offset);
@@ -63,7 +68,8 @@ struct bunch_kaufman_reconstruct {
 
 template <typename MatrixType>
 struct llt_solve {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A_raw(in + offset);
@@ -115,7 +121,8 @@ EIGEN_DECLARE_TEST(gpu_cholesky) {
     CALL_SUBTEST_3(run_and_compare_to_gpu(bunch_kaufman_reconstruct<Matrix4f>(), nthreads, in, out));
     CALL_SUBTEST_3((run_and_compare_to_gpu(bunch_kaufman_reconstruct<Matrix<float, 5, 5>>(), nthreads, in, out)));
     CALL_SUBTEST_3((run_and_compare_to_gpu(bunch_kaufman_reconstruct<Matrix<double, 5, 5>>(), nthreads, in_d, out_d)));
-    CALL_SUBTEST_3((run_and_compare_to_gpu(bunch_kaufman_reconstruct<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
+    CALL_SUBTEST_3(
+        (run_and_compare_to_gpu(bunch_kaufman_reconstruct<Matrix<Eigen::half, 5, 5>>(), nthreads, in_h, out_h)));
 
     CALL_SUBTEST_4(run_and_compare_to_gpu(llt_solve<Matrix2f>(), nthreads, in, out));
     CALL_SUBTEST_4(run_and_compare_to_gpu(llt_solve<Matrix3f>(), nthreads, in, out));

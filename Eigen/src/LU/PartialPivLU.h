@@ -370,8 +370,8 @@ namespace internal {
 template <int K, int Size, bool Last = (K == Size - 1)>
 struct unrolled_partial_lu_step {
   template <typename MatrixTypeRef, typename PivIndex>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(MatrixTypeRef& lu, PivIndex* row_transpositions, PivIndex& nb_transpositions,
-                                      Index& first_zero_pivot) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(MatrixTypeRef& lu, PivIndex* row_transpositions,
+                                                        PivIndex& nb_transpositions, Index& first_zero_pivot) {
     using Scalar = typename MatrixTypeRef::Scalar;
     using Scoring = scalar_score_coeff_op<Scalar>;
     using Score = typename Scoring::result_type;
@@ -401,7 +401,7 @@ template <int K, int Size>
 struct unrolled_partial_lu_step<K, Size, /*Last=*/true> {
   template <typename MatrixTypeRef, typename PivIndex>
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(MatrixTypeRef& lu, PivIndex* row_transpositions, PivIndex&,
-                                      Index& first_zero_pivot) {
+                                                        Index& first_zero_pivot) {
     using Scoring = scalar_score_coeff_op<typename MatrixTypeRef::Scalar>;
     row_transpositions[K] = PivIndex(K);
     if (numext::is_exactly_zero(Scoring()(lu.coeff(K, K))) && first_zero_pivot == -1) first_zero_pivot = K;
@@ -420,8 +420,8 @@ struct unrolled_partial_lu {
 template <int Size>
 struct unrolled_partial_lu<true, Size> {
   template <typename MatrixTypeRef, typename PivIndex>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(MatrixTypeRef& lu, PivIndex* row_transpositions, PivIndex& nb_transpositions,
-                                      Index& first_zero_pivot) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(MatrixTypeRef& lu, PivIndex* row_transpositions,
+                                                        PivIndex& nb_transpositions, Index& first_zero_pivot) {
     nb_transpositions = 0;
     first_zero_pivot = -1;
     unrolled_partial_lu_step<0, Size>::run(lu, row_transpositions, nb_transpositions, first_zero_pivot);
@@ -514,8 +514,7 @@ struct generic_partial_lu_impl {
 
       // Skip the trailing update for rectangular panels with no remaining columns.
       if (rrows > 0 && rcols > 0)
-        lu.bottomRightCorner(internal::VariableAndFixedInt<RRows>(rrows),
-                             internal::VariableAndFixedInt<RCols>(rcols))
+        lu.bottomRightCorner(internal::VariableAndFixedInt<RRows>(rrows), internal::VariableAndFixedInt<RCols>(rcols))
             .noalias() -= lu.col(k).tail(internal::VariableAndFixedInt<RRows>(rrows)) *
                           lu.row(k).tail(internal::VariableAndFixedInt<RCols>(rcols));
     }
@@ -706,22 +705,22 @@ PartialPivLU<MatrixType, PermutationIndex>::determinant() const {
 }
 
 template <typename MatrixType, typename PermutationIndex>
-typename PartialPivLU<MatrixType, PermutationIndex>::RealScalar
-EIGEN_DEVICE_FUNC PartialPivLU<MatrixType, PermutationIndex>::absDeterminant() const {
+typename PartialPivLU<MatrixType, PermutationIndex>::RealScalar EIGEN_DEVICE_FUNC
+PartialPivLU<MatrixType, PermutationIndex>::absDeterminant() const {
   eigen_assert(m_isInitialized && "PartialPivLU is not initialized.");
   return internal::scaled_prod(m_lu.diagonal()).abs();
 }
 
 template <typename MatrixType, typename PermutationIndex>
-typename PartialPivLU<MatrixType, PermutationIndex>::RealScalar
-EIGEN_DEVICE_FUNC PartialPivLU<MatrixType, PermutationIndex>::logAbsDeterminant() const {
+typename PartialPivLU<MatrixType, PermutationIndex>::RealScalar EIGEN_DEVICE_FUNC
+PartialPivLU<MatrixType, PermutationIndex>::logAbsDeterminant() const {
   eigen_assert(m_isInitialized && "PartialPivLU is not initialized.");
   return internal::log_abs_prod(m_lu.diagonal());
 }
 
 template <typename MatrixType, typename PermutationIndex>
-typename PartialPivLU<MatrixType, PermutationIndex>::Scalar
-EIGEN_DEVICE_FUNC PartialPivLU<MatrixType, PermutationIndex>::signDeterminant() const {
+typename PartialPivLU<MatrixType, PermutationIndex>::Scalar EIGEN_DEVICE_FUNC
+PartialPivLU<MatrixType, PermutationIndex>::signDeterminant() const {
   eigen_assert(m_isInitialized && "PartialPivLU is not initialized.");
   return Scalar(m_det_p) * m_lu.diagonal().array().sign().prod();
 }

@@ -214,7 +214,8 @@ class IndexedViewImpl<XprType, RowIndices, ColIndices, StorageKind, true>
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(IndexedViewImpl)
 
   template <typename T0, typename T1>
-  EIGEN_DEVICE_FUNC IndexedViewImpl(XprType& xpr, const T0& rowIndices, const T1& colIndices) : Base(xpr, rowIndices, colIndices) {
+  EIGEN_DEVICE_FUNC IndexedViewImpl(XprType& xpr, const T0& rowIndices, const T1& colIndices)
+      : Base(xpr, rowIndices, colIndices) {
     // A stride is increment * nested stride, the offset between two consecutive indices. Only where the view has two
     // indices along that dimension is it a difference of offsets of the nested expression, and so an Index.
     EIGEN_IF_CONSTEXPR (index_narrower_than_ptrdiff) {
@@ -236,9 +237,13 @@ class IndexedViewImpl<XprType, RowIndices, ColIndices, StorageKind, true>
     return IndexedViewHelper<ColIndices>::incr(this->colIndices());
   }
 
-  EIGEN_DEVICE_FUNC Index innerIncrement() const { return traits<Derived>::IsRowMajor ? colIncrement() : rowIncrement(); }
+  EIGEN_DEVICE_FUNC Index innerIncrement() const {
+    return traits<Derived>::IsRowMajor ? colIncrement() : rowIncrement();
+  }
 
-  EIGEN_DEVICE_FUNC Index outerIncrement() const { return traits<Derived>::IsRowMajor ? rowIncrement() : colIncrement(); }
+  EIGEN_DEVICE_FUNC Index outerIncrement() const {
+    return traits<Derived>::IsRowMajor ? rowIncrement() : colIncrement();
+  }
 
   using ScalarWithConstIfNotLvalue =
       std::conditional_t<is_lvalue<XprType>::value, std::decay_t<typename XprType::Scalar>,

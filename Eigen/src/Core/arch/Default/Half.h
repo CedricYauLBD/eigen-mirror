@@ -368,15 +368,33 @@ struct numeric_limits_half_impl {
   // detect tininess in the same way for all operations in radix two"
   static constexpr const bool tinyness_before = std::numeric_limits<float>::tinyness_before;
 
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half(min)() { return Eigen::half_impl::raw_uint16_to_half(0x0400); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half lowest() { return Eigen::half_impl::raw_uint16_to_half(0xfbff); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half(max)() { return Eigen::half_impl::raw_uint16_to_half(0x7bff); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half epsilon() { return Eigen::half_impl::raw_uint16_to_half(0x1400); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half round_error() { return Eigen::half_impl::raw_uint16_to_half(0x3800); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half infinity() { return Eigen::half_impl::raw_uint16_to_half(0x7c00); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half quiet_NaN() { return Eigen::half_impl::raw_uint16_to_half(0x7e00); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half signaling_NaN() { return Eigen::half_impl::raw_uint16_to_half(0x7d00); }
-  static _EIGEN_MAYBE_CONSTEXPR Eigen::half denorm_min() { return Eigen::half_impl::raw_uint16_to_half(0x0001); }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half(min)() {
+    return Eigen::half_impl::raw_uint16_to_half(0x0400);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half lowest() {
+    return Eigen::half_impl::raw_uint16_to_half(0xfbff);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half(max)() {
+    return Eigen::half_impl::raw_uint16_to_half(0x7bff);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half epsilon() {
+    return Eigen::half_impl::raw_uint16_to_half(0x1400);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half round_error() {
+    return Eigen::half_impl::raw_uint16_to_half(0x3800);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half infinity() {
+    return Eigen::half_impl::raw_uint16_to_half(0x7c00);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half quiet_NaN() {
+    return Eigen::half_impl::raw_uint16_to_half(0x7e00);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half signaling_NaN() {
+    return Eigen::half_impl::raw_uint16_to_half(0x7d00);
+  }
+  static EIGEN_DEVICE_FUNC _EIGEN_MAYBE_CONSTEXPR Eigen::half denorm_min() {
+    return Eigen::half_impl::raw_uint16_to_half(0x0001);
+  }
 };
 
 // Redundant out-of-class definitions are required pre-C++17 but deprecated since.

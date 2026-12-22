@@ -93,7 +93,7 @@ EIGEN_DEVICE_FUNC EIGEN_CONSTEXPR auto reduction_shuffle_mask() {
 }
 #endif  // defined(EIGEN_USE_GPU) && defined(EIGEN_GPUCC)
 
-#ifdef EIGEN_GPU_COMPILE_PHASE
+#if defined(EIGEN_USE_GPU) && defined(EIGEN_GPU_COMPILE_PHASE)
 template <typename T>
 __device__ EIGEN_ALWAYS_INLINE T reduction_shuffle_down(T value, int offset) {
 #if defined(EIGEN_HIPCC)
@@ -165,7 +165,7 @@ __device__ inline void atomicReduce(Packet4h2* output, Packet4h2 accum, R& reduc
     atomicReduce(houtput + i, *(haccum + i), reducer);
   }
 }
-#endif  // EIGEN_GPU_COMPILE_PHASE
+#endif  // defined(EIGEN_USE_GPU) && defined(EIGEN_GPU_COMPILE_PHASE)
 
 #if defined(EIGEN_USE_GPU) && defined(EIGEN_GPUCC)
 template <>

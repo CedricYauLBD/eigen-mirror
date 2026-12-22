@@ -47,9 +47,9 @@ struct general_matrix_matrix_triangular_product<Index, LhsScalar, LhsStorageOrde
                                                 Version> {
   using ResScalar = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar>::ReturnType;
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(Index size, Index depth, const LhsScalar* lhs, Index lhsStride,
-                                      const RhsScalar* rhs, Index rhsStride, ResScalar* res, Index resIncr,
-                                      Index resStride, const ResScalar& alpha,
-                                      level3_blocking<RhsScalar, LhsScalar>& blocking) {
+                                                        const RhsScalar* rhs, Index rhsStride, ResScalar* res,
+                                                        Index resIncr, Index resStride, const ResScalar& alpha,
+                                                        level3_blocking<RhsScalar, LhsScalar>& blocking) {
     general_matrix_matrix_triangular_product<Index, RhsScalar, RhsStorageOrder == RowMajor ? ColMajor : RowMajor,
                                              ConjugateRhs, LhsScalar, LhsStorageOrder == RowMajor ? ColMajor : RowMajor,
                                              ConjugateLhs, ColMajor, ResInnerStride,
@@ -67,9 +67,9 @@ struct general_matrix_matrix_triangular_product<Index, LhsScalar, LhsStorageOrde
   using ResScalar = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar>::ReturnType;
   // Inlining into callers' loops can accumulate the packing buffers' stack allocations.
   EIGEN_DEVICE_FUNC static EIGEN_DONT_INLINE void run(Index size, Index depth, const LhsScalar* lhs_, Index lhsStride,
-                                             const RhsScalar* rhs_, Index rhsStride, ResScalar* res_, Index resIncr,
-                                             Index resStride, const ResScalar& alpha,
-                                             level3_blocking<LhsScalar, RhsScalar>& blocking) {
+                                                      const RhsScalar* rhs_, Index rhsStride, ResScalar* res_,
+                                                      Index resIncr, Index resStride, const ResScalar& alpha,
+                                                      level3_blocking<LhsScalar, RhsScalar>& blocking) {
     if (size == 0) {
       return;
     }
@@ -158,8 +158,8 @@ struct tribb_kernel {
   using ResScalar = typename Traits::ResScalar;
 
   enum { BlockSize = meta_least_common_multiple<plain_enum_max(mr, nr), plain_enum_min(mr, nr)>::value };
-  EIGEN_DEVICE_FUNC void operator()(ResScalar* res_, Index resIncr, Index resStride, const LhsScalar* blockA, const RhsScalar* blockB,
-                  Index size, Index depth, const ResScalar& alpha) const {
+  EIGEN_DEVICE_FUNC void operator()(ResScalar* res_, Index resIncr, Index resStride, const LhsScalar* blockA,
+                                    const RhsScalar* blockB, Index size, Index depth, const ResScalar& alpha) const {
     using ResMapper = blas_data_mapper<ResScalar, Index, ColMajor, Unaligned, ResInnerStride>;
     using BufferMapper = blas_data_mapper<ResScalar, Index, ColMajor, Unaligned>;
     using BufferGebp = gebp_kernel<LhsScalar, RhsScalar, Index, BufferMapper, mr, nr, ConjLhs, ConjRhs>;
@@ -225,7 +225,8 @@ struct general_product_to_triangular_selector;
 
 template <typename MatrixType, typename ProductType, int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, true> {
-  EIGEN_DEVICE_FUNC static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
+  EIGEN_DEVICE_FUNC static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha,
+                                    bool beta) {
     using Scalar = typename MatrixType::Scalar;
 
     using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
@@ -296,7 +297,8 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
 
 template <typename MatrixType, typename ProductType, int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, false> {
-  EIGEN_DEVICE_FUNC static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
+  EIGEN_DEVICE_FUNC static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha,
+                                    bool beta) {
     using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
     using LhsBlasTraits = internal::blas_traits<Lhs>;
     using ActualLhs = typename LhsBlasTraits::DirectLinearAccessType;

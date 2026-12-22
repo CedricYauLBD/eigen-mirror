@@ -398,8 +398,8 @@ struct ldlt_inplace<Lower> {
   // diagonal that is entirely zero, which offers no pivot and leaves the matrix either zero or indefinite. Otherwise
   // it copies the diagonal into temp, where factor_panel() expects it.
   template <typename MatrixType, typename TranspositionType, typename Workspace>
-  EIGEN_DEVICE_FUNC static bool factor_trivial(const MatrixType& mat, TranspositionType& transpositions, Workspace& temp,
-                             SignMatrix& sign, bool& ret) {
+  EIGEN_DEVICE_FUNC static bool factor_trivial(const MatrixType& mat, TranspositionType& transpositions,
+                                               Workspace& temp, SignMatrix& sign, bool& ret) {
     using Scalar = typename MatrixType::Scalar;
     using RealScalar = typename MatrixType::RealScalar;
     const Index size = mat.rows();
@@ -435,8 +435,8 @@ struct ldlt_inplace<Lower> {
   // instead, as LAPACK's xPSTRF does: on a semidefinite matrix it takes every positive pivot before a negative one at
   // the rounding level of S_k, where max |diag(S_k)| can pick the negative one first.
   template <bool PivotOnLargestValue = false, typename MatrixType, typename TranspositionType, typename Workspace>
-  EIGEN_DEVICE_FUNC static bool factor_panel(MatrixType& mat, Index k0, Index kb, TranspositionType& transpositions, Workspace& temp,
-                           SignMatrix& sign) {
+  EIGEN_DEVICE_FUNC static bool factor_panel(MatrixType& mat, Index k0, Index kb, TranspositionType& transpositions,
+                                             Workspace& temp, SignMatrix& sign) {
     using Scalar = typename MatrixType::Scalar;
     using RealScalar = typename MatrixType::RealScalar;
     using IndexType = typename TranspositionType::StorageIndex;
@@ -512,7 +512,8 @@ struct ldlt_inplace<Lower> {
   }
 
   template <typename MatrixType, typename TranspositionType, typename Workspace>
-  EIGEN_DEVICE_FUNC static bool unblocked(MatrixType& mat, TranspositionType& transpositions, Workspace& temp, SignMatrix& sign) {
+  EIGEN_DEVICE_FUNC static bool unblocked(MatrixType& mat, TranspositionType& transpositions, Workspace& temp,
+                                          SignMatrix& sign) {
     EIGEN_INTERNAL_ASSERT_SQUARE(mat);
     bool ret = true;
     if (factor_trivial(mat, transpositions, temp, sign, ret)) return ret;
@@ -522,8 +523,8 @@ struct ldlt_inplace<Lower> {
   // Blocked (level-3) variant, with the panel/trailing-update structure of LAPACK's xPSTRF: each panel is factored
   // by factor_panel(), then a single product applies it to the trailing Schur complement, A22 -= L21 D L21^*.
   template <typename MatrixType, typename TranspositionType, typename Workspace, typename BlockWorkspace>
-  EIGEN_DEVICE_FUNC static bool blocked(MatrixType& mat, TranspositionType& transpositions, Workspace& temp, BlockWorkspace& workspace,
-                      SignMatrix& sign) {
+  EIGEN_DEVICE_FUNC static bool blocked(MatrixType& mat, TranspositionType& transpositions, Workspace& temp,
+                                        BlockWorkspace& workspace, SignMatrix& sign) {
     EIGEN_INTERNAL_ASSERT_SQUARE(mat);
     const Index size = mat.rows();
     const Index nb = ldlt_blocksize<MatrixType>(size);
@@ -573,7 +574,7 @@ struct ldlt_inplace<Lower> {
   // requirement for intermediate storage and improve accuracy
   template <typename MatrixType, typename WDerived>
   EIGEN_DEVICE_FUNC static bool updateInPlace(MatrixType& mat, MatrixBase<WDerived>& w,
-                            const typename MatrixType::RealScalar& sigma = 1) {
+                                              const typename MatrixType::RealScalar& sigma = 1) {
     using Scalar = typename MatrixType::Scalar;
     using RealScalar = typename MatrixType::RealScalar;
 
@@ -632,8 +633,9 @@ struct ldlt_inplace<Upper> {
   }
 
   template <typename MatrixType, typename TranspositionType, typename Workspace, typename BlockWorkspace>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool blocked(MatrixType& mat, TranspositionType& transpositions, Workspace& temp,
-                                          BlockWorkspace& workspace, SignMatrix& sign) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool blocked(MatrixType& mat, TranspositionType& transpositions,
+                                                            Workspace& temp, BlockWorkspace& workspace,
+                                                            SignMatrix& sign) {
     Transpose<MatrixType> matt(mat);
     return ldlt_inplace<Lower>::blocked(matt, transpositions, temp, workspace, sign);
   }

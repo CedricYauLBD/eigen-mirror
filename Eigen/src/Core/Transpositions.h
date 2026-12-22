@@ -99,7 +99,9 @@ class TranspositionsBase {
   }
 
   /** \returns the transpose transformation */
-  EIGEN_DEVICE_FUNC inline Transpose<TranspositionsBase> transpose() const { return Transpose<TranspositionsBase>(derived()); }
+  EIGEN_DEVICE_FUNC inline Transpose<TranspositionsBase> transpose() const {
+    return Transpose<TranspositionsBase>(derived());
+  }
 
   /** \returns the adjoint transformation. Its matrix is a real permutation, so this equals transpose() and inverse().
    */
@@ -205,7 +207,9 @@ class Transpositions
   /** Constructs an uninitialized permutation matrix of given size, whose largest index size - 1 must fit \c
    * StorageIndex.
    */
-  EIGEN_DEVICE_FUNC inline Transpositions(Index size) : m_indices(size) { internal::check_permutation_size<StorageIndex>(size); }
+  EIGEN_DEVICE_FUNC inline Transpositions(Index size) : m_indices(size) {
+    internal::check_permutation_size<StorageIndex>(size);
+  }
 
   /** const version of indices(). */
   EIGEN_DEVICE_FUNC const IndicesType& indices() const { return m_indices; }

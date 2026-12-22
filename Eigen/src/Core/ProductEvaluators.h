@@ -2266,16 +2266,16 @@ struct diagonal_product_evaluator_base : evaluator_base<Derived> {
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
-                                                     std::true_type) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin,
+                                                                       Index count, std::true_type) const {
     return internal::pmul(
         mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),
         internal::pset1<PacketType>(m_diagImpl.coeff(id)));
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin, Index count,
-                                                     std::false_type) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet_segment_impl(Index row, Index col, Index id, Index begin,
+                                                                       Index count, std::false_type) const {
     enum { DiagonalPacketLoadMode = plain_enum_min(LoadMode, int(evaluator<DiagonalType>::Alignment)) };
     return internal::pmul(
         mat_packet_segment<LoadMode, PacketType>(row, col, begin, count, bool_constant<bool(SameStorageOrder_)>()),

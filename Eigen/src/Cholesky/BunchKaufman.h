@@ -494,7 +494,8 @@ struct bunch_kaufman_magnitude<true> {
  * with LastOnTies. Eigen's LAPACK library computes xSYTRF with UPLO = 'U' as the lower factorization of the reversed
  * matrix J A J, where IxAMAX's first of equal candidates is the last. */
 template <bool LastOnTies = false, typename VectorType>
-EIGEN_DEVICE_FUNC typename NumTraits<typename VectorType::Scalar>::Real bunch_kaufman_max(const VectorType& v, Index* index = nullptr) {
+EIGEN_DEVICE_FUNC typename NumTraits<typename VectorType::Scalar>::Real bunch_kaufman_max(const VectorType& v,
+                                                                                          Index* index = nullptr) {
   using Magnitude = bunch_kaufman_magnitude<NumTraits<typename VectorType::Scalar>::IsComplex>;
   if (index == nullptr) return Magnitude::run(v).maxCoeff();
   EIGEN_IF_CONSTEXPR (LastOnTies) {
@@ -520,7 +521,8 @@ struct bunch_kaufman<Lower> {
   // Returns 0 on success, or the (1-based) index of the first exactly-zero pivot encountered.
   // LastOnTies takes the last of equal pivot candidates rather than the first; see bunch_kaufman_max.
   template <bool LastOnTies = false, typename MatrixType, typename TranspositionType, typename SubDiagType>
-  EIGEN_DEVICE_FUNC static Index unblocked(MatrixType& mat, TranspositionType& transpositions, SubDiagType& subdiag, Index k0 = 0) {
+  EIGEN_DEVICE_FUNC static Index unblocked(MatrixType& mat, TranspositionType& transpositions, SubDiagType& subdiag,
+                                           Index k0 = 0) {
     using Scalar = typename MatrixType::Scalar;
     using RealScalar = typename MatrixType::RealScalar;
     using StorageIndex = typename TranspositionType::StorageIndex;
@@ -722,8 +724,8 @@ struct bunch_kaufman<Lower> {
   // a single level-3 (triangular) matrix product. Returns the number kb (<= nb) of columns factorized.
   template <bool LastOnTies = false, typename MatrixType, typename WorkspaceType, typename TranspositionType,
             typename SubDiagType>
-  EIGEN_DEVICE_FUNC static Index partial_factor(MatrixType& mat, Index k0, Index nb, WorkspaceType& W, TranspositionType& transpositions,
-                              SubDiagType& subdiag, Index& info) {
+  EIGEN_DEVICE_FUNC static Index partial_factor(MatrixType& mat, Index k0, Index nb, WorkspaceType& W,
+                                                TranspositionType& transpositions, SubDiagType& subdiag, Index& info) {
     using Scalar = typename MatrixType::Scalar;
     using RealScalar = typename MatrixType::RealScalar;
     using StorageIndex = typename TranspositionType::StorageIndex;
@@ -860,7 +862,7 @@ struct bunch_kaufman<Lower> {
   template <bool LastOnTies = false, typename MatrixType, typename TranspositionType, typename SubDiagType,
             typename WorkspaceType>
   EIGEN_DEVICE_FUNC static Index blocked(MatrixType& mat, TranspositionType& transpositions, SubDiagType& subdiag,
-                       WorkspaceType& workspace) {
+                                         WorkspaceType& workspace) {
     const Index n = mat.rows();
     const Index nb = bunch_kaufman_blocksize<typename MatrixType::Scalar>();
     if (nb < 2 || n <= nb) return unblocked<LastOnTies>(mat, transpositions, subdiag, 0);
@@ -998,8 +1000,9 @@ EIGEN_DEVICE_FUNC void BunchKaufman<MatrixType, UpLo_>::solveInPlaceD(MatrixBase
 // artifact of d22/d21 overflowing -- the criterion bounds |d22| only against its own row -- and
 // det(D_k) = -|d21|^2 to within that same bound there.
 template <typename MatrixType, int UpLo_>
-EIGEN_DEVICE_FUNC typename BunchKaufman<MatrixType, UpLo_>::RealScalar BunchKaufman<MatrixType, UpLo_>::scaledBlockDeterminant(
-    const RealScalar& d11, const RealScalar& d22, const RealScalar& d21) {
+EIGEN_DEVICE_FUNC typename BunchKaufman<MatrixType, UpLo_>::RealScalar
+BunchKaufman<MatrixType, UpLo_>::scaledBlockDeterminant(const RealScalar& d11, const RealScalar& d22,
+                                                        const RealScalar& d21) {
   const RealScalar q = (d11 / d21) * (d22 / d21);
   return (q > RealScalar(-1) && q < RealScalar(1)) ? q - RealScalar(1) : RealScalar(-1);
 }
@@ -1039,7 +1042,8 @@ EIGEN_DEVICE_FUNC void BunchKaufman<MatrixType, UpLo_>::computeInertia() {
  * upper variant) of \a a. */
 template <typename MatrixType, int UpLo_>
 template <typename InputType>
-EIGEN_DEVICE_FUNC BunchKaufman<MatrixType, UpLo_>& BunchKaufman<MatrixType, UpLo_>::compute(const EigenBase<InputType>& a) {
+EIGEN_DEVICE_FUNC BunchKaufman<MatrixType, UpLo_>& BunchKaufman<MatrixType, UpLo_>::compute(
+    const EigenBase<InputType>& a) {
   EIGEN_INTERNAL_ASSERT_SQUARE(a);
   m_matrix = a.derived();
   return computeInPlace();

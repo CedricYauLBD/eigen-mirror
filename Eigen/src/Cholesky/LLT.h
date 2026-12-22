@@ -323,7 +323,7 @@ struct llt_inplace;
 
 template <typename MatrixType, typename VectorType>
 EIGEN_DEVICE_FUNC static Index llt_rank_update_lower(MatrixType& mat, const VectorType& vec,
-                                   const typename MatrixType::RealScalar& sigma) {
+                                                     const typename MatrixType::RealScalar& sigma) {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
   using ColXpr = typename MatrixType::ColXpr;

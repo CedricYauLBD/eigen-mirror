@@ -593,7 +593,7 @@ struct kernel_retval<FullPivLU<MatrixType_, PermutationIndex_>>
   static constexpr int MaxSmallDimAtCompileTime =
       min_size_prefer_fixed(MatrixType::MaxColsAtCompileTime, MatrixType::MaxRowsAtCompileTime);
 
-  explicit kernel_retval(const DecompositionType& dec)
+  EIGEN_DEVICE_FUNC explicit kernel_retval(const DecompositionType& dec)
       : m_dec(dec), m_rank(dec.rank()), m_cols(m_rank == dec.cols() ? 1 : dec.cols() - m_rank) {}
 
   EIGEN_DEVICE_FUNC Index rows() const { return m_dec.cols(); }

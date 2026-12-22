@@ -124,7 +124,9 @@ class SolverBase : public EigenBase<Derived> {
    *
    * \sa adjoint(), solve()
    */
-  EIGEN_DEVICE_FUNC inline const ConstTransposeReturnType transpose() const { return ConstTransposeReturnType(derived()); }
+  EIGEN_DEVICE_FUNC inline const ConstTransposeReturnType transpose() const {
+    return ConstTransposeReturnType(derived());
+  }
 
   /** \internal the return type of adjoint() */
   using AdjointReturnType =

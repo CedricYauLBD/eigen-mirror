@@ -246,16 +246,17 @@ struct gebp_kernel_overwrites<Gebp, std::enable_if_t<Gebp::CanOverwrite>> : std:
 // Whether an overwriting kernel should overwrite a rows x cols x depth product rather than have the driver zero the
 // result first: Gebp::overwrite_pays where the kernel declares it, true otherwise.
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(int, Index rows, Index cols, Index depth,
-                                                  decltype(Gebp::overwrite_pays(rows, cols, depth))* = nullptr) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(int, Index rows, Index cols, Index depth,
+                                                                    decltype(Gebp::overwrite_pays(rows, cols,
+                                                                                                  depth))* = nullptr) {
   return Gebp::overwrite_pays(rows, cols, depth);
 }
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(long, Index, Index, Index) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(long, Index, Index, Index) {
   return true;
 }
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays(Index rows, Index cols, Index depth) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays(Index rows, Index cols, Index depth) {
   return gebp_overwrite_pays_impl<Gebp>(0, rows, cols, depth);
 }
 
@@ -347,8 +348,8 @@ void evaluateProductBlockingSizesHeuristicForSme(Index& k, Index& m, Index& n) {
 // After reserving the result tile, both panels share the same depth. Budget per depth step
 // so neither panel's full byte count has to fit in Index, even for overlapping input columns.
 template <typename FixedScalar, typename PanelScalar, typename Index>
-EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::size_t result_bytes, Index depth,
-                                              Index fixed_width) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::size_t result_bytes,
+                                                                Index depth, Index fixed_width) {
   if (cache_bytes <= 0 || depth <= 0 || static_cast<std::size_t>(cache_bytes) <= result_bytes) return 0;
   using Size = std::common_type_t<std::size_t, Index>;
   const Size budget = (static_cast<Size>(cache_bytes) - result_bytes) / static_cast<Size>(depth);
@@ -785,7 +786,8 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, LaneIdType) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b,
+                                                         AccPacketType& c, LaneIdType) {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     c = cj.pmadd(a, b, c);
@@ -860,16 +862,16 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
     dest = pset1<RhsPacketType>(*b);
   }
 
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
     pbroadcast4(b, dest[0], dest[1], dest[2], dest[3]);
   }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const {
     loadRhsQuad_impl(b, dest, bool_constant<RhsPacketSize == 16>());
@@ -1480,8 +1482,8 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
   }
 
   template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename AccArray, typename RhsScalar>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset, LhsArray& A,
-                                      RhsPanelType& rhs_panel, AccArray& C) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset,
+                                                        LhsArray& A, RhsPanelType& rhs_panel, AccArray& C) {
     constexpr int lane = J % 4;
     EIGEN_IF_CONSTEXPR (lane == 0)
       traits.loadRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);

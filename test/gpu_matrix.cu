@@ -15,7 +15,8 @@
 // Basic coefficient-wise / elementwise matrix kernels
 template <typename MatrixType>
 struct matrix_square {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -26,7 +27,8 @@ struct matrix_square {
 
 template <typename MatrixType>
 struct matrix_cwise_product {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * 2 * MatrixType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + offset);
@@ -38,9 +40,11 @@ struct matrix_cwise_product {
 
 template <typename MatrixType>
 struct matrix_transpose {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
-    using TransposeType = Matrix<typename MatrixType::Scalar, MatrixType::ColsAtCompileTime, MatrixType::RowsAtCompileTime>;
+    using TransposeType =
+        Matrix<typename MatrixType::Scalar, MatrixType::ColsAtCompileTime, MatrixType::RowsAtCompileTime>;
     const int in_offset = i * MatrixType::MaxSizeAtCompileTime;
     const int out_offset = i * TransposeType::MaxSizeAtCompileTime;
     Map<const MatrixType> A(in + in_offset);
@@ -51,7 +55,8 @@ struct matrix_transpose {
 
 template <typename MatrixType>
 struct matrix_inverse {
-  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in, typename MatrixType::Scalar* out) const {
+  EIGEN_DEVICE_FUNC void operator()(int i, const typename MatrixType::Scalar* in,
+                                    typename MatrixType::Scalar* out) const {
     using namespace Eigen;
     const int offset = i * MatrixType::MaxSizeAtCompileTime;
     MatrixType A = Map<const MatrixType>(in + offset);
