@@ -71,6 +71,7 @@
 #include "src/ThreadPool/Barrier.h"
 #include "src/ThreadPool/NonBlockingThreadPool.h"
 #include "src/ThreadPool/ParallelBlocks.h"
+#include "src/ThreadPool/HelpedTasks.h"
 #include "src/ThreadPool/CoreThreadPoolDevice.h"
 #include "src/ThreadPool/ForkJoin.h"
 // IWYU pragma: end_exports

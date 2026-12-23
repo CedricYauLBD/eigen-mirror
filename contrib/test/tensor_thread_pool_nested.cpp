@@ -83,11 +83,12 @@ static void test_nested_parallel_for() {
   });
 }
 
-// Counts the calls to Schedule() that have not returned, and notes one that begins after `closed` is set.
+// Counts the calls to Schedule(), and those that have not returned, and notes one that begins after `closed` is set.
 struct TrackingPool : Eigen::ThreadPoolInterface {
   explicit TrackingPool(Eigen::ThreadPool& p) : pool(p) {}
   void Schedule(std::function<void()> fn) override {
     ++active;
+    ++calls;
     if (closed) late = true;
     std::this_thread::sleep_for(std::chrono::microseconds(100));
     pool.Schedule(std::move(fn));
@@ -97,7 +98,7 @@ struct TrackingPool : Eigen::ThreadPoolInterface {
   int CurrentThreadId() const override { return pool.CurrentThreadId(); }
 
   Eigen::ThreadPool& pool;
-  std::atomic<int> active{0};
+  std::atomic<int> active{0}, calls{0};
   std::atomic<bool> closed{false}, late{false};
 };
 
@@ -181,6 +182,46 @@ static void test_contraction_sharded_by_outer_dim() {
   }
 }
 
+// A long inner dimension is split into slices that depend on each other. The sizes choose between sharding by rows, by
+// columns and by both.
+static void test_contraction_with_dependent_slices() {
+  const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
+  const Index k = 1500;
+  for (const auto& size : {std::make_pair(1000, 40), std::make_pair(40, 1000), std::make_pair(200, 200)}) {
+    Tensor<float, 2> a(size.first, k), b(k, size.second);
+    a.setRandom();
+    b.setRandom();
+    const Tensor<float, 2> expected = a.contract(b, dims);
+    run_on_all_threads("contraction", [&](const ThreadPoolDevice& device) {
+      for (int repeat = 0; repeat < 5; ++repeat) {
+        Tensor<float, 2> c(size.first, size.second);
+        c.device(device) = a.contract(b, dims);
+        const Tensor<float, 0> error = (c - expected).abs().maximum();
+        VERIFY(error() < 1e-2f);
+      }
+    });
+  }
+}
+
+// A thread of the pool that evaluates a contraction shares the work with the others.
+static void test_contraction_uses_pool() {
+  const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
+  Tensor<float, 2> a(300, 300), b(300, 300), c(300, 300);
+  a.setConstant(1.0f);
+  b.setConstant(2.0f);
+  Eigen::ThreadPool pool(4);
+  TrackingPool tracker(pool);
+  const ThreadPoolDevice device(&tracker, 4);
+  Eigen::Notification done;
+  pool.Schedule([&]() {
+    c.device(device) = a.contract(b, dims);
+    done.Notify();
+  });
+  done.Wait();
+  VERIFY(tracker.calls > 0);
+  for (Index i = 0; i < c.size(); ++i) VERIFY_IS_EQUAL(c.data()[i], 600.0f);
+}
+
 EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_parallel_for());
   CALL_SUBTEST(test_nested_parallel_for());
@@ -190,4 +231,6 @@ EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_full_reduction());
   CALL_SUBTEST(test_contraction_sharded_by_inner_dim());
   CALL_SUBTEST(test_contraction_sharded_by_outer_dim());
+  CALL_SUBTEST(test_contraction_with_dependent_slices());
+  CALL_SUBTEST(test_contraction_uses_pool());
 }
