@@ -65,19 +65,29 @@ namespace Eigen {
       return *this;                                                                                                  \
     }                                                                                                                \
                                                                                                                      \
+    /* xLANHE takes the modulus of the coefficients, which can overflow. Only the lower triangle is input. */        \
+    m_eivec.template triangularView<StrictlyUpper>().setZero();                                                      \
+    const bool nearLimit = !(internal::safe_scaling<RealScalar>::max_abs_component(m_eivec) <=                       \
+                             NumTraits<RealScalar>::highest() * RealScalar(0.25));                                   \
+    if (nearLimit) m_eivec *= RealScalar(0.25);                                                                      \
+                                                                                                                     \
     lda = internal::convert_index<lapack_int>(m_eivec.outerStride());                                                \
     char jobz, uplo = 'L' /*, range='A'*/;                                                                           \
     jobz = computeEigenvectors ? 'V' : 'N';                                                                          \
                                                                                                                      \
     info = LAPACKE_##LAPACKE_NAME(LAPACK_COL_MAJOR, jobz, uplo, n, (LAPACKE_TYPE*)m_eivec.data(), lda,               \
                                   (LAPACKE_RTYPE*)m_eivalues.data());                                                \
-    m_info = (info == 0) ? Success : NoConvergence;                                                                  \
-    /* No eigenvalue is known after a rejected call or failed convergence. */                                        \
-    if (info != 0) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                                       \
-    /* An infinity without a NaN is an overflowing eigenvalue; non-finite input gives NaN. */                        \
-    if (info == 0 && !m_eivalues.allFinite() && !m_eivalues.hasNaN()) m_info = NumericalIssue;                       \
+    if (nearLimit) m_eivalues *= RealScalar(4);                                                                      \
+    /* NaN: no eigenvalue is known, as after a rejected call, failed convergence or infinite input. */               \
+    if (info != 0 || m_eivalues.hasNaN()) {                                                                          \
+      m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                                                    \
+      m_info = NoConvergence;                                                                                        \
+    } else {                                                                                                         \
+      /* An infinity: an eigenvalue of the finite input exceeds highest(). */                                        \
+      m_info = m_eivalues.allFinite() ? Success : NumericalIssue;                                                    \
+    }                                                                                                                \
     m_isInitialized = true;                                                                                          \
-    m_eigenvectorsOk = computeEigenvectors && info == 0;                                                             \
+    m_eigenvectorsOk = computeEigenvectors && m_info != NoConvergence;                                               \
     return *this;                                                                                                    \
   }
 
