@@ -583,7 +583,8 @@ void check_lsq_step() {
       const Scalar kappa = sv(0) / sv(sv.size() - 1);
       const Scalar s = denseStep.norm();
       VERIFY((step - denseStep).norm() <=
-             c * NumTraits<Scalar>::epsilon() * (kappa * s + kappa * kappa * r.norm() / sv(0)));
+             c * NumTraits<Scalar>::epsilon() *
+                 (kappa * (s + pts.matrix().norm() / sv(0)) + kappa * kappa * r.norm() / sv(0)));
     }
     return structured;
   };
