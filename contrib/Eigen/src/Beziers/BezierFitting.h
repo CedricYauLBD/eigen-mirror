@@ -120,8 +120,9 @@ BezierType BezierFitting<BezierType>::Fit(const PointArrayType& pts, Index degre
   eigen_assert(pts.rows() == BezierType::Dimension);
 
   const MatrixType A = BasisMatrix(params, degree);
-  const ColPivHouseholderQR<MatrixType> qr(A);
-  const MatrixType ctrls = qr.solve(MatrixType(pts.matrix().transpose())).transpose();
+  const CompleteOrthogonalDecomposition<MatrixType> cod(A);
+  const MatrixType ctrls = cod.solve(MatrixType(pts.matrix().transpose())).transpose();
+
   return BezierType(ControlPointVectorType(ctrls));
 }
 
