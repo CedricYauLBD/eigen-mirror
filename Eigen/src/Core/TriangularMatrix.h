@@ -365,10 +365,13 @@ class TriangularBase : public EigenBase<Derived> {
   /** \returns the dense matrix product of \c *this by the triangular or self-adjoint view \a rhs.
    *
    * The product of two triangular views of the same side, upper or lower, is triangular. It is a dense expression whose
-   * other side is zero, computed in \f$ n^3/6 \f$ multiply-adds without a dense temporary, and it keeps the
-   * triangular interface: \c solve() and \c solveInPlace() solve with the two factors in turn, and its product with a
-   * further view of that side, or with another such product, is triangular again. Assigning it to a triangular view of
-   * that side, as in <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R.
+   * other side is zero, computed in \f$ n^3/6 \f$ multiply-adds, and it keeps the triangular interface: \c solve() and
+   * \c solveInPlace() solve with the two factors in turn, and its product with a further view of that side, or with
+   * another such product, is triangular again. Assigning it to a triangular view of that side, as in
+   * <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R. Views of matrices with direct
+   * access and a unit inner stride need no dense temporary. The triangle of any other expression, such as \c A+B, is
+   * evaluated into one, and so is one of the two operands in
+   * <tt>(s*A).triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>.
    *
    * For any other pair of views, one factor is evaluated into a dense temporary and the product runs the kernel of the
    * other one times a dense matrix.

@@ -60,12 +60,17 @@ void triangular_product(Index rows, Index depth, Index cols) {
   const auto lhs = a.template triangularView<LhsMode>();
   const auto rhs = b.template triangularView<RhsMode>();
 
+#ifdef EIGEN_USE_BLAS
+  const bool kernelCopiesOperands = true;  // The ?trmm wrapper copies its dense operand.
+#else
+  const bool kernelCopiesOperands = false;
+#endif
   // No operand is copied whole. A block with a single row or column can still need a vector.
   const Index vectorSize = (std::max)(rows, (std::max)(depth, cols));
   DstMat dst(rows, cols);
   largest_temporary = 0;
   dst.noalias() = lhs * rhs;
-  VERIFY(largest_temporary <= vectorSize);
+  VERIFY(kernelCopiesOperands || largest_temporary <= vectorSize);
   VERIFY(verifyProduct(dst, expected, ta, tb));
   VERIFY(same_outside_triangle<UpLo>(dst, Mat::Zero(rows, cols)));
   if ((LhsMode & RhsMode & UnitDiag) && depth >= (std::min)(rows, cols))
@@ -84,7 +89,7 @@ void triangular_product(Index rows, Index depth, Index cols) {
   dst = saved;
   largest_temporary = 0;
   dst.template triangularView<UpLo>() = lhs * rhs;
-  VERIFY(largest_temporary <= vectorSize);
+  VERIFY(kernelCopiesOperands || largest_temporary <= vectorSize);
   VERIFY(same_outside_triangle<UpLo>(dst, saved));
   VERIFY(verifyProduct(dense_triangle<UpLo>(Mat(dst)), expected, ta, tb));
   dst = saved;
@@ -162,11 +167,36 @@ void triangular_product_operands(Index n) {
   dst = a.template triangularView<UpLo>() * (s * b).template triangularView<(UpLo | UnitDiag)>();
   VERIFY(verifyProduct(dst, ta.lazyProduct(sub).eval(), ta, sub, 3));
 
+  // The two scalar factors are not multiplied together: tiny * tiny underflows to zero.
+  const Scalar tiny(RealScalar(std::ldexp(RealScalar(1), 3 * std::numeric_limits<RealScalar>::min_exponent / 4)));
+  const Mat largeA = a / tiny, largeB = b / tiny;
+  dst = (tiny * largeA).template triangularView<UpLo>() * (tiny * largeB).template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb).eval(), ta, tb));
+
+  // Only the part that a view owns is read from an expression without direct access.
+  const auto owned = Mat::NullaryExpr(n, n, [&b](Index i, Index j) {
+    VERIFY(UpLo == Upper ? i <= j : i >= j);
+    return b(i, j);
+  });
+  dst = a.template triangularView<UpLo>() * owned.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, ta.lazyProduct(tb).eval(), ta, tb));
+  dst = owned.template triangularView<UpLo>() * a.template triangularView<UpLo>();
+  VERIFY(verifyProduct(dst, tb.lazyProduct(ta).eval(), tb, ta));
+
   // A zero factor annihilates stored coefficients that are not finite, but no implicit 1.
   const Mat nan = Mat::Constant(n, n, Scalar(NumTraits<typename NumTraits<Scalar>::Real>::quiet_NaN()));
   const Scalar zero(0);
   dst = (zero * nan).template triangularView<UpLo>() * b.template triangularView<UpLo>();
   VERIFY_IS_EQUAL(dst, Mat(Mat::Zero(n, n)));
+  dst = a;
+  dst.template triangularView<UpLo>() +=
+      (zero * nan).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  dst.template triangularView<UpLo>() -=
+      b.template triangularView<UpLo>() * (zero * nan).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, a);
+  dst.template triangularView<UpLo>() =
+      (zero * nan).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, Mat(a - ta));
   dst = b.template triangularView<UpLo>() * (zero * nan).template triangularView<(UpLo | UnitDiag)>();
   VERIFY(verifyProduct(dst, tb, tb, Mat(Mat::Identity(n, n))));
 
