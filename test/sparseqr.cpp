@@ -745,6 +745,29 @@ void test_sparseqr_non_finite() {
   }
 }
 
+// Tiny columns under a default threshold that is subnormal or underflows to 0 (#3231).
+template <typename Scalar>
+void test_sparseqr_tiny_default_threshold() {
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  using Solver = SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>>;
+  const Scalar tiny = (std::numeric_limits<Scalar>::min)();
+  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
+  using Diagonal = Matrix<Scalar, 3, 1>;
+  for (const Diagonal& d : {Diagonal(tiny * Scalar(16), tiny * Scalar(0.75f), Scalar(0)),
+                            Diagonal(Scalar(0), denorm * Scalar(32), denorm * Scalar(16))}) {
+    const Solver qr(Dense(d.asDiagonal()).sparseView());
+    VERIFY_IS_EQUAL(qr.info(), Success);
+    VERIFY_IS_EQUAL(qr.rank(), 2);
+  }
+  // A subnormal column is negligible beside an ordinary one.
+  Dense dense = Dense::Zero(4, 2);
+  dense(0, 0) = Scalar(1);
+  dense.col(1).setConstant(tiny / Scalar(64));
+  const Solver qr(dense.sparseView());
+  VERIFY_IS_EQUAL(qr.info(), Success);
+  VERIFY_IS_EQUAL(qr.rank(), 1);
+}
+
 // The look-ahead makes the same decisions where the squares of the column norms overflow or vanish.
 template <typename = void>
 void test_sparseqr_lookahead_extreme_scale() {
@@ -759,6 +782,11 @@ void test_sparseqr_lookahead_extreme_scale() {
     VERIFY_IS_EQUAL(qr.colsPermutation().indices(), Vector3i(0, 2, 1));
     // The accepted columns are already triangular, so their part of R is exact.
     VERIFY_IS_EQUAL(MatrixXd(qr.matrixR()).leftCols(2), scale * MatrixXd::Identity(2, 2));
+
+    // Two replacements are needed, and the residual norm of the second candidate decides.
+    Matrix<double, 3, 4> wide;
+    wide << 1.0, 1.0, 0.0, 0.0, 0.0, 5e-13, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0;
+    VERIFY_IS_EQUAL((SparseQR<SparseMatrix<double>, NaturalOrdering<int>>((wide * scale).sparseView()).rank()), 3);
   }
 }
 
@@ -789,6 +817,13 @@ EIGEN_DECLARE_TEST(sparseqr) {
   CALL_SUBTEST_10(test_sparseqr_extreme_columns(1.0));
   CALL_SUBTEST_10(test_sparseqr_extreme_columns(std::complex<float>(0.6f, 0.8f)));
   CALL_SUBTEST_10(test_sparseqr_extreme_columns(std::complex<double>(0.6, 0.8)));
+  CALL_SUBTEST_10(test_sparseqr_extreme_columns(1.0L));
+  CALL_SUBTEST_10(test_sparseqr_extreme_columns(half(1)));
+  CALL_SUBTEST_10(test_sparseqr_extreme_columns(bfloat16(1)));
+  CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<float>());
+  CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<double>());
+  CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<half>());
+  CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<bfloat16>());
   CALL_SUBTEST_10(test_sparseqr_lookahead_extreme_scale<>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<float>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<double>());

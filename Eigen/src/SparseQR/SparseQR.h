@@ -358,7 +358,8 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   static RealScalar _checked_norm(RealScalar norm, const Ref<const ScalarVector>& v) {
     const RealScalar minAccurateNorm =
         numext::sqrt<RealScalar>((std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon());
-    if (norm >= minAccurateNorm && norm <= NumTraits<RealScalar>::highest()) return norm;
+    // -ffinite-math-only folds norm <= highest() to true.
+    if (norm >= minAccurateNorm && norm <= NumTraits<RealScalar>::highest() / RealScalar(2)) return norm;
     return v.stableNorm();
   }
 
@@ -504,7 +505,8 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
     // 52 (half) or 7 (bfloat16), which would reject every pivot and collapse the reported rank to zero.
     using ThresholdReal = std::conditional_t<(sizeof(RealScalar) < sizeof(float)), double, RealScalar>;
     if (EIGEN_CONST_CONDITIONAL((std::is_same<ThresholdReal, RealScalar>::value))) {
-      // ThresholdReal == RealScalar (float and wider scalars): keep the historical computation bit-for-bit.
+      // ThresholdReal == RealScalar (float and wider scalars): keep the historical computation bit-for-bit, except
+      // where it overflowed or underflowed.
       for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(j));
       if (max2Norm == RealScalar(0)) max2Norm = RealScalar(1);
       // Scaling by eps = 2^-p is exact, so this rounds as 20 (m+n) norm eps does, without its overflow.
@@ -524,8 +526,6 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
           RealScalar(ThresholdReal(20 * (m + n)) * maxColNorm * ThresholdReal(NumTraits<float>::epsilon()));
       max2Norm = RealScalar(maxColNorm);
     }
-    // Zero columns stay rejected when the product underflows.
-    if (pivotThreshold == RealScalar(0)) pivotThreshold = (std::numeric_limits<RealScalar>::min)();
   } else {
     pivotThreshold = m_threshold;
   }
@@ -654,10 +654,17 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
                                     RealScalar((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ);
       const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= NumTraits<RealScalar>::highest() / RealScalar(2);
       if (!squaresInRange) {
-        // The Householder module scales such columns. The look-ahead has not started, so its workspace is free.
+        // makeHouseholder() forms the squares from ratios to the largest component, which can overflow where that is
+        // subnormal (fast-math multiplies by the reciprocal, and bfloat16 arithmetic can flush), so move the column
+        // away from both ends of the range first. The look-ahead has not started, so its workspace is free.
+        RealScalar scale = numext::sqrt((std::numeric_limits<RealScalar>::min)());
+        if (!(scale > RealScalar(0))) scale = RealScalar(1);  // no numeric_limits
+        const RealScalar invScale = RealScalar(1) / scale;
+        const bool isTiny = sumSqr < minSqrNorm;
         typename ScalarVector::SegmentReturnType reflector = tvalLookAhead.head(nzcolQ);
-        reflector = tval(Qidx.head(nzcolQ));
+        reflector = tval(Qidx.head(nzcolQ)) * (isTiny ? invScale : scale);
         reflector.makeHouseholderInPlace(tau, beta);
+        beta *= isTiny ? scale : invScale;
         tval(Qidx.head(nzcolQ)) = reflector;
       } else if (sqrNorm == RealScalar(0) && numext::imag(c0) == RealScalar(0)) {
         beta = numext::real(c0);
@@ -757,7 +764,9 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
     }
     // If a replacement set was found, the pivot is genuinely replaceable: reject it
     // (defer the column to the end) independently of `beta`'s exact magnitude.
-    if (nonzeroCol < diagSize && absBeta >= pivotThreshold && !hasReplacement) {
+    // The default threshold can underflow to 0, and still rejects a zero column.
+    if (nonzeroCol < diagSize && absBeta >= pivotThreshold && (!m_useDefaultThreshold || absBeta > RealScalar(0)) &&
+        !hasReplacement) {
       m_R.insertBackByOuterInner(col, nonzeroCol) = beta;
       // The householder coefficient
       m_hcoeffs(nonzeroCol) = tau;
