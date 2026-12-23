@@ -17,6 +17,195 @@
 namespace Eigen {
 namespace internal {
 
+// Under -ffast-math Clang folds pisnan and pcmp_lt_or_nan to false for every packet, GCC for some. The kernels below
+// take a NaN apart as if it were a number, so there the bits have to be tested.
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ && (EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM64)
+#define EIGEN_POW_TEST_NAN_BITS 1
+#else
+#define EIGEN_POW_TEST_NAN_BITS 0
+#endif
+// How an exponent reaches an outlined function. By value it would be promised to be finite under -ffast-math.
+#if EIGEN_POW_TEST_NAN_BITS
+template <typename ScalarExponent>
+using pow_exponent_arg = const ScalarExponent&;
+#else
+template <typename ScalarExponent>
+using pow_exponent_arg = ScalarExponent;
+#endif
+template <typename Scalar>
+struct pow_bits {
+  using type = typename numext::get_integer_by_size<sizeof(Scalar)>::signed_type;
+  using unsigned_type = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  static constexpr int mantissa = numext::numeric_limits<Scalar>::digits - 1;
+  static constexpr type infinity =
+      type(((unsigned_type(1) << (int(CHAR_BIT * sizeof(Scalar)) - 1 - mantissa)) - 1) << mantissa);
+  static constexpr type magnitude = type(unsigned_type(~unsigned_type(0)) >> 1);
+};
+// The bits of an exponent. The barrier, empty but under -ffast-math, keeps Clang from concluding that they are those of
+// a finite number.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE typename pow_bits<Scalar>::type pow_exponent_bits(Scalar exponent) {
+  EIGEN_FAST_MATH_CONSTANT_BARRIER(exponent);
+  return numext::bit_cast<typename pow_bits<Scalar>::type>(exponent);
+}
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool pow_isfinite(const Scalar& exponent) {
+  using Bits = pow_bits<Scalar>;
+  return (pow_exponent_bits(exponent) & Bits::infinity) != Bits::infinity;
+}
+#if EIGEN_POW_TEST_NAN_BITS
+template <typename Packet, typename Scalar = typename unpacket_traits<Packet>::type>
+struct pow_nan_impl {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet not_finite(const Packet& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet lt_or_nan(const Packet& a, const Packet& b) {
+    return pcmp_lt_or_nan(a, b);
+  }
+};
+template <>
+struct pow_nan_impl<float, float> {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE float not_finite(const float& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE float run(const float& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE float lt_or_nan(const float& a, const float& b) {
+    return pcmp_lt_or_nan(a, b);
+  }
+};
+template <>
+struct pow_nan_impl<double, double> {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE double not_finite(const double& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE double run(const double& x) { return pisnan(x); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE double lt_or_nan(const double& a, const double& b) {
+    return pcmp_lt_or_nan(a, b);
+  }
+};
+template <typename Packet>
+struct pow_packet_nan_impl {
+  using Bits = pow_bits<typename unpacket_traits<Packet>::type>;
+  using IntPacket = typename unpacket_traits<Packet>::integer_packet;
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) {
+    return mask(pcmp_lt(pset1<IntPacket>(Bits::infinity), magnitude(x)));
+  }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet not_finite(const Packet& x) {
+    return mask(pcmp_lt(pset1<IntPacket>(Bits::infinity - 1), magnitude(x)));
+  }
+  // By bits, a subnormal counting as zero: a NaN stays, an infinity becomes zero and a zero infinite, with the sign of
+  // x.
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet special_reciprocal(const Packet& x) {
+    const IntPacket infinity = pset1<IntPacket>(Bits::infinity);
+    const IntPacket bits = preinterpret<IntPacket>(x);
+    const IntPacket abs_bits = magnitude(x);
+    const IntPacket sign = pandnot(bits, pset1<IntPacket>(Bits::magnitude));
+    IntPacket result =
+        pselect(pcmp_lt(infinity, abs_bits), bits, por(sign, pandnot(infinity, pcmp_eq(abs_bits, infinity))));
+    pbarrier(result);
+    return preinterpret<Packet>(result);
+  }
+  // An infinity passes too: a comparison with the largest finite number is folded away as well.
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet lt_or_nan(const Packet& a, const Packet& b) {
+    return por(pcmp_lt(a, b), por(not_finite(a), not_finite(b)));
+  }
+
+ private:
+  // Two barriers. The first hides how x was computed: from arithmetic Clang concludes that x is finite. The second
+  // hides the mask: all ones are a NaN, and no function is supposed to return one. Both act on integers: under
+  // -ffast-math Clang takes the floating-point result of a barrier for finite too.
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE IntPacket magnitude(const Packet& x) {
+    IntPacket bits = preinterpret<IntPacket>(x);
+    pbarrier(bits);
+    return pand(bits, pset1<IntPacket>(Bits::magnitude));
+  }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet mask(IntPacket test) {
+    pbarrier(test);
+    return preinterpret<Packet>(test);
+  }
+};
+template <typename Packet>
+struct pow_nan_impl<Packet, float> : pow_packet_nan_impl<Packet> {};
+template <typename Packet>
+struct pow_nan_impl<Packet, double> : pow_packet_nan_impl<Packet> {};
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_isnan(const Packet& x) {
+  return pow_nan_impl<Packet>::run(x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_lt_or_nan(const Packet& a, const Packet& b) {
+  return pow_nan_impl<Packet>::lt_or_nan(a, b);
+}
+// NaN, for a value that is never infinite by IEEE arithmetic but may be so under -ffast-math.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_not_finite(const Packet& x) {
+  return pow_nan_impl<Packet>::not_finite(x);
+}
+// Where a double word that is finite and nonzero for every finite nonzero base is not: the base is zero, infinite or
+// NaN.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<!is_scalar<Packet>::value, Packet> pow_nan_or_zero(
+    const Packet& x) {
+  return por(pow_not_finite(x), pcmp_eq(x, pzero(x)));
+}
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<is_scalar<Scalar>::value, Scalar> pow_nan_or_zero(
+    const Scalar& x) {
+  return !pow_isfinite(x) || x == Scalar(0) ? Scalar(1) : Scalar(0);
+}
+// 1/x where x is zero, infinite or NaN. Division may be an estimate of the reciprocal and a Newton step, which make 1/0
+// and 1/inf NaN.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<!is_scalar<Packet>::value, Packet> pow_special_reciprocal(
+    const Packet& x) {
+  return pow_packet_nan_impl<Packet>::special_reciprocal(x);
+}
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<is_scalar<Scalar>::value, Scalar> pow_special_reciprocal(
+    const Scalar& x) {
+  using Bits = pow_bits<Scalar>;
+  const typename Bits::type bits = pow_exponent_bits(x);
+  if ((bits & Bits::magnitude) == Bits::infinity)
+    return numext::bit_cast<Scalar>(static_cast<typename Bits::type>(bits & ~Bits::magnitude));
+  return Scalar(1) / x;
+}
+// Hides a mask, which is NaN where set, from the compiler: it may take "mask | result" for result.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_nan_mask(Packet mask) {
+  EIGEN_FAST_MATH_CONSTANT_BARRIER(mask);
+  return mask;
+}
+#else
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_isnan(const Packet& x) {
+  return pisnan(x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_lt_or_nan(const Packet& a, const Packet& b) {
+  return pcmp_lt_or_nan(a, b);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_not_finite(const Packet& x) {
+  return pisnan(x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_nan_or_zero(const Packet& x) {
+  return por(pisnan(x), pcmp_eq(x, pzero(x)));
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_special_reciprocal(const Packet& x) {
+  return pdiv(pset1<Packet>(typename unpacket_traits<Packet>::type(1)), x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_nan_mask(const Packet& mask) {
+  return mask;
+}
+#endif
+// Whether |x| is infinite, given |x|.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pow_abs_isinf(const Packet& abs_x) {
+#if EIGEN_POW_TEST_NAN_BITS
+  return pandnot(pow_nan_impl<Packet>::not_finite(abs_x), pow_isnan(abs_x));
+#else
+  return pcmp_eq(abs_x, pinf<Packet>());
+#endif
+}
+
 //----------------------------------------------------------------------
 // Cubic Root Functions
 //----------------------------------------------------------------------
@@ -414,10 +603,523 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_pow_impl(const Packet& x, c
   return pldexp_fast(e_r, n_z);
 }
 
+// Whether pow_packet_result() below has a kernel for the packet type.
+template <typename Packet>
+struct has_pow_kernel : false_type {};
+
+// Always fill result. Return true only when the binary caller can skip
+// its special cases. The scalar-exponent caller handles them separately.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool pow_packet_result(Packet, Packet x_abs, Packet y, Packet& result) {
+  result = generic_pow_impl(x_abs, y);
+  return false;
+}
+
+#if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA) && !defined(EIGEN_GPU_COMPILE_PHASE) && \
+    (!defined(EIGEN_VECTORIZE_AVX512) || defined(EIGEN_VECTORIZE_AVX512DQ))
+// Real AVX2 and AVX-512 FMA packets, round-to-nearest. double uses a
+// compensated kernel, float an uncompensated one in double lanes. Both take
+// m in [sqrt(1/2), sqrt(2)) and a series in q = (m-1)/(m+1), q^2 <= 0.0295.
+
+// Round to the nearest integer in every rounding mode: the fraction must stay in [-1/2, 1/2].
+EIGEN_STRONG_INLINE Packet4d pow_nearest(Packet4d x) {
+  return _mm256_round_pd(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+#ifdef EIGEN_VECTORIZE_AVX512
+EIGEN_STRONG_INLINE Packet8d pow_nearest(Packet8d x) {
+  return _mm512_roundscale_pd(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+#endif
+
+// With -ffast-math or /fp:fast the compiler may cancel the rounding errors recovered below, as in kh - (x + kh) = -x.
+// Hide the rounded values from it there. Other builds need no barrier.
+template <class P>
+EIGEN_STRONG_INLINE void pow_keep_rounding(P& x) {
+#if defined(__FAST_MATH__) || defined(_M_FP_FAST)
+  pbarrier(x);
+#else
+  EIGEN_UNUSED_VARIABLE(x);
+#endif
+}
+
+// fast_twosum() with the rounded values hidden: sum = a + b rounded, error = a + b - sum, |a| >= |b|.
+template <class P>
+EIGEN_STRONG_INLINE void pow_fast_twosum(P a, P b, P& sum, P& error) {
+  pow_keep_rounding(a);
+  sum = padd(a, b);
+  pow_keep_rounding(sum);
+  error = psub(a, sum);
+  pow_keep_rounding(error);
+  error = padd(error, b);
+  pow_keep_rounding(error);
+}
+
+// twoprod() with the rounded product hidden: MSVC would fold a b - (a b) to 0 even in a fused instruction.
+template <class P>
+EIGEN_STRONG_INLINE void pow_twoprod(const P& a, const P& b, P& product, P& error) {
+  product = pmul(a, b);
+  pow_keep_rounding(product);
+  error = pmsub(a, b, product);
+}
+
+// Return s and tail with s + tail = 2^(f + df), given v = f^2 and
+// q = (2^f - 1 - f*ln(2))/f^2 - 1/4. Keep f^2/4 with the linear term.
+// Recover the low words of both sums so rounding v and q affects only
+// the smaller remainder.
+template <class P>
+EIGEN_STRONG_INLINE P pow_exp2_head(P f, P df, P v, P q, P kh, P kl, P& tail) {
+  using T = typename unpacket_traits<P>::type;
+  const P one = pset1<P>(T(1));
+  const P quarter = pset1<P>(T(0.25));
+  P k = pmadd(f, quarter, kh);
+  pow_keep_rounding(k);
+  const P ke = padd(kl, pmadd(f, quarter, psub(kh, k)));
+  P s = pmadd(f, k, one);
+  pow_keep_rounding(s);
+  const P err = pmadd(f, ke, pmadd(f, k, psub(one, s)));
+  tail = pmadd(v, q, pmadd(pmul(kh, df), s, err));
+  return s;
+}
+
+// a + b rounded to odd: the last bit of an inexact sum is set, so that rounding it again to a coarser grid is right.
+template <class P>
+EIGEN_STRONG_INLINE P pow_add_odd(P a, P b) {
+  using IntPacket = typename unpacket_traits<P>::integer_packet;
+  P sum, error;
+  twosum(a, b, sum, error);
+  // Step back toward zero if the sum was rounded away from it, then set the last bit.
+  const IntPacket exact = preinterpret<IntPacket>(pcmp_eq(error, pzero(error)));
+  const IntPacket away = plogical_shift_right<63>(preinterpret<IntPacket>(pxor(error, sum)));
+  const IntPacket odd = por(psub(preinterpret<IntPacket>(sum), away), pset1<IntPacket>(1));
+  return pselect(preinterpret<P>(exact), sum, preinterpret<P>(odd));
+}
+
+// For subnormals, round s + tail directly on the final grid before
+// scaling by 2^n. With emin the exponent of the smallest normal number,
+// adding 2^(emin-n) makes the spacing equal to that of the result.
+template <class P>
+EIGEN_STRONG_INLINE P pow_round_subnormal(P s, P tail, P n) {
+  using T = typename unpacket_traits<P>::type;
+  using L = std::numeric_limits<T>;
+  const P emin = pset1<P>(T(L::min_exponent - 1));
+  const P value = padd(s, tail);
+  const P one = pset1<P>(T(1));
+  const P tiny = por(pcmp_lt(n, emin), pand(pcmp_eq(n, emin), pcmp_lt(value, one)));
+  if (!predux_any(tiny)) return value;
+  // At shift digits + 1 even the largest reduced value rounds to zero.
+  const P shift = pselect(tiny, pmin(psub(emin, n), pset1<P>(T(L::digits + 1))), pzero(n));
+  const P bias = pldexp_fast(one, shift);
+  // bias >= s on the selected lanes. Preserve the low word of the sum.
+  P high = padd(bias, s);
+  pbarrier(high);
+  const P residual = padd(psub(bias, high), s);
+  P rounded = padd(high, pow_add_odd(residual, tail));
+  pbarrier(rounded);
+  // Rounding down, a zero difference is negative.
+  return pselect(tiny, pabs(psub(rounded, bias)), value);
+}
+
+// scripts/generate_pow_coefficients.py reproduces the coefficients of this and of pow_float_result.
+struct pow_double_kernel {
+  template <class P>
+  static EIGEN_STRONG_INLINE void log2(P m, P& hi, P& lo) {
+    P kh = pset1<P>(2.8853900817779268), kl = pset1<P>(4.0710547481862066e-17);
+    P ch = pset1<P>(0.96179669392597555), cl = pset1<P>(5.0577616648125907e-17);
+    P one = pset1<P>(1);
+    P z = psub(m, one), inv = pdiv(one, padd(m, one));
+    P rh = pmul(z, inv);
+    pow_keep_rounding(rh);
+    // z - (2 + z)*rh retains the rounding error of the denominator.
+    P rem = pnmadd(padd(one, one), rh, z);
+    pow_keep_rounding(rem);
+    rem = pnmadd(rh, z, rem);
+    P rl = pmul(inv, rem);
+    P t, te;
+    pow_twoprod(rh, rh, t, te);
+    te = pmadd(padd(rh, rh), rl, te);
+    P v = pmul(t, t);
+    // log2(x) = r (2 + 2 t / 3 + t^2 L(t)) / ln(2). L has degree seven and interpolates the series at the
+    // Chebyshev nodes of [0, 0.0295]: relative error 8.5e-22.
+    // A large exponent amplifies the error in the quintic coefficient.
+    // Keep the residual of the last multiply-add in the low word.
+    const P tail = pmadd(
+        t,
+        pmadd(v, pmadd(v, pset1<P>(0.16888171062088797), pset1<P>(0.22195278612161717)), pset1<P>(0.32059889796705276)),
+        pmadd(v,
+              pmadd(v, pmadd(v, pset1<P>(0.16916711992305461), pset1<P>(0.19238069987559839)),
+                    pset1<P>(0.26230819149123202)),
+              pset1<P>(0.41219858311114405)));
+    const P c5 = pset1<P>(0.57707801635558531);
+    P q = pmadd(t, tail, c5);
+    pow_keep_rounding(q);
+    P qe = padd(pset1<P>(4.9869360277754857e-17), pmadd(t, tail, psub(c5, q)));
+    P a = pmadd(t, q, ch);
+    pow_keep_rounding(a);
+    P ae = pmadd(t, qe, padd(cl, pmadd(t, q, psub(ch, a))));
+    P h = pmadd(t, a, kh);
+    pow_keep_rounding(h);
+    P l = pmadd(t, a, psub(kh, h));
+    // t + te approximates the square of the quotient. The first-order
+    // correction of t*(ch + t*q(t)) needs both occurrences of t.
+    l = pmadd(te, pmadd(t, q, a), pmadd(t, ae, padd(l, kl)));
+    pow_twoprod(h, rh, hi, lo);
+    lo = pmadd(h, rl, pmadd(l, rh, lo));
+  }
+  template <class P>
+  static EIGEN_STRONG_INLINE P exp2(P f, P df, P& tail) {
+    P kh = pset1<P>(0.69314718055994529), kl = pset1<P>(2.3190468138462996e-17);
+    P v = pmul(f, f);
+    // With u = f + f^2 A(f), use a quintic in u for
+    // (2^f - 1 - f*ln(2))/f^2 - 1/4 on [-1/2, 1/2].
+    // The two leading coefficients are fixed before fitting the others. Minimax fit with the weight f^2 / 2^f:
+    // relative error 1.6e-20 of 2^f.
+    P inner = pmadd(f, pset1<P>(5.7783696980389445e-06), pset1<P>(0.00022446087786081668));
+    inner = pmadd(f, inner, pset1<P>(0.0043343829789641323));
+    inner = pmadd(f, inner, pset1<P>(0.068410913274930513));
+    const P u = pmadd(v, inner, f);
+    P q = pmadd(u, pset1<P>(1.6799041143089322e-08), pset1<P>(3.0553020090110286e-06));
+    q = pmadd(u, q, pset1<P>(0.00029633410494118593));
+    q = pmadd(u, q, pset1<P>(0.0058210423433570184));
+    q = pmadd(u, q, pset1<P>(0.055504108664821583));
+    q = pmadd(u, q, pset1<P>(-0.0097734930408992868));
+    return pow_exp2_head(f, df, v, q, kh, kl, tail);
+  }
+};
+
+// Split positive finite x = 2^e m. Double lanes only.
+template <class P>
+EIGEN_STRONG_INLINE P pow_extract(P x, bool normal_lanes, P& e) {
+  using IntPacket = typename unpacket_traits<P>::integer_packet;
+  using IntScalar = typename unpacket_traits<IntPacket>::type;
+  constexpr IntScalar unit = IntScalar(1) << 52;
+  constexpr IntScalar cut = IntScalar(0x3fe6a09e667f3bcdLL);
+  IntPacket normal = preinterpret<IntPacket>(x);
+  P adjust = pset1<P>(1023.0);
+  if (!normal_lanes) {
+    const IntPacket raw = preinterpret<IntPacket>(pabs(x));
+    const IntPacket tiny = pcmp_lt(raw, pset1<IntPacket>(unit));
+    normal = raw;
+    if (predux_any(preinterpret<P>(tiny))) {
+      // Normalize a subnormal with fraction j as (1+j*2^-52)-1.
+      // The caller handles zero and non-finite inputs.
+      const P one = pset1<P>(1.0);
+      P v = preinterpret<P>(por(pand(raw, pset1<IntPacket>(unit - 1)), preinterpret<IntPacket>(one)));
+      normal = pselect(tiny, preinterpret<IntPacket>(psub(v, one)), raw);
+      adjust = pselect(preinterpret<P>(tiny), pset1<P>(2045.0), adjust);
+    }
+  }
+  // A carry at sqrt(1/2) chooses the octave without a floating point comparison.
+  const IntPacket shifted = padd(normal, pset1<IntPacket>(1023 * unit - cut));
+  // Or the index into the low bits of 2^52 to convert it.
+  const P big = pset1<P>(4503599627370496.0);
+  const IntPacket index = plogical_shift_right<52>(shifted);
+  e = psub(preinterpret<P>(por(index, preinterpret<IntPacket>(big))), padd(big, adjust));
+  return preinterpret<P>(padd(pand(shifted, pset1<IntPacket>(unit - 1)), pset1<IntPacket>(cut)));
+}
+
+// Every x is positive, normal and finite, and no y is 1. A masked move being cheap, AVX-512 lets y = 1 pass.
+template <class P>
+EIGEN_STRONG_INLINE bool pow_all_normal(P x, P y) {
+  using L = numext::numeric_limits<typename unpacket_traits<P>::type>;
+  return !predux_any(por(por(pow_lt_or_nan(x, pset1<P>((L::min)())), pow_lt_or_nan(pset1<P>((L::max)()), x)),
+                         pcmp_eq(y, pset1<P>(1.0))));
+}
+// Keep the special cases in the caller unless x is positive and finite
+// and y is small enough that no intermediate can overflow.
+template <class P>
+EIGEN_STRONG_INLINE bool pow_regular(P x, P y) {
+  using T = typename unpacket_traits<P>::type;
+  const P safe = pset1<P>(sizeof(T) == 4 ? T(1073741824) : T(1152921504606846976.0));
+  return !predux_any(por(por(pcmp_le(x, pzero(x)), pow_lt_or_nan(pset1<P>((numext::numeric_limits<T>::max)()), x)),
+                         pow_lt_or_nan(safe, pabs(y))));
+}
+// Split hi into an integer n and a fraction. Return whether every lane
+// has |n| <= 1021, so 2^n times a value near one is normal.
+template <class P>
+EIGEN_STRONG_INLINE bool pow_split(P hi, P& n, P& r) {
+  n = pow_nearest(hi);
+  r = psub(hi, n);
+  return !predux_any(pow_lt_or_nan(pset1<P>(1021.0), pabs(n)));
+}
+template <class P>
+EIGEN_STRONG_INLINE P pow_scale_normal(P v, P n) {
+  using IntPacket = typename unpacket_traits<P>::integer_packet;
+  // Adding 1.5 * 2^52 leaves n in the low bits.
+  const IntPacket encoded = preinterpret<IntPacket>(padd(n, pset1<P>(6755399441055744.0)));
+  return preinterpret<P>(padd(preinterpret<IntPacket>(v), plogical_shift_left<52>(encoded)));
+}
+#ifdef EIGEN_VECTORIZE_AVX512
+// The class mask excludes everything but positive normal numbers.
+EIGEN_STRONG_INLINE bool pow_all_normal(Packet8d x, Packet8d) { return _mm512_fpclass_pd_mask(x, 0xff) == 0; }
+EIGEN_STRONG_INLINE bool pow_split(Packet8d hi, Packet8d& n, Packet8d& r) {
+  n = pow_nearest(hi);
+  r = _mm512_reduce_pd(hi, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#if EIGEN_POW_TEST_NAN_BITS
+  return (_mm512_cmp_pd_mask(pabs(n), pset1<Packet8d>(1021.0), _CMP_NLE_UQ) | _mm512_fpclass_pd_mask(hi, 0x99)) == 0;
+#else
+  return _mm512_cmp_pd_mask(pabs(n), pset1<Packet8d>(1021.0), _CMP_NLE_UQ) == 0;
+#endif
+}
+EIGEN_STRONG_INLINE Packet8d pow_scale_normal(Packet8d v, Packet8d n) { return pldexp_fast(v, n); }
+#endif
+
+// Unless x is a power of 2, which the kernels get right anyway, x^y can be a number of the result type or lie halfway
+// between two of them only if y = k 2^-m > 0 with a small odd k and x is a 2^m-th power. All bits are set where the
+// last y_bits bits of y, its sign bit and the last x_bits bits of x are zero.
+template <int x_bits, int y_bits>
+EIGEN_STRONG_INLINE Packet4l pow_is_short(Packet4d x, Packet4d y) {
+  const int64_t y_mask = numext::numeric_limits<int64_t>::lowest() | ((int64_t(1) << y_bits) - 1);
+  Packet4l low = pand(preinterpret<Packet4l>(y), pset1<Packet4l>(y_mask));
+  if (x_bits > 0) low = por(low, pand(preinterpret<Packet4l>(x), pset1<Packet4l>((int64_t(1) << x_bits) - 1)));
+  return pcmp_eq(low, pzero(low));
+}
+// If the power can be exact or a tie, round the tail to a multiple of 2^-57, which is coarser than twice the error of
+// the kernel. The sum of head and tail is then exact and rounds as x^y itself does.
+EIGEN_STRONG_INLINE Packet4d pow_round_tail(Packet4d x, Packet4d y, Packet4d tail) {
+  // 1.5 * 2^-5, whose last bit is 2^-57.
+  const Packet4d grid = pand(preinterpret<Packet4d>(pow_is_short<9, 47>(x, y)), pset1<Packet4d>(0.046875));
+  Packet4d sum = padd(tail, grid);
+  pbarrier(sum);
+  sum = psub(sum, grid);
+  pow_keep_rounding(sum);
+  return sum;
+}
+// 1 + f s for a float result. If the power can be exact or a tie, it is a multiple of 2^-38: round to one. For any
+// other y rounding twice would only add errors, the worst of them at the ends of the range.
+EIGEN_STRONG_INLINE Packet4d pow_float_head(Packet4d f, Packet4d s, Packet4d x, Packet4d y) {
+  // 1.5 * 2^14, whose last bit is 2^-38.
+  const Packet4d grid = pand(preinterpret<Packet4d>(pow_is_short<0, 49>(x, y)), pset1<Packet4d>(24576.0));
+  Packet4d sum = pmadd(f, s, padd(pset1<Packet4d>(1.0), grid));
+  pbarrier(sum);
+  return psub(sum, grid);
+}
+#ifdef EIGEN_VECTORIZE_AVX512
+template <int x_bits, int y_bits>
+EIGEN_STRONG_INLINE __mmask8 pow_is_short(Packet8d x, Packet8d y) {
+  const int64_t y_mask = numext::numeric_limits<int64_t>::lowest() | ((int64_t(1) << y_bits) - 1);
+  const __mmask8 y_short = _mm512_testn_epi64_mask(_mm512_castpd_si512(y), _mm512_set1_epi64(y_mask));
+  if (x_bits == 0) return y_short;
+  return _mm512_mask_testn_epi64_mask(y_short, _mm512_castpd_si512(x), _mm512_set1_epi64((int64_t(1) << x_bits) - 1));
+}
+// The rounding mode in the instruction makes this work in the directed rounding modes too, and keeps -ffast-math from
+// simplifying the sums.
+EIGEN_STRONG_INLINE Packet8d pow_round_tail(Packet8d x, Packet8d y, Packet8d tail) {
+  const Packet8d grid = pset1<Packet8d>(0.046875);
+  const __mmask8 is_short = pow_is_short<9, 47>(x, y);
+  const Packet8d sum = _mm512_add_round_pd(tail, grid, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  return _mm512_mask_sub_round_pd(tail, is_short, sum, grid, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+EIGEN_STRONG_INLINE Packet8d pow_float_head(Packet8d f, Packet8d s, Packet8d x, Packet8d y) {
+  const Packet8d grid = _mm512_maskz_mov_pd(pow_is_short<0, 49>(x, y), pset1<Packet8d>(24576.0));
+  const Packet8d bias = padd(pset1<Packet8d>(1.0), grid);
+  const Packet8d sum = _mm512_fmadd_round_pd(f, s, bias, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  return _mm512_sub_round_pd(sum, grid, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+#endif
+
+// Finish packets holding a subnormal, overflowing or saturated result.
+// This path is cold on ordinary inputs.
+template <class P>
+EIGEN_DONT_INLINE P pow_finish_extreme(P hi, P lo, P x, P y) {
+  using IntPacket = typename unpacket_traits<P>::integer_packet;
+  const P n = pow_nearest(hi);
+  const P r = psub(hi, n);
+  // When the order guarantees saturation, the low word can itself be
+  // large. Scale 1 instead of evaluating the polynomial out of range.
+  const P keep = pcmp_le(pabs(n), pset1<P>(1077.0));
+  P f, df, tail;
+  pow_fast_twosum(r, lo, f, df);
+  const P s = pow_double_kernel::exp2(pand(keep, f), pand(keep, df), tail);
+  const P v = pow_round_subnormal(s, pow_round_tail(x, y, tail), n);
+  // Clamp above overflow and below the smallest half-subnormal.
+  // Split n+2*1023 into two biased exponents of normal powers of two.
+  const P bounded = pmax(pmin(n, pset1<P>(1025.0)), pset1<P>(-1076.0));
+  const IntPacket total = preinterpret<IntPacket>(padd(bounded, pset1<P>(6755399441055744.0 + 2046.0)));
+  const IntPacket h = plogical_shift_right<1>(total);
+  const IntPacket l = psub(total, h);
+  P tmp = pmul(v, preinterpret<P>(plogical_shift_left<52>(h)));
+  pbarrier(tmp);
+  return pmul(tmp, preinterpret<P>(plogical_shift_left<52>(l)));
+}
+
+#ifdef EIGEN_VECTORIZE_AVX512
+// VSCALEF saturates by itself, so only subnormal lanes need the final
+// rounding. Lanes whose order alone guarantees saturation are cleared: their
+// low word can be large, and scaling 1 is correct there.
+inline EIGEN_DONT_INLINE Packet8d pow_finish_extreme(Packet8d hi, Packet8d lo, Packet8d x, Packet8d y) {
+  const Packet8d one = pset1<Packet8d>(1);
+  const Packet8d emin = pset1<Packet8d>(-1022.0);
+  // Below 2^-1077 everything is rounded to 0 like a subnormal result. Left to VSCALEF it would take a microcode assist.
+  const Packet8d order_hi = pow_nearest(hi);
+  const __mmask8 keep = _mm512_cmp_pd_mask(pabs(order_hi), pset1<Packet8d>(1077.0), _CMP_LE_OQ);
+  const Packet8d n = pmax(order_hi, pset1<Packet8d>(-1077.0));
+  const Packet8d r = _mm512_maskz_sub_pd(keep, hi, n);
+  lo = _mm512_maskz_mov_pd(keep, lo);
+  Packet8d f, df, tail;
+  pow_fast_twosum(r, lo, f, df);
+  const Packet8d s = pow_double_kernel::exp2(f, df, tail);
+  tail = pow_round_tail(x, y, tail);
+  // As in pow_round_subnormal, but a zero bias leaves normal lanes alone.
+  const Packet8d order = padd(n, Packet8d(_mm512_getexp_pd(padd(s, tail))));
+  const __mmask8 tiny = _mm512_cmp_pd_mask(order, emin, _CMP_LT_OQ);
+  if (tiny == 0) return pldexp_fast(Packet8d(padd(s, tail)), n);
+  const Packet8d bias = _mm512_maskz_scalef_pd(tiny, one, psub(emin, n));
+  Packet8d high = padd(bias, s);
+  pbarrier(high);
+  const Packet8d residual = padd(psub(bias, high), s);
+  Packet8d rounded = padd(high, pow_add_odd(residual, tail));
+  pbarrier(rounded);
+  // Rounding down, a zero difference is negative.
+  return pldexp_fast(Packet8d(pabs(psub(rounded, bias))), n);
+}
+#endif
+
+// Given result = |x|^y with |x| finite and nonzero and y finite, apply the
+// rules for x < 0: NaN unless y is an integer, negated if y is odd.
+template <class P>
+EIGEN_STRONG_INLINE P pow_negative_base(P x, P y, P result) {
+  using T = typename unpacket_traits<P>::type;
+  const P negative = pcmp_lt(x, pzero(x));
+  const P half = pmul(y, pset1<P>(T(0.5)));
+  const P not_int = pandnot(negative, pcmp_eq(print(y), y));
+  const P odd = pandnot(negative, pcmp_eq(print(half), half));
+  return por(pow_nan_mask(not_int), pxor(result, pand(odd, pset1<P>(T(-0.0)))));
+}
+
+template <class P>
+EIGEN_STRONG_INLINE bool pow_double_result(P x, P y, P& result) {
+  const bool normal = pow_all_normal(x, y);
+  P e, h, l, p, q, hi, lo;
+  const P m = pow_extract(x, normal, e);
+  pow_double_kernel::log2(m, h, l);
+  pow_fast_twosum(e, h, p, q);
+  pow_twoprod(p, y, hi, lo);
+  lo = pmadd(padd(q, l), y, lo);
+  P n, r;
+  if (EIGEN_PREDICT_TRUE(pow_split(hi, n, r))) {
+    // df approximates the low word lost when adding the product residual.
+    P f, df, tail;
+    pow_fast_twosum(r, lo, f, df);
+    const P s = pow_double_kernel::exp2(f, df, tail);
+    tail = pow_round_tail(x, y, tail);
+    result = pow_scale_normal(padd(s, tail), n);
+    // x^1 is x in every rounding mode, also where x is subnormal and such results are flushed to zero.
+    if (unpacket_traits<P>::size == 8 || !normal) result = pselect(pcmp_eq(y, pset1<P>(1.0)), x, result);
+    // pow_split has rejected NaN and infinite y.
+    if (normal) return true;
+  } else {
+    result = pselect(pcmp_eq(y, pset1<P>(1.0)), x, pow_finish_extreme(hi, lo, x, y));
+  }
+  return pow_regular(x, y);
+}
+
+// float: evaluate in double lanes, which needs no compensation. The only
+// rounding that matters is the final conversion, and it handles subnormal
+// and overflowing results as well. The two halves are interleaved by hand:
+// one after the other they do not fit the scheduler window together, and
+// not every compiler reorders them.
+template <class P>
+EIGEN_STRONG_INLINE void pow_fraction(P p, P& n, P& f) {
+  // Beyond +-200 the result saturates. A NaN product is kept.
+  p = pmax(pmin(p, pset1<P>(200.0)), pset1<P>(-200.0));
+  n = pow_nearest(p);
+  f = psub(p, n);
+}
+EIGEN_STRONG_INLINE Packet4d pow_upper(Packet8f x) { return _mm256_cvtps_pd(_mm256_extractf128_ps(x, 1)); }
+#ifdef EIGEN_VECTORIZE_AVX512
+// VSCALEF saturates by itself, but takes a microcode assist to return a subnormal double or 0.
+EIGEN_STRONG_INLINE void pow_fraction(Packet8d p, Packet8d& n, Packet8d& f) {
+  n = pmax(pow_nearest(p), pset1<Packet8d>(-200.0));
+  f = _mm512_reduce_pd(p, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+}
+EIGEN_STRONG_INLINE Packet8d pow_upper(Packet16f x) { return _mm512_cvtps_pd(_mm512_extractf32x8_ps(x, 1)); }
+#endif
+// Where x is not positive, normal and finite, or y is not finite, or y is 1.
+template <class F>
+EIGEN_STRONG_INLINE F pow_float_special(F x, F y) {
+  const F largest = pset1<F>((numext::numeric_limits<float>::max)());
+  return por(por(pcmp_lt(x, pset1<F>((numext::numeric_limits<float>::min)())), pow_lt_or_nan(largest, x)),
+             por(pow_lt_or_nan(largest, F(pabs(y))), pcmp_eq(y, pset1<F>(1.0f))));
+}
+EIGEN_STRONG_INLINE bool pow_any(Packet8f mask) { return _mm256_movemask_ps(mask) != 0; }
+#ifdef EIGEN_VECTORIZE_AVX512
+// With this instruction set x^1 is exact without help.
+EIGEN_STRONG_INLINE __mmask16 pow_float_special(Packet16f x, Packet16f y) {
+  return _mm512_fpclass_ps_mask(x, 0xff) | _mm512_fpclass_ps_mask(y, 0x99);
+}
+EIGEN_STRONG_INLINE bool pow_any(__mmask16 mask) { return mask != 0; }
+#endif
+template <class P, class F>
+EIGEN_STRONG_INLINE bool pow_float_result(F x, F x_abs, F y, F& result) {
+  const P one = pset1<P>(1.0);
+  P e0, e1;
+  // log2(x) = e + r L(r^2), fit L(t) on [0, (3 - 2*sqrt(2))^2] with a degree-six polynomial: relative error 2.1e-16.
+  const P m0 = pow_extract(pcast<F, P>(x_abs), true, e0);
+  const P m1 = pow_extract(pow_upper(x_abs), true, e1);
+  const P r0 = pdiv(psub(m0, one), padd(m0, one));
+  const P r1 = pdiv(psub(m1, one), padd(m1, one));
+  const P t0 = pmul(r0, r0), t1 = pmul(r1, r1);
+  const P u0 = pmul(t0, t0), u1 = pmul(t1, t1);
+  P l0 = pset1<P>(0.24292900478716703), l1 = pset1<P>(0.24292900478716703);
+  l0 = pmadd(u0, l0, pmadd(t0, pset1<P>(0.26144310911296753), pset1<P>(0.3206164258672432)));
+  l1 = pmadd(u1, l1, pmadd(t1, pset1<P>(0.26144310911296753), pset1<P>(0.3206164258672432)));
+  l0 = pmadd(u0, l0, pmadd(t0, pset1<P>(0.41219840147275355), pset1<P>(0.5770780172502956)));
+  l1 = pmadd(u1, l1, pmadd(t1, pset1<P>(0.41219840147275355), pset1<P>(0.5770780172502956)));
+  l0 = pmadd(u0, l0, pmadd(t0, pset1<P>(0.9617966939243245), pset1<P>(2.885390081777927)));
+  l1 = pmadd(u1, l1, pmadd(t1, pset1<P>(0.9617966939243245), pset1<P>(2.885390081777927)));
+  l0 = pmadd(r0, l0, e0);
+  l1 = pmadd(r1, l1, e1);
+  P n0, n1, f0, f1;
+  const P y0 = pcast<F, P>(y), y1 = pow_upper(y);
+  pow_fraction(P(pmul(l0, y0)), n0, f0);
+  pow_fraction(P(pmul(l1, y1)), n1, f1);
+  // Fit (2^f - 1) / f on [-1/2, 1/2] with degree seven: relative error 4.5e-12. The final FMA gives exactly 1 at zero.
+  const P g0 = pmul(f0, f0), g1 = pmul(f1, f1);
+  P s0, s1;
+  s0 = pmadd(f0, pset1<P>(1.3215478447987096e-06), pset1<P>(1.5303609894321277e-05));
+  s1 = pmadd(f1, pset1<P>(1.3215478447987096e-06), pset1<P>(1.5303609894321277e-05));
+  s0 = pmadd(g0, s0, pmadd(f0, pset1<P>(0.0001540362958549824), pset1<P>(0.0013333478813977334)));
+  s1 = pmadd(g1, s1, pmadd(f1, pset1<P>(0.0001540362958549824), pset1<P>(0.0013333478813977334)));
+  s0 = pmadd(g0, s0, pmadd(f0, pset1<P>(0.00961812894253127), pset1<P>(0.05550410906007356)));
+  s1 = pmadd(g1, s1, pmadd(f1, pset1<P>(0.00961812894253127), pset1<P>(0.05550410906007356)));
+  s0 = pmadd(g0, s0, pmadd(f0, pset1<P>(0.24022650696489173), pset1<P>(0.6931471805568764)));
+  s1 = pmadd(g1, s1, pmadd(f1, pset1<P>(0.24022650696489173), pset1<P>(0.6931471805568764)));
+  result = pcast<P, F>(pow_scale_normal(pow_float_head(f0, s0, m0, y0), n0),
+                       pow_scale_normal(pow_float_head(f1, s1, m1, y1), n1));
+  if (EIGEN_PREDICT_TRUE(!pow_any(pow_float_special(x, y)))) return true;
+  if (!pow_regular(x_abs, y)) return false;
+  // x^1 is exact above, but where subnormal results are flushed to zero it still has to be x.
+  result = pselect(pcmp_eq(y, pset1<F>(1.0f)), x, pow_negative_base(x, y, result));
+  return true;
+}
+template <>
+struct has_pow_kernel<Packet8f> : true_type {};
+template <>
+struct has_pow_kernel<Packet4d> : true_type {};
+EIGEN_STRONG_INLINE bool pow_packet_result(Packet8f x, Packet8f x_abs, Packet8f y, Packet8f& out) {
+  return pow_float_result<Packet4d>(x, x_abs, y, out);
+}
+EIGEN_STRONG_INLINE bool pow_packet_result(Packet4d x, Packet4d, Packet4d y, Packet4d& out) {
+  return pow_double_result(x, y, out);
+}
+#ifdef EIGEN_VECTORIZE_AVX512
+template <>
+struct has_pow_kernel<Packet16f> : true_type {};
+template <>
+struct has_pow_kernel<Packet8d> : true_type {};
+EIGEN_STRONG_INLINE bool pow_packet_result(Packet16f x, Packet16f x_abs, Packet16f y, Packet16f& out) {
+  return pow_float_result<Packet8d>(x, x_abs, y, out);
+}
+EIGEN_STRONG_INLINE bool pow_packet_result(Packet8d x, Packet8d, Packet8d y, Packet8d& out) {
+  return pow_double_result(x, y, out);
+}
+#endif
+#endif
+
 // Generic implementation of pow(x,y).
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<Packet>::value, Packet> generic_pow(
-    const Packet& x, const Packet& y) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<!is_scalar<Packet>::value, Packet> generic_pow(const Packet& x,
+                                                                                                      const Packet& y) {
   using Scalar = typename unpacket_traits<Packet>::type;
 
   const Packet cst_inf = pinf<Packet>();
@@ -425,7 +1127,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   const Packet cst_one = pset1<Packet>(Scalar(1));
 
   const Packet x_abs = pabs(x);
-  Packet result = generic_pow_impl(x_abs, y);
+  Packet result;
+  if (pow_packet_result(x, x_abs, y, result)) return result;
 
   // In the following we enforce the special case handling prescribed in
   // https://en.cppreference.com/w/cpp/numeric/math/pow.
@@ -436,18 +1139,19 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   const Packet x_is_one = pcmp_eq(x, cst_one);
   const Packet x_has_signbit = psignbit(x);
   const Packet x_abs_gt_one = pcmp_lt(cst_one, x_abs);
-  const Packet x_abs_is_inf = pcmp_eq(x_abs, cst_inf);
+  const Packet x_abs_is_inf = pow_abs_isinf(x_abs);
 
   // Predicates for sign and magnitude of y.
   const Packet y_abs = pabs(y);
-  const Packet y_abs_is_inf = pcmp_eq(y_abs, cst_inf);
+  const Packet y_abs_is_inf = pow_abs_isinf(y_abs);
   const Packet y_is_negative = pcmp_lt(y, cst_zero);
   const Packet y_is_zero = pcmp_eq(y, cst_zero);
   const Packet y_is_one = pcmp_eq(y, cst_one);
   // Predicates for whether y is integer and odd/even.
   const Packet y_is_int = pandnot(pcmp_eq(pfloor(y), y), y_abs_is_inf);
   const Packet y_div_2 = pmul(y, pset1<Packet>(Scalar(0.5)));
-  const Packet y_is_even = pcmp_eq(pround(y_div_2), y_div_2);
+  // Not pround: it adds almost 1/2, which moves a large integer in the directed rounding modes.
+  const Packet y_is_even = pcmp_eq(pfloor(y_div_2), y_div_2);
   const Packet y_is_odd_int = pandnot(y_is_int, y_is_even);
   // From this |y| on, x^y is 0 or inf for every |x| != 1. The |x| nearest 1 is 1 - eps/2, with |log(x)| > eps/2,
   // and |y| eps/2 >= (digits - min_exponent + 1) ln(2) takes x^y below half the smallest subnormal or past the
@@ -461,7 +1165,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   //    and exp is finite and non-integer.
   // A packet comparison mask is all ones, a NaN bit pattern, so por selects NaN and pand selects a constant
   // against zero. Scalar masks hold the value one instead, but this overload takes packets only.
-  result = por(pandnot(x_is_negative, y_is_int), result);
+  result = por(pow_nan_mask(Packet(pandnot(x_is_negative, y_is_int))), result);
 
   // * pow(±0, exp), where exp is negative, finite, and is an even integer or
   // a non-integer, returns +∞
@@ -501,7 +1205,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   result = pselect(x_abs_is_inf, pselect(x_is_negative, x_neg_inf_value, x_pos_inf_value), result);
 
   // All cases of NaN inputs return NaN, except the two below.
-  result = por(por(pisnan(x), pisnan(y)), result);
+  result = por(pow_nan_mask(Packet(por(pow_isnan(x), pow_isnan(y)))), result);
 
   // * pow(base, 1) returns base.
   // * pow(base, +/-0) returns 1, regardless of base, even NaN.
@@ -527,6 +1231,16 @@ namespace unary_pow {
 template <typename Scalar>
 constexpr numext::uint64_t max_squaring_exponent() {
   return numext::uint64_t(1) << (std::is_same<typename NumTraits<Scalar>::Real, double>::value ? 20 : 12);
+}
+
+// The same for a packet. A kernel of pow_packet_result() takes over much earlier, where the squarings begin to need
+// intermediate scaling: they cost up to 1.2 times as much as the kernel just below, and 1.4 to 4 times from there on.
+template <typename Packet>
+constexpr numext::uint64_t max_packet_squaring_exponent() {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  return !has_pow_kernel<Packet>::value        ? max_squaring_exponent<Scalar>()
+         : std::is_same<Scalar, double>::value ? 510
+                                               : 126;
 }
 
 template <typename ScalarExponent, bool IsInteger = NumTraits<ScalarExponent>::IsInteger>
@@ -568,9 +1282,8 @@ struct exponent_is_negative<ScalarExponent, false> {
 // power and multiplies by the base when the next exponent bit is set.
 template <typename AbsExponentType>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE AbsExponentType highest_set_bit(AbsExponentType m) {
-  AbsExponentType bit = AbsExponentType(1);
-  while ((m >> 1) >= bit) bit <<= 1;
-  return bit;
+  using Bits = numext::uint64_t;
+  return m == AbsExponentType(0) ? AbsExponentType(1) : AbsExponentType(Bits(1) << (63 - internal::clz(Bits(m))));
 }
 
 // Repeated squaring for integer bases, wrapping on overflow like the underlying multiplication.
@@ -743,7 +1456,7 @@ struct repeated_squaring_ops {
   // Whether every lane lies within [1/bound, bound], where the power and its residuals stay normal without scaling.
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool in_range(const Packet& x, const Packet& bound) {
     Packet abs_x = pabs(x);
-    Packet out = por(pcmp_lt(pmul(abs_x, bound), pset1<Packet>(Scalar(1))), pcmp_lt_or_nan(bound, abs_x));
+    Packet out = por(pcmp_lt(pmul(abs_x, bound), pset1<Packet>(Scalar(1))), pow_lt_or_nan(bound, abs_x));
     return !predux_any(out);
   }
   // The double word of m or of 1/m = q + (1 - q*m)/m, where 1 - q*m is formed from the exact product
@@ -776,7 +1489,7 @@ struct repeated_squaring_ops {
     power_base(pmul(pmul(x, lift), scale), reciprocal, b.hi, b.lo);
     if (reciprocal) {
       b.exponent = pnegate(b.exponent);
-      b.special = pdiv(pset1<Packet>(Scalar(1)), x);
+      b.special = pow_special_reciprocal(x);
     } else {
       b.special = x;
     }
@@ -787,6 +1500,14 @@ struct repeated_squaring_ops {
     y.exponent = padd(y.exponent, b.exponent);
   }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void square(State& y) { multiply(y, y); }
+  // The first squaring, of the base itself. Unless that is a reciprocal its low word is 0, and the exact product is the
+  // double word square() would return.
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void square_base(State& y, bool reciprocal) {
+    if (reciprocal) return square(y);
+    const Packet m = y.hi;
+    twoprod(m, m, y.hi, y.lo);
+    y.exponent = padd(y.exponent, y.exponent);
+  }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void renormalize(State& y) {
     Packet e;
     Packet scale = Scaling::inverse_scale(y.hi, e);
@@ -797,7 +1518,7 @@ struct repeated_squaring_ops {
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet result(const Packet&, const State& y, const State& b, bool odd,
                                                              bool scaled) {
     if (!scaled) return y.hi;
-    Packet use_special = por(pisnan(y.hi), pcmp_eq(y.hi, pzero(y.hi)));
+    Packet use_special = pow_nan_or_zero(y.hi);
     return pselect(use_special, odd ? b.special : pabs(b.special), Scaling::scale_result(y.hi, y.exponent));
   }
   // With a scaled |base| in [1/4, 4) a step at most cubes the magnitude bound, so four steps keep it within 2^(+-62)
@@ -1047,6 +1768,7 @@ struct repeated_squaring_ops<Packet, true> {
     fast_twosum(qr, pmadd(er, qr, pmul(t, qi)), b.re_hi, b.re_lo);
     fast_twosum(qi, pmsub(er, qi, pmul(t, qr)), b.im_hi, b.im_lo);
   }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void square_base(State& y, bool) { square(y); }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void square(State& y) {
     R a_hi, a_lo, c_hi, c_lo, p_hi, p_lo;
     fast_twoprod(y.re_hi, y.re_lo, y.re_hi, y.re_lo, a_hi, a_lo);
@@ -1175,6 +1897,66 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_plain(const Packet& x, cons
   return y;
 }
 
+// What repeated squaring needs to know about an exponent. It takes a division and a loop over the exponent's bits, so
+// an assignment computes it once, before its loop.
+template <typename Scalar, typename ScalarExponent>
+struct squaring_plan {
+  using AbsExponentType = typename exponent_helper<ScalarExponent>::safe_abs_type;
+  using Real = typename NumTraits<Scalar>::Real;
+  AbsExponentType m, top;
+  // The base is in range within 2^(+-range_log2), see int_pow_double_word.
+  int range_log2;
+  bool negative;
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit squaring_plan(const ScalarExponent& exponent)
+      : m(exponent_helper<ScalarExponent>::safe_abs(exponent)),
+        top(highest_set_bit(m)),
+        range_log2(0),
+        negative(exponent_is_negative<ScalarExponent>::run(exponent)) {
+    constexpr int kBudget = -(numext::numeric_limits<Real>::min_exponent + numext::numeric_limits<Real>::digits);
+    if (m != AbsExponentType(0) && numext::uint64_t(m) <= numext::uint64_t(kBudget)) range_log2 = kBudget / int(m);
+    EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex)
+      range_log2 = numext::mini(range_log2 - 1, (numext::numeric_limits<Real>::max_exponent - 1) / 2);
+  }
+};
+
+// The squaring loop of int_pow_double_word for |exponent| = m. Scaled is a type to get two loops: with a run-time flag
+// MSVC tests it on every step and writes the running power to the stack.
+template <typename Packet, typename Plan, typename Scaled>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_steps(const Packet& x, const Plan& plan, Scaled) {
+  using AbsExponentType = typename Plan::AbsExponentType;
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using Real = typename NumTraits<Scalar>::Real;
+  using Ops = repeated_squaring_ops<Packet>;
+  constexpr bool scaled = Scaled::value;
+  const AbsExponentType m = plan.m;
+  const bool odd = (m & AbsExponentType(1)) != 0;
+  typename Ops::State base = Ops::base(x, plan.negative, scaled, m);
+  typename Ops::State y = base;
+  int renormalization_steps = Ops::renormalization_steps(Real(m));
+  int steps_since_renormalization = 0;
+  AbsExponentType bit = plan.top >> 1;
+  // The first squaring apart from the loop: it has no low word to square. The rest of the step is written out twice, as
+  // MSVC keeps what a lambda captures in memory.
+  if (bit != 0) {
+    Ops::square_base(y, plan.negative);
+    if ((m & bit) != 0) Ops::multiply(y, base);
+    if (scaled && ++steps_since_renormalization == renormalization_steps) {
+      Ops::renormalize(y);
+      steps_since_renormalization = 0;
+    }
+    bit >>= 1;
+  }
+  for (; bit != 0; bit >>= 1) {
+    Ops::square(y);
+    if ((m & bit) != 0) Ops::multiply(y, base);
+    if (scaled && ++steps_since_renormalization == renormalization_steps) {
+      Ops::renormalize(y);
+      steps_since_renormalization = 0;
+    }
+  }
+  return Ops::result(x, y, base, odd, scaled);
+}
+
 // Repeated squaring for a binary32 or binary64 base, real or complex, carried in double-word arithmetic. Plain
 // repeated squaring doubles the accumulated rounding error at every squaring, so its error grows like n * u for
 // x^n. Keeping the running power as an unevaluated sum {hi, lo} bounds each step's relative error by about
@@ -1185,16 +1967,15 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_plain(const Packet& x, cons
 // complex<float> is 0.2 u off at n = 4096, 0.5 u at 2^24 and 4.2 u at 2^31 - 1. The power is scaled by powers of
 // two throughout and only the final pldexp can overflow or underflow.
 template <typename Packet, typename ScalarExponent>
-EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(const Packet& x, const ScalarExponent& exponent) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(
+    const Packet& x, const squaring_plan<typename unpacket_traits<Packet>::type, ScalarExponent>& plan) {
   using Scalar = typename unpacket_traits<Packet>::type;
-  using ExponentHelper = exponent_helper<ScalarExponent>;
-  using AbsExponentType = typename ExponentHelper::safe_abs_type;
+  using AbsExponentType = typename exponent_helper<ScalarExponent>::safe_abs_type;
   using Ops = repeated_squaring_ops<Packet>;
-  if (exponent == ScalarExponent(0)) return pset1<Packet>(Scalar(1));
+  const AbsExponentType m = plan.m;
+  const bool negative = plan.negative;
+  if (m == AbsExponentType(0)) return pset1<Packet>(Scalar(1));
 
-  bool negative = exponent_is_negative<ScalarExponent>::run(exponent);
-  AbsExponentType m = ExponentHelper::safe_abs(exponent);
-  bool odd = (m & AbsExponentType(1)) != 0;
   if (m == AbsExponentType(1) && !negative) return x;
   // A real x^-1 and x^2 are a single correctly rounded operation, which is what the double word would produce. On
   // ARMv7 NEON pdiv is a refined reciprocal estimate instead.
@@ -1202,7 +1983,6 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(const Packet& x
     if (m == AbsExponentType(1) && !flushes_subnormals<Packet>::value) return pdiv(pset1<Packet>(Scalar(1)), x);
     if (m == AbsExponentType(2) && !negative) return pmul(x, x);
   }
-  AbsExponentType top = highest_set_bit(m);
 
   // Bases whose magnitude lies within 2^(+-B) for B = budget / |n| keep every power up to x^n and its residuals
   // normal: |x^n| <= 2^budget < max and u * |x^n| >= 2^(min_exponent - 1), the smallest normal, so the loop
@@ -1212,12 +1992,9 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(const Packet& x
   // reciprocal forms |w|^2, which bounds B by half the exponent range. Zero, infinity and NaN fail the test.
   using Real = typename NumTraits<Scalar>::Real;
   using RealBits = std::make_unsigned_t<typename make_integer<Real>::type>;
-  constexpr int kBudget = -(numext::numeric_limits<Real>::min_exponent + numext::numeric_limits<Real>::digits);
   constexpr int kMantissaBits = numext::numeric_limits<Real>::digits - 1;
   constexpr RealBits kBiasBits = RealBits(numext::numeric_limits<Real>::max_exponent - 1);
-  int b = numext::uint64_t(m) > numext::uint64_t(kBudget) ? 0 : kBudget / int(m);
-  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex)
-    b = numext::mini(b - 1, (numext::numeric_limits<Real>::max_exponent - 1) / 2);
+  int b = plan.range_log2;
   // A flushing packet always scales: the budget keeps the unscaled power normal, but not all of its residuals, nor the
   // components and the norm of a complex reciprocal.
   EIGEN_IF_CONSTEXPR (flushes_subnormals<Packet>::value) b = -1;
@@ -1229,19 +2006,13 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(const Packet& x
   Packet x_regular = Ops::without_special_bases(x, special);
   if (special.any) scaled = b < 0 || !Ops::in_range(x_regular, bound);
 
-  typename Ops::State base = Ops::base(x_regular, negative, scaled, m);
-  typename Ops::State y = base;
-  int renormalization_steps = Ops::renormalization_steps(Real(m));
-  int steps_since_renormalization = 0;
-  for (AbsExponentType bit = top >> 1; bit != 0; bit >>= 1) {
-    Ops::square(y);
-    if ((m & bit) != 0) Ops::multiply(y, base);
-    if (scaled && ++steps_since_renormalization == renormalization_steps) {
-      Ops::renormalize(y);
-      steps_since_renormalization = 0;
-    }
-  }
-  return Ops::with_special_bases(Ops::result(x_regular, y, base, odd, scaled), special, negative);
+  const Packet r = scaled ? int_pow_steps(x_regular, plan, true_type()) : int_pow_steps(x_regular, plan, false_type());
+  return Ops::with_special_bases(r, special, negative);
+}
+
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow_double_word(const Packet& x, const ScalarExponent& exponent) {
+  return int_pow_double_word(x, squaring_plan<typename unpacket_traits<Packet>::type, ScalarExponent>(exponent));
 }
 
 template <typename Packet, typename ScalarExponent>
@@ -1292,13 +2063,29 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet int_pow(const Packet& x, const Scal
   return int_pow(x, exponent, use_double_word<Packet>());
 }
 
+// Whether results are rounded up, down or toward zero. Only asked where a kernel would replace repeated squaring.
+template <typename Packet, std::enable_if_t<!has_pow_kernel<Packet>::value, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool rounding_is_directed() {
+  return false;
+}
+#ifdef EIGEN_VECTORIZE_SSE
+template <typename Packet, std::enable_if_t<has_pow_kernel<Packet>::value, bool> = true>
+EIGEN_STRONG_INLINE bool rounding_is_directed() {
+  return (_mm_getcsr() & _MM_ROUND_MASK) != _MM_ROUND_NEAREST;
+}
+#endif
+
 // The largest integer-valued floating-point exponent that repeated squaring handles; beyond it generic_pow takes
 // over. Plain squaring is accurate to a few ulps only for small exponents.
 template <typename Packet, typename ScalarExponent>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool use_repeated_squaring(const ScalarExponent& exponent) {
   using Scalar = typename unpacket_traits<Packet>::type;
-  return use_double_word<Packet>::value ? numext::abs(exponent) <= ScalarExponent(max_squaring_exponent<Scalar>())
-                                        : (exponent <= ScalarExponent(7) && exponent >= ScalarExponent(-3));
+  if (!use_double_word<Packet>::value) return exponent <= ScalarExponent(7) && exponent >= ScalarExponent(-3);
+  const ScalarExponent m = numext::abs(exponent);
+  if (m <= ScalarExponent(max_packet_squaring_exponent<Packet>())) return true;
+  // A kernel rounds |x|^y and sets the sign after it, which a directed rounding mode can tell from rounding x^y.
+  return has_pow_kernel<Packet>::value && m <= ScalarExponent(max_squaring_exponent<Scalar>()) &&
+         rounding_is_directed<Packet>();
 }
 
 // The same for an exponent of integer type, which repeated squaring handles exactly whatever its size: generic_pow
@@ -1312,17 +2099,44 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool use_repeated_squaring_for_integer(con
 }
 
 template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<!is_scalar<Packet>::value, Packet> gen_pow(
-    const Packet& x, const typename unpacket_traits<Packet>::type& exponent) {
-  const Packet exponent_packet = pset1<Packet>(exponent);
-  // generic_pow_impl requires positive x; sign/error handling is done by the caller.
-  return generic_pow_impl(pabs(x), exponent_packet);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<!is_scalar<Packet>::value, bool> gen_pow(
+    const Packet& x, const typename unpacket_traits<Packet>::type& exponent, Packet& result) {
+  return pow_packet_result(x, pabs(x), pset1<Packet>(exponent), result);
+}
+
+// An integer exponent too large for repeated squaring.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet huge_int_pow_outlined(const Packet& x, const Packet& exponent) {
+  return generic_pow(x, exponent);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet huge_int_pow(const Packet& x,
+                                                          const typename unpacket_traits<Packet>::type& exponent) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet y = pset1<Packet>(exponent);
+  if (has_pow_kernel<Packet>::value) {
+    // Knowing the parity, raise |x| to the power and set the sign. This spares the kernel the work for negative bases.
+    const Scalar half = exponent * Scalar(0.5);
+    // As bits: -ffast-math does not tell -0 from 0.
+    using Bits = typename pow_bits<Scalar>::type;
+    const Bits sign_bit = Bits(1) << (sizeof(Bits) * CHAR_BIT - 1);
+    const Packet sign = pset1frombits<Packet>(numext::floor(half) == half ? Bits(0) : sign_bit);
+    const Packet abs_x = pabs(x);
+    Packet result;
+    if (EIGEN_PREDICT_TRUE(pow_packet_result(abs_x, abs_x, y, result))) return pxor(result, pand(x, sign));
+  }
+  // The copy is made for the call only. Were the address of x itself taken, GCC would store x on every pass of the
+  // squaring loop.
+  const Packet base = x;
+  return huge_int_pow_outlined(base, y);
 }
 
 template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<is_scalar<Scalar>::value, Scalar> gen_pow(
-    const Scalar& x, const Scalar& exponent) {
-  return numext::pow(x, exponent);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<is_scalar<Scalar>::value, bool> gen_pow(const Scalar& x,
+                                                                                               const Scalar& exponent,
+                                                                                               Scalar& result) {
+  result = numext::pow(x, exponent);
+  return false;
 }
 
 // Handle special cases for pow(x, exponent) where both base and exponent are
@@ -1341,16 +2155,18 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet handle_nonint_nonint_errors(const P
   const Packet abs_x = pabs(x);
 
   // x < 0 with non-integer exponent -> NaN.
-  Packet result = por(pcmp_lt(x, cst_zero), powx);
+  Packet result = por(pow_nan_mask(Packet(pcmp_lt(x, cst_zero))), powx);
 
-  if (!(numext::isfinite)(exponent)) {
-    if (exponent != exponent) {
+  if (!pow_isfinite(exponent)) {
+    using Bits = pow_bits<ScalarExponent>;
+    const typename Bits::type bits = pow_exponent_bits(exponent);
+    if ((bits & Bits::magnitude) != Bits::infinity) {
       // pow(x, NaN) = NaN, except pow(+1, NaN) = 1.
       result = pselect(pcmp_eq(x, cst_one), cst_one, cst_nan);
     } else {
       // Exponent is +inf or -inf.
       const Packet abs_x_is_one = pcmp_eq(abs_x, cst_one);
-      if (exponent > ScalarExponent(0)) {
+      if (bits > 0) {
         // pow(x, +inf): |x| > 1 -> +inf, |x| < 1 -> 0, |x| == 1 -> 1.
         result = pand(pcmp_lt(cst_one, abs_x), cst_inf);
       } else {
@@ -1363,7 +2179,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet handle_nonint_nonint_errors(const P
   } else {
     // Finite non-integer exponent.
     const Packet x_is_zero = pcmp_eq(x, cst_zero);
-    const Packet abs_x_is_inf = pcmp_eq(abs_x, cst_inf);
+    const Packet abs_x_is_inf = pow_abs_isinf(abs_x);
     if (exponent < ScalarExponent(0)) {
       // pow(+-0, negative non-integer) = +inf. pow(+-inf, negative) = +0.
       result = pselect(x_is_zero, cst_inf, result);
@@ -1378,9 +2194,222 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet handle_nonint_nonint_errors(const P
   // NaN base produces NaN. This overrides all cases above, but pow(NaN, 0) = 1
   // and pow(NaN, integer) are handled by the integer exponent path and never
   // reach this function.
-  result = por(pisnan(x), result);
+  result = por(pow_nan_mask(Packet(pow_isnan(x))), result);
 
   return result;
+}
+
+// A non-integer exponent.
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet nonint_pow(const Packet& x, const ScalarExponent& exponent) {
+  Packet result;
+  if (gen_pow(x, exponent, result)) return result;
+  return handle_nonint_nonint_errors(x, result, exponent);
+}
+// The ways to compute x^y for a real x and a y common to all of x. The small integers are paths of their own, named by
+// their value.
+enum Path {
+  InverseSquare = -2,
+  Reciprocal = -1,
+  Square = 2,
+  Power3 = 3,
+  Power4 = 4,
+  Power5 = 5,
+  Power6 = 6,
+  Power7 = 7,
+  Power8 = 8,
+  Power16 = 16,
+  RepeatedSquaring = 100,
+  LargeInteger,
+  NonInteger
+};
+
+// Whether an exponent is an integer that repeated squaring handles.
+template <typename Packet, typename ScalarExponent,
+          std::enable_if_t<!NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool takes_repeated_squaring(const ScalarExponent& exponent) {
+  return pow_isfinite(exponent) && numext::floor(exponent) == exponent && use_repeated_squaring<Packet>(exponent);
+}
+template <typename Packet, typename ScalarExponent, std::enable_if_t<NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool takes_repeated_squaring(const ScalarExponent& exponent) {
+  return !use_double_word<Packet>::value || use_repeated_squaring_for_integer<Packet>(exponent);
+}
+// Whether the exponent is the given small integer. The bits decide: under -ffast-math a NaN may compare equal
+// to anything.
+template <typename ScalarExponent, std::enable_if_t<!NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool exponent_is(const ScalarExponent& exponent, int value) {
+  return pow_exponent_bits(exponent) ==
+         numext::bit_cast<typename pow_bits<ScalarExponent>::type>(static_cast<ScalarExponent>(value));
+}
+template <typename ScalarExponent, std::enable_if_t<NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool exponent_is(const ScalarExponent& exponent, int value) {
+  return exponent == static_cast<ScalarExponent>(value) && (value >= 0 || NumTraits<ScalarExponent>::IsSigned);
+}
+// x^2 and x^-1 are one operation, unless the packet flushes subnormal numbers and int_pow has to deal with them.
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool is_square(const ScalarExponent& exponent) {
+  return exponent_is(exponent, 2) && !flushes_subnormals<Packet>::value;
+}
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool is_reciprocal(const ScalarExponent& exponent) {
+  return exponent_is(exponent, -1) && !flushes_subnormals<Packet>::value;
+}
+// The path for an exponent that repeated squaring handles.
+template <typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Path choose_squaring_path(const ScalarExponent& exponent) {
+  const auto m = exponent_helper<ScalarExponent>::safe_abs(exponent);
+  if (m > 16) return RepeatedSquaring;
+  const int n = exponent_is_negative<ScalarExponent>::run(exponent) ? -static_cast<int>(m) : static_cast<int>(m);
+  return n == -2 || n == -1 || (n >= 3 && n <= 8) || n == 16 ? static_cast<Path>(n) : RepeatedSquaring;
+}
+template <typename Packet, typename ScalarExponent,
+          std::enable_if_t<!NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Path choose_path(const ScalarExponent& exponent) {
+  if (is_square<Packet>(exponent)) return Square;
+  if (takes_repeated_squaring<Packet>(exponent)) return choose_squaring_path(exponent);
+  return pow_isfinite(exponent) && numext::floor(exponent) == exponent ? LargeInteger : NonInteger;
+}
+template <typename Packet, typename ScalarExponent, std::enable_if_t<NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Path choose_path(const ScalarExponent& exponent) {
+  if (is_square<Packet>(exponent)) return Square;
+  return takes_repeated_squaring<Packet>(exponent) ? choose_squaring_path(exponent) : LargeInteger;
+}
+
+// The steps of int_pow_steps for the bits of N from Bit down, without a loop for the compiler to unroll.
+template <int N, int Bit>
+struct fixed_steps {
+  template <typename Ops, typename State>
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(State& y, const State& base) {
+    Ops::square(y);
+    EIGEN_IF_CONSTEXPR ((N & Bit) != 0) Ops::multiply(y, base);
+    fixed_steps<N, (Bit >> 1)>::template run<Ops>(y, base);
+  }
+};
+template <int N>
+struct fixed_steps<N, 0> {
+  template <typename Ops, typename State>
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(State&, const State&) {}
+};
+
+// x^N for a small N known at compile time, 1 < |N| <= 16. The operations are those of int_pow_double_word.
+template <int N, typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet fixed_int_pow(const Packet& x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using Bits = std::make_unsigned_t<typename make_integer<Scalar>::type>;
+  using Ops = repeated_squaring_ops<Packet>;
+  using L = numext::numeric_limits<Scalar>;
+  constexpr int m = N < 0 ? -N : N;
+  constexpr int top = m >= 16 ? 16 : m >= 8 ? 8 : m >= 4 ? 4 : 2;
+  constexpr int second = top >> 1;
+  // As in squaring_plan and int_pow_double_word.
+  constexpr int range_log2 = -(L::min_exponent + L::digits) / m;
+  constexpr Bits bound = Bits(L::max_exponent - 1 + range_log2) << (L::digits - 1);
+  if (EIGEN_PREDICT_FALSE(!Ops::in_range(x, pset1frombits<Packet>(bound))))
+    return int_pow_steps(x, squaring_plan<Scalar, int>(N), true_type());
+  const typename Ops::State base = Ops::base(x, N < 0, false, m);
+  typename Ops::State y = base;
+  Ops::square_base(y, N < 0);
+  EIGEN_IF_CONSTEXPR ((m & second) != 0) Ops::multiply(y, base);
+  fixed_steps<m, (second >> 1)>::template run<Ops>(y, base);
+  return y.hi;
+}
+
+// Computes x^exponent for an exponent of the given path. Holds what can be computed before the loop.
+template <Path N, typename Scalar, typename ScalarExponent>
+struct path_impl {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent&) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return run(x, bool_constant < use_double_word<Packet>::value && !flushes_subnormals<Packet>::value > ());
+  }
+
+ private:
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, true_type) const {
+    return fixed_int_pow<static_cast<int>(N)>(x);
+  }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, false_type) const {
+    return int_pow(x, static_cast<int>(N));
+  }
+};
+template <typename Scalar, typename ScalarExponent>
+struct path_impl<Square, Scalar, ScalarExponent> {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent&) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return pmul(x, x);
+  }
+};
+template <typename Scalar, typename ScalarExponent>
+struct path_impl<Reciprocal, Scalar, ScalarExponent> {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent&) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return int_pow(x, -1);
+  }
+};
+template <typename Scalar, typename ScalarExponent>
+struct path_impl<RepeatedSquaring, Scalar, ScalarExponent> {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent& exponent)
+      : m_exponent(exponent), m_plan(exponent) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return run(x, bool_constant < use_double_word<Packet>::value && !flushes_subnormals<Packet>::value > ());
+  }
+
+ private:
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, true_type) const {
+    return int_pow_double_word(x, m_plan);
+  }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, false_type) const {
+    return int_pow(x, m_exponent);
+  }
+  const ScalarExponent m_exponent;
+  const squaring_plan<Scalar, ScalarExponent> m_plan;
+};
+template <typename Scalar, typename ScalarExponent>
+struct path_impl<LargeInteger, Scalar, ScalarExponent> {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent& exponent)
+      : m_exponent(static_cast<Scalar>(exponent)) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return huge_int_pow(x, m_exponent);
+  }
+
+ private:
+  const Scalar m_exponent;
+};
+template <typename Scalar, typename ScalarExponent>
+struct path_impl<NonInteger, Scalar, ScalarExponent> {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit path_impl(const ScalarExponent& exponent)
+      : m_exponent(static_cast<Scalar>(exponent)) {}
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x) const {
+    return nonint_pow(x, m_exponent);
+  }
+
+ private:
+  const Scalar m_exponent;
+};
+
+// Where the path is not chosen before the loop, i.e. inside a larger expression, only repeated squaring is inlined. The
+// kernel would take registers and inlining budget from it.
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet long_path_outlined(const Packet& x,
+                                                              pow_exponent_arg<ScalarExponent> exponent) {
+  const auto y = static_cast<typename unpacket_traits<Packet>::type>(exponent);
+  return choose_path<Packet>(exponent) == LargeInteger ? huge_int_pow(x, y) : nonint_pow(x, y);
+}
+template <typename Packet, typename ScalarExponent>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run_any_path(const Packet& x, const ScalarExponent& exponent) {
+  if (is_square<Packet>(exponent)) return pmul(x, x);
+  if (takes_repeated_squaring<Packet>(exponent)) return int_pow(x, exponent);
+  // A copy, for the reason given at huge_int_pow. The exponent goes by value for the same reason.
+  const Packet base = x;
+  return long_path_outlined<Packet, ScalarExponent>(base, exponent);
 }
 
 template <typename Packet, typename ScalarExponent,
@@ -1435,15 +2464,7 @@ template <typename Packet, typename ScalarExponent, bool ExponentIsSigned>
 struct unary_pow_impl<Packet, ScalarExponent, false, false, ExponentIsSigned> {
   using Scalar = typename unpacket_traits<Packet>::type;
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, const ScalarExponent& exponent) {
-    const bool exponent_is_integer = (numext::isfinite)(exponent) && numext::round(exponent) == exponent;
-    if (exponent_is_integer) {
-      return unary_pow::use_repeated_squaring<Packet>(exponent) ? unary_pow::int_pow(x, exponent)
-                                                                : generic_pow(x, pset1<Packet>(exponent));
-    } else {
-      Packet result = unary_pow::gen_pow(x, exponent);
-      result = unary_pow::handle_nonint_nonint_errors(x, result, exponent);
-      return result;
-    }
+    return unary_pow::run_any_path(x, exponent);
   }
 };
 
@@ -1459,9 +2480,7 @@ struct unary_pow_impl<Packet, ScalarExponent, false, true, ExponentIsSigned> {
                bool_constant < unary_pow::use_double_word<Packet>::value && !NumTraits<Scalar>::IsComplex > ());
   }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, const ScalarExponent& exponent, true_type) {
-    return unary_pow::use_repeated_squaring_for_integer<Packet>(exponent)
-               ? unary_pow::int_pow(x, exponent)
-               : generic_pow(x, pset1<Packet>(static_cast<Scalar>(exponent)));
+    return unary_pow::run_any_path(x, exponent);
   }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& x, const ScalarExponent& exponent, false_type) {
     return unary_pow::int_pow(x, exponent);

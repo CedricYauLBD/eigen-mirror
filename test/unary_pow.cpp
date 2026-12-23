@@ -92,11 +92,13 @@ void check_real_pow(const std::vector<Scalar>& bases, const std::vector<long>& e
 template <typename Scalar>
 void real_pow_test() {
   // Exponents on both sides of the squaring cutoffs: the plain-squaring range [-3, 7] of other scalar types, the
-  // fallback to generic_pow above 2^12 (float) or 2^20 (double), and integer exponents beyond the significand,
-  // which generic_pow could not represent.
+  // AVX2 and AVX-512 kernels above 126 (float) or 510 (double), generic_pow above 2^12 or 2^20 elsewhere, and integer
+  // exponents beyond the significand, which generic_pow could not represent.
   long cutoff = long(internal::unary_pow::max_squaring_exponent<Scalar>());
-  const std::vector<long> exponents = {2,  3,  4,  5,  7,  8,  9,  15,  16,   17,   31,    100,  127,    1000,
-                                       -2, -3, -4, -5, -7, -8, -9, -15, -100, -127, -1000, 4096, cutoff, -cutoff};
+  const std::vector<long> exponents = {2,    3,    4,    5,    7,    8,    9,    15,    16,   17,     31,
+                                       63,   64,   65,   100,  101,  126,  127,  128,   510,  511,    512,
+                                       1000, -2,   -3,   -4,   -5,   -7,   -8,   -9,    -15,  -63,    -64,
+                                       -65,  -100, -101, -126, -127, -510, -511, -1000, 4096, cutoff, -cutoff};
   const std::vector<long> huge_exponents = {cutoff + 1,
                                             -cutoff - 1,
                                             1 << 24,
@@ -144,6 +146,10 @@ void real_pow_test() {
     for (const Scalar& base : log_uniform_bases<Scalar>(min_exponent / 2 - 13, min_exponent / 2, 64)) {
       ArrayX<Scalar> y = ArrayX<Scalar>::Constant(size, base).pow(2);
       for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, 0.0));
+      // The same through a floating-point exponent. The last coefficient is outside the packets and takes std::pow.
+      constexpr bool kVectorized = internal::packet_traits<Scalar>::size > 1;
+      y = ArrayX<Scalar>::Constant(size, base).pow(Scalar(2));
+      for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, kVectorized && k < size - 1 ? 0.0 : 1.0));
     }
   }
   // A subnormal power beside normal ones, 2^-n and 1^n in one packet, raises neither FE_INVALID nor FE_OVERFLOW.

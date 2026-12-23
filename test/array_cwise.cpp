@@ -13,6 +13,7 @@
 
 #include <vector>
 #include "main.h"
+#include "fp_control.h"
 #include "random_for_arithmetic.h"
 #include "random_without_cast_overflow.h"
 
@@ -510,11 +511,18 @@ void float_pow_test_impl() {
 }
 
 // pow(x, y) = 2^(y log2(x)) for x in [1/2, 2] and |y log2(x)| up to the exponent range, where y magnifies the error
-// of log2(x). Eigen and std::pow are each within a few ulps.
+// of log2(x). The AVX2 and AVX-512 kernels stay below 1 ulp, the double-word path within 2 ulps for double and 6 for
+// float. Suggested by Charles Schlosser in #3433.
 template <typename Scalar>
 void pow_magnified_log_test() {
   const Scalar eps = NumTraits<Scalar>::epsilon();
   const Scalar max_log2 = Scalar(NumTraits<Scalar>::max_exponent() - 2);
+#if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA) && \
+    (!defined(EIGEN_VECTORIZE_AVX512) || defined(EIGEN_VECTORIZE_AVX512DQ))
+  const Scalar tolerance = Scalar(1.5) * eps;
+#else
+  const Scalar tolerance = Scalar(std::is_same<Scalar, float>::value ? 8 : 4) * eps;
+#endif
   const Index n = 1000;
   ArrayX<Scalar> x(n), y(n);
   for (Index i = 0; i < n; ++i) {
@@ -527,7 +535,7 @@ void pow_magnified_log_test() {
   bool all_pass = true;
   for (Index i = 0; i < n; ++i) {
     const Scalar expected = std::pow(x(i), y(i));
-    const bool success = numext::abs(actual(i) - expected) <= Scalar(4) * eps * numext::abs(expected);
+    const bool success = numext::abs(actual(i) - expected) <= tolerance * numext::abs(expected);
     all_pass &= success;
     if (!success) {
       std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << actual(i) << " != " << expected
@@ -629,10 +637,260 @@ void int_pow_test_impl() {
   }
 }
 
+#if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA) && \
+    (!defined(EIGEN_VECTORIZE_AVX512) || defined(EIGEN_VECTORIZE_AVX512DQ))
+// Use an array exponent even for repeated values. A scalar exponent can
+// bypass the binary packet implementation entirely.
+template <class T>
+void pow_packet_regressions() {
+  ScopedFlushToZero gradual(FlushToZeroMode::None);
+  using L = std::numeric_limits<T>;
+  const int width = internal::packet_traits<T>::size;
+  const T tiny = (L::denorm_min)(), inf = L::infinity(), nan = L::quiet_NaN();
+  const T first = T(L::min_exponent - L::digits);
+  const T limit = T(L::max_exponent);
+  const T safe = sizeof(T) == 4 ? T(1073741824) : T(1152921504606846976.0);
+  const T prev = std::nextafter(T(1), T(0));
+  struct Case {
+    T x, y, z;
+  };
+  const Case cases[] = {{T(0.0017078780801966786), T(137642112), 0},
+                        {2, first, tiny},
+                        {2, first - 1, 0},
+                        {2, std::nextafter(first - 1, first), tiny},
+                        {2, limit - 1, std::ldexp(T(1), L::max_exponent - 1)},
+                        {2, limit, inf},
+                        {2, T(L::min_exponent - 1), (L::min)()},
+                        {2, T(L::min_exponent - 2), (L::min)() / 2},
+                        {tiny, 1, tiny},
+                        {(L::max)(), 1, (L::max)()},
+                        {prev, 1, prev},
+                        {1, (L::max)(), 1},
+                        {2, std::nextafter(safe, T(0)), inf},
+                        {2, -safe, 0},
+                        {T(0.5), std::nextafter(safe, inf), 0},
+                        {3, 4, 81},
+                        {4, T(0.5), 2},
+                        {9, T(0.5), 3},
+                        {-2, 3, -8},
+                        {-2, 4, 16},
+                        {-2, T(0.5), nan},
+                        {-T(0), 3, -T(0)},
+                        {-T(0), -3, -inf},
+                        {T(0), -2, inf},
+                        {-inf, -3, -T(0)},
+                        {inf, 1, inf},
+                        {nan, 0, 1},
+                        {1, nan, 1},
+                        {nan, 1, nan},
+                        {T(0.5), inf, 0},
+                        {-1, -inf, 1}};
+  ArrayX<T> x(width), y(width), z(width);
+  for (int k : {L::min_exponent - 1, -1, 0, L::max_exponent - 1}) {
+    // Ties go both ways when the integral part is split off.
+    x.setConstant(T(2));
+    y.setConstant(T(k) + T(0.5));
+    z = x.pow(y);
+    const T want = std::ldexp(std::sqrt(T(2)), k);
+    for (Index j = 0; j < width; ++j) VERIFY(z(j) >= std::nextafter(want, T(0)) && z(j) <= std::nextafter(want, inf));
+  }
+  for (const Case& c : cases) {
+    x.setConstant(c.x);
+    y.setConstant(c.y);
+    z = x.pow(y);
+    for (Index lane = 0; lane < width; lane++) {
+      if ((numext::isnan)(c.z))
+        VERIFY((numext::isnan)(z(lane)));
+      else {
+        VERIFY_IS_EQUAL(z(lane), c.z);
+        VERIFY_IS_EQUAL(bool(numext::signbit(z(lane))), bool(numext::signbit(c.z)));
+      }
+    }
+    // For every position, force the other lanes to share a packet with c.
+    for (Index j = 0; j < width; j++) {
+      x.setConstant(T(1.25));
+      y.setConstant(T(1.75));
+      const ArrayX<T> ordinary = x.pow(y);
+      x(j) = c.x;
+      y(j) = c.y;
+      z = x.pow(y);
+      for (Index lane = 0; lane < width; lane++) {
+        if (lane != j)
+          VERIFY_IS_EQUAL(z(lane), ordinary(lane));
+        else if ((numext::isnan)(c.z))
+          VERIFY((numext::isnan)(z(j)));
+        else {
+          VERIFY_IS_EQUAL(z(j), c.z);
+          VERIFY_IS_EQUAL(bool(numext::signbit(z(j))), bool(numext::signbit(c.z)));
+        }
+      }
+    }
+  }
+}
+
+// An error greater than one ulp can still be one step from the rounded
+// reference. Accept only the two values bracketing the exact result.
+void pow_rounding_regressions() {
+  ScopedFlushToZero gradual(FlushToZeroMode::None);
+  const int width = internal::packet_traits<double>::size;
+  struct Case {
+    double x, y, lower, upper;
+  };
+  const Case cases[] = {
+      // Reduced log2 and exp2 approximations that exceeded one ulp.
+      {1.0715244369102652, -1225.8611432452763, 1.6657738322682561e-37, 1.6657738322682563e-37},
+      {1.251741891752866, -3155.428243043019, 1.991073445885734e-308, 1.9910734458857347e-308},
+      {2.064909226210905e+223, -0.6490652539800225, 1.1325492264823399e-145, 1.13254922648234e-145},
+      {1.4140755770747986, -1549.4149386794447, 7.169227780085994e-234, 7.169227780085995e-234},
+      {0.7156689917669962, 1997.429581750986, 6.278440208537192e-291, 6.2784402085371924e-291},
+      // Scalar-exponent regressions. Bounds computed at 100 decimal digits.
+      {1.0404501903801478e+205, 0.5, 3.225601014353988e+102, 3.2256010143539885e+102},
+      {3.347004637114319, 0.3333333333333333, 1.4958410180688304, 1.4958410180688306},
+      {1.9069075008288266e+47, 2.2, 1.039262315048292e+104, 1.0392623150482921e+104},
+      {3.0793625447399795, -1.5, 0.18505838402684952, 0.18505838402684954},
+      {0.7773280900517846, 2736.5, 4.353479145901004e-300, 4.3534791459010044e-300},
+      {1.0000000000002052, 2251799813685247.5, 4.40606235751599e+200, 4.406062357515991e+200},
+      {1.4129407285425042, -1542.043525019051, 3.17939282697241e-232, 3.1793928269724103e-232},
+      {0.7071509816063654, 1954.3569775851975, 7.816592978065907e-295, 7.816592978065908e-295},
+      {0.7094800029886684, 1906.463960434021, 6.6494470474610746e-285, 6.649447047461075e-285},
+      {1.4117925181383713, 1831.0433925621753, 1.7257302060654854e+274, 1.7257302060654856e+274},
+      {0.7079915057504648, -1838.3894772539147, 5.0916660726731244e+275, 5.091666072673125e+275},
+      {1.4128528829676676, 1995.5162583070758, 3.3180916049389665e+299, 3.318091604938967e+299},
+      {1.4115002922601467, -1816.3027065892813, 1.3615847962880246e-272, 1.3615847962880247e-272},
+      {0.7071889589757626, 1868.695040587483, 6.7248409712647716e-282, 6.724840971264772e-282},
+      {1.4129413807410633, -2031.4012442653186, 1.0905011279623165e-305, 1.0905011279623166e-305},
+      {1.410516246439556, 1915.9969707800647, 1.6142590396211942e+286, 1.6142590396211944e+286},
+      {0.7074723172296519, -2039.0095242732434, 2.7788230085628198e+306, 2.77882300856282e+306},
+      {1.4067138268490025, 2069.2748241936306, 4.7691412759983005e+306, 4.769141275998301e+306},
+      {1.4121114497786182, 2046.738293626126, 5.528011848857965e+306, 5.528011848857966e+306},
+      {1.0000000000000002, 1.421981364643751e+18, 1.335268750588769e+137, 1.3352687505887692e+137},
+      {1.0000000000026523, -81667470282723.39, 8.474739450172657e-95, 8.474739450172658e-95},
+      {0.7072496966801102, 2045.4951524903756, 2.0036874172556645e-308, 2.003687417255665e-308},
+      {0.7195532127425093, 2153.147288568992, 1.7195169821012124e-308, 1.719516982101213e-308},
+  };
+  ArrayXd x(width), y(width), z(width);
+  for (const auto& c : cases) {
+    x.setConstant(c.x);
+    y.setConstant(c.y);
+    z = x.pow(y);
+    for (Index j = 0; j < width; ++j) VERIFY(z(j) == c.lower || z(j) == c.upper);
+    z = x.pow(c.y);
+    for (Index j = 0; j < width; ++j) VERIFY(z(j) == c.lower || z(j) == c.upper);
+  }
+  // These subnormals rounded twice when the significand was rounded
+  // before scaling. Mix them with normal lanes, including n = -1022.
+  const double denorm = (std::numeric_limits<double>::denorm_min)();
+  struct SubnormalCase {
+    double x, y, units;
+  };
+  const SubnormalCase subnormal_cases[] = {
+      {1.2608209187710824, -3058.3232083182693, 2989293300122215.0},
+      {1.4135791655797936, -2048.2191962358306, 2615941754201073.0},
+      {0.7195532127425093, 2153.147288568992, 3480341117774719.0},
+  };
+  for (const auto& c : subnormal_cases) {
+    for (Index j = 0; j < width; ++j) {
+      x.setConstant(2.0);
+      y.setConstant(-1022.0);
+      x(j) = c.x;
+      y(j) = c.y;
+      z = x.pow(y);
+      for (Index k = 0; k < width; ++k) {
+        VERIFY_IS_EQUAL(z(k), k == j ? c.units * denorm : (std::numeric_limits<double>::min)());
+      }
+      x.setConstant(c.x);
+      z = x.pow(c.y);
+      for (Index k = 0; k < width; ++k) VERIFY_IS_EQUAL(z(k), c.units * denorm);
+    }
+  }
+  const int nf = internal::packet_traits<float>::size;
+  const Case single_cases[] = {
+      // Scalar-exponent regressions. Bounds computed at 100 decimal digits.
+      {2.1070878505706787, 0.5, 1.4515811204910278, 1.4515812397003174},
+      {3.430447816848755, 0.3333333432674408, 1.5081698894500732, 1.5081700086593628},
+      {0.00023908312141429633, 2.200000047683716, 1.0784684256748278e-08, 1.0784685144926698e-08},
+      {1.2573606967926025, -1.5, 0.7092676758766174, 0.7092677354812622},
+      {1.1274009943008423, 629.5, 6.072412727973595e+32, 6.072413114829857e+32},
+      {1.000020146369934, 4194303.5, 4.9832156391355844e+36, 4.9832159560482344e+36},
+      {1.3970909118652344, -252.9552001953125, 1.8393532204790494e-37, 1.8393533325829266e-37},
+      {1.3952349424362183, 255.47775268554688, 8.998671949665432e+36, 8.998672583490732e+36},
+      {1.4120646715164185, -253.82183837890625, 9.196721821363774e-39, 9.196723222662239e-39},
+      {0.8692305684089661, 625.7843017578125, 8.158920178684815e-39, 8.158921579983279e-39},
+  };
+  ArrayXf xf(nf), yf(nf), zf(nf);
+  for (const auto& c : single_cases) {
+    xf.setConstant(float(c.x));
+    yf.setConstant(float(c.y));
+    zf = xf.pow(yf);
+    for (Index j = 0; j < nf; ++j) VERIFY(zf(j) == float(c.lower) || zf(j) == float(c.upper));
+    zf = xf.pow(float(c.y));
+    for (Index j = 0; j < nf; ++j) VERIFY(zf(j) == float(c.lower) || zf(j) == float(c.upper));
+  }
+  // The same for float, where 2^-126 is the smallest normal number.
+  const float denormf = (std::numeric_limits<float>::denorm_min)();
+  const SubnormalCase single_subnormal_cases[] = {
+      {1.4879348278045654, -220.09603881835938, 7386429.0},
+      {0.7775602340698242, 348.67559814453125, 5689787.0},
+      {1.4863988161087036, -220.6090545654297, 7565757.0},
+  };
+  for (const auto& c : single_subnormal_cases) {
+    for (Index j = 0; j < nf; ++j) {
+      xf.setConstant(2.0f);
+      yf.setConstant(-126.0f);
+      xf(j) = float(c.x);
+      yf(j) = float(c.y);
+      zf = xf.pow(yf);
+      for (Index k = 0; k < nf; ++k) {
+        VERIFY_IS_EQUAL(zf(k), k == j ? float(c.units) * denormf : (std::numeric_limits<float>::min)());
+      }
+    }
+    xf.setConstant(float(c.x));
+    zf = xf.pow(float(c.y));
+    for (Index k = 0; k < nf; ++k) VERIFY_IS_EQUAL(zf(k), float(c.units) * denormf);
+  }
+  // Check both sides of the overflow and zero-rounding boundaries.
+  struct EdgeCase {
+    float x, y, expected;
+  };
+  const float largest = (std::numeric_limits<float>::max)();
+  const float infinity = std::numeric_limits<float>::infinity();
+  const EdgeCase edges[] = {
+      {0.51591354608535767f, -134.05966186523438f, infinity}, {0.55466687679290771f, -150.53395080566406f, largest},
+      {0.99953830242156982f, -192122.203125f, infinity},      {1.0961939096450806f, 966.01568603515625f, largest},
+      {0.60213309526443481f, 204.96124267578125f, 0.0f},      {0.5070996880531311f, 153.11454772949219f, denormf},
+      {0.78522020578384399f, 430.00790405273438f, denormf},   {1.1162431240081787f, -945.46978759765625f, denormf},
+  };
+  for (const auto& c : edges) {
+    for (Index j = 0; j < nf; ++j) {
+      xf.setConstant(1.0f);
+      yf.setConstant(2.0f);
+      xf(j) = c.x;
+      yf(j) = c.y;
+      zf = xf.pow(yf);
+      for (Index k = 0; k < nf; ++k) VERIFY(zf(k) == (k == j ? c.expected : 1.0f));
+      zf = xf.pow(c.y);
+      for (Index k = 0; k < nf; ++k) VERIFY(zf(k) == (k == j ? c.expected : 1.0f));
+    }
+  }
+  // Half the smallest subnormal rounds to zero under ties-to-even.
+  xf.setConstant(2.0f);
+  yf.setConstant(-150.0f);
+  zf = xf.pow(yf);
+  for (Index k = 0; k < nf; ++k) VERIFY(zf(k) == 0.0f);
+}
+#endif
+
 template <typename = void>
 void float_pow_test() {
+#if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA) && \
+    (!defined(EIGEN_VECTORIZE_AVX512) || defined(EIGEN_VECTORIZE_AVX512DQ))
+  pow_packet_regressions<float>();
+  pow_packet_regressions<double>();
+  pow_rounding_regressions();
+#endif
   float_pow_test_impl<float, float>();
   float_pow_test_impl<double, double>();
+  pow_magnified_log_test<float>();
   pow_magnified_log_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();

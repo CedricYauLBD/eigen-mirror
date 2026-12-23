@@ -1231,6 +1231,87 @@ struct Assignment<DstXprType, CwiseNullaryOp<scalar_zero_op<typename DstXprType:
   }
 };
 
+// x.pow(y) with a real x takes one of paths of very different length, depending on y alone. The path is chosen once,
+// before the loop: sharing a loop, the long one would cost the short one its registers and inlining.
+template <typename DstXprType, typename Scalar, typename ExponentScalar, bool ExponentIsInteger, typename XprType,
+          typename Functor, typename Weak>
+struct Assignment<
+    DstXprType,
+    CwiseUnaryOp<scalar_unary_pow_op<Scalar, ExponentScalar, false, ExponentIsInteger, false, false>, XprType>, Functor,
+    Dense2Dense, Weak> {
+  using PowOp = scalar_unary_pow_op<Scalar, ExponentScalar, false, ExponentIsInteger, false, false>;
+  using SrcXprType = CwiseUnaryOp<PowOp, XprType>;
+  template <unary_pow::Path Path>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run_path(DstXprType& dst, const SrcXprType& src,
+                                                             const Functor& func) {
+    using PathOp = scalar_unary_pow_path_op<PowOp, Path, Scalar>;
+    const typename PathOp::State state(src.functor());
+    call_dense_assignment_loop(dst, CwiseUnaryOp<PathOp, XprType>(src.nestedExpression(), PathOp(state)), func);
+  }
+  // The loop for one path, behind a call: it stays out of the caller.
+  template <unary_pow::Path Path>
+  EIGEN_DEVICE_FUNC static EIGEN_DONT_INLINE void run_path_outlined(DstXprType& dst, const SrcXprType& src,
+                                                                    const Functor& func) {
+    run_path<Path>(dst, src, func);
+  }
+  // The remaining paths, whose loops take longer than the choice between them.
+  EIGEN_DEVICE_FUNC static EIGEN_DONT_INLINE void run_other_path(DstXprType& dst, const SrcXprType& src,
+                                                                 const Functor& func) {
+    using Packet = typename packet_traits<Scalar>::type;
+    switch (unary_pow::choose_path<Packet>(src.functor().exponent())) {
+      case unary_pow::InverseSquare:
+        return run_path<unary_pow::InverseSquare>(dst, src, func);
+      case unary_pow::Reciprocal:
+        return run_path<unary_pow::Reciprocal>(dst, src, func);
+      case unary_pow::Power5:
+        return run_path<unary_pow::Power5>(dst, src, func);
+      case unary_pow::Power6:
+        return run_path<unary_pow::Power6>(dst, src, func);
+      case unary_pow::Power7:
+        return run_path<unary_pow::Power7>(dst, src, func);
+      case unary_pow::Power8:
+        return run_path<unary_pow::Power8>(dst, src, func);
+      case unary_pow::Power16:
+        return run_path<unary_pow::Power16>(dst, src, func);
+      case unary_pow::RepeatedSquaring:
+        // Preparing an exponent takes longer than raising a few packets to it.
+        if (src.size() < 4 * Index(unpacket_traits<Packet>::size)) return call_dense_assignment_loop(dst, src, func);
+        return run_path<unary_pow::RepeatedSquaring>(dst, src, func);
+      case unary_pow::LargeInteger:
+        return run_path<unary_pow::LargeInteger>(dst, src, func);
+      default:
+        return run_path<unary_pow::NonInteger>(dst, src, func);
+    }
+  }
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void run_vectorized(DstXprType& dst, const SrcXprType& src,
+                                                                   const Functor& func, true_type) {
+    using Packet = typename packet_traits<Scalar>::type;
+    if (unary_pow::is_square<Packet>(src.functor().exponent()))
+      run_path<unary_pow::Square>(dst, src, func);
+    else if (unary_pow::is_reciprocal<Packet>(src.functor().exponent()))
+      run_path<unary_pow::Reciprocal>(dst, src, func);
+    else if (unary_pow::exponent_is(src.functor().exponent(), 3))
+      run_path_outlined<unary_pow::Power3>(dst, src, func);
+    else if (unary_pow::exponent_is(src.functor().exponent(), 4))
+      run_path_outlined<unary_pow::Power4>(dst, src, func);
+    else
+      run_other_path(dst, src, func);
+  }
+  // Scalar code, and bases such as half whose packets have repeated squaring only.
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void run_vectorized(DstXprType& dst, const SrcXprType& src,
+                                                                   const Functor& func, false_type) {
+    call_dense_assignment_loop(dst, src, func);
+  }
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
+#ifndef EIGEN_NO_DEBUG
+    internal::check_for_aliasing(dst, src);
+#endif
+    using Packet = typename packet_traits<Scalar>::type;
+    run_vectorized(dst, src, func,
+                   bool_constant < !is_scalar<Packet>::value && unary_pow::use_double_word<Packet>::value > ());
+  }
+};
+
 // Generic assignment through evalTo.
 // TODO: evaluate whether this generic evalTo-based assignment path is still needed.
 // Note that the last template argument "Weak" is needed to make it possible to perform
