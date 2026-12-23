@@ -554,7 +554,11 @@ void check_lsq_fitting() {
 }
 
 // The structured Gauss-Newton step matches the dense least-squares step within the perturbation bound of the
-// least-squares problem, ||ds|| / ||s|| <= c eps (kappa + kappa^2 ||r|| / (||J_F|| ||s||)), which both satisfy.
+// least-squares problem, which both satisfy:
+//   ||ds|| <= c eps (kappa (||s|| + ||x|| / ||J_F||) + kappa^2 ||r|| / ||J_F||),   kappa = ||J_F|| / sigma_min(J_F).
+// The ||x|| term is not in the theorem: r = x - A c carries a rounding error of order eps ||x|| however small r is, which
+// moves the step by up to eps ||x|| / sigma_min(J_F). Without it, the bound vanishes with s and r on nearly collinear
+// points.
 // \sa G. H. Golub and C. F. Van Loan, Matrix Computations (4th ed.), 2013, Theorem 5.3.1.
 template <typename BezierType>
 void check_lsq_step() {
@@ -612,7 +616,7 @@ void check_lsq_step() {
 // rcond of the core matrix falls like 1 / n, so a limit growing with n sends float to the dense O(d n^3) step. The
 // curve is fixed because random ones can be too ill-conditioned for float: here rcond is 6.6 times the limit
 // core.rows() * eps, and 0.32 times n * eps. The reference is the dense step in double at the same points and
-// parameters, within the bound of check_lsq_step() plus the rounding error eps ||x|| of the residual.
+// parameters, within the bound of check_lsq_step().
 void check_lsq_step_float() {
   const Index n = 500;
   const Index degree = 5;
