@@ -540,10 +540,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar
 template <typename Scalar>
 struct lp_norm_divide_op {
   EIGEN_DEVICE_FUNC explicit lp_norm_divide_op(const Scalar& divisor) : m_divisor(divisor) {}
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(Scalar y) const {
-    pbarrier(y);
-    return y / m_divisor;
-  }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar operator()(const Scalar& y) const { return packetOp(y); }
   template <typename Packet>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(Packet y) const {
     pbarrier(y);
@@ -553,11 +550,7 @@ struct lp_norm_divide_op {
 };
 
 template <typename Scalar>
-struct functor_traits<lp_norm_divide_op<Scalar>> {
-  static constexpr int Cost = scalar_div_cost<Scalar, packet_traits<Scalar>::HasDiv>::value;
-  static constexpr bool PacketAccess = packet_traits<Scalar>::HasDiv;
-  static constexpr bool IsRepeatable = true;
-};
+struct functor_traits<lp_norm_divide_op<Scalar>> : functor_traits<scalar_quotient_op<Scalar>> {};
 
 // x with components of type Accumulator. std::complex<half> does not convert to std::complex<float>.
 template <typename Accumulator, typename Derived>
@@ -567,10 +560,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) lp_norm_widen(const Derived
 }
 template <typename Accumulator, typename Derived>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto lp_norm_widen(const Derived& x, std::true_type /* IsNarrowComplex */) {
-  return x.unaryExpr([](const typename Derived::Scalar& z) {
-    return std::complex<Accumulator>(static_cast<Accumulator>(numext::real(z)),
-                                     static_cast<Accumulator>(numext::imag(z)));
-  });
+  return x.unaryExpr(
+      [](const typename Derived::Scalar& z) { return std::complex<Accumulator>(numext::real(z), numext::imag(z)); });
 }
 
 // ||x||_p = (s / a) ||y / s||_p with y_i = |a x_i|, s = max_i y_i and a the power of two that brings the largest
@@ -583,14 +574,14 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x
   typename nested_eval<Derived, 3>::type nested(x);
   const auto& wide = lp_norm_widen<Accumulator>(nested, IsNarrowComplex());
   const Accumulator maxCoeff = safe_scaling<Accumulator>::max_abs_component(wide);
-  if (!(numext::isfinite)(maxCoeff)) return nested.template lpNorm<Infinity>();
   Accumulator norm(0);
   const auto factors = safe_scaling<Accumulator>::with_scaled(wide, maxCoeff, [&](const auto& scaled) {
-    const auto& y = scaled.cwiseAbs();
-    const Accumulator s = redux_with_identity(y, scalar_max_op<Accumulator, Accumulator>(), Accumulator(0));
-    if (!(s > Accumulator(0))) return;
-    const Accumulator sum = y.unaryExpr(lp_norm_divide_op<Accumulator>(s)).array().pow(p).sum();
-    norm = s * lp_norm_root(sum, p, std::false_type());
+    const Accumulator s = scaled.template lpNorm<Infinity>();
+    norm = s;
+    // A maximum of 0, inf or NaN is the norm.
+    if (!(s > Accumulator(0)) || !(numext::isfinite)(s)) return;
+    const Accumulator sum = scaled.cwiseAbs().unaryExpr(lp_norm_divide_op<Accumulator>(s)).array().pow(p).sum();
+    norm *= lp_norm_root(sum, p, std::false_type());
   });
   return static_cast<RealScalar>(norm * factors.scale);
 }
