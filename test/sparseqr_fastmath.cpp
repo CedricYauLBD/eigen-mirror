@@ -26,11 +26,18 @@ void sparseqr_extreme_columns_fastmath() {
   }
 
   // The reflector stays unitary where its squares overflow, nearly overflow, or underflow.
-  for (RealScalar x : {huge / RealScalar(4), RealScalar(0.49f) * numext::sqrt(huge), tiny * RealScalar(4)}) {
+  for (RealScalar x : {huge / RealScalar(4), RealScalar(0.49f) * numext::sqrt(huge),
+                       RealScalar(0.24f) * numext::sqrt(huge), tiny * RealScalar(4)}) {
     const Solver qr(Dense::Constant(2, 1, Scalar(x)).sparseView());
     const Dense q = qr.matrixQ() * Dense::Identity(2, 2);
     VERIFY((q.adjoint() * q - Dense::Identity(2, 2)).cwiseAbs().maxCoeff() <=
            RealScalar(40) * NumTraits<RealScalar>::epsilon());
+  }
+
+  // A column whose norm is within rounding of highest() either overflows or has rank 1.
+  for (int n = 2; n <= 200; ++n) {
+    const Solver qr(Dense::Constant(n, 1, Scalar(huge / numext::sqrt(RealScalar(n)))).sparseView());
+    VERIFY(qr.info() == NumericalIssue || qr.rank() == 1);
   }
 }
 
