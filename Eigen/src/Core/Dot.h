@@ -564,7 +564,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto lp_norm_widen(const Derived& x, std::
       [](const typename Derived::Scalar& z) { return std::complex<Accumulator>(numext::real(z), numext::imag(z)); });
 }
 
-// value * scale for a power of two scale, unaffected by FTZ/DAZ where the scaling of the input is.
+// value * scale, for float and double through integer significands: FTZ would flush a subnormal norm.
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar lp_norm_unscale(const Scalar& value, const Scalar& scale, std::true_type) {
   return scale_binary_by_power_of_two(value, scale);

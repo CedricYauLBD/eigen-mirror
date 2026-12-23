@@ -1213,23 +1213,18 @@ void lp_norm_flush_to_zero() {
     VectorX x = VectorX::Constant(n, Scalar(largest_subnormal));
     VectorX mixed = x;
     mixed(n / 2) = Scalar(smallest);
-    RealScalar norm(0), mixed_norm(0), zero_norm(1);
-    {
-      ScopedFlushToZero flush_to_zero(FlushToZeroMode::Both);
-      norm = x.template lpNorm<3>();
-      mixed_norm = mixed.template lpNorm<10>();
-      zero_norm = VectorX::Zero(n).template lpNorm<3>();
-    }
-    check_lp_norm_value(x, 3, norm);
-    check_lp_norm_value(mixed, 10, mixed_norm);
-    VERIFY_IS_EQUAL(zero_norm, RealScalar(0));
-
-    // A subnormal norm.
+    // The norm of tiny is subnormal.
     const VectorX tiny = VectorX::Constant(n, Scalar(std::numeric_limits<RealScalar>::denorm_min()));
     forEachFlushToZeroMode([&](FlushToZeroMode) {
+      const RealScalar norm = x.template lpNorm<3>();
+      const RealScalar mixed_norm = mixed.template lpNorm<10>();
       const RealScalar tiny_norm = tiny.template lpNorm<3>();
+      const RealScalar zero_norm = VectorX::Zero(n).template lpNorm<3>();
       const ScopedFlushToZero gradual(FlushToZeroMode::None);
+      check_lp_norm_value(x, 3, norm);
+      check_lp_norm_value(mixed, 10, mixed_norm);
       check_lp_norm_value(tiny, 3, tiny_norm);
+      VERIFY_IS_EQUAL(zero_norm, RealScalar(0));
     });
   }
 }
