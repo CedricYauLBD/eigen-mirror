@@ -13,7 +13,7 @@ bool is_at_most(const RealScalar& x, const RealScalar& bound) {
 }
 
 // Equal eigenvalues are replaced by a difference of eps |T|, which a fast-math complex division squares. The square
-// must neither underflow nor overflow at any scale.
+// must neither underflow nor overflow at any scale, and no matrix may be flushed to zero.
 template <typename RealScalar>
 void complex_eigensolver_equal_eigenvalues() {
   using ComplexScalar = std::complex<RealScalar>;
@@ -24,14 +24,16 @@ void complex_eigensolver_equal_eigenvalues() {
   const MatrixType identity = MatrixType::Identity(3, 3);
   VERIFY(is_at_most((ComplexEigenSolver<MatrixType>(MatrixType::Zero(3, 3)).eigenvectors() - identity).norm(), bound));
   for (int exponent = Limits::min_exponent - Limits::digits; exponent < Limits::max_exponent; ++exponent) {
-    const RealScalar scale = std::ldexp(RealScalar(1), exponent);
-    MatrixType A = MatrixType::Zero(3, 3);
-    A.diagonal().setConstant(ComplexScalar(scale));
-    VERIFY(is_at_most((ComplexEigenSolver<MatrixType>(A).eigenvectors() - identity).norm(), bound));
-    // The eigenvectors of a Jordan block are parallel to e_1 up to eps.
-    A.conservativeResize(2, 2);
-    A(0, 1) = ComplexScalar(scale);
-    VERIFY(is_at_most(ComplexEigenSolver<MatrixType>(A).eigenvectors().row(1).norm(), bound));
+    const ComplexScalar scale(std::ldexp(RealScalar(1), exponent));
+    MatrixType diagonal = MatrixType::Zero(3, 3);
+    diagonal.diagonal().setConstant(scale);
+    MatrixType jordan = diagonal.topLeftCorner(2, 2);
+    jordan(0, 1) = scale;
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      VERIFY(is_at_most((ComplexEigenSolver<MatrixType>(diagonal).eigenvectors() - identity).norm(), bound));
+      // The eigenvectors of a Jordan block are parallel to e_1 up to eps.
+      VERIFY(is_at_most(ComplexEigenSolver<MatrixType>(jordan).eigenvectors().row(1).norm(), bound));
+    });
   }
 }
 
