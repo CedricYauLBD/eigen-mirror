@@ -1102,6 +1102,9 @@ void lp_norm_scales() {
     check_lp_norms(x.template head<2>());
   }
 
+  // Summed in bfloat16, 20000 equal powers would stagnate.
+  check_lp_norm<3>(VectorX::Constant(20000, Scalar(highest / RealScalar(64))));
+
   // The norm exceeds the largest finite value.
   VERIFY(isPlusInf(VectorX::Constant(1000, Scalar(highest)).template lpNorm<3>()));
 
