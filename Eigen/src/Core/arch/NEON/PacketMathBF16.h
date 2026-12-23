@@ -216,6 +216,15 @@ EIGEN_STRONG_INLINE Packet4bf pabs(const Packet4bf& a) {
   return Packet4bf(vand_u16(a, vdup_n_u16(0x7fff)));
 }
 
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmin<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmax<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmax_float16_scalar(a, b);
+}
+
 // Float min and max give NaN propagation for fewer operations than integer code. They flush subnormals on AArch32, and
 // on AArch64 when FPCR.FZ is set.
 template <>

@@ -2289,6 +2289,15 @@ EIGEN_STRONG_INLINE Packet8h float2half(const Packet8f& a) {
 }
 
 template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmin<half>(const half& a, const half& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmax<half>(const half& a, const half& b) {
+  return pmax_float16_scalar(a, b);
+}
+
+template <>
 EIGEN_STRONG_INLINE Packet8h pmin<Packet8h>(const Packet8h& a, const Packet8h& b) {
   return pmin_float16(a, b);
 }
@@ -2696,6 +2705,15 @@ template <>
 EIGEN_STRONG_INLINE Packet8bf pabs(const Packet8bf& a) {
   const __m128i sign_mask = _mm_set1_epi16(static_cast<short>(0x8000u));
   return _mm_andnot_si128(sign_mask, a);
+}
+
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmin<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmax<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmax_float16_scalar(a, b);
 }
 
 template <>

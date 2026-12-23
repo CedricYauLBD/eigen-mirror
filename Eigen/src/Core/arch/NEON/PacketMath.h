@@ -6027,6 +6027,15 @@ EIGEN_STRONG_INLINE int16x8_t pmax_half_numbers(int16x8_t a, int16x8_t b) {
 }
 
 template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmin<half>(const half& a, const half& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmax<half>(const half& a, const half& b) {
+  return pmax_float16_scalar(a, b);
+}
+
+template <>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmin<Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);

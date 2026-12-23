@@ -440,7 +440,7 @@ template <typename Scalar>
 struct scalar_clamp_op {
   EIGEN_DEVICE_FUNC inline scalar_clamp_op(const Scalar& _min, const Scalar& _max) : m_min(_min), m_max(_max) {}
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const {
-    return numext::mini(numext::maxi(x, m_min), m_max);
+    return internal::pmin(internal::pmax(x, m_min), m_max);
   }
   template <typename Packet>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Packet packetOp(const Packet& x) const {

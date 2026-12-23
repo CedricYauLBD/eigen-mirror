@@ -4283,6 +4283,12 @@ void packetmath_float16_minmax_bits() {
           for (int i = 0; i < packet_size; ++i) {
             int a = first + i;
             int lane = numext::bit_cast<uint16_t>(output[i]);
+            // The packet lanes and the scalar tail of an expression agree, also on NaN and signed zeros.
+            if (propagation == PropagateFast && !internal::pminmax_propagates_nan<Packet>::value) {
+              Scalar other = numext::bit_cast<Scalar>(static_cast<uint16_t>(b));
+              Scalar scalar = is_max ? internal::pmax(input[i], other) : internal::pmin(input[i], other);
+              VERIFY_IS_EQUAL(lane, int(numext::bit_cast<uint16_t>(scalar)));
+            }
             if (is_nan(a) || is_nan(b)) {
               if (propagation == PropagateFast) continue;
               if (propagation == PropagateNaN || (is_nan(a) && is_nan(b)))
