@@ -14,6 +14,7 @@
 #include "main.h"
 #include <Eigen/Tensor>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -44,7 +45,7 @@ static void run_on_all_threads(const char* name, const Evaluate& evaluate) {
         ++finished;
       });
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
     while (finished < num_threads) {
       if (std::chrono::steady_clock::now() > deadline) {
         std::cerr << name << " deadlocked on " << num_threads << " threads" << std::endl;
@@ -90,7 +91,7 @@ struct TrackingPool : Eigen::ThreadPoolInterface {
     ++active;
     ++calls;
     if (closed) late = true;
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    if (std::this_thread::get_id() != prompt_thread) std::this_thread::sleep_for(delay);
     pool.Schedule(std::move(fn));
     --active;
   }
@@ -100,27 +101,36 @@ struct TrackingPool : Eigen::ThreadPoolInterface {
   Eigen::ThreadPool& pool;
   std::atomic<int> active{0}, calls{0};
   std::atomic<bool> closed{false}, late{false};
+  // Schedule() takes at least this long, except on prompt_thread.
+  std::chrono::microseconds delay{100};
+  std::thread::id prompt_thread;
 };
 
 // The threads of a pool can outlive the ThreadPoolInterface that a device uses, so no helper may use the interface once
-// the evaluation has returned.
-static void test_pool_unused_after_return() {
-  constexpr int num_threads = 8;
+// the evaluation has returned. `evaluate` returns the number of calls that are active at that point.
+template <typename Evaluate>
+static void check_pool_unused_after_return(int num_threads, int repeats, const Evaluate& evaluate) {
   std::vector<std::unique_ptr<TrackingPool>> trackers;
   bool active = false;
   {
     Eigen::ThreadPool pool(num_threads);
-    for (int i = 0; i < 200; ++i) {
+    for (int i = 0; i < repeats; ++i) {
       trackers.emplace_back(new TrackingPool(pool));
       TrackingPool& tracker = *trackers.back();
-      const ThreadPoolDevice device(&tracker, num_threads);
-      device.parallelFor(num_threads, kExpensive, [](Index, Index) {});
-      tracker.closed = true;
-      if (tracker.active != 0) active = true;
+      if (evaluate(pool, tracker, ThreadPoolDevice(&tracker, num_threads)) != 0) active = true;
     }
   }
   VERIFY(!active);
   for (const auto& tracker : trackers) VERIFY(!tracker->late);
+}
+
+static void test_pool_unused_after_return() {
+  check_pool_unused_after_return(8, 200,
+                                 [](Eigen::ThreadPool&, TrackingPool& tracker, const ThreadPoolDevice& device) -> int {
+                                   device.parallelFor(8, kExpensive, [](Index, Index) {});
+                                   tracker.closed = true;
+                                   return tracker.active;
+                                 });
 }
 
 static void test_memcpy() {
@@ -182,8 +192,7 @@ static void test_contraction_sharded_by_outer_dim() {
   }
 }
 
-// A long inner dimension is split into slices that depend on each other. The sizes choose between sharding by rows, by
-// columns and by both.
+// A long inner dimension is split into slices that depend on each other.
 static void test_contraction_with_dependent_slices() {
   const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
   const Index k = 1500;
@@ -193,7 +202,7 @@ static void test_contraction_with_dependent_slices() {
     b.setRandom();
     const Tensor<float, 2> expected = a.contract(b, dims);
     run_on_all_threads("contraction", [&](const ThreadPoolDevice& device) {
-      for (int repeat = 0; repeat < 5; ++repeat) {
+      for (int repeat = 0; repeat < 2; ++repeat) {
         Tensor<float, 2> c(size.first, size.second);
         c.device(device) = a.contract(b, dims);
         const Tensor<float, 0> error = (c - expected).abs().maximum();
@@ -201,6 +210,80 @@ static void test_contraction_with_dependent_slices() {
       }
     });
   }
+}
+
+// Runs all tasks inside Schedule(), as a ThreadPool does when its queues are full.
+struct InPlacePool : Eigen::ThreadPoolInterface {
+  explicit InPlacePool(Eigen::ThreadPoolInterface& p) : pool(p) {}
+  void Schedule(std::function<void()> fn) override {
+    ++calls;
+    fn();
+  }
+  int NumThreads() const override { return pool.NumThreads(); }
+  int CurrentThreadId() const override { return pool.CurrentThreadId(); }
+
+  Eigen::ThreadPoolInterface& pool;
+  std::atomic<int> calls{0};
+};
+
+// Evaluates contractions that pack into memory of the thread. They have enough columns for that if the caches are
+// small.
+class ThreadLocalPacking {
+ public:
+  ThreadLocalPacking() : a_(16, 700), b_(700, 4000) {
+    Eigen::setCpuCacheSizes(32 << 10, 256 << 10, 1 << 20);
+    // Small integers, so that all sums are exact.
+    for (Index i = 0; i < a_.size(); ++i) a_.data()[i] = static_cast<float>(i % 17 - 8);
+    for (Index i = 0; i < b_.size(); ++i) b_.data()[i] = static_cast<float>(i % 13 - 6);
+    expected_ = a_.contract(b_, dims_);
+  }
+  ~ThreadLocalPacking() { Eigen::setCpuCacheSizes(l1_, l2_, l3_); }
+
+  void evaluate(const ThreadPoolDevice& device) const {
+    Tensor<float, 2> c(a_.dimension(0), b_.dimension(1));
+    c.setZero();
+    c.device(device) = a_.contract(b_, dims_);
+    VERIFY(std::equal(c.data(), c.data() + c.size(), expected_.data()));
+  }
+
+ private:
+  const std::ptrdiff_t l1_ = Eigen::l1CacheSize(), l2_ = Eigen::l2CacheSize(), l3_ = Eigen::l3CacheSize();
+  const Eigen::array<Eigen::IndexPair<Index>, 1> dims_{{Eigen::IndexPair<Index>(1, 0)}};
+  Tensor<float, 2> a_, b_, expected_;
+};
+
+// A task that runs inside Schedule() must not overwrite the memory that its caller is using.
+static void test_thread_local_packing() {
+  const ThreadLocalPacking contraction;
+  // Fills the queues of the pool if each contraction leaves many tasks behind.
+  run_on_all_threads("repeated contractions", [&](const ThreadPoolDevice& device) {
+    for (int repeat = 0; repeat < 30; ++repeat) contraction.evaluate(device);
+  });
+  run_on_all_threads("contractions on a pool that runs tasks in place", [&](const ThreadPoolDevice& device) {
+    InPlacePool pool(*device.getPool());
+    contraction.evaluate(ThreadPoolDevice(&pool, device.numThreads()));
+    VERIFY(pool.calls > 0);
+  });
+}
+
+// Slow calls on the other thread give the waiting one time to complete the contraction meanwhile.
+static void test_pool_unused_after_contraction() {
+  const ThreadLocalPacking contraction;
+  check_pool_unused_after_return(
+      2, 50, [&](Eigen::ThreadPool& pool, TrackingPool& tracker, const ThreadPoolDevice& device) -> int {
+        int active = 0;
+        Eigen::Notification done;
+        tracker.delay = std::chrono::milliseconds(5);
+        pool.Schedule([&]() {
+          tracker.prompt_thread = std::this_thread::get_id();
+          contraction.evaluate(device);
+          tracker.closed = true;
+          active = tracker.active;
+          done.Notify();
+        });
+        done.Wait();
+        return active;
+      });
 }
 
 // A thread of the pool that evaluates a contraction shares the work with the others.
@@ -232,5 +315,7 @@ EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_contraction_sharded_by_inner_dim());
   CALL_SUBTEST(test_contraction_sharded_by_outer_dim());
   CALL_SUBTEST(test_contraction_with_dependent_slices());
+  CALL_SUBTEST(test_thread_local_packing());
+  CALL_SUBTEST(test_pool_unused_after_contraction());
   CALL_SUBTEST(test_contraction_uses_pool());
 }

@@ -378,9 +378,10 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         : created_by_thread_id_(std::this_thread::get_id()),
           done_(this, std::move(done)),
           device_(self->m_device),
-          helped_tasks_(std::is_same<DoneCallback, NoCallback>::value && device_.currentThreadId() != -1
-                            ? std::make_shared<internal::helped_tasks>()
-                            : nullptr),
+          helped_tasks_(
+              std::is_same<DoneCallback, NoCallback>::value && device_.currentThreadId() != -1
+                  ? std::make_shared<internal::helped_tasks>(device_.getPool(), device_.numThreadsInPool() - 1)
+                  : nullptr),
           lhs_(self->m_leftImpl, self->m_left_nocontract_strides, self->m_i_strides, self->m_left_contracting_strides,
                self->m_k_strides),
           rhs_(self->m_rightImpl, self->m_right_nocontract_strides, self->m_j_strides,
@@ -1016,7 +1017,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     template <typename Task>
     void enqueue(Task&& task) {
       if (helped_tasks_) {
-        internal::helped_tasks::schedule(helped_tasks_, device_.getPool(), std::forward<Task>(task));
+        helped_tasks_->schedule(std::forward<Task>(task));
       } else {
         device_.enqueue(std::forward<Task>(task));
       }

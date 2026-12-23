@@ -29,6 +29,7 @@
 #include <cstring>
 #include <ctime>
 
+#include <algorithm>
 #include <vector>
 #include <atomic>
 #include <condition_variable>

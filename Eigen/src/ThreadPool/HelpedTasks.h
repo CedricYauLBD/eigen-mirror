@@ -19,27 +19,33 @@ namespace internal {
 // Tasks that schedule each other, run by the threads of a pool and by the thread that waits for them.
 //
 // The waiting thread runs any task that has not started, so it sleeps only while all unfinished work depends on tasks
-// that are running on other threads. If no task waits for another one, all threads of a pool can wait like this at
-// once.
-class helped_tasks {
+// that are running on other threads. If no task waits for another one, all threads of a pool can wait like this
+// at once.
+//
+// A task runs only between other tasks on its thread, never inside a call to schedule(): a caller of schedule() may be
+// using memory that belongs to its thread.
+class helped_tasks : public std::enable_shared_from_this<helped_tasks> {
  public:
-  // The object that owns `tasks` and `pool` may be destroyed as soon as f has run, hence the copies.
-  static void schedule(std::shared_ptr<helped_tasks> tasks, ThreadPoolInterface* pool, std::function<void()> f) {
+  // At most max_helpers threads of `pool` run tasks at a time.
+  helped_tasks(ThreadPoolInterface* pool, int max_helpers) : pool_(pool), max_helpers_(max_helpers) {}
+
+  void schedule(std::function<void()> f) {
+    // f may complete the evaluation and destroy the owner of this object before this function returns.
+    std::shared_ptr<helped_tasks> self = shared_from_this();
+    std::thread::id this_thread = std::this_thread::get_id();
     {
-      EIGEN_MUTEX_LOCK lock(tasks->mutex_);
-      tasks->ready_.push_back(std::move(f));
-      if (tasks->sleeping_) tasks->wake_.notify_one();
+      EIGEN_MUTEX_LOCK lock(mutex_);
+      ready_.push_back(std::move(f));
+      if (sleeping_) wake_.notify_one();
+      // A helper that has not started yet, or that is running a task, will find f.
+      if (num_helpers_ == max_helpers_) return;
+      ++num_helpers_;
+      scheduling_.push_back(this_thread);
     }
-    // Finds nothing to run if the waiting thread was faster, possibly long after finish().
-    pool->Schedule([tasks]() {
-      std::function<void()> task;
-      {
-        EIGEN_MUTEX_LOCK lock(tasks->mutex_);
-        if (tasks->ready_.empty()) return;
-        tasks->pop(task);
-      }
-      task();
-    });
+    pool_->Schedule([self]() { self->help(); });
+    EIGEN_MUTEX_LOCK lock(mutex_);
+    scheduling_.erase(std::find(scheduling_.begin(), scheduling_.end(), this_thread));
+    if (sleeping_) wake_.notify_one();
   }
 
   // Called once, when all tasks have run or are about to return.
@@ -49,19 +55,21 @@ class helped_tasks {
     if (sleeping_) wake_.notify_one();
   }
 
-  // Runs tasks until finish() is called.
+  // Runs tasks until finish() has been called and no thread uses the pool on behalf of this object.
   void work_and_wait() {
     EIGEN_MUTEX_LOCK lock(mutex_);
+    int num_yields = 0;
     while (true) {
       if (!ready_.empty()) {
-        std::function<void()> task;
-        pop(task);
+        run_ready(lock);
+        num_yields = 0;
+      }
+      if (finished_ && scheduling_.empty()) return;
+      if (num_yields < kMaxYields) {
+        ++num_yields;
         lock.unlock();
-        task();
-        task = nullptr;
+        EIGEN_THREAD_YIELD();
         lock.lock();
-      } else if (finished_) {
-        return;
       } else {
         sleeping_ = true;
         wake_.wait(lock);
@@ -71,15 +79,39 @@ class helped_tasks {
   }
 
  private:
-  // Newest first, as a thread of the pool does with its own tasks: their operands are the most likely to be in cache.
-  void pop(std::function<void()>& task) {
-    task = std::move(ready_.back());
-    ready_.pop_back();
+  // Sleeping and waking up take longer than most waits for the next task.
+  static constexpr int kMaxYields = 300;
+
+  // Can start long after the evaluation has returned, and then finds no task.
+  void help() {
+    EIGEN_MUTEX_LOCK lock(mutex_);
+    // A pool runs what it cannot queue inside Schedule(). The waiting thread will run the tasks in that case.
+    if (std::find(scheduling_.begin(), scheduling_.end(), std::this_thread::get_id()) == scheduling_.end()) {
+      run_ready(lock);
+    }
+    --num_helpers_;
   }
 
+  // Newest first, as a thread of the pool does with its own tasks: their operands are the most likely to be in cache.
+  void run_ready(EIGEN_MUTEX_LOCK& lock) {
+    while (!ready_.empty()) {
+      std::function<void()> task = std::move(ready_.back());
+      ready_.pop_back();
+      lock.unlock();
+      task();
+      task = nullptr;
+      lock.lock();
+    }
+  }
+
+  ThreadPoolInterface* const pool_;
+  const int max_helpers_;
   EIGEN_MUTEX mutex_;
   EIGEN_CONDVAR wake_;
   std::vector<std::function<void()>> ready_;
+  // The threads that are inside pool_->Schedule().
+  std::vector<std::thread::id> scheduling_;
+  int num_helpers_ = 0;
   bool sleeping_ = false;
   bool finished_ = false;
 };
