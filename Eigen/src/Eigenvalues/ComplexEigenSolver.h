@@ -267,9 +267,14 @@ class ComplexEigenSolver {
     RealScalar maxCoeff;
     internal::safe_scaling_factors<RealScalar> factors;
   };
+  // A 1x1 matrix is its own Schur form; zero leaves it unscaled, so that its smaller component is not rounded.
+  template <typename Derived>
+  static RealScalar maxCoeffToScale(const Derived& matrix) {
+    return matrix.cols() <= 1 ? RealScalar(0) : internal::safe_scaling<RealScalar>::max_abs_component(matrix);
+  }
   template <typename Derived>
   static Scaling scaleInPlace(Derived& matrix) {
-    const RealScalar maxCoeff = internal::safe_scaling<RealScalar>::max_abs_component(matrix);
+    const RealScalar maxCoeff = maxCoeffToScale(matrix);
     return {maxCoeff, internal::safe_scaling<RealScalar>::scale_in_place(matrix, maxCoeff)};
   }
 
@@ -299,7 +304,7 @@ ComplexEigenSolver<MatrixType>& ComplexEigenSolver<MatrixType>::compute(const Ei
   // The eigenvalues are on the diagonal of T.
   // The eigenvectors do not depend on the scale of A, so compute them at normal scale and scale only the eigenvalues
   // back: the entries of T could round to multiples of denorm_min, and products of them overflow or underflow.
-  const RealScalar maxCoeff = internal::safe_scaling<RealScalar>::max_abs_component(matrix.derived());
+  const RealScalar maxCoeff = maxCoeffToScale(matrix.derived());
   const auto factors = internal::safe_scaling<RealScalar>::with_scaled(
       matrix.derived(), maxCoeff, [&](const auto& scaled) { m_schur.compute(scaled, computeEigenvectors); });
   return computeFromSchur({maxCoeff, factors}, computeEigenvectors);
@@ -312,7 +317,9 @@ ComplexEigenSolver<MatrixType>& ComplexEigenSolver<MatrixType>::computeFromSchur
                                                                                  bool computeEigenvectors) {
   if (m_schur.info() == Success) {
     m_eivalues = m_schur.matrixT().diagonal();
-    if (computeEigenvectors) doComputeEigenvectors(m_schur.matrixT().stableNorm());
+    // An infinite |T|_F would make the bound B on the entries of X zero.
+    if (computeEigenvectors)
+      doComputeEigenvectors(numext::mini(m_schur.matrixT().stableNorm(), NumTraits<RealScalar>::highest()));
     sortEigenvalues(computeEigenvectors);
     internal::safe_scaling<RealScalar>::unscale_in_place(m_eivalues, scaling.maxCoeff, scaling.factors);
   } else {
