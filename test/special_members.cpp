@@ -14,31 +14,35 @@
 #include <Eigen/SVD>
 #include <Eigen/SparseCholesky>
 
-// A non-trivial copy constructor or destructor changes how functions take and return a type by value, so these values
-// must match Eigen 5.0. std::is_trivially_copy_constructible is false if either one is non-trivial.
+// A non-trivial copy constructor, move constructor or destructor changes how functions take and return a type by value,
+// so these values must match Eigen 5.0.
 template <typename T>
-constexpr bool has_trivial_copy() {
-  return std::is_trivially_copy_constructible<T>::value;
+constexpr bool is_trivial_for_calls() {
+  return std::is_trivially_copy_constructible<T>::value && std::is_trivially_move_constructible<T>::value &&
+         std::is_trivially_destructible<T>::value;
 }
-static_assert(!has_trivial_copy<Stride<Dynamic, Dynamic>>(), "Stride changed its ABI");
-static_assert(!has_trivial_copy<InnerStride<>>(), "InnerStride changed its ABI");
-static_assert(!has_trivial_copy<OuterStride<>>(), "OuterStride changed its ABI");
-static_assert(!has_trivial_copy<Map<Matrix3d>>(), "Map of a fixed-size matrix changed its ABI");
-static_assert(!has_trivial_copy<Map<const MatrixXd>>(), "Map of a dynamic matrix changed its ABI");
-static_assert(!has_trivial_copy<Map<Quaterniond>>(), "Map of a quaternion changed its ABI");
-static_assert(!has_trivial_copy<Map<PermutationMatrix<3>>>(), "Map of a permutation changed its ABI");
-static_assert(!has_trivial_copy<Ref<VectorXd>>(), "Ref of a vector changed its ABI");
-static_assert(!has_trivial_copy<Ref<MatrixXd>>(), "Ref of a matrix changed its ABI");
-static_assert(!has_trivial_copy<AlignedBox3d>(), "AlignedBox changed its ABI");
-static_assert(!has_trivial_copy<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
-static_assert(!has_trivial_copy<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
-static_assert(!has_trivial_copy<LLT<Matrix3d>>(), "Fixed-size LLT changed its ABI");
-static_assert(!has_trivial_copy<PartialPivLU<Matrix3d>>(), "Fixed-size PartialPivLU changed its ABI");
-static_assert(!has_trivial_copy<HouseholderQR<Matrix3d>>(), "Fixed-size HouseholderQR changed its ABI");
-static_assert(has_trivial_copy<Matrix3d>(), "Fixed-size Matrix changed its ABI");
-static_assert(has_trivial_copy<AngleAxisd>(), "AngleAxis changed its ABI");
-static_assert(has_trivial_copy<Translation3d>(), "Translation changed its ABI");
-static_assert(has_trivial_copy<Affine3d>(), "Transform changed its ABI");
+static_assert(!is_trivial_for_calls<Stride<Dynamic, Dynamic>>(), "Stride changed its ABI");
+static_assert(!is_trivial_for_calls<InnerStride<>>(), "InnerStride changed its ABI");
+static_assert(!is_trivial_for_calls<OuterStride<>>(), "OuterStride changed its ABI");
+static_assert(!is_trivial_for_calls<Map<Matrix3d>>(), "Map of a fixed-size matrix changed its ABI");
+static_assert(!is_trivial_for_calls<Map<const MatrixXd>>(), "Map of a dynamic matrix changed its ABI");
+static_assert(!is_trivial_for_calls<Map<Quaterniond>>(), "Map of a quaternion changed its ABI");
+static_assert(!is_trivial_for_calls<Map<PermutationMatrix<3>>>(), "Map of a permutation changed its ABI");
+static_assert(!is_trivial_for_calls<Ref<VectorXd>>(), "Ref of a vector changed its ABI");
+static_assert(!is_trivial_for_calls<Ref<MatrixXd>>(), "Ref of a matrix changed its ABI");
+static_assert(!is_trivial_for_calls<AlignedBox3d>(), "AlignedBox changed its ABI");
+static_assert(!is_trivial_for_calls<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
+static_assert(!is_trivial_for_calls<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
+// Only the move constructor of Quaternion is non-trivial.
+static_assert(!is_trivial_for_calls<Quaternionf>(), "Quaternion changed its ABI");
+static_assert(!is_trivial_for_calls<Quaterniond>(), "Quaternion changed its ABI");
+static_assert(!is_trivial_for_calls<LLT<Matrix3d>>(), "Fixed-size LLT changed its ABI");
+static_assert(!is_trivial_for_calls<PartialPivLU<Matrix3d>>(), "Fixed-size PartialPivLU changed its ABI");
+static_assert(!is_trivial_for_calls<HouseholderQR<Matrix3d>>(), "Fixed-size HouseholderQR changed its ABI");
+static_assert(is_trivial_for_calls<Matrix3d>(), "Fixed-size Matrix changed its ABI");
+static_assert(is_trivial_for_calls<AngleAxisd>(), "AngleAxis changed its ABI");
+static_assert(is_trivial_for_calls<Translation3d>(), "Translation changed its ABI");
+static_assert(is_trivial_for_calls<Affine3d>(), "Transform changed its ABI");
 
 // Copying these types can allocate, so a move that falls back to a copy is not noexcept.
 template <typename T>
