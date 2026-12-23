@@ -141,8 +141,7 @@ class RealSchur {
    * This overload is only available for Ref<>; owning matrix types use the constructor taking a const input.
    */
   template <typename InputType, bool IsRef = internal::is_ref<MatrixType>::value, std::enable_if_t<IsRef, int> = 0>
-  explicit RealSchur(EigenBase<InputType>& matrix, bool computeU = true)
-      : RealSchur(matrix, StoreOnly()) {
+  explicit RealSchur(EigenBase<InputType>& matrix, bool computeU = true) : RealSchur(matrix, StoreOnly()) {
     compute(m_matT, computeU);
   }
 
@@ -319,8 +318,7 @@ class RealSchur {
         m_matUisUptodate(false),
         m_maxIters(-1) {}
 
-  // Brings a matrix with maxCoeff < min / eps to about 1, exactly for a power of two. Near the underflow limit,
-  // rounding to a multiple of denorm_min is not small relative to maxCoeff.
+  // Brings a matrix with maxCoeff < min / eps, where eps * maxCoeff is subnormal, to about 1.
   template <typename TMatrix>
   static internal::safe_scaling_factors<Scalar> scaleIfTiny(TMatrix& matrix, const Scalar& maxCoeff) {
     if (maxCoeff < Scalar((std::numeric_limits<Scalar>::min)() / NumTraits<Scalar>::epsilon()))
@@ -479,13 +477,10 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   // Invariant at the top of each iteration: the blocks below position k are untouched, so the block at k is still the
   // one the decomposition gave, and the first `leading` rows hold the selected blocks already moved up.
   Index leading = 0;
-  for (Index k = 0; k < n;) {
-    const Index size = diagonalBlockSize(k);
-    const Index next = k + size;
-    if (!select(blockEigenvalue(k))) {
-      k = next;
-      continue;
-    }
+  Index size = 0;
+  for (Index k = 0; k < n; k += size) {
+    size = diagonalBlockSize(k);
+    if (!select(blockEigenvalue(k))) continue;
     Index position = k;
     bool moved = true;
     while (position > leading) {
@@ -498,7 +493,6 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
       position = previous;
     }
     if (moved) leading = position + size;
-    k = next;
   }
   return leading;
 }

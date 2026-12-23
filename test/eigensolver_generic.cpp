@@ -422,7 +422,7 @@ void eigenvalues_of_failed_decomposition() {
 template <typename Scalar>
 void eigensolver_subnormal_scale() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
-  using Wide = long double;
+  using WideMatrix = Matrix<long double, Dynamic, Dynamic>;
   const ScopedFlushToZero gradual(FlushToZeroMode::None);
   const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
   const auto check = [&](const MatrixType& normalA, const Scalar& scale) {
@@ -430,6 +430,7 @@ void eigensolver_subnormal_scale() {
     const MatrixType A = normalA.unaryExpr([scale](const Scalar& x) { return Scalar(x * scale); });
     const EigenSolver<MatrixType> reference(normalA);
     VERIFY_IS_EQUAL(reference.info(), Success);
+    const long double wideScale = static_cast<long double>(scale);
     forEachFlushToZeroMode([&](FlushToZeroMode) {
       MatrixType storage = A;
       const EigenSolver<MatrixType> eig(A), valuesOnly(A, EigenvaluesOnly);
@@ -442,30 +443,25 @@ void eigensolver_subnormal_scale() {
       VERIFY_IS_APPROX(inPlace.pseudoEigenvectors(), reference.pseudoEigenvectors());
       // The real view, because std::complex<half> does not convert to std::complex<float>.
       const auto V = eig.eigenvectors(), expectedV = reference.eigenvectors();
-      VERIFY_IS_APPROX(MatrixType(V.realView()), MatrixType(expectedV.realView()));
-      for (Index i = 0; i < A.rows(); ++i) {
-        const std::complex<Scalar> expected = reference.eigenvalues()(i);
-        for (const std::complex<Scalar>& lambda :
-             {eig.eigenvalues()(i), valuesOnly.eigenvalues()(i), inPlace.eigenvalues()(i)}) {
-          VERIFY(std::abs(Wide(lambda.real()) - Wide(expected.real()) * Wide(scale)) <= Wide(denorm));
-          VERIFY(std::abs(Wide(lambda.imag()) - Wide(expected.imag()) * Wide(scale)) <= Wide(denorm));
-        }
+      VERIFY_IS_APPROX(V.realView(), expectedV.realView());
+      const WideMatrix expected = reference.eigenvalues().realView().template cast<long double>() * wideScale;
+      for (const auto& lambda : {eig.eigenvalues(), valuesOnly.eigenvalues(), inPlace.eigenvalues()}) {
+        const WideMatrix error = lambda.realView().template cast<long double>() - expected;
+        VERIFY(error.cwiseAbs().template maxCoeff<PropagateNaN>() <= static_cast<long double>(denorm));
       }
     });
   };
 
   // Rounding T makes the pair 0.5 +- 31.6i real, and gives the second matrix a block [-2 0; 3 0].
-  MatrixType pair(2, 2), general(4, 4);
-  pair << Scalar(1000), Scalar(1000), Scalar(-1000), Scalar(-999);
-  general << Scalar(1), Scalar(-2), Scalar(-2), Scalar(-1), Scalar(0), Scalar(-1), Scalar(0), Scalar(1), Scalar(-2),
-      Scalar(-2), Scalar(0), Scalar(1), Scalar(-1), Scalar(-1), Scalar(0), Scalar(1);
-  check(pair, denorm);
-  check(general, denorm);
-  // Coefficients of few enough bits that the product with the scale is exact.
-  const Scalar steps(64);
-  const MatrixType random =
-      MatrixType::Random(6, 6).unaryExpr([steps](const Scalar& x) { return Scalar(numext::round(x * steps) / steps); });
-  check(random, (std::numeric_limits<Scalar>::min)() / Scalar(2));
+  Matrix2i pair;
+  pair << 1000, 1000, -1000, -999;
+  Matrix4i general;
+  general << 1, -2, -2, -1, 0, -1, 0, 1, -2, -2, 0, 1, -1, -1, 0, 1;
+  check(pair.cast<Scalar>(), denorm);
+  check(general.cast<Scalar>(), denorm);
+  // Multiples of 1/64, so that the product with the scale is exact.
+  const auto random = [] { return Scalar(internal::random<int>(-64, 64)) / Scalar(64); };
+  check(MatrixType::NullaryExpr(6, 6, random), (std::numeric_limits<Scalar>::min)() / Scalar(2));
 }
 
 EIGEN_DECLARE_TEST(eigensolver_generic) {
