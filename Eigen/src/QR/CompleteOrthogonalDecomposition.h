@@ -262,6 +262,12 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
     // [R11 R12] = [T11 0] * Z, where T11 is r-by-r upper triangular and
     // Z = Z(0) * Z(1) ... Z(r-1) is an n-by-n orthogonal matrix.
     // We store the data representing Z in R12 and m_zCoeffs.
+    //
+    // [R11 R12] is at the scale of A. Nothing below depends on a threshold, but if it is tiny, the reflectors' products
+    // are subnormal and flush to zero, so the reduction runs scaled. The reflectors left in R12 do not depend on the
+    // scale, and scaled back, the diagonal of T11 stays nonzero: |t_kk| >= |r_kk| and rounding is monotonic.
+    internal::pivoted_qr_scaling<RealScalar> scaling;
+    scaling.apply_upper(m_cpqr.m_qr.topRows(rank));
     for (Index k = rank - 1; k >= 0; --k) {
       if (k != rank - 1) {
         // Given the API for Householder reflectors, it is more convenient if
@@ -285,6 +291,7 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
         m_cpqr.m_qr.col(k).head(k + 1).swap(m_cpqr.m_qr.col(rank - 1).head(k + 1));
       }
     }
+    scaling.undo_upper(m_cpqr.m_qr.topLeftCorner(rank, rank));
   }
 }
 

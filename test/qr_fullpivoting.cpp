@@ -265,6 +265,15 @@ EIGEN_DECLARE_TEST(qr_fullpivoting) {
   CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<FullPivHouseholderQR<MatrixXcd>>());
   CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<FullPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<FullPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_1((qr_known_singular_values<FullPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_2((qr_known_singular_values<FullPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_3((qr_known_singular_values<FullPivHouseholderQR<MatrixXcd>, false>()));
+  CALL_SUBTEST_1((qr_log_abs_determinant_of_scaled_matrices<FullPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_2((qr_log_abs_determinant_of_scaled_matrices<FullPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_3((qr_log_abs_determinant_of_scaled_matrices<FullPivHouseholderQR<MatrixXcd>, false>()));
+  CALL_SUBTEST_1((qr_solve_of_scaled_matrices<FullPivHouseholderQR<MatrixXf>, false>()));
+  CALL_SUBTEST_2((qr_solve_of_scaled_matrices<FullPivHouseholderQR<MatrixXd>, false>()));
+  CALL_SUBTEST_3((qr_solve_of_scaled_matrices<FullPivHouseholderQR<MatrixXcd>, false>()));
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<FullPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<FullPivHouseholderQR<MatrixXd>>());
   CALL_SUBTEST_1(qr_rank_one_denorm_min<FullPivHouseholderQR<MatrixXf>>());

@@ -86,12 +86,39 @@ class pivoted_qr_scaling {
     return active();
   }
 
+  /** Scales only the upper trapezoid of \a x, whose strictly lower part is left as is, where eps times its largest
+   * entry is below min(). This is for a computation that makes no pivoting decisions on \a x, so that the scale only
+   * has to keep its results out of the range where flushing them costs more than rounding.
+   * \returns whether \a x was scaled */
+  template <typename Block>
+  bool apply_upper(Block&& x) {
+    RealScalar reference(0);
+    for (Index j = 0; j < x.cols(); ++j) {
+      const RealScalar column =
+          safe_scaling<RealScalar>::max_abs_component(x.block(0, j, (std::min)(j + 1, x.rows()), 1));
+      if ((numext::isnan)(column)) return false;
+      reference = numext::maxi(reference, column);
+    }
+    if (!(reference > RealScalar(0) &&
+          NumTraits<RealScalar>::epsilon() * reference < (std::numeric_limits<RealScalar>::min)()))
+      return false;
+    m_reference = reference;
+    auto upper = x.template triangularView<Upper>();
+    m_factors = safe_scaling<RealScalar>::scale_to(upper, x, m_reference);
+    return active();
+  }
+
+  /** Scales back the upper trapezoid of \a x. */
+  template <typename Block>
+  void undo_upper(Block&& x) const {
+    if (!active()) return;
+    safe_scaling<RealScalar>::unscale_to(x.template triangularView<Upper>(), x, m_reference, m_factors);
+  }
+
   template <typename QRMatrix>
   void undo(QRMatrix& qr, RealScalar& maxpivot, Index& nonzero_pivots) const {
     if (!active()) return;
-    const Index size = qr.diagonalSize();
-    safe_scaling<RealScalar>::unscale_to(qr.topRows(size).template triangularView<Upper>(), qr.topRows(size),
-                                         m_reference, m_factors);
+    undo_upper(qr.topRows(qr.diagonalSize()));
     Matrix<RealScalar, 1, 1> pivot(maxpivot);
     safe_scaling<RealScalar>::unscale_in_place(pivot, m_reference, m_factors);
     maxpivot = pivot(0);
