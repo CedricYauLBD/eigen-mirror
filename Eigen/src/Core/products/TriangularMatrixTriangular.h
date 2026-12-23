@@ -74,14 +74,14 @@ struct triangular_triangular_product {
                           Index rows, Index depth, Index cols) {
     const Index mid = begin + size;
     EIGEN_IF_CONSTEXPR (IsUpper) {
-      auto block = dst.block(begin, mid, size, cols - mid);
+      auto block = dst.matrix().block(begin, mid, size, cols - mid);
       addProduct(block, lhsView(lhs.block(begin, begin, size, size)),
                  alpha * rhs.block(begin, mid, size, cols - mid).template conjugateIf<ConjRhs>());
       if (depth > mid)
         addProduct(block, alpha * lhs.block(begin, mid, size, depth - mid).template conjugateIf<ConjLhs>(),
                    rhsView(rhs.block(mid, mid, depth - mid, cols - mid)));
     } else {
-      auto block = dst.block(mid, begin, rows - mid, size);
+      auto block = dst.matrix().block(mid, begin, rows - mid, size);
       addProduct(block, alpha * lhs.block(mid, begin, rows - mid, size).template conjugateIf<ConjLhs>(),
                  rhsView(rhs.block(begin, begin, size, size)));
       if (depth > mid)
@@ -158,28 +158,35 @@ struct triangular_triangular_product {
 
 /** \internal
  * A triangular view as triangular_triangular_product reads it: a matrix with direct access, whether to conjugate it,
- * and a scalar factor. The factor is applied to a copy instead if it does not scale the whole view, because the
- * diagonal is implicit, or if it does not commute with the coefficients.
+ * and a scalar factor. The part that the view owns is copied, with the scalar factor applied, if
+ *  - the nested expression has no direct access with a unit inner stride,
+ *  - the diagonal is implicit, so that the factor does not scale the whole view,
+ *  - the factor does not commute with the coefficients, or
+ *  - OtherIsScaled: in (s * A) * (t * B), the product s * t can leave the range of Scalar.
  */
-template <typename View>
+template <typename View, bool OtherIsScaled = false>
 struct triangular_product_factor {
   using Scalar = typename View::Scalar;
   using Nested = typename View::NestedExpression;
   using Traits = blas_traits<Nested>;
   static constexpr unsigned int Diag = unsigned(View::Mode) & unsigned(UnitDiag | ZeroDiag);
-  static constexpr bool ScaledCopy =
-      bool(Traits::HasScalarFactor) &&
-      (Diag == UnitDiag || !functor_is_commutative<scalar_product_op<Scalar, Scalar>>::value);
-  static constexpr bool Conjugate = bool(Traits::NeedToConjugate) && !ScaledCopy;
-  using MatrixType = std::conditional_t<ScaledCopy, const typename Nested::PlainObject,
+  static constexpr bool Copy =
+      !bool(Traits::HasUsableDirectAccess) ||
+      (bool(Traits::HasScalarFactor) &&
+       (Diag == UnitDiag || OtherIsScaled || !functor_is_commutative<scalar_product_op<Scalar, Scalar>>::value));
+  static constexpr bool IsScaled = bool(Traits::HasScalarFactor) && !Copy;
+  static constexpr bool Conjugate = bool(Traits::NeedToConjugate) && !Copy;
+  using MatrixType = std::conditional_t<Copy, const typename Nested::PlainObject,
                                         add_const_on_value_type_t<typename Traits::DirectLinearAccessType>>;
 
   // A zero factor annihilates the stored coefficients without reading them.
-  static bool isZero(const View& view) { return !ScaledCopy && Traits::hasZeroScalarFactor(view.nestedExpression()); }
-  static Scalar scale(const View& view) {
-    return ScaledCopy ? Scalar(1) : Scalar(Traits::extractScalarFactor(view.nestedExpression()));
+  static bool isZero(const View& view) {
+    return Diag != UnitDiag && Traits::hasZeroScalarFactor(view.nestedExpression());
   }
-  static MatrixType matrix(const View& view) { return matrix(view, bool_constant<ScaledCopy>()); }
+  static Scalar scale(const View& view) {
+    return IsScaled ? Scalar(Traits::extractScalarFactor(view.nestedExpression())) : Scalar(1);
+  }
+  static MatrixType matrix(const View& view) { return matrix(view, bool_constant<Copy>()); }
 
  private:
   static MatrixType matrix(const View& view, std::false_type) { return Traits::extract(view.nestedExpression()); }
@@ -201,7 +208,7 @@ struct triangular_triangular_product_impl
     : generic_product_impl_base<Lhs, Rhs, triangular_triangular_product_impl<Lhs, Rhs>> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
   using LhsFactor = triangular_product_factor<Lhs>;
-  using RhsFactor = triangular_product_factor<Rhs>;
+  using RhsFactor = triangular_product_factor<Rhs, LhsFactor::IsScaled>;
   static constexpr unsigned int UpLo = triangular_product_side<Lhs, Rhs>::value;
   using Kernel = triangular_triangular_product<Scalar, UpLo, LhsFactor::Diag, LhsFactor::Conjugate, RhsFactor::Diag,
                                                RhsFactor::Conjugate>;
