@@ -327,8 +327,8 @@ class SVDBase : public SolverBase<SVDBase<Derived> > {
    * - \c NoConvergence if the iteration of BDCSVD did not converge;
    * - \c NumericalIssue if a singular value of the finite input overflows the real scalar type. singularValues() then
    *   holds an infinity; the finite singular values, \a U and \a V are as accurate as with \c Success. rank() and
-   *   solve() compare with the largest singular value and are not meaningful. Should the divide-and-conquer of BDCSVD
-   *   break down, it also reports \c NumericalIssue, with singularValues() zero and \a U and \a V unusable.
+   *   solve() compare with the largest singular value and are not meaningful. A breakdown of BDCSVD's
+   *   divide-and-conquer also gives \c NumericalIssue, with singularValues() zero and \a U and \a V unusable.
    *
    * The LAPACKE bindings (\c EIGEN_USE_LAPACKE) report \c InvalidInput for an overflowing singular value.
    */

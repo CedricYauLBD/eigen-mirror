@@ -680,7 +680,6 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
   m_info = m_impl.info();
   m_numIters = m_impl.numIters();
   if (m_info != Success && m_info != NoConvergence) {
-    // No singular value is known. Zeros keep this apart from the NumericalIssue of an overflow.
     m_isInitialized = true;
     m_nonzeroSingularValues = 0;
     m_singularValues.setZero();

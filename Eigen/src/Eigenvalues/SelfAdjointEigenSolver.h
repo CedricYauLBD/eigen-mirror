@@ -263,8 +263,7 @@ class SelfAdjointEigenSolver {
    * for Success before using the results; the fallback can report NoConvergence.
    * Non-finite inputs have no guaranteed decomposition. In particular, infinite
    * coefficients can also enter the 3x3 fallback and report NoConvergence;
-   * a Success status alone does not validate non-finite input. An eigenvalue of a finite input that overflows gives
-   * NumericalIssue, as for compute().
+   * a Success status alone does not validate non-finite input.
    *
    * Currently only 2x2 and 3x3 matrices for which the sizes are known at compile time are supported (e.g., Matrix3d).
    *
@@ -591,12 +590,12 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
   // |lambda| <= 3 max|t_ij| (Gershgorin). Iterate on T/4 if max|t_ij| > highest()/4: restoring the scale of a block
   // inside the iteration then cannot overflow, which would end in NoConvergence.
   const Index n = m_eivalues.size();
+  auto offDiagonal = m_subdiag.head(n > 1 ? n - 1 : 0);
   const RealScalar limit = NumTraits<RealScalar>::highest() * RealScalar(0.25);
-  const bool nearLimit =
-      (m_eivalues.array().abs() > limit).any() || (n > 1 && (m_subdiag.head(n - 1).array().abs() > limit).any());
+  const bool nearLimit = (m_eivalues.array().abs() > limit).any() || (offDiagonal.array().abs() > limit).any();
   if (nearLimit) {
     m_eivalues *= RealScalar(0.25);
-    if (n > 1) m_subdiag.head(n - 1) *= RealScalar(0.25);
+    offDiagonal *= RealScalar(0.25);
   }
   // Use per-deflation-block scaling (the scaling, not the deflation test, of LAPACK's DSTERF) to avoid losing
   // precision when the tridiagonal entries span a wide range of magnitudes.
@@ -1029,7 +1028,7 @@ struct direct_selfadjoint_eigenvalues<SolverType, Size, false, true> {
     // Finite in scaled coordinates and infinite after: an eigenvalue of the finite input exceeds highest().
     const bool scaledFinite = (numext::isfinite)(recoveredMax) && solver.m_eivalues.allFinite();
     safe_scaling<Scalar>::unscale_in_place(solver.m_eivalues, recoveredMax, inputFactors);
-    if (scaledFinite && solver.m_info == Success && !solver.m_eivalues.allFinite()) solver.m_info = NumericalIssue;
+    if (scaledFinite && !solver.m_eivalues.allFinite()) solver.m_info = NumericalIssue;
   }
 
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE static void run(SolverType& solver, const MatrixType& mat, int options) {

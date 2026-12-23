@@ -576,9 +576,7 @@ void test_ksum_hermitian_gate(Index n1, Index n2) {
 template <typename = void>
 void test_ksum_overflowing_eigenvalue() {
   const MatrixXd A = MatrixXd::Constant(2, 2, 0.9 * NumTraits<double>::highest()), B = MatrixXd::Identity(2, 2);
-  const auto K = makeKroneckerSum(A, B);
-  BartelsStewart<KroneckerSum<MatrixXd, MatrixXd>> solver;
-  solver.compute(K);
+  const BartelsStewart<KroneckerSum<MatrixXd, MatrixXd>> solver(makeKroneckerSum(A, B));
   VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
   const VectorXd x = solver.solve(VectorXd::Ones(4));
   VERIFY(x.array().isNaN().all());

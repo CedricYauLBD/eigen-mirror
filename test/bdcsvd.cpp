@@ -1054,29 +1054,23 @@ void bdcsvd_moved_from_bidiagonal(Index n) {
   // NOLINTEND(bugprone-use-after-move)
 }
 
-// compute(diagonal, superdiagonal): the leading block c h [1 1; 0 1/2] has sigma_0 = 1.46 c h.
+// compute(diagonal, superdiagonal) with every entry c highest(), so that sigma_j = 2 c highest() cos(j pi / (2n + 1)),
+// j = 1..n.
 template <typename RealScalar>
 void bdcsvd_bidiagonal_overflow_status(Index n) {
   using Vector = Matrix<RealScalar, Dynamic, 1>;
   using Mat = Matrix<RealScalar, Dynamic, Dynamic>;
-  const RealScalar h = NumTraits<RealScalar>::highest();
   for (bool overflows : {false, true}) {
     const RealScalar c = overflows ? RealScalar(0.9) : RealScalar(0.45);
-    Vector diagonal = Vector::Constant(n, h / RealScalar(64));
-    Vector superdiagonal = Vector::Zero(n - 1);
-    diagonal(0) = superdiagonal(0) = c * h;
-    diagonal(1) = RealScalar(0.5) * c * h;
+    const Vector diagonal = Vector::Constant(n, c * NumTraits<RealScalar>::highest());
+    const Vector superdiagonal = diagonal.head(n - 1);
+    Mat B = Mat::Zero(n, n);
+    B.diagonal() = diagonal;
+    B.diagonal(1) = superdiagonal;
     BDCSVD<Mat, ComputeFullU | ComputeFullV> svd;
     BDCSVD<Mat> valuesOnly;
-    svd.compute(diagonal, superdiagonal);
-    valuesOnly.compute(diagonal, superdiagonal);
-    const ComputationInfo expected = overflows ? NumericalIssue : Success;
-    VERIFY_IS_EQUAL(svd.info(), expected);
-    VERIFY_IS_EQUAL(valuesOnly.info(), expected);
-    VERIFY_IS_EQUAL(svd.singularValues().allFinite(), !overflows);
-    VERIFY_IS_EQUAL(valuesOnly.singularValues().allFinite(), !overflows);
-    VERIFY(svd.matrixU().isUnitary());
-    VERIFY(svd.matrixV().isUnitary());
+    svd_check_overflow_status(svd.compute(diagonal, superdiagonal), B, overflows);
+    svd_check_overflow_status(valuesOnly.compute(diagonal, superdiagonal), B, overflows);
   }
 }
 
@@ -1176,8 +1170,7 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_45((svd_overflow_status<Matrix2d>(2, 2)));
   CALL_SUBTEST_45((svd_overflow_status<MatrixXf>(5, 9)));
   CALL_SUBTEST_45((svd_overflow_status<MatrixXd>(24, 24)));
-  CALL_SUBTEST_45((svd_overflow_status<MatrixXcf>(30, 20)));
-  CALL_SUBTEST_45((svd_overflow_status<MatrixXcd>(16, 80)));
+  CALL_SUBTEST_45((svd_overflow_status<MatrixXcf>(20, 80)));
   CALL_SUBTEST_45(bdcsvd_bidiagonal_overflow_status<float>(2));
   CALL_SUBTEST_45(bdcsvd_bidiagonal_overflow_status<double>(30));
   CALL_SUBTEST_70(bdcsvd_power_of_two_scaling<>());

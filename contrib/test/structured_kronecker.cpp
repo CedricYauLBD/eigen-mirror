@@ -609,18 +609,15 @@ void test_kron_svd(Index m1, Index n1, Index m2, Index n2) {
            RealScalar(100) * NumTraits<RealScalar>::epsilon() * svd.singularValues()[0]);
 }
 
-// A factor whose singular value overflows reports NumericalIssue with accurate singular vectors, which the operator
-// must keep. A = c [1 1; 1 1] has sigma = (2c, 0).
+// The singular values (2c, 0) of the factor c [1 1; 1 1] overflow for c = 0.9 highest; its singular vectors are
+// accurate, and the operator must keep them.
 template <typename = void>
 void test_kron_svd_overflowing_factor() {
-  const double c = 0.9 * NumTraits<double>::highest();
-  const MatrixXd A = MatrixXd::Constant(2, 2, c), B = MatrixXd::Identity(2, 2);
+  const MatrixXd A = MatrixXd::Constant(2, 2, 0.9 * NumTraits<double>::highest()), B = MatrixXd::Identity(2, 2);
   const KroneckerOperator<MatrixXd, MatrixXd> K(A, B);
-  const VectorXd sv = K.singularValues();
-  VERIFY_IS_EQUAL((sv.array() == NumTraits<double>::infinity()).count(), 2);
-  const MatrixXd U = K.matrixU(), V = K.matrixV();
-  VERIFY(U.isUnitary());
-  VERIFY(V.isUnitary());
+  VERIFY_IS_EQUAL((K.singularValues().array() == NumTraits<double>::infinity()).count(), 2);
+  VERIFY(MatrixXd(K.matrixU()).isUnitary());
+  VERIFY(MatrixXd(K.matrixV()).isUnitary());
 }
 
 template <typename Scalar>
