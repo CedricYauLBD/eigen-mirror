@@ -531,83 +531,58 @@ void schur_empty_hessenberg() {
   }
 }
 
-// A matrix whose coefficients are all subnormal is not the zero matrix. Coefficients are compared after scaling by
-// 2^shift in long double, where they are normal: the checks then survive a SIMD unit that flushes subnormals.
+// A matrix whose coefficients are all subnormal is not the zero matrix. The checks run in long double, whose arithmetic
+// is scalar: ARMv7 NEON flushes subnormals in every mode.
 template <typename MatrixType>
 void schur_subnormal_scale(Index size) {
   using Scalar = typename MatrixType::Scalar;
   using Wide = long double;
   using WideMatrix = Matrix<Wide, Dynamic, Dynamic>;
+  const auto widen = [](const MatrixType& m) -> WideMatrix { return m.template cast<Wide>(); };
 
-  const Scalar denormalMin = std::numeric_limits<Scalar>::denorm_min();
   const Scalar normalMin = (std::numeric_limits<Scalar>::min)();
-  if (!(denormalMin < normalMin)) return;  // Target has no subnormals, or flushes them to zero.
+  // T and the eigenvalues round to multiples of denorm_min, so the error bound is absolute.
+  const Wide bound = Wide(4 * size * size) * Wide(std::numeric_limits<Scalar>::denorm_min());
+  const Wide orthogonalBound = Wide(10 * size) * Wide(NumTraits<Scalar>::epsilon());
 
-  const int shift = 2 * std::numeric_limits<Scalar>::digits;
-  const Wide up = std::ldexp(Wide(1), shift);
-  const auto widen = [up](const MatrixType& m) -> WideMatrix { return m.template cast<Wide>() * up; };
-  // T and the eigenvalues are stored on the subnormal grid, so the absolute error bound is in units of denorm_min.
-  const Wide bound = Wide(4 * size * size) * static_cast<Wide>(denormalMin) * up;
-  const WideMatrix identity = WideMatrix::Identity(size, size);
-  const Wide orthogonalBound = Wide(10 * size) * static_cast<Wide>(NumTraits<Scalar>::epsilon());
-
-  for (const Scalar scale : {Scalar(normalMin / Scalar(2)), Scalar(normalMin / Scalar(1024))}) {
+  for (const Scalar scale : {normalMin / 2, normalMin / 1024, Scalar(0)}) {
     const MatrixType A = MatrixType::Random(size, size) * scale;
-    MatrixType triangular = A;
-    triangular.template triangularView<StrictlyLower>().setZero();
-    const MatrixType zero = MatrixType::Zero(size, size);
-
+    const MatrixType upper = A.template triangularView<Upper>();
     const WideMatrix wideA = widen(A);
-    // Decompose under each flush-to-zero mode the host offers, gradual underflow included, and check outside of it.
-    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-      RealSchur<MatrixType> full(size), onlyT(size), ofTriangular(size), ofZero(size);
+
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      const RealSchur<MatrixType> full(A), onlyT(A, false), ofUpper(upper);
       MatrixType storage = A;
-      RealSchur<Ref<MatrixType>> inPlace(storage);
-      {
-        const ScopedFlushToZero scope(mode);
-        full.compute(A);
-        onlyT.compute(A, false);
-        ofTriangular.compute(triangular);
-        ofZero.compute(zero);
-        inPlace.compute(A);  // into storage, then in place
-      }
-      // forEachFlushToZeroMode() still selects `mode` here.
-      const ScopedFlushToZero gradual(FlushToZeroMode::None);
+      const RealSchur<Ref<MatrixType>> inPlace(storage);
+      const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
 
       const auto verify = [&](const MatrixType& U, const MatrixType& T) {
-        const WideMatrix wideU = U.template cast<Wide>();
-        const WideMatrix wideT = widen(T);
-        for (Index col = 0; col < size; ++col) {
-          for (Index row = col + 2; row < size; ++row) VERIFY(wideT(row, col) == Wide(0));
-          if (col + 2 < size) VERIFY(wideT(col + 1, col) == Wide(0) || wideT(col + 2, col + 1) == Wide(0));
+        const WideMatrix wideU = widen(U), wideT = widen(T);
+        for (Index col = 0; col + 2 < size; ++col) {
+          VERIFY((wideT.col(col).tail(size - col - 2).array() == Wide(0)).all());
+          VERIFY(wideT(col + 1, col) == Wide(0) || wideT(col + 2, col + 1) == Wide(0));
         }
-        VERIFY((wideU * wideU.transpose() - identity).cwiseAbs().maxCoeff() <= orthogonalBound);
+        VERIFY((wideU * wideU.transpose() - WideMatrix::Identity(size, size)).cwiseAbs().maxCoeff() <= orthogonalBound);
         VERIFY((wideA - wideU * wideT * wideU.transpose()).cwiseAbs().maxCoeff() <= bound);
       };
-
       VERIFY_IS_EQUAL(full.info(), Success);
       verify(full.matrixU(), full.matrixT());
-      VERIFY_IS_EQUAL(onlyT.info(), Success);
-      VERIFY_IS_EQUAL(widen(onlyT.matrixT()), widen(full.matrixT()));
       VERIFY_IS_EQUAL(inPlace.info(), Success);
       verify(inPlace.matrixU(), storage);
+      VERIFY_IS_EQUAL(onlyT.info(), Success);
+      VERIFY_IS_EQUAL(widen(onlyT.matrixT()), widen(full.matrixT()));
 
       // A triangular matrix is its own Schur form and power-of-two scaling is exact.
-      VERIFY_IS_EQUAL(ofTriangular.info(), Success);
-      VERIFY_IS_EQUAL(ofTriangular.matrixU(), MatrixType::Identity(size, size));
-      VERIFY_IS_EQUAL(widen(ofTriangular.matrixT()), widen(triangular));
-
-      VERIFY_IS_EQUAL(ofZero.info(), Success);
-      VERIFY_IS_EQUAL(ofZero.matrixU(), MatrixType::Identity(size, size));
-      VERIFY_IS_EQUAL(widen(ofZero.matrixT()), widen(zero));
+      VERIFY_IS_EQUAL(ofUpper.info(), Success);
+      VERIFY_IS_EQUAL(ofUpper.matrixU(), MatrixType::Identity(size, size));
+      VERIFY_IS_EQUAL(widen(ofUpper.matrixT()), widen(upper));
     });
 
     // EigenSolver's own arithmetic on the subnormal T needs gradual underflow.
     if (packet_path_flushes_subnormals<Scalar>()) continue;
     const EigenSolver<MatrixType> eig(A);
     VERIFY_IS_EQUAL(eig.info(), Success);
-    const WideMatrix V = eig.pseudoEigenvectors().template cast<Wide>();
-    const WideMatrix D = widen(eig.pseudoEigenvalueMatrix());
+    const WideMatrix V = widen(eig.pseudoEigenvectors()), D = widen(eig.pseudoEigenvalueMatrix());
     VERIFY((wideA * V - V * D).cwiseAbs().maxCoeff() <= bound * V.cwiseAbs().maxCoeff());
   }
 }
