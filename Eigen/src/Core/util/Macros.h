@@ -970,13 +970,17 @@
 #define EIGEN_GCC15_SLP_BUG 0
 #endif
 
-// EIGEN_HIDE_FROM_SLP(X) is (X), a scalar product or factor. Where PR 124802 applies, it hides the real part of a
-// complex X from the optimizer, so that the lanes {re, im, re, im} do not form when X scales several real coefficients.
-// Only x86 has the FMADDSUB pattern of that defect. A complex product formed by a user's functor stays exposed.
-#if EIGEN_GCC15_SLP_BUG && EIGEN_ARCH_i386_OR_x86_64
-#define EIGEN_HIDE_FROM_SLP(...) Eigen::internal::hide_from_slp(__VA_ARGS__)
+// EIGEN_GCC15_NO_SLP protects a function that scales complex coefficients by real ones from PR 124802. It disables SLP
+// and keeps the function out of line, because inlining would compile it with the caller's options. The bug needs the
+// FMADDSUB instructions of x86, which GCC enables at 512 bits for AVX512F alone. The condition does not use
+// EIGEN_VECTORIZE_FMA, because EIGEN_DONT_VECTORIZE removes that macro but not the bug. Code outside Eigen that stores
+// one complex product in adjacent elements stays exposed; see TopicVectorization.dox.
+#if EIGEN_GCC15_SLP_BUG && EIGEN_ARCH_i386_OR_x86_64 && (defined(__FMA__) || defined(__FMA4__) || defined(__AVX512F__))
+#define EIGEN_GCC15_FMADDSUB_BUG 1
+#define EIGEN_GCC15_NO_SLP __attribute__((noinline, optimize("no-tree-slp-vectorize")))
 #else
-#define EIGEN_HIDE_FROM_SLP(...) (__VA_ARGS__)
+#define EIGEN_GCC15_FMADDSUB_BUG 0
+#define EIGEN_GCC15_NO_SLP
 #endif
 
 #ifndef EIGEN_DONT_INLINE

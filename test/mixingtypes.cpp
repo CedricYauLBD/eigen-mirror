@@ -399,7 +399,7 @@ MatrixType small_integers() {
 }
 
 // GCC 15.1 and 15.2 with FMA miscompiled small expressions in which one complex product scales several real
-// coefficients; see EIGEN_HIDE_FROM_SLP. The operands are small integers, so every result is exact however it is
+// coefficients; see EIGEN_GCC15_NO_SLP. The operands are small integers, so every result is exact however it is
 // evaluated, and the reference uses only real arithmetic on separate real and imaginary parts.
 template <typename Real, int Rows, int Depth, int Cols>
 struct repeated_complex_product {

@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: The Eigen Authors
 // SPDX-License-Identifier: MPL-2.0
 
+// Assertions change the inlining that rotated_stored_products needs to detect the compiler bug.
+#ifdef EIGEN_TEST_PART_3
+#define EIGEN_NO_ASSERTION_CHECKING
+#endif
+
 #include "main.h"
 #include "product_test_helpers.h"
+#include <Eigen/Jacobi>
 #include <Eigen/LU>
 
 template <typename Scalar, int Order>
@@ -529,7 +535,7 @@ EIGEN_DONT_INLINE Matrix<typename Lhs::Scalar, Lhs::RowsAtCompileTime, RealRhs::
 }
 
 // GCC 15.1 and 15.2 with FMA miscompiled u * v * r with a complex outer product u * v and a real matrix r; see
-// EIGEN_HIDE_FROM_SLP. The operands are small integers, so every result is exact.
+// EIGEN_GCC15_NO_SLP. The operands are small integers, so every result is exact.
 template <typename Real, int Rows, int Depth, int Cols>
 void mixed_outer_product() {
   using Complex = std::complex<Real>;
@@ -577,6 +583,103 @@ void mixed_inverse_product() {
 }
 
 template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 2> real_times_stored_products(const Matrix<Real, 2, 2>& r,
+                                                                              const std::complex<Real>& a,
+                                                                              const std::complex<Real>& b,
+                                                                              const std::complex<Real>& c,
+                                                                              const std::complex<Real>& d) {
+  const Matrix<std::complex<Real>, 2, 1> v(a * b, c * d);
+  return r * v.asDiagonal();
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> real_times_functor_products(
+    const Matrix<Real, 2, 2>& r, const Matrix<std::complex<Real>, 2, 1>& u, const std::complex<Real>& b) {
+  const Matrix<std::complex<Real>, 2, 1> v = u.unaryExpr([&b](const std::complex<Real>& x) { return x * b; });
+  return r * v;
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> stored_product_times_real(const Matrix<Real, 2, 1>& r,
+                                                                             const std::complex<Real>& a,
+                                                                             const std::complex<Real>& b) {
+  Matrix<std::complex<Real>, 2, 1> v;
+  v.setConstant(a * b);
+  return v.cwiseProduct(r);
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> stored_product_times_real_in_place(const Real& r,
+                                                                                      const std::complex<Real>& a,
+                                                                                      const std::complex<Real>& b) {
+  Matrix<std::complex<Real>, 2, 1> v;
+  v.setConstant(a * b);
+  v *= r;
+  return v;
+}
+
+// The same defect when user code computes and stores the products, and Eigen only scales them.
+template <typename Real>
+void mixed_stored_products() {
+  using Complex = std::complex<Real>;
+  using RealMatrix = Matrix<Real, 2, 2>;
+  const auto small_integer = [] { return Real(internal::random<int>(-4, 4)); };
+  const RealMatrix r = RealMatrix::NullaryExpr(small_integer);
+  // Row k holds the real or imaginary parts of the two factors of product k.
+  const RealMatrix re = RealMatrix::NullaryExpr(small_integer), im = RealMatrix::NullaryExpr(small_integer);
+  const Complex a(re(0, 0), im(0, 0)), b(re(0, 1), im(0, 1)), c(re(1, 0), im(1, 0)), d(re(1, 1), im(1, 1));
+  const Matrix<Real, 2, 1> p_re = re.rowwise().prod() - im.rowwise().prod();
+  const Matrix<Real, 2, 1> p_im = re.col(0).cwiseProduct(im.col(1)) + im.col(0).cwiseProduct(re.col(1));
+  const Matrix<Complex, 2, 2> diag = real_times_stored_products(r, a, b, c, d);
+  VERIFY_IS_CWISE_EQUAL(diag.real().eval(), (r * p_re.asDiagonal()).eval());
+  VERIFY_IS_CWISE_EQUAL(diag.imag().eval(), (r * p_im.asDiagonal()).eval());
+
+  const Matrix<Complex, 2, 1> functor = real_times_functor_products(r, Matrix<Complex, 2, 1>(a, c), b);
+  const Matrix<Real, 2, 1> q_re(p_re(0), re(1, 0) * re(0, 1) - im(1, 0) * im(0, 1));
+  const Matrix<Real, 2, 1> q_im(p_im(0), re(1, 0) * im(0, 1) + im(1, 0) * re(0, 1));
+  VERIFY_IS_CWISE_EQUAL(functor.real().eval(), (r * q_re).eval());
+  VERIFY_IS_CWISE_EQUAL(functor.imag().eval(), (r * q_im).eval());
+
+  const Matrix<Real, 2, 1> s = r.col(0);
+  const Matrix<Complex, 2, 1> scaled = stored_product_times_real(s, a, b);
+  VERIFY_IS_CWISE_EQUAL(scaled.real().eval(), (s * p_re(0)).eval());
+  VERIFY_IS_CWISE_EQUAL(scaled.imag().eval(), (s * p_im(0)).eval());
+
+  const Matrix<Complex, 2, 1> scaled_in_place = stored_product_times_real_in_place(s(0), a, b);
+  VERIFY_IS_CWISE_EQUAL(scaled_in_place.real().eval(), (Matrix<Real, 2, 1>::Constant(p_re(0) * s(0))));
+  VERIFY_IS_CWISE_EQUAL(scaled_in_place.imag().eval(), (Matrix<Real, 2, 1>::Constant(p_im(0) * s(0))));
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE void rotate_products(const Matrix<std::complex<Real>, 3, 1>& u, const std::complex<Real>& b,
+                                       const JacobiRotation<Real>& rot, Matrix<std::complex<Real>, 3, 1>& res) {
+  Matrix<std::complex<Real>, 3, 1> v;
+  for (Index i = 0; i < 3; ++i) v(i) = u(i) * b;
+  res = v;
+  res.applyOnTheLeft(1, 2, rot);
+}
+
+// GCC 15.1 and 15.2 with FMA miscompiled a real rotation of complex products computed in the same function; see
+// EIGEN_GCC15_NO_SLP. Small integers, also in place of the cosine and the sine, keep every result exact.
+template <typename Real>
+void rotated_stored_products() {
+  using Complex = std::complex<Real>;
+  using RealVector = Matrix<Real, 3, 1>;
+  const auto small_integer = [] { return Real(internal::random<int>(-4, 4)); };
+  const RealVector u_re = RealVector::NullaryExpr(small_integer), u_im = RealVector::NullaryExpr(small_integer);
+  const Real b_re = small_integer(), b_im = small_integer(), c = small_integer(), s = small_integer();
+  Matrix<Complex, 3, 1> u, res;
+  u.real() = u_re;
+  u.imag() = u_im;
+  rotate_products(u, Complex(b_re, b_im), JacobiRotation<Real>(c, s), res);
+
+  Matrix<Real, 3, 3> rot;
+  rot << 1, 0, 0, 0, c, s, 0, -s, c;
+  VERIFY_IS_CWISE_EQUAL(res.real().eval(), (rot * (u_re * b_re - u_im * b_im)).eval());
+  VERIFY_IS_CWISE_EQUAL(res.imag().eval(), (rot * (u_re * b_im + u_im * b_re)).eval());
+}
+
+template <typename Real>
 void mixed_repeated_complex_products() {
   mixed_outer_product<Real, 1, 2, 2>();
   mixed_outer_product<Real, 1, 3, 2>();
@@ -584,6 +687,7 @@ void mixed_repeated_complex_products() {
   mixed_outer_product<Real, 2, 1, 2>();
   mixed_outer_product<Real, 2, 2, 2>();
   mixed_inverse_product<Real>();
+  mixed_stored_products<Real>();
 }
 
 template <typename Real>
@@ -610,5 +714,7 @@ EIGEN_DECLARE_TEST(product_mixed_gemv) {
     CALL_SUBTEST_2(mixed_gemv<double>());
     CALL_SUBTEST_2(mixed_packet_tests<double>());
     CALL_SUBTEST_2(mixed_repeated_complex_products<double>());
+    CALL_SUBTEST_3(rotated_stored_products<float>());
+    CALL_SUBTEST_3(rotated_stored_products<double>());
   }
 }

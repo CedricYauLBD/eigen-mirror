@@ -242,37 +242,6 @@ struct mul_impl<RealScalar, std::complex<RealScalar>, false> {
   }
 };
 
-#if EIGEN_GCC15_SLP_BUG && EIGEN_ARCH_i386_OR_x86_64
-// Separate from hide_from_slp because a constexpr function cannot hold an asm statement before C++20.
-template <typename RealScalar>
-EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::complex<RealScalar> hide_real_part(const std::complex<RealScalar>& x) {
-  RealScalar re = numext::real(x);
-  EIGEN_OPTIMIZATION_BARRIER(re)
-  return std::complex<RealScalar>(re, numext::imag(x));
-}
-
-/** \internal \returns \a x; see EIGEN_HIDE_FROM_SLP. */
-template <typename Scalar>
-EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE const Scalar& hide_from_slp(const Scalar& x) {
-  return x;
-}
-// These call the builtin because internal::is_constant_evaluated() is always false before C++20.
-EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE std::complex<float> hide_from_slp(const std::complex<float>& x) {
-  return __builtin_is_constant_evaluated() ? x : hide_real_part(x);
-}
-EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE std::complex<double> hide_from_slp(const std::complex<double>& x) {
-  return __builtin_is_constant_evaluated() ? x : hide_real_part(x);
-}
-
-template <typename RealScalar>
-struct mul_impl<std::complex<RealScalar>, std::complex<RealScalar>, false> {
-  using Scalar = std::complex<RealScalar>;
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Scalar run(const Scalar& a, const Scalar& b) {
-    return hide_from_slp(a * b);
-  }
-};
-#endif
-
 /** \internal \returns a * b, wrapping rather than overflowing the signed type that integral promotion
  * would give narrow unsigned operands. The result keeps operator*'s type, which for an expression-template
  * Scalar is a lazy expression: consume it rather than binding it to auto. */
@@ -1208,7 +1177,7 @@ template <typename Scalar, typename EnableIf = void>
 struct madd_impl {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar run(const Scalar& x, const Scalar& y, const Scalar& z) {
     // Separate statements prevent FP_CONTRACT ON from fusing the unfused fallback.
-    const Scalar xy = EIGEN_HIDE_FROM_SLP(x * y);
+    const Scalar xy = x * y;
     return xy + z;
   }
 };

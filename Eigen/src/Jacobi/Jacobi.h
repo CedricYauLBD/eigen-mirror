@@ -445,8 +445,8 @@ namespace internal {
 
 template <typename Scalar, typename OtherScalar, int SizeAtCompileTime, int MinAlignment, bool Vectorizable>
 struct apply_rotation_in_the_plane_selector {
-  static EIGEN_DEVICE_FUNC inline void run(Scalar* x, Index incrx, Scalar* y, Index incry, Index size, OtherScalar c,
-                                           OtherScalar s) {
+  EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP static void run(Scalar* x, Index incrx, Scalar* y, Index incry, Index size,
+                                                       OtherScalar c, OtherScalar s) {
     for (Index i = 0; i < size; ++i) {
       Scalar xi = *x;
       Scalar yi = *y;

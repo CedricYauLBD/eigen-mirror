@@ -397,6 +397,14 @@ template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
           int Unrolling = Kernel::AssignmentTraits::Unrolling>
 struct dense_assignment_loop_impl;
 
+#if EIGEN_GCC15_FMADDSUB_BUG
+// Whether an assignment to Xpr stores complex coefficients, possibly through their real view as in v *= real.
+template <typename Xpr>
+struct stores_complex_coeffs : bool_constant<NumTraits<typename Xpr::Scalar>::IsComplex> {};
+template <typename Xpr>
+struct stores_complex_coeffs<RealView<Xpr>> : std::true_type {};
+#endif
+
 template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
           int Unrolling = Kernel::AssignmentTraits::Unrolling>
 struct dense_assignment_loop {
@@ -408,8 +416,23 @@ struct dense_assignment_loop {
                                  NoUnrolling>::run(kernel);
     else
 #endif
+#if EIGEN_GCC15_FMADDSUB_BUG
+        EIGEN_IF_CONSTEXPR (stores_complex_coeffs<typename Kernel::DstEvaluatorType::XprType>::value &&
+                            !Kernel::AssignmentTraits::Vectorized)
+      run_without_slp(kernel);
+    else
+#endif
       dense_assignment_loop_impl<Kernel, Traversal, Unrolling>::run(kernel);
   }
+
+#if EIGEN_GCC15_FMADDSUB_BUG
+ private:
+  // For the complex assignments that Eigen does not vectorize: they include mixed products of real and complex
+  // coefficients, which PR 124802 can break.
+  EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP static constexpr void run_without_slp(Kernel& kernel) {
+    dense_assignment_loop_impl<Kernel, Traversal, Unrolling>::run(kernel);
+  }
+#endif
 };
 
 /************************
