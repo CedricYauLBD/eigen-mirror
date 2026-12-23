@@ -52,48 +52,72 @@ inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& c
   return magnitude < cutoff || (numext::is_exactly_zero(magnitude) && numext::is_exactly_zero(cutoff));
 }
 
-/** \internal The magnitude that a pivoting QR of \a qr is scaled by through safe_scaling, or 0 where it is not scaled.
- * Where \a cutoff_scale, the magnitude below which the decomposition treats a pivot as negligible, is below min(), the
- * cutoff is subnormal or zero, and so are many entries, whose arithmetic loses relative precision: then the magnitude
- * is the largest real or imaginary part of an entry, recovered from the representation where flush-to-zero hardware
- * read the matrix as zero. safe_scaling then brings it to at least eps, where the entries and the cutoff are normal.
- * A NaN or infinite entry is not scaled.
+/** \internal The scale below which a column-pivoting QR treats a pivot as negligible, eps * max_j |a_j| / sqrt(rows),
+ * from the column norms \a norms; step k compares against it times sqrt(rows - k). A NaN norm makes it NaN, so that
+ * no pivot is negligible and the NaN reaches the solution.
  */
-template <typename QRMatrix, typename RealScalar>
-RealScalar pivoted_qr_scaling_reference(const QRMatrix& qr, const RealScalar& cutoff_scale) {
-  if (!(cutoff_scale < (std::numeric_limits<RealScalar>::min)())) return RealScalar(0);
-  return safe_scaling<RealScalar>::max_abs_component(qr);
+template <typename NormsType>
+typename NormsType::Scalar pivoted_qr_cutoff_scale(const NormsType& norms, Index rows) {
+  using RealScalar = typename NormsType::Scalar;
+  if (norms.size() == 0) return RealScalar(0);
+  return RealScalar(norms.template maxCoeff<PropagateNaN>()) * NumTraits<RealScalar>::epsilon() /
+         numext::sqrt(RealScalar(rows));
 }
 
+/** \internal 
+ * apply() scales where \a cutoff_scale, the magnitude below which the decomposition treats a pivot as negligible, is
+ * below numeric_limits<>::min(): the cutoff is subnormal or zero, and so are many entries, whose arithmetic loses relative
+ * precision. 
+ *
+ * undo() scales back the R factor stored in the upper trapezoid and \a maxpivot; the Householder vectors below the
+ * diagonal and their coefficients do not depend on the scale. Scaled back, a pivot that nonzeroPivots() counts can
+ * round to 0: the count stops at the first stored zero and retains subnormal pivots even when input flushing is
+ * enabled.
+ */
 template <typename RealScalar>
-bool is_identity_scaling(const safe_scaling_factors<RealScalar>& factors) {
-  return factors.scale == RealScalar(1) && factors.invScale == RealScalar(1);
-}
+class pivoted_qr_scaling {
+ public:
+  /** \returns whether \a qr was scaled */
+  template <typename QRMatrix>
+  bool apply(QRMatrix& qr, const RealScalar& cutoff_scale) {
+    if (!(cutoff_scale < (std::numeric_limits<RealScalar>::min)())) return false;
+    m_reference = safe_scaling<RealScalar>::max_abs_component(qr);
+    m_factors = safe_scaling<RealScalar>::scale_in_place(qr, m_reference);
+    return active();
+  }
 
-/** \internal Undoes the safe_scaling \a factors with \a reference on the R factor stored in the upper trapezoid of \a
- * qr and on \a maxpivot; the Householder vectors below the diagonal and their coefficients do not depend on the scale.
- * Scaled back, a pivot that nonzeroPivots() counts can round to 0. The count stops at the first stored zero and
- * retains subnormal pivots even when input flushing is enabled.
- */
-template <typename QRMatrix, typename RealScalar>
-void undo_pivoted_qr_scaling(QRMatrix& qr, const RealScalar& reference, const safe_scaling_factors<RealScalar>& factors,
-                             RealScalar& maxpivot, Index& nonzero_pivots) {
-  if (is_identity_scaling(factors)) return;
-  const Index size = qr.diagonalSize();
-  safe_scaling<RealScalar>::unscale_to(qr.topRows(size).template triangularView<Upper>(), qr.topRows(size), reference,
-                                       factors);
-  Matrix<RealScalar, 1, 1> pivot(maxpivot);
-  safe_scaling<RealScalar>::unscale_in_place(pivot, reference, factors);
-  maxpivot = pivot(0);
-  for (Index i = 0; i < nonzero_pivots; ++i) {
-    const auto& diagonal = qr.coeff(i, i);
-    if (numext::is_exactly_zero_no_flush(numext::real(diagonal)) &&
-        (!NumTraits<typename QRMatrix::Scalar>::IsComplex ||
-         numext::is_exactly_zero_no_flush(numext::imag(diagonal)))) {
-      nonzero_pivots = i;
-      break;
+  template <typename QRMatrix>
+  void undo(QRMatrix& qr, RealScalar& maxpivot, Index& nonzero_pivots) const {
+    if (!active()) return;
+    const Index size = qr.diagonalSize();
+    safe_scaling<RealScalar>::unscale_to(qr.topRows(size).template triangularView<Upper>(), qr.topRows(size),
+                                         m_reference, m_factors);
+    Matrix<RealScalar, 1, 1> pivot(maxpivot);
+    safe_scaling<RealScalar>::unscale_in_place(pivot, m_reference, m_factors);
+    maxpivot = pivot(0);
+    for (Index i = 0; i < nonzero_pivots; ++i) {
+      const auto& diagonal = qr.coeff(i, i);
+      if (numext::is_exactly_zero_no_flush(numext::real(diagonal)) &&
+          (!NumTraits<typename QRMatrix::Scalar>::IsComplex ||
+           numext::is_exactly_zero_no_flush(numext::imag(diagonal)))) {
+        nonzero_pivots = i;
+        break;
+      }
     }
   }
+
+ private:
+  bool active() const { return m_factors.scale != RealScalar(1) || m_factors.invScale != RealScalar(1); }
+
+  RealScalar m_reference = RealScalar(0);
+  safe_scaling_factors<RealScalar> m_factors;
+};
+
+template <typename Scalar>
+typename NumTraits<Scalar>::Real pivoted_qr_pivot_magnitude(const Scalar& pivot, bool computed_pivot) {
+  // A computed QR pivot is a real Householder beta. A complex modulus can flush a subnormal beta on output.
+  if (NumTraits<Scalar>::IsComplex && computed_pivot) return numext::abs(numext::real(pivot));
+  return numext::abs(pivot);
 }
 
 template <typename QRMatrix>
@@ -210,7 +234,22 @@ class RankRevealingBase {
    */
   inline Index rank() const {
     eigen_assert(self().m_isInitialized && "Decomposition is not initialized.");
-    RealScalar premultiplied_threshold = numext::abs(m_maxpivot) * threshold();
+    const RealScalar max_pivot = numext::abs(m_maxpivot);
+    const RealScalar relative_threshold = threshold();
+    const RealScalar premultiplied_threshold = max_pivot * relative_threshold;
+    EIGEN_IF_CONSTEXPR (internal::use_subnormal_preserving_scaling<RealScalar, RealScalar>::value) {
+      const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
+      if (EIGEN_PREDICT_FALSE(premultiplied_threshold < normal_min && relative_threshold >= normal_min &&
+                              max_pivot > RealScalar(0))) {
+        // Compare at the scale of the largest pivot so that output flushing cannot turn the cutoff into zero.
+        // Floating-point multiplication still honors input flushing for stored subnormal pivots.
+        const RealScalar inv_scale = internal::safe_scaling<RealScalar>::compute_floor_factors(max_pivot).invScale;
+        const RealScalar scaled_cutoff = (max_pivot * inv_scale) * relative_threshold;
+        Index result = 0;
+        for (Index i = 0; i < m_nonzero_pivots; ++i) result += (self().pivotCoeff(i) * inv_scale > scaled_cutoff);
+        return result;
+      }
+    }
     Index result = 0;
     for (Index i = 0; i < m_nonzero_pivots; ++i) result += (self().pivotCoeff(i) > premultiplied_threshold);
     return result;

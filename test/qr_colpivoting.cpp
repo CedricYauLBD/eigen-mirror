@@ -704,6 +704,12 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<RandColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<RandColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<RandColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<RandColPivHouseholderQR<MatrixXf>>(true));
+  CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<RandCompleteOrthogonalDecomposition<MatrixXf>>(true));
+  CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<RandColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<RandColPivHouseholderQR<MatrixXd>>(true));
+  CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<RandCompleteOrthogonalDecomposition<MatrixXd>>(true));
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<RandCompleteOrthogonalDecomposition<MatrixXf>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<RandColPivHouseholderQR<MatrixXd>>());
@@ -725,6 +731,10 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_1(qr_solve_after_restoring_gradual_underflow<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_3(qr_solve_in_flush_to_zero_modes<ColPivHouseholderQR<MatrixXcd>>());
+  CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<ColPivHouseholderQR<MatrixXf>>());
+  CALL_SUBTEST_1(qr_rank_of_scaled_rank_deficient_matrices<CompleteOrthogonalDecomposition<MatrixXf>>());
+  CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<ColPivHouseholderQR<MatrixXd>>());
+  CALL_SUBTEST_2(qr_rank_of_scaled_rank_deficient_matrices<CompleteOrthogonalDecomposition<MatrixXd>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_1(qr_pivot_unscaled_to_zero<CompleteOrthogonalDecomposition<MatrixXf>>());
   CALL_SUBTEST_2(qr_pivot_unscaled_to_zero<ColPivHouseholderQR<MatrixXd>>());

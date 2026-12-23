@@ -256,6 +256,7 @@ void qr_solve_in_flush_to_zero_modes() {
 
       const QRType qr(a);
       VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
+      if (!flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) VERIFY_IS_EQUAL(qr.rank(), size);
       VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
       VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
       VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
@@ -292,6 +293,43 @@ void qr_solve_in_flush_to_zero_modes() {
     check_solution(qr.transpose().solve(transposed_rhs));
     check_solution(qr.adjoint().solve(transposed_rhs));
   });
+}
+
+template <typename QRType>
+void qr_rank_of_scaled_rank_deficient_matrices(bool blocked = false) {
+  using MatrixType = typename QRType::MatrixType;
+  using RealScalar = typename MatrixType::RealScalar;
+  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
+
+  const int min_exponent = std::numeric_limits<RealScalar>::min_exponent - 1;
+  const int digits = std::numeric_limits<RealScalar>::digits;
+  const int denorm_exponent = min_exponent - digits + 1;
+  for (int trial = 0; trial < 32; ++trial) {
+    const Index rows = internal::random<Index>(8, 20);
+    const Index cols = internal::random<Index>(8, 20);
+    const Index rank = internal::random<Index>(1, (std::min)(rows, cols) / 2);
+    const MatrixType b = qr_integer_matrix<MatrixType>(rows, rank);
+    const MatrixType c = qr_integer_matrix<MatrixType>(rank, cols);
+    const MatrixType a = b * c;
+    QRType qr;
+    if (blocked) qr_configure_blocking(qr);
+    qr.compute(a);
+    VERIFY_IS_EQUAL(qr.rank(), rank);
+
+    // The first two exponents are -115 and -122 for float, and -982 and -989 for double. They position
+    // the cutoff relative to the normal range by accounting for the precision in each type's epsilon.
+    for (const int e :
+         {min_exponent + digits - 13, min_exponent + digits - 20, min_exponent, min_exponent - 8, denorm_exponent}) {
+      const MatrixType scaled = a * std::ldexp(RealScalar(1), e);
+      forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+        // Below min_exponent, input flushing can remove entries and change the numerical rank.
+        if (e < min_exponent && flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) return;
+        qr.compute(scaled);
+        VERIFY_IS_EQUAL(qr.rank(), rank);
+      });
+    }
+  }
 }
 
 template <typename QRType>

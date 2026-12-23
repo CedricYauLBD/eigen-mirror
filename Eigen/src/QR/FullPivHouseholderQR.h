@@ -296,12 +296,7 @@ class FullPivHouseholderQR : public SolverBase<FullPivHouseholderQR<MatrixType_,
 
   /** \returns the absolute value of the i-th pivot coefficient (for RankRevealingBase). */
   RealScalar pivotCoeff(Index i) const {
-    const auto& pivot = m_qr.coeff(i, i);
-    EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
-      // Each computed pivot is a real Householder beta. A complex modulus can flush a subnormal beta on output.
-      if (i < this->m_nonzero_pivots) return numext::abs(numext::real(pivot));
-    }
-    return numext::abs(pivot);
+    return internal::pivoted_qr_pivot_magnitude(m_qr.coeff(i, i), i < this->m_nonzero_pivots);
   }
 
   /** \returns the inverse of the matrix of which *this is the QR decomposition.
@@ -421,8 +416,7 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
 
   this->m_nonzero_pivots = size;  // the generic case is that in which all pivots are nonzero (invertible case)
   this->m_maxpivot = RealScalar(0);
-  RealScalar scaling_reference(0);
-  internal::safe_scaling_factors<RealScalar> scaling;
+  internal::pivoted_qr_scaling<RealScalar> scaling;
 
   for (Index k = 0; k < size; ++k) {
     Index row_of_biggest_in_corner, col_of_biggest_in_corner;
@@ -440,10 +434,7 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
     RealScalar biggest_in_corner = find_biggest_in_corner();
     if (k == 0) {
       // Under flush-to-zero, the search may have read a subnormal matrix as zero, so it is repeated after scaling.
-      const RealScalar cutoff = biggest_in_corner * m_precision;
-      scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, cutoff);
-      scaling = internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
-      if (!internal::is_identity_scaling(scaling)) biggest_in_corner = find_biggest_in_corner();
+      if (scaling.apply(m_qr, biggest_in_corner * m_precision)) biggest_in_corner = find_biggest_in_corner();
       biggest = biggest_in_corner;
     }
 
@@ -480,7 +471,7 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
         .applyHouseholderOnTheLeft(m_qr.col(k).tail(rows - k - 1), m_hCoeffs.coeffRef(k), &m_temp.coeffRef(k + 1));
   }
 
-  internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
+  scaling.undo(m_qr, this->m_maxpivot, this->m_nonzero_pivots);
 
   m_cols_permutation.setIdentity(cols);
   for (Index k = 0; k < size; ++k) m_cols_permutation.applyTranspositionOnTheRight(k, m_cols_transpositions.coeff(k));

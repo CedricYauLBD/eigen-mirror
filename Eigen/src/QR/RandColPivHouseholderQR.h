@@ -292,7 +292,9 @@ class RandColPivHouseholderQR : public SolverBase<RandColPivHouseholderQR<Matrix
   typename MatrixType::RealScalar logAbsDeterminant() const;
   typename MatrixType::Scalar signDeterminant() const;
 
-  RealScalar pivotCoeff(Index i) const { return numext::abs(m_qr.coeff(i, i)); }
+  RealScalar pivotCoeff(Index i) const {
+    return internal::pivoted_qr_pivot_magnitude(m_qr.coeff(i, i), i < this->m_nonzero_pivots);
+  }
 
   inline Inverse<RandColPivHouseholderQR> inverse() const {
     eigen_assert(m_isInitialized && "RandColPivHouseholderQR is not initialized.");
@@ -544,19 +546,12 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
   // overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
   Matrix<RealScalar, 1, Dynamic> initial_norms;
   internal::column_norms_with_fallback(m_qr, initial_norms);
-  const auto compute_threshold_helper = [&]() -> RealScalar {
-    if (cols == 0) return RealScalar(0);
-    return RealScalar(initial_norms.template maxCoeff<PropagateNaN>()) * NumTraits<RealScalar>::epsilon() /
-           numext::sqrt(RealScalar(rows));
-  };
-  RealScalar threshold_helper = compute_threshold_helper();
+  RealScalar threshold_helper = internal::pivoted_qr_cutoff_scale(initial_norms, rows);
   // The sketch is linear in the matrix, so that scaling the matrix scales it too.
-  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, threshold_helper);
-  const internal::safe_scaling_factors<RealScalar> scaling =
-      internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
-  if (!internal::is_identity_scaling(scaling)) {
+  internal::pivoted_qr_scaling<RealScalar> scaling;
+  if (scaling.apply(m_qr, threshold_helper)) {
     internal::column_norms_with_fallback(m_qr, initial_norms);
-    threshold_helper = compute_threshold_helper();
+    threshold_helper = internal::pivoted_qr_cutoff_scale(initial_norms, rows);
   }
 
   const bool auto_block = (m_blockSize == kAutoBlockSize);
@@ -577,7 +572,7 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
     num_transpositions += unblocked_pivoted_qr(0, 0, cols, threshold_helper);
     m_det_p = (num_transpositions % 2) ? -1 : 1;
     finalize_rank(threshold_helper);
-    internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
+    scaling.undo(m_qr, this->m_maxpivot, this->m_nonzero_pivots);
     m_isInitialized = true;
     return;
   }
@@ -759,7 +754,7 @@ void RandColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
   // threshold. This refines whatever the unblocked tail set, and covers
   // the full-rank blocked path where m_nonzero_pivots was never touched.
   finalize_rank(threshold_helper);
-  internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
+  scaling.undo(m_qr, this->m_maxpivot, this->m_nonzero_pivots);
 
   m_isInitialized = true;
 }

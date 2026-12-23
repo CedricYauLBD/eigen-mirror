@@ -267,7 +267,9 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
   typename MatrixType::Scalar signDeterminant() const;
 
   /** \returns the absolute value of the i-th pivot coefficient (for RankRevealingBase). */
-  RealScalar pivotCoeff(Index i) const { return numext::abs(m_qr.coeff(i, i)); }
+  RealScalar pivotCoeff(Index i) const {
+    return internal::pivoted_qr_pivot_magnitude(m_qr.coeff(i, i), i < this->m_nonzero_pivots);
+  }
 
   /** \returns the inverse of the matrix of which *this is the QR decomposition.
    *
@@ -405,18 +407,11 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 
   // A column is negligible when its norm is below eps * maxnorm * sqrt((rows - k) / rows). The test is written without
   // squaring the norms, which overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
-  const auto compute_threshold_helper = [&]() -> RealScalar {
-    if (cols == 0) return RealScalar(0);
-    return RealScalar(m_colNormsDirect.template maxCoeff<PropagateNaN>()) * NumTraits<RealScalar>::epsilon() /
-           numext::sqrt(RealScalar(rows));
-  };
-  RealScalar threshold_helper = compute_threshold_helper();
-  const RealScalar scaling_reference = internal::pivoted_qr_scaling_reference(m_qr, threshold_helper);
-  const internal::safe_scaling_factors<RealScalar> scaling =
-      internal::safe_scaling<RealScalar>::scale_in_place(m_qr, scaling_reference);
-  if (!internal::is_identity_scaling(scaling)) {
+  RealScalar threshold_helper = internal::pivoted_qr_cutoff_scale(m_colNormsDirect, rows);
+  internal::pivoted_qr_scaling<RealScalar> scaling;
+  if (scaling.apply(m_qr, threshold_helper)) {
     stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
-    threshold_helper = compute_threshold_helper();
+    threshold_helper = internal::pivoted_qr_cutoff_scale(m_colNormsDirect, rows);
   }
   m_colNormsUpdated = m_colNormsDirect;
   RealScalar norm_downdate_threshold = numext::sqrt(NumTraits<RealScalar>::epsilon());
@@ -488,7 +483,7 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   for (Index k = 0; k < size; ++k)
     m_colsPermutation.applyTranspositionOnTheRight(k, static_cast<Index>(m_colsTranspositions.coeff(k)));
 
-  internal::undo_pivoted_qr_scaling(m_qr, scaling_reference, scaling, this->m_maxpivot, this->m_nonzero_pivots);
+  scaling.undo(m_qr, this->m_maxpivot, this->m_nonzero_pivots);
 
   m_det_p = (number_of_transpositions % 2) ? -1 : 1;
   m_isInitialized = true;
