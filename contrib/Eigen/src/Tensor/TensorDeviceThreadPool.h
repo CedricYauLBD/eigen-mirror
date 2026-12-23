@@ -70,7 +70,7 @@ struct ThreadPoolDevice {
       char* dst_ptr = static_cast<char*>(dst);
       const size_t blocksize = (n + (num_threads - 1)) / num_threads;
       internal::parallel_blocks(pool_, static_cast<Index>(num_threads), numThreads(), [=](Index i) {
-        const size_t offset = static_cast<size_t>(i) * blocksize;
+        size_t offset = static_cast<size_t>(i) * blocksize;
         ::memcpy(dst_ptr + offset, src_ptr + offset, numext::mini(blocksize, n - offset));
       });
     }
@@ -148,7 +148,7 @@ struct ThreadPoolDevice {
   // efficiency. If block_align is not nullptr, it is called to round up the
   // block size. The calling thread evaluates blocks too and waits only for
   // blocks that are already running, so f may itself call parallelFor, and
-  // threads of the pool may.
+  // threads of the pool may. f must not wait for another block.
   void parallelFor(Index n, const TensorOpCost& cost, std::function<Index(Index)> block_align,
                    std::function<void(Index, Index)> f) const {
     if (EIGEN_PREDICT_FALSE(n <= 0)) {
@@ -169,7 +169,7 @@ struct ThreadPoolDevice {
     }
 
     internal::parallel_blocks(pool_, block.count, numThreads(), [&](Index i) {
-      const Index first = i * block.size;
+      Index first = i * block.size;
       f(first, numext::mini(n, first + block.size));
     });
   }

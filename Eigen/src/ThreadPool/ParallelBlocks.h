@@ -16,8 +16,9 @@
 namespace Eigen {
 namespace internal {
 
-// The state of one parallel_blocks() call. A helper that starts after the call has returned finds no block to claim,
-// and `f` is used only for a claimed block, which the caller waits for.
+// The state of one parallel_blocks() call. A helper that starts after the call has returned finds no block to claim and
+// touches only this state. `f` and `pool` may be gone by then, so a helper uses them only while it holds a claimed
+// block that has not finished, which the caller waits for.
 template <typename BlockFn>
 class claimed_blocks {
  public:
@@ -29,9 +30,12 @@ class claimed_blocks {
     // The blocks can finish without a helper that could not be scheduled.
     EIGEN_TRY {
       while (helpers > 0 && blocks->next_.load(std::memory_order_relaxed) < blocks->count_) {
-        const Index half = (helpers + 1) / 2;
+        Index half = (helpers + 1) / 2;
         pool->Schedule([blocks, pool, half]() {
+          Index i = blocks->next_.fetch_add(1, std::memory_order_relaxed);
+          if (i >= blocks->count_) return;
           spawn(blocks, pool, half - 1);
+          blocks->run(i);
           blocks->work();
         });
         helpers -= half;
@@ -73,7 +77,7 @@ class claimed_blocks {
 template <typename BlockFn>
 void parallel_blocks(ThreadPoolInterface* pool, Index count, int max_threads, const BlockFn& f) {
   if (count <= 0) return;
-  const auto blocks = std::make_shared<claimed_blocks<BlockFn>>(count, f);
+  auto blocks = std::make_shared<claimed_blocks<BlockFn>>(count, f);
   claimed_blocks<BlockFn>::spawn(blocks, pool, numext::mini<Index>(count, max_threads) - 1);
   blocks->work_and_wait();
 }

@@ -17,7 +17,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -79,6 +81,45 @@ static void test_nested_parallel_for() {
     });
     VERIFY_IS_EQUAL(sum.load(), Index(256));
   });
+}
+
+// Counts the calls to Schedule() that have not returned, and notes one that begins after `closed` is set.
+struct TrackingPool : Eigen::ThreadPoolInterface {
+  explicit TrackingPool(Eigen::ThreadPool& p) : pool(p) {}
+  void Schedule(std::function<void()> fn) override {
+    ++active;
+    if (closed) late = true;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    pool.Schedule(std::move(fn));
+    --active;
+  }
+  int NumThreads() const override { return pool.NumThreads(); }
+  int CurrentThreadId() const override { return pool.CurrentThreadId(); }
+
+  Eigen::ThreadPool& pool;
+  std::atomic<int> active{0};
+  std::atomic<bool> closed{false}, late{false};
+};
+
+// The threads of a pool can outlive the ThreadPoolInterface that a device uses, so no helper may use the interface once
+// the evaluation has returned.
+static void test_pool_unused_after_return() {
+  constexpr int num_threads = 8;
+  std::vector<std::unique_ptr<TrackingPool>> trackers;
+  bool active = false;
+  {
+    Eigen::ThreadPool pool(num_threads);
+    for (int i = 0; i < 200; ++i) {
+      trackers.emplace_back(new TrackingPool(pool));
+      TrackingPool& tracker = *trackers.back();
+      const ThreadPoolDevice device(&tracker, num_threads);
+      device.parallelFor(num_threads, kExpensive, [](Index, Index) {});
+      tracker.closed = true;
+      if (tracker.active != 0) active = true;
+    }
+  }
+  VERIFY(!active);
+  for (const auto& tracker : trackers) VERIFY(!tracker->late);
 }
 
 static void test_memcpy() {
@@ -143,6 +184,7 @@ static void test_contraction_sharded_by_outer_dim() {
 EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_parallel_for());
   CALL_SUBTEST(test_nested_parallel_for());
+  CALL_SUBTEST(test_pool_unused_after_return());
   CALL_SUBTEST(test_memcpy());
   CALL_SUBTEST(test_assignment());
   CALL_SUBTEST(test_full_reduction());

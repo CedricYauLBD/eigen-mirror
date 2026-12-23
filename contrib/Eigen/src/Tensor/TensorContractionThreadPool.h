@@ -1314,7 +1314,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
 
     template <int Alignment>
     void evalBlock(Index block_idx) {
-      const Index block_start = block_idx * block_size;
+      Index block_start = block_idx * block_size;
       processBlock<Alignment>(block_idx, block_start, block_start + actualBlockSize(block_idx));
     }
 
