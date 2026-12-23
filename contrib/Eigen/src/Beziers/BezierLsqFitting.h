@@ -336,15 +336,20 @@ bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, In
   // whose residual is formed with J_F itself (corrected semi-normal equations).
   // \sa A. Bjorck, Numerical Methods for Least Squares Problems, SIAM, 1996, Section 2.5.
   // Refine to working accuracy; a last correction above sqrt(eps) means the preconditioner is not a contraction.
+  // Both are relative to ||s|| + ||r|| / ||J_F||: J_F^T (J_F s + r) has a rounding error of about eps ||J_F|| ||r||,
+  // so the corrections do not get below eps ||r|| / ||J_F||, also when s goes to zero as the fit converges.
+  // ||J_F|| is replaced by its upper bound from ||J_F s||^2 <= sum_j ||D_j s||^2 + ||G_j s||^2.
   const Scalar eps = NumTraits<Scalar>::epsilon();
+  const Scalar jacobianBound = numext::sqrt(delta.maxCoeff() + U.leftCols(dim * m).squaredNorm());
+  const Scalar roundingScale = res.norm() / jacobianBound;
   step = solveNormal(b);
   Scalar lastCorrection = NumTraits<Scalar>::infinity();
-  for (int it = 0; it < 4 && !(lastCorrection <= Scalar(4) * eps * step.norm()); ++it) {
+  for (int it = 0; it < 4 && !(lastCorrection <= Scalar(4) * eps * (step.norm() + roundingScale)); ++it) {
     const VectorType correction = solveNormal(-jacobianTransposeTimes(jacobianTimes(step) + res));
     step += correction;
     lastCorrection = correction.norm();
   }
-  if (!(lastCorrection <= numext::sqrt(eps) * step.norm()) || !step.allFinite())
+  if (!(lastCorrection <= numext::sqrt(eps) * (step.norm() + roundingScale)) || !step.allFinite())
     return DenseGaussNewtonStep(pts, degree, params, step);
   return true;
 }
