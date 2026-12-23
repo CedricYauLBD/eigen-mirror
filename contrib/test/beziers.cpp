@@ -10,6 +10,7 @@
 
 #include "main.h"
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
 #include <contrib/Eigen/Beziers>
 // The Splines module defines similarly named fitting helpers: both modules must be usable together.
@@ -607,6 +608,43 @@ void check_lsq_step() {
   VERIFY(!checkStep(flat, 1));
 }
 
+// rcond of the core matrix falls like 1 / n, so a limit growing with n sends float to the dense O(d n^3) step. The
+// curve is fixed because random ones can be too ill-conditioned for float: here rcond is 6.6 times the limit
+// core.rows() * eps, and 0.32 times n * eps. The reference is the dense step in double at the same points and
+// parameters, within the bound of check_lsq_step() plus the rounding error eps ||x|| of the residual.
+void check_lsq_step_float() {
+  const Index n = 500;
+  const Index degree = 5;
+  Matrix<double, 2, 4> ctrls;
+  ctrls << 0., 1. / 3., 2. / 3., 1., 1., -0.25, -0.95, 0.5;
+  const Bezier2d ref(ctrls);
+  Array<double, 2, Dynamic> samples(2, n);
+  for (Index i = 0; i < n; ++i) {
+    const double u = double(i) / double(n - 1);
+    samples.col(i) = ref(u * u * (3. - 2. * u)) + 0.01 * std::sin(double(13 * i));
+  }
+  const Array<float, 2, Dynamic> pts = samples.cast<float>();
+  Bezier2f::ParameterVectorType params;
+  BezierFitting<Bezier2f>::ChordLengths(pts, params);
+  VectorXf step;
+  VERIFY(BezierLsqFitting<Bezier2f>::GaussNewtonStep(pts, degree, params, step));
+  VERIFY_IS_EQUAL(step.size(), n - 2);
+
+  const Array<double, 2, Dynamic> exactPts = pts.cast<double>();
+  VectorXd r;
+  MatrixXd J;
+  BezierLsqFitting<Bezier2d>::ResidualAndJacobian(exactPts, degree, params.cast<double>(), r, J);
+  const MatrixXd JF = J.middleCols(1, n - 2);
+  const VectorXd reference = -CompleteOrthogonalDecomposition<MatrixXd>(JF).solve(r);
+  const VectorXd ev = SelfAdjointEigenSolver<MatrixXd>(JF.transpose() * JF, EigenvaluesOnly).eigenvalues();
+  const double sigmaMax = std::sqrt(ev(n - 3));
+  const double kappa = std::sqrt(ev(n - 3) / ev(0));
+  const double eps = double(NumTraits<float>::epsilon());
+  VERIFY((step.cast<double>() - reference).norm() <=
+         32 * eps *
+             (kappa * (reference.norm() + exactPts.matrix().norm() / sigmaMax) + kappa * kappa * r.norm() / sigmaMax));
+}
+
 // Fewer than degree+1 distinct parameters make A(t) rank deficient; Fit must reinitialize them.
 template <typename BezierType>
 void check_lsq_repeated_parameters() {
@@ -759,6 +797,7 @@ EIGEN_DECLARE_TEST(beziers) {
   CALL_SUBTEST(eval_reference_curves());
   CALL_SUBTEST(check_lsq_recovery());
   CALL_SUBTEST(check_lsq_near_coalescent());
+  CALL_SUBTEST(check_lsq_step_float());
   for (int i = 0; i < 10; ++i) CALL_SUBTEST(check_lsq_far_from_origin());
   CALL_SUBTEST(check_lsq_fitting_data2d());
   CALL_SUBTEST((check_aligned_new<Bezier<float, 2, 3> >()));
