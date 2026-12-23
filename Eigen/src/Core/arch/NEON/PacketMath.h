@@ -5885,7 +5885,7 @@ EIGEN_STRONG_INLINE Eigen::half predux_max<Packet4hf>(const Packet4hf& a) {
 }
 
 // The scalar forms go through the packets, so that they agree on NaN and signed zeros. vminh_f16 and vmaxh_f16 do not:
-// GCC 14 compiles them to fminnm and fmaxnm.
+// GCC before 17 compiles them to fminnm and fmaxnm (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=125279).
 template <>
 EIGEN_ALWAYS_INLINE half pmin<half>(const half& a, const half& b) {
   return pfirst(pmin(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
