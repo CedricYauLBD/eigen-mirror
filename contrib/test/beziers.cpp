@@ -476,6 +476,27 @@ void check_lsq_near_coalescent() {
   VERIFY(curve_squared_residual(bezier, params, pts) <= linear);
 }
 
+// At high degree the smallest pivot of the basis matrix is below sqrt(eps) in float for the chord lengths themselves: the
+// line search must not reject every trial for that, which left the parameters unchanged from about degree 14 on.
+void check_lsq_high_degree_float() {
+  const Index n = 60;
+  Array<float, 2, Dynamic> pts(2, n);
+  for (Index i = 0; i < n; ++i) {
+    const double angle = 4. * double(i) / double(n - 1);
+    pts.col(i) << float(std::cos(angle) + 0.02 * std::sin(7. * double(i))),
+        float(std::sin(angle) + 0.02 * std::cos(5. * double(i)));
+  }
+  Bezier2f::ParameterVectorType chord;
+  BezierFitting<Bezier2f>::ChordLengths(pts, chord);
+  for (Index degree : {14, 16, 20}) {
+    Bezier2f::ParameterVectorType params = chord;
+    const Bezier2f bezier = BezierLsqFitting<Bezier2f>::Fit(pts, degree, params);
+    const float linear = curve_squared_residual(BezierFitting<Bezier2f>::Fit(pts, degree, chord), chord, pts);
+    VERIFY(bezier.ctrls().allFinite());
+    VERIFY(curve_squared_residual(bezier, params, pts) <= 0.75f * linear);
+  }
+}
+
 // Shifting the data far from the origin must not change the fit beyond the rounding of the shifted data,
 // delta = shift * eps relative to the extent. Without centering, the parameters moved by up to 0.05 (more than 50 delta
 // in a third of the cases); with it, by at most 9e-6 (4 delta) over 2000 cases, and the residual by at most 9e-5.
@@ -803,6 +824,7 @@ EIGEN_DECLARE_TEST(beziers) {
   CALL_SUBTEST(eval_reference_curves());
   CALL_SUBTEST(check_lsq_recovery());
   CALL_SUBTEST(check_lsq_near_coalescent());
+  CALL_SUBTEST(check_lsq_high_degree_float());
   CALL_SUBTEST(check_lsq_step_float());
   for (int i = 0; i < 10; ++i) CALL_SUBTEST(check_lsq_far_from_origin());
   CALL_SUBTEST(check_lsq_fitting_data2d());
