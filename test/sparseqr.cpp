@@ -801,11 +801,10 @@ void test_sparseqr_long_half_column() {
 // A column whose norm is within rounding of highest() either overflows or has rank 1.
 template <typename Scalar>
 void test_sparseqr_norm_near_highest() {
-  using Solver = SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>>;
-  for (int i = 1; i < 2000; ++i) {
-    const double angle = i * (EIGEN_PI / 4000);
-    const Matrix<Scalar, 2, 1> direction(Scalar(std::cos(angle)), Scalar(std::sin(angle)));
-    const Solver qr((direction * NumTraits<Scalar>::highest()).sparseView());
+  using Column = Matrix<Scalar, Dynamic, 1>;
+  for (int n = 2; n <= 200; ++n) {
+    const Column column = Column::Constant(n, NumTraits<Scalar>::highest() / numext::sqrt(Scalar(n)));
+    const SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>> qr(column.sparseView());
     VERIFY(qr.info() == NumericalIssue || qr.rank() == 1);
   }
 }
