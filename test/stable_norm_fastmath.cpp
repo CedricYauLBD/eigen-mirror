@@ -125,6 +125,11 @@ void lp_norm_fastmath() {
   const RealScalar subnormal = numext::bit_cast<RealScalar>(Binary::kExponentUnit / 4 * 3);
   VERIFY_IS_APPROX((VectorX::Constant(16, subnormal).template lpNorm<3>()) * inv_smallest,
                    RealScalar(0.75) * std::cbrt(RealScalar(16)));
+  // (s / s)^p with a rounded 1 / s is far from 1 for this p.
+  for (int i = 0; i < 64; ++i) {
+    const RealScalar c = highest / RealScalar(64 + i);
+    VERIFY_IS_APPROX((VectorX::Constant(128, c).template lpNorm<(std::numeric_limits<int>::max)() - 1>()), c);
+  }
   // The largest coefficient has a subnormal reciprocal, and the others contribute 16 (0.4)^3.
   VectorX x = VectorX::Constant(17, highest * RealScalar(0.28));
   x(5) = highest * RealScalar(0.7);

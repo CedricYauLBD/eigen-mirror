@@ -564,6 +564,18 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto lp_norm_widen(const Derived& x, std::
       [](const typename Derived::Scalar& z) { return std::complex<Accumulator>(numext::real(z), numext::imag(z)); });
 }
 
+// value * scale for a power of two scale, unaffected by FTZ/DAZ where the scaling of the input is.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar lp_norm_unscale(const Scalar& value, const Scalar& scale, std::true_type) {
+  return scale_binary_by_power_of_two(value, scale);
+}
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar lp_norm_unscale(Scalar value, const Scalar& scale, std::false_type) {
+  // Fast-math could merge s and 1 / a into max_i |x_i|, which can be subnormal where the norm is not.
+  pbarrier(value);
+  return value * scale;
+}
+
 // ||x||_p = (s / a) ||y / s||_p with y_i = |a x_i|, s = max_i y_i and a the power of two that brings the largest
 // component of x near 1. sum_i (y_i / s)^p is in [1, n] for every p > 0; a alone does not ensure that for large p.
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
@@ -581,11 +593,11 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x
     // A maximum of 0, inf or NaN is the norm.
     if (!(s > Accumulator(0)) || !(numext::isfinite)(s)) return;
     const Accumulator sum = scaled.cwiseAbs().unaryExpr(lp_norm_divide_op<Accumulator>(s)).array().pow(p).sum();
-    norm *= lp_norm_root(sum, p, std::false_type());
+    // Fast-math divides by a rounded 1 / s: (s / s)^p can then underflow or overflow for large p.
+    norm *= lp_norm_root(numext::mini(numext::maxi(sum, Accumulator(1)), Accumulator(x.size())), p, std::false_type());
   });
-  // Fast-math could merge s and 1 / a into max_i |x_i|, which can be subnormal where the norm is not.
-  pbarrier(norm);
-  return static_cast<RealScalar>(norm * factors.scale);
+  return static_cast<RealScalar>(
+      lp_norm_unscale(norm, factors.scale, use_subnormal_preserving_scaling<Accumulator, Accumulator>()));
 }
 
 // Integer scalars, which cannot be rescaled, and p <= 0.
@@ -647,7 +659,8 @@ struct lpNorm_selector<Derived, Infinity> {
  *
  * For floating-point scalar types and \a p >= 3, a sum of p-th powers that overflows, or is so small that underflow
  * could affect it, is recomputed with the coefficients divided by the largest absolute value. A lazy expression may
- * then be evaluated more than once.
+ * then be evaluated more than once. The first sum can raise the overflow or underflow floating-point exception even if
+ * the result is finite and normal.
  *
  * For the built-in integer scalar types the root is truncated to the integer type, as norm() does for \a p = 2: the
  * result is the largest integer whose \a p-th power does not exceed the sum, which is exact for every sum that the type

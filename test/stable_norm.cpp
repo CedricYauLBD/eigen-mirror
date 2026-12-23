@@ -1202,7 +1202,7 @@ void lp_norm_expressions() {
   VERIFY_IS_EQUAL(v.lpNorm<0>(), std::numeric_limits<double>::infinity());
 }
 
-// Subnormal inputs with the results and the inputs of floating-point operations flushed to zero. The norms are normal.
+// Subnormal inputs with the results and the inputs of floating-point operations flushed to zero.
 template <typename Scalar>
 void lp_norm_flush_to_zero() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -1223,6 +1223,14 @@ void lp_norm_flush_to_zero() {
     check_lp_norm_value(x, 3, norm);
     check_lp_norm_value(mixed, 10, mixed_norm);
     VERIFY_IS_EQUAL(zero_norm, RealScalar(0));
+
+    // A subnormal norm.
+    const VectorX tiny = VectorX::Constant(n, Scalar(std::numeric_limits<RealScalar>::denorm_min()));
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      const RealScalar tiny_norm = tiny.template lpNorm<3>();
+      const ScopedFlushToZero gradual(FlushToZeroMode::None);
+      check_lp_norm_value(tiny, 3, tiny_norm);
+    });
   }
 }
 
