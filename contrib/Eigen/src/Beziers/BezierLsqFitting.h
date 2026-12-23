@@ -198,7 +198,7 @@ typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::Squa
   const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
   MatrixType X = pts.matrix().transpose();
   const ColPivHouseholderQR<MatrixType> qr(A);
-  const Index r = qr.nonzeroPivots();
+  const Index r = qr.rank();
   X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
   return X.bottomRows(X.rows() - r).squaredNorm();
 }
