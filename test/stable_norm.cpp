@@ -1001,11 +1001,11 @@ void integer_norms() {
   VERIFY_IS_EQUAL(r.hypotNorm(), r.norm());
 }
 
-// Compares with c ||x / c||_p, c = max_i |x_i|, in long double. With S the sum that is rooted, in the scalar type for
-// the unscaled sum and in the accumulator type otherwise, the relative error is (n - 1) u / p from S, |ln S| / p times
-// the u of the accumulator from rounding 1 / p, and a few u from the powers, the root, the scaling and a complex
-// modulus. The unscaled |ln S| / p is |ln ||x||_p|; the rescaled S is in [1, n]. A subnormal result has an absolute
-// error.
+// Compares with c ||x / c||_p, c the largest component of x, in long double. With S the sum that is rooted, in the
+// scalar type for the unscaled sum and in the accumulator type otherwise, the relative error is (n - 1) u / p from S,
+// |ln S| / p times the u of the accumulator from rounding 1 / p, and a few u from the powers, the root, the scaling and
+// a complex modulus. The unscaled |ln S| / p is |ln ||x||_p|; the rescaled S is in [1, n]. A subnormal result has an
+// absolute error.
 template <typename Derived>
 void check_lp_norm_value(const MatrixBase<Derived>& x, int p, typename Derived::RealScalar actual) {
   using RealScalar = typename Derived::RealScalar;
@@ -1013,12 +1013,16 @@ void check_lp_norm_value(const MatrixBase<Derived>& x, int p, typename Derived::
   using Wide = long double;
   const Wide eps(NumTraits<RealScalar>::epsilon()), accumulator_eps(NumTraits<Accumulator>::epsilon());
   const Wide highest(NumTraits<RealScalar>::highest()), smallest((std::numeric_limits<RealScalar>::min)());
-  const Matrix<Wide, Dynamic, Dynamic> magnitudes = x.unaryExpr([](const typename Derived::Scalar& z) {
-    return std::abs(std::complex<Wide>(Wide(numext::real(z)), Wide(numext::imag(z))));
+  // Divide before taking the modulus: where long double is double, a subnormal modulus would lose digits here too.
+  using Scalar = typename Derived::Scalar;
+  const Wide c = x.unaryExpr([](const Scalar& z) {
+                    return numext::maxi(std::abs(Wide(numext::real(z))), std::abs(Wide(numext::imag(z))));
+                  }).maxCoeff();
+  const Matrix<Wide, Dynamic, Dynamic> magnitudes = x.unaryExpr([c](const Scalar& z) {
+    return std::abs(std::complex<Wide>(Wide(numext::real(z)) / c, Wide(numext::imag(z)) / c));
   });
-  const Wide c = magnitudes.maxCoeff();
   const Wide n(x.size());
-  const Wide expected = c * std::pow((magnitudes / c).array().pow(Wide(p)).sum(), Wide(1) / p);
+  const Wide expected = c * std::pow(magnitudes.array().pow(Wide(p)).sum(), Wide(1) / p);
   if (expected > (std::numeric_limits<Wide>::max)()) {
     VERIFY(isPlusInf(actual));
     return;
@@ -1027,7 +1031,7 @@ void check_lp_norm_value(const MatrixBase<Derived>& x, int p, typename Derived::
   const Wide log_norm = std::log(expected);
   // One unit of ln S on either side covers the rounding of S at the bounds.
   const bool may_be_unscaled = p * log_norm > std::log(smallest / eps) - 1 && p * log_norm < std::log(highest) + 1;
-  const Wide factor = 4 + (NumTraits<typename Derived::Scalar>::IsComplex ? 2 : 0) + n / p;
+  const Wide factor = 4 + (NumTraits<Scalar>::IsComplex ? 2 : 0) + n / p;
   const Wide relative_error = may_be_unscaled ? factor * eps + std::abs(log_norm) * accumulator_eps
                                               : (factor + std::log(n) / p) * accumulator_eps + eps / 2;
   const Wide tolerance = relative_error * expected + Wide(std::numeric_limits<RealScalar>::denorm_min());
