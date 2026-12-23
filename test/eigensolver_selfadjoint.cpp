@@ -1557,6 +1557,48 @@ void selfadjoint_overflow_status(Index size) {
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
   }
 }
+
+// T = diag(B, t [0 1; 1 0]) with a block B near highest() keeps the eigenvalues -t and t, however small t is, whether
+// or not an eigenvalue of B overflows. The coupling of the blocks is zero or negligible against B.
+template <typename RealScalar>
+void selfadjoint_tiny_block_next_to_huge_block() {
+  using VectorType = Matrix<RealScalar, 4, 1>;
+  using SubdiagonalType = Matrix<RealScalar, 3, 1>;
+  const RealScalar eps = NumTraits<RealScalar>::epsilon();
+  const RealScalar highest = NumTraits<RealScalar>::highest();
+  for (const RealScalar t : {std::numeric_limits<RealScalar>::denorm_min(), (std::numeric_limits<RealScalar>::min)()}) {
+    for (const RealScalar b : {RealScalar(0.3), RealScalar(0.9)}) {
+      for (const RealScalar coupling : {RealScalar(0), eps / RealScalar(4)}) {
+        const VectorType diag(b * highest, b * highest, RealScalar(0), RealScalar(0));
+        const SubdiagonalType subdiag(b / 2 * highest, coupling * b * highest, t);
+        for (const bool reversed : {false, true}) {
+          SelfAdjointEigenSolver<Matrix<RealScalar, 4, 4>> eig;
+          forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+            // The deflation test reads a subnormal coupling as zero if the hardware does.
+            const bool flushes = mode != FlushToZeroMode::None || packet_path_flushes_subnormals<RealScalar>();
+            if (flushes && t < (std::numeric_limits<RealScalar>::min)()) return;
+            if (reversed)
+              eig.computeFromTridiagonal(diag.reverse(), subdiag.reverse());
+            else
+              eig.computeFromTridiagonal(diag, subdiag);
+            const ScopedFlushToZero gradual(FlushToZeroMode::None);
+            VERIFY_IS_EQUAL(eig.info(), b * 1.5 > 1 ? NumericalIssue : Success);
+            const VectorType& lambda = eig.eigenvalues();
+            const RealScalar tolerance = RealScalar(16) * eps;
+            // Eigenvalues of B: b / 2 and 3 b / 2.
+            VERIFY(numext::abs(lambda(2) / highest - b / 2) <= tolerance);
+            // Flushed comparisons of subnormal eigenvalues do not order them.
+            VERIFY(numext::abs(lambda.template head<2>().maxCoeff() / t - 1) <= tolerance);
+            VERIFY(numext::abs(lambda.template head<2>().minCoeff() / t + 1) <= tolerance);
+            const auto tinyRows = eig.eigenvectors().template middleRows<2>(reversed ? 0 : 2);
+            VERIFY((tinyRows.template leftCols<2>().cwiseAbs().array() - std::sqrt(RealScalar(0.5))).abs().maxCoeff() <=
+                   tolerance);
+          });
+        }
+      }
+    }
+  }
+}
 #endif
 
 #if defined(EIGEN_TEST_PART_20) || defined(EIGEN_TEST_PART_22) || defined(EIGEN_TEST_PART_23) || \
@@ -1958,49 +2000,6 @@ void tridiagonalization_1x1() {
   VERIFY_IS_EQUAL(fixed.compute(A).householderCoefficients().size(), 1);
   VERIFY_IS_EQUAL(fixed.diagonal()(0), 3.0);
 }
-
-#if defined(EIGEN_TEST_PART_24) || defined(EIGEN_TEST_PART_25) || defined(EIGEN_TEST_PART_ALL)
-// T = diag(B, t [0 1; 1 0]) with a block B near highest() keeps the eigenvalues -t and t, however small t is, whether
-// or not an eigenvalue of B overflows. The coupling of the blocks is zero or negligible against B.
-template <typename RealScalar>
-void selfadjoint_tiny_block_next_to_huge_block() {
-  using VectorType = Matrix<RealScalar, 4, 1>;
-  using SubdiagonalType = Matrix<RealScalar, 3, 1>;
-  const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  const RealScalar highest = NumTraits<RealScalar>::highest();
-  for (const RealScalar t : {std::numeric_limits<RealScalar>::denorm_min(), (std::numeric_limits<RealScalar>::min)()}) {
-    for (const RealScalar b : {RealScalar(0.3), RealScalar(0.9)}) {
-      for (const RealScalar coupling : {RealScalar(0), eps / RealScalar(4)}) {
-        const VectorType diag(b * highest, b * highest, RealScalar(0), RealScalar(0));
-        const SubdiagonalType subdiag(b / 2 * highest, coupling * b * highest, t);
-        for (const bool reversed : {false, true}) {
-          SelfAdjointEigenSolver<Matrix<RealScalar, 4, 4>> eig;
-          forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-            // The deflation test reads a subnormal coupling as zero if the hardware does.
-            if (mode != FlushToZeroMode::None && t < (std::numeric_limits<RealScalar>::min)()) return;
-            if (reversed)
-              eig.computeFromTridiagonal(diag.reverse(), subdiag.reverse());
-            else
-              eig.computeFromTridiagonal(diag, subdiag);
-            const ScopedFlushToZero gradual(FlushToZeroMode::None);
-            VERIFY_IS_EQUAL(eig.info(), b * 1.5 > 1 ? NumericalIssue : Success);
-            const VectorType& lambda = eig.eigenvalues();
-            const RealScalar tolerance = RealScalar(16) * eps;
-            // Eigenvalues of B: b / 2 and 3 b / 2.
-            VERIFY(numext::abs(lambda(2) / highest - b / 2) <= tolerance);
-            // Flushed comparisons of subnormal eigenvalues do not order them.
-            VERIFY(numext::abs(lambda.template head<2>().maxCoeff() / t - 1) <= tolerance);
-            VERIFY(numext::abs(lambda.template head<2>().minCoeff() / t + 1) <= tolerance);
-            const auto tinyRows = eig.eigenvectors().template middleRows<2>(reversed ? 0 : 2);
-            VERIFY((tinyRows.template leftCols<2>().cwiseAbs().array() - std::sqrt(RealScalar(0.5))).abs().maxCoeff() <=
-                   tolerance);
-          });
-        }
-      }
-    }
-  }
-}
-#endif
 
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());

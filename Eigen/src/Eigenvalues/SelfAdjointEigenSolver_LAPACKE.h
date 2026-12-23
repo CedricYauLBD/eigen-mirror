@@ -59,9 +59,10 @@ namespace Eigen {
     if (n <= 1) {                                                                                                    \
       if (n == 1) m_eivalues.coeffRef(0, 0) = numext::real(m_eivec.coeff(0, 0));                                     \
       if (computeEigenvectors) m_eivec.setOnes(n, n);                                                                \
-      m_info = Success;                                                                                              \
+      m_info = m_eivalues.allFinite() ? Success : NoConvergence;                                                     \
+      if (m_info != Success) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                             \
       m_isInitialized = true;                                                                                        \
-      m_eigenvectorsOk = computeEigenvectors;                                                                        \
+      m_eigenvectorsOk = computeEigenvectors && m_info == Success;                                                   \
       return *this;                                                                                                  \
     }                                                                                                                \
                                                                                                                      \
