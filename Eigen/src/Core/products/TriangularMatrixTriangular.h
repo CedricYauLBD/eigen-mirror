@@ -44,14 +44,15 @@ struct triangular_triangular_product {
     const Index rows = IsUpper ? (numext::mini)(lhs.rows(), depth) : lhs.rows();
     const Index cols = IsUpper ? rhs.cols() : (numext::mini)(rhs.cols(), depth);
     if (rows == 0 || cols == 0) return;
+    // Like the other products, a small one scales the coefficients of lhs rather than the sums, also if one of its
+    // dimensions exceeds LeafSize. The factor of a unit triangle is already applied.
+    constexpr bool CanScaleLhs = LhsDiag != UnitDiag;
+    if (CanScaleLhs && rows + depth + cols < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) {
+      leaf<CanScaleLhs>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
+      return;
+    }
     if ((numext::maxi)(rows, cols) <= LeafSize) {
-      // Like the other products, a small one scales the coefficients of lhs rather than the sums. The factor of a unit
-      // triangle is already applied.
-      constexpr bool CanScaleLhs = LhsDiag != UnitDiag;
-      if (CanScaleLhs && rows + depth + cols < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD)
-        leaf<CanScaleLhs>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
-      else
-        leaf<false>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
+      leaf<false>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
       return;
     }
     const Index size = IsUpper ? rows : cols;
