@@ -8,8 +8,8 @@
 // Whether |x| <= bound, from its bits: under fast-math a comparison with a NaN can be true.
 template <typename RealScalar>
 bool is_at_most(const RealScalar& x, const RealScalar& bound) {
-  using Bits = typename numext::get_integer_by_size<sizeof(RealScalar)>::unsigned_type;
-  return numext::bit_cast<Bits>(numext::abs(x)) <= numext::bit_cast<Bits>(bound);
+  using Binary = internal::binary_floating_point_traits<RealScalar>;
+  return Binary::magnitude(x) <= Binary::magnitude(bound);
 }
 
 // Equal eigenvalues are replaced by a difference of eps |T|, which a fast-math complex division squares. The square
