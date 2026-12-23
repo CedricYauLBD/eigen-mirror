@@ -509,11 +509,36 @@ void float_pow_test_impl() {
   VERIFY(all_pass);
 }
 
+// x.pow(y) in whole packets of the dynamic-size expression, and in fixed-size arrays of 4, which take half packets
+// where the full packet is wider. Both must be within 1.5 eps of std::pow; Eigen and std::pow are each within 1 ulp.
+template <typename Scalar>
+void pow_accuracy_test(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y) {
+  const Index n = x.size();
+  ArrayX<Scalar> actual[2] = {x.pow(y), ArrayX<Scalar>(n)};
+  for (Index i = 0; i + 4 <= n; i += 4) {
+    const Array<Scalar, 4, 1> x4 = x.template segment<4>(i), y4 = y.template segment<4>(i);
+    actual[1].template segment<4>(i) = x4.pow(y4);
+  }
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  bool all_pass = true;
+  for (Index i = 0; i < 4 * (n / 4); ++i) {
+    const Scalar expected = std::pow(x(i), y(i));
+    for (const ArrayX<Scalar>& result : actual) {
+      const bool success = numext::abs(result(i) - expected) <= Scalar(1.5) * eps * numext::abs(expected);
+      all_pass &= success;
+      if (!success) {
+        std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << result(i) << " != " << expected
+                  << std::endl;
+      }
+    }
+  }
+  VERIFY(all_pass);
+}
+
 // pow(x, y) = 2^(y log2(x)) for x in [1/2, 2] and |y log2(x)| up to the exponent range, where y magnifies the error
-// of log2(x). Eigen and std::pow are each within a few ulps.
+// of log2(x).
 template <typename Scalar>
 void pow_magnified_log_test() {
-  const Scalar eps = NumTraits<Scalar>::epsilon();
   const Scalar max_log2 = Scalar(NumTraits<Scalar>::max_exponent() - 2);
   const Index n = 1000;
   ArrayX<Scalar> x(n), y(n);
@@ -523,18 +548,21 @@ void pow_magnified_log_test() {
     } while (x(i) == Scalar(1));
     y(i) = internal::random<Scalar>(-max_log2, max_log2) / numext::log2(x(i));
   }
-  const ArrayX<Scalar> actual = x.pow(y);
-  bool all_pass = true;
+  pow_accuracy_test(x, y);
+}
+
+// Subnormal bases, some beside normal ones in a packet, with powers that are normal.
+template <typename Scalar>
+void pow_subnormal_base_test() {
+  if (internal::unary_pow::flushes_subnormals<typename internal::packet_traits<Scalar>::type>::value) return;
+  const Index n = 1000;
+  ArrayX<Scalar> x(n), y(n);
   for (Index i = 0; i < n; ++i) {
-    const Scalar expected = std::pow(x(i), y(i));
-    const bool success = numext::abs(actual(i) - expected) <= Scalar(4) * eps * numext::abs(expected);
-    all_pass &= success;
-    if (!success) {
-      std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << actual(i) << " != " << expected
-                << std::endl;
-    }
+    const Scalar scale = i % 5 == 0 ? Scalar(8) : (std::numeric_limits<Scalar>::min)();
+    x(i) = internal::random<Scalar>(Scalar(0.01), Scalar(0.99)) * scale;
+    y(i) = internal::random<Scalar>(Scalar(-0.8), Scalar(0.8));
   }
-  VERIFY(all_pass);
+  pow_accuracy_test(x, y);
 }
 
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
@@ -633,7 +661,10 @@ template <typename = void>
 void float_pow_test() {
   float_pow_test_impl<float, float>();
   float_pow_test_impl<double, double>();
+  pow_magnified_log_test<float>();
   pow_magnified_log_test<double>();
+  pow_subnormal_base_test<float>();
+  pow_subnormal_base_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }

@@ -92,11 +92,13 @@ void check_real_pow(const std::vector<Scalar>& bases, const std::vector<long>& e
 template <typename Scalar>
 void real_pow_test() {
   // Exponents on both sides of the squaring cutoffs: the plain-squaring range [-3, 7] of other scalar types, the
-  // fallback to generic_pow above 2^12 (float) or 2^20 (double), and integer exponents beyond the significand,
+  // fallback to generic_pow above max_squaring_exponent(), and integer exponents beyond the significand,
   // which generic_pow could not represent.
   long cutoff = long(internal::unary_pow::max_squaring_exponent<Scalar>());
-  const std::vector<long> exponents = {2,  3,  4,  5,  7,  8,  9,  15,  16,   17,   31,    100,  127,    1000,
-                                       -2, -3, -4, -5, -7, -8, -9, -15, -100, -127, -1000, 4096, cutoff, -cutoff};
+  const std::vector<long> exponents = {2,    3,    4,     5,    7,      8,       9,          15,         16,  17,
+                                       31,   63,   64,    65,   100,    101,     127,        1000,       -2,  -3,
+                                       -4,   -5,   -7,    -8,   -9,     -15,     -63,        -64,        -65, -100,
+                                       -101, -127, -1000, 4096, cutoff, -cutoff, cutoff + 1, -cutoff - 1};
   const std::vector<long> huge_exponents = {cutoff + 1,
                                             -cutoff - 1,
                                             1 << 24,
@@ -144,7 +146,17 @@ void real_pow_test() {
     for (const Scalar& base : log_uniform_bases<Scalar>(min_exponent / 2 - 13, min_exponent / 2, 64)) {
       ArrayX<Scalar> y = ArrayX<Scalar>::Constant(size, base).pow(2);
       for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, 0.0));
+      // With a floating-point exponent, coefficients outside packets take std::pow.
+      constexpr bool kVectorized = internal::packet_traits<Scalar>::size > 1;
+      y = ArrayX<Scalar>::Constant(size, base).pow(Scalar(2));
+      for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, kVectorized && k < size - 1 ? 0.0 : 1.0));
     }
+  }
+  // A bool exponent is 0 or 1.
+  {
+    const ArrayX<Scalar> x = ArrayX<Scalar>::Constant(2 * internal::packet_traits<Scalar>::size + 1, Scalar(3));
+    VERIFY_IS_CWISE_EQUAL(x.pow(true), x);
+    VERIFY_IS_CWISE_EQUAL(x.pow(false), ArrayX<Scalar>::Ones(x.size()));
   }
   // A subnormal power beside normal ones, 2^-n and 1^n in one packet, raises neither FE_INVALID nor FE_OVERFLOW.
   {

@@ -1886,20 +1886,15 @@ EIGEN_STRONG_INLINE Packet4d pfrexp_generic_get_biased_exponent(const Packet4d& 
   const Packet4d cst_exp_mask = pset1frombits<Packet4d>(static_cast<uint64_t>(0x7ff0000000000000ull));
   __m256i a_expo = _mm256_castpd_si256(pand(a, cst_exp_mask));
 #ifdef EIGEN_VECTORIZE_AVX2
-  a_expo = _mm256_srli_epi64(a_expo, 52);
-  __m128i lo = _mm256_extractf128_si256(a_expo, 0);
-  __m128i hi = _mm256_extractf128_si256(a_expo, 1);
+  // An integer below 2^52 is the low bits of its sum with 2^52.
+  const Packet4d two_52 = pset1<Packet4d>(4503599627370496.0);
+  const Packet4d low_bits = _mm256_castsi256_pd(_mm256_srli_epi64(a_expo, 52));
+  return psub(por(low_bits, two_52), two_52);
 #else
-  __m128i lo = _mm256_extractf128_si256(a_expo, 0);
-  __m128i hi = _mm256_extractf128_si256(a_expo, 1);
-  lo = _mm_srli_epi64(lo, 52);
-  hi = _mm_srli_epi64(hi, 52);
+  __m128i lo = _mm_srli_epi64(_mm256_extractf128_si256(a_expo, 0), 52);
+  __m128i hi = _mm_srli_epi64(_mm256_extractf128_si256(a_expo, 1), 52);
+  return _mm256_cvtepi32_pd(vec4i_swizzle2(lo, hi, 0, 2, 0, 2));
 #endif
-  Packet2d exponent_lo = _mm_cvtepi32_pd(vec4i_swizzle1(lo, 0, 2, 1, 3));
-  Packet2d exponent_hi = _mm_cvtepi32_pd(vec4i_swizzle1(hi, 0, 2, 1, 3));
-  Packet4d exponent = _mm256_insertf128_pd(_mm256_setzero_pd(), exponent_lo, 0);
-  exponent = _mm256_insertf128_pd(exponent, exponent_hi, 1);
-  return exponent;
 }
 
 template <>

@@ -17,12 +17,19 @@
 namespace Eigen {
 namespace internal {
 
-// This function splits x into the nearest integer n and fractional part r,
-// such that x = n + r holds exactly.
+// Splits x into the nearest integer n and the fraction r = x - n, which is exact, for |x| < 2^(digits - 2).
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void absolute_split(const Packet& x, Packet& n, Packet& r) {
-  n = pround(x);
+  using Scalar = typename unpacket_traits<Packet>::type;
+  // The sum with 1.5 * 2^(digits - 1) has no fraction bits.
+  const Packet shift =
+      pset1<Packet>(Scalar(1.5) * Scalar(numext::uint64_t(1) << (numext::numeric_limits<Scalar>::digits - 1)));
+  n = padd(x, shift);
+  pbarrier(n);
+  n = psub(n, shift);
+  pbarrier(n);
   r = psub(x, n);
+  pbarrier(r);
 }
 
 // Knuth two-sum: x + y = s_hi + s_lo exactly, with no magnitude ordering required.
@@ -273,18 +280,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void fast_twosum(const Packet& x_hi, const
   fast_twosum(r_hi, s, s_hi, s_lo);
 }
 
-// This is a version of twosum for adding a floating point number x to
-// double word number {y_hi, y_lo} number, with the assumption
-// that |x| >= |y_hi|.
-template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void fast_twosum(const Packet& x, const Packet& y_hi, const Packet& y_lo,
-                                                       Packet& s_hi, Packet& s_lo) {
-  Packet r_hi, r_lo;
-  fast_twosum(x, y_hi, r_hi, r_lo);
-  const Packet s = padd(y_lo, r_lo);
-  fast_twosum(r_hi, s, s_hi, s_lo);
-}
-
 // This function implements the multiplication of a double word
 // number represented by {x_hi, x_lo} by a floating point number y.
 // It returns the result as a pair {p_hi, p_lo} such that
@@ -361,23 +356,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void fast_twoprod(const Packet& x_hi, cons
     c_lo = padd(c_lo, padd(pmul(x_hi, y_lo), pmul(x_lo, y_hi)));
   }
   fast_twosum(c_hi, c_lo, p_hi, p_lo);
-}
-
-// This function implements the division of double word {x_hi, x_lo}
-// by float y. This is Algorithm 15 from "Tight and rigorous error bounds
-// for basic building blocks of double-word arithmetic", Joldes, Muller, & Popescu,
-// 2017. https://hal.archives-ouvertes.fr/hal-01351529
-template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void doubleword_div_fp(const Packet& x_hi, const Packet& x_lo, const Packet& y,
-                                                             Packet& z_hi, Packet& z_lo) {
-  const Packet t_hi = pdiv(x_hi, y);
-  Packet pi_hi, pi_lo;
-  twoprod(t_hi, y, pi_hi, pi_lo);
-  const Packet delta_hi = psub(x_hi, pi_hi);
-  const Packet delta_t = psub(delta_hi, pi_lo);
-  const Packet delta = padd(delta_t, x_lo);
-  const Packet t_lo = pdiv(delta, y);
-  fast_twosum(t_hi, t_lo, z_hi, z_lo);
 }
 
 }  // end namespace internal
