@@ -381,6 +381,8 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
     const Scalar scale = X.abs().maxCoeff();
     if (scale > Scalar(0) && (numext::isfinite)(scale)) X /= scale;
     X.colwise() -= X.rowwise().mean().eval();
+    const Scalar centeredScale = X.abs().maxCoeff();
+    if (centeredScale > Scalar(0) && (numext::isfinite)(centeredScale)) X /= centeredScale;
 
     VectorType step;
     ParameterVectorType trial;
