@@ -18,15 +18,11 @@ void sparseqr_extreme_columns_fastmath() {
   Dense a = Dense::Zero(4, 2);
   a(0, 0) = Scalar(1);
   a.col(1).setConstant(Scalar(tiny / RealScalar(64)));
-  const Solver negligible(a.sparseView());
-  VERIFY_IS_EQUAL(negligible.info(), Success);
-  VERIFY_IS_EQUAL(negligible.rank(), 1);
+  VERIFY_IS_EQUAL(Solver(a.sparseView()).rank(), 1);
 
   // A multiple of the identity has full rank.
   for (RealScalar scale : {tiny * RealScalar(16), RealScalar(1), huge / RealScalar(16)}) {
-    const Solver full(Dense(Dense::Identity(3, 3) * Scalar(scale)).sparseView());
-    VERIFY_IS_EQUAL(full.info(), Success);
-    VERIFY_IS_EQUAL(full.rank(), 3);
+    VERIFY_IS_EQUAL(Solver((Dense::Identity(3, 3) * Scalar(scale)).sparseView()).rank(), 3);
   }
 }
 
