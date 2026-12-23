@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "fp_control.h"
 #include <limits>
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
@@ -316,6 +317,59 @@ void eigensolver_overflowing_eigenvector(int n) {
   }
 }
 
+// The eigenvectors of a tiny matrix are those of the same matrix at normal scale, and its eigenvalues are rounded only
+// once, to multiples of denorm_min.
+template <typename SolverType, typename MatrixType, typename RealScalar>
+void complex_eigensolver_check_scale(const MatrixType& normalA, const RealScalar& scale) {
+  using WideMatrix = Matrix<long double, Dynamic, Dynamic>;
+  // Scalar products: ARMv7 NEON flushes subnormals in every mode.
+  MatrixType A = normalA;
+  for (RealScalar& x : A.realView().reshaped()) x *= scale;
+  MatrixType storage;  // Overwritten when SolverType is a solver of a Ref.
+  for (const bool computeEigenvectors : {true, false}) {
+    storage = normalA;
+    const SolverType reference(storage, computeEigenvectors);
+    VERIFY_IS_EQUAL(reference.info(), Success);
+    const WideMatrix expected =
+        reference.eigenvalues().realView().template cast<long double>() * static_cast<long double>(scale);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      storage = A;
+      const SolverType eig(storage, computeEigenvectors);
+      const ScopedFlushToZero gradualChecks(FlushToZeroMode::None);
+      VERIFY_IS_EQUAL(eig.info(), Success);
+      if (computeEigenvectors)
+        VERIFY((eig.eigenvectors() - reference.eigenvectors()).norm() <=
+               RealScalar(10) * NumTraits<RealScalar>::epsilon());
+      const WideMatrix error = eig.eigenvalues().realView().template cast<long double>() - expected;
+      VERIFY(error.cwiseAbs().template maxCoeff<PropagateNaN>() <=
+             static_cast<long double>(std::numeric_limits<RealScalar>::denorm_min()));
+    });
+  }
+}
+
+template <typename RealScalar>
+void complex_eigensolver_subnormal_scale() {
+  using ComplexScalar = std::complex<RealScalar>;
+  using RealMatrix = Matrix<RealScalar, Dynamic, Dynamic>;
+  using ComplexMatrix = Matrix<ComplexScalar, Dynamic, Dynamic>;
+  const ScopedFlushToZero gradual(FlushToZeroMode::None);
+  // Equal eigenvalues: eps |T| replaces their difference, and must not underflow.
+  ComplexMatrix defective = ComplexMatrix::Constant(2, 2, ComplexScalar(100));
+  defective(1, 0) = ComplexScalar(0);
+  complex_eigensolver_check_scale<ComplexEigenSolver<ComplexMatrix>>(defective,
+                                                                     std::numeric_limits<RealScalar>::denorm_min());
+  // Multiples of 1/64, so that the product with the scale is exact.
+  const auto random = [] { return RealScalar(internal::random<int>(-64, 64)) / RealScalar(64); };
+  for (const RealScalar factor : {RealScalar(0.5), RealScalar(8)}) {
+    const RealScalar scale = (std::numeric_limits<RealScalar>::min)() * factor;
+    const RealMatrix real = RealMatrix::NullaryExpr(6, 6, random);
+    const ComplexMatrix complex = ComplexMatrix::NullaryExpr(6, 6, [&] { return ComplexScalar(random(), random()); });
+    complex_eigensolver_check_scale<ComplexEigenSolver<RealMatrix>>(real, scale);
+    complex_eigensolver_check_scale<ComplexEigenSolver<ComplexMatrix>>(complex, scale);
+    complex_eigensolver_check_scale<ComplexEigenSolver<Ref<ComplexMatrix>>>(complex, scale);
+  }
+}
+
 EIGEN_DECLARE_TEST(eigensolver_complex) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -357,6 +411,11 @@ EIGEN_DECLARE_TEST(eigensolver_complex) {
   CALL_SUBTEST_7(eigensolver_overflowing_eigenvector<double>(8));
   CALL_SUBTEST_7(eigensolver_overflowing_eigenvector<float>(3));
   CALL_SUBTEST_7(eigensolver_overflowing_eigenvector<float>(8));
+
+  CALL_SUBTEST_8(complex_eigensolver_subnormal_scale<float>());
+  CALL_SUBTEST_8(complex_eigensolver_subnormal_scale<double>());
+  // numeric_limits<long double>::epsilon() is denorm_min on POWER, so that eps |T| underflows for |T| < 1/2.
+  CALL_SUBTEST_8(complex_eigensolver_jordan_block<long double>(2, -4));
 
   CALL_SUBTEST_5(complex_eigensolver_jordan_block<float>(7));
   CALL_SUBTEST_5(complex_eigensolver_jordan_block<float>(8));
