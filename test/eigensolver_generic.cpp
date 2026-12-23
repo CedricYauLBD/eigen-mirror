@@ -417,6 +417,57 @@ void eigenvalues_of_failed_decomposition() {
   VERIFY(!(numext::isfinite)(big.operatorNorm()));
 }
 
+// The eigenvectors of a tiny matrix are those of the same matrix at normal scale, and its eigenvalues are rounded only
+// once, to multiples of denorm_min.
+template <typename Scalar>
+void eigensolver_subnormal_scale() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  using Wide = long double;
+  const ScopedFlushToZero gradual(FlushToZeroMode::None);
+  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
+  const auto check = [&](const MatrixType& normalA, const Scalar& scale) {
+    // Scalar products: ARMv7 NEON flushes subnormals in every mode.
+    const MatrixType A = normalA.unaryExpr([scale](const Scalar& x) { return Scalar(x * scale); });
+    const EigenSolver<MatrixType> reference(normalA);
+    VERIFY_IS_EQUAL(reference.info(), Success);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      MatrixType storage = A;
+      const EigenSolver<MatrixType> eig(A), valuesOnly(A, EigenvaluesOnly);
+      const EigenSolver<Ref<MatrixType>> inPlace(storage);
+      const ScopedFlushToZero gradualChecks(FlushToZeroMode::None);
+      VERIFY_IS_EQUAL(eig.info(), Success);
+      VERIFY_IS_EQUAL(valuesOnly.info(), Success);
+      VERIFY_IS_EQUAL(inPlace.info(), Success);
+      VERIFY_IS_APPROX(eig.pseudoEigenvectors(), reference.pseudoEigenvectors());
+      VERIFY_IS_APPROX(inPlace.pseudoEigenvectors(), reference.pseudoEigenvectors());
+      // The real view, because std::complex<half> does not convert to std::complex<float>.
+      const auto V = eig.eigenvectors(), expectedV = reference.eigenvectors();
+      VERIFY_IS_APPROX(MatrixType(V.realView()), MatrixType(expectedV.realView()));
+      for (Index i = 0; i < A.rows(); ++i) {
+        const std::complex<Scalar> expected = reference.eigenvalues()(i);
+        for (const std::complex<Scalar>& lambda :
+             {eig.eigenvalues()(i), valuesOnly.eigenvalues()(i), inPlace.eigenvalues()(i)}) {
+          VERIFY(std::abs(Wide(lambda.real()) - Wide(expected.real()) * Wide(scale)) <= Wide(denorm));
+          VERIFY(std::abs(Wide(lambda.imag()) - Wide(expected.imag()) * Wide(scale)) <= Wide(denorm));
+        }
+      }
+    });
+  };
+
+  // Rounding T makes the pair 0.5 +- 31.6i real, and gives the second matrix a block [-2 0; 3 0].
+  MatrixType pair(2, 2), general(4, 4);
+  pair << Scalar(1000), Scalar(1000), Scalar(-1000), Scalar(-999);
+  general << Scalar(1), Scalar(-2), Scalar(-2), Scalar(-1), Scalar(0), Scalar(-1), Scalar(0), Scalar(1), Scalar(-2),
+      Scalar(-2), Scalar(0), Scalar(1), Scalar(-1), Scalar(-1), Scalar(0), Scalar(1);
+  check(pair, denorm);
+  check(general, denorm);
+  // Coefficients of few enough bits that the product with the scale is exact.
+  const Scalar steps(64);
+  const MatrixType random =
+      MatrixType::Random(6, 6).unaryExpr([steps](const Scalar& x) { return Scalar(numext::round(x * steps) / steps); });
+  check(random, (std::numeric_limits<Scalar>::min)() / Scalar(2));
+}
+
 EIGEN_DECLARE_TEST(eigensolver_generic) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -473,6 +524,9 @@ EIGEN_DECLARE_TEST(eigensolver_generic) {
   CALL_SUBTEST_5(eigensolver_subnormal_divisor<double>(600, -473));
   CALL_SUBTEST_5(eigensolver_tiny_imaginary_pair<float>());
   CALL_SUBTEST_5(eigensolver_tiny_imaginary_pair<double>());
+  CALL_SUBTEST_8(eigensolver_subnormal_scale<half>());
+  CALL_SUBTEST_8(eigensolver_subnormal_scale<float>());
+  CALL_SUBTEST_9(eigensolver_subnormal_scale<double>());
 
   TEST_SET_BUT_UNUSED_VARIABLE(s);
 }

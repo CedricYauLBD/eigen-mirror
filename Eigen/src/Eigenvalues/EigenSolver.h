@@ -151,10 +151,10 @@ class EigenSolver {
       : m_eivalues(matrix.cols()),
         m_isInitialized(false),
         m_eigenvectorsOk(false),
-        m_realSchur(matrix.derived(), computeEigenvectors),
+        m_realSchur(matrix.derived(), typename RealSchur<MatrixType>::StoreOnly()),
         m_tmp(matrix.cols()) {
     check_template_parameters();
-    computeFromSchur(computeEigenvectors);
+    computeInStorage(computeEigenvectors);
   }
 
   /** \overload
@@ -180,10 +180,10 @@ class EigenSolver {
       : m_eivalues(matrix.cols()),
         m_isInitialized(false),
         m_eigenvectorsOk(false),
-        m_realSchur(matrix.derived(), computeEigenvectors),
+        m_realSchur(matrix.derived(), typename RealSchur<MatrixType>::StoreOnly()),
         m_tmp(matrix.cols()) {
     check_template_parameters();
-    computeFromSchur(computeEigenvectors);
+    computeInStorage(computeEigenvectors);
   }
 
   /** \overload
@@ -340,7 +340,8 @@ class EigenSolver {
   Index getMaxIterations() const { return m_realSchur.getMaxIterations(); }
 
  private:
-  EigenSolver& computeFromSchur(bool computeEigenvectors);
+  EigenSolver& computeInStorage(bool computeEigenvectors);
+  void computeFromSchur(bool computeEigenvectors);
   void doComputeEigenvectors();
 
  protected:
@@ -419,15 +420,28 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputT
   check_template_parameters();
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
-  // Reduce to real Schur form.
-  m_realSchur.compute(matrix.derived(), computeEigenvectors);
-  return computeFromSchur(computeEigenvectors);
+  m_realSchur.m_matT = matrix.derived();
+  return computeInStorage(computeEigenvectors);
+}
+
+/** \internal Computes the eigendecomposition of the matrix stored in m_realSchur.m_matT. */
+template <typename MatrixType>
+EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeEigenvectors) {
+  MatrixType& matT = m_realSchur.m_matT;
+  // As in LAPACK's xGEEV, only the eigenvalues of a tiny matrix are scaled back: rounding T to multiples of denorm_min
+  // can turn a complex pair into a real one, and the eigenvectors do not depend on the scale.
+  const Scalar maxCoeff = internal::safe_scaling<Scalar>::max_abs_component(matT);
+  const auto factors = m_realSchur.scaleIfTiny(matT, maxCoeff);
+  m_realSchur.compute(matT, computeEigenvectors);
+  computeFromSchur(computeEigenvectors);
+  internal::safe_scaling<Scalar>::unscale_in_place(m_eivalues, maxCoeff, factors);
+  return *this;
 }
 
 /** \internal Computes the eigenvalues, and the eigenvectors when requested, from the Schur decomposition held by
  * m_realSchur. */
 template <typename MatrixType>
-EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
+void EigenSolver<MatrixType>::computeFromSchur(bool computeEigenvectors) {
   m_info = m_realSchur.info();
 
   if (m_info == Success) {
@@ -472,7 +486,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeFromSchur(bool computeE
       m_isInitialized = true;
       m_eigenvectorsOk = false;
       m_info = NumericalIssue;
-      return *this;
+      return;
     }
 
     // Compute eigenvectors.
@@ -491,8 +505,6 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeFromSchur(bool computeE
 
   m_isInitialized = true;
   m_eigenvectorsOk = computeEigenvectors && m_info == Success;
-
-  return *this;
 }
 
 template <typename MatrixType>

@@ -142,12 +142,7 @@ class RealSchur {
    */
   template <typename InputType, bool IsRef = internal::is_ref<MatrixType>::value, std::enable_if_t<IsRef, int> = 0>
   explicit RealSchur(EigenBase<InputType>& matrix, bool computeU = true)
-      : m_matT(matrix.derived()),
-        m_matU(matrix.rows(), matrix.cols()),
-        m_workspaceVector(matrix.rows()),
-        m_isInitialized(false),
-        m_matUisUptodate(false),
-        m_maxIters(-1) {
+      : RealSchur(matrix, StoreOnly()) {
     compute(m_matT, computeU);
   }
 
@@ -313,6 +308,26 @@ class RealSchur {
   // EigenSolver computes the eigenvectors of T and back-transforms U within this storage.
   friend class EigenSolver<MatrixType>;
 
+  // Stores or binds the matrix without decomposing it.
+  struct StoreOnly {};
+  template <typename InputType>
+  RealSchur(InputType& matrix, StoreOnly)
+      : m_matT(matrix.derived()),
+        m_matU(matrix.rows(), matrix.cols()),
+        m_workspaceVector(matrix.rows()),
+        m_isInitialized(false),
+        m_matUisUptodate(false),
+        m_maxIters(-1) {}
+
+  // Brings a matrix with maxCoeff < min / eps to about 1, exactly for a power of two. Near the underflow limit,
+  // rounding to a multiple of denorm_min is not small relative to maxCoeff.
+  template <typename TMatrix>
+  static internal::safe_scaling_factors<Scalar> scaleIfTiny(TMatrix& matrix, const Scalar& maxCoeff) {
+    if (maxCoeff < Scalar((std::numeric_limits<Scalar>::min)() / NumTraits<Scalar>::epsilon()))
+      return internal::safe_scaling<Scalar>::scale_in_place(matrix, maxCoeff);
+    return internal::safe_scaling_factors<Scalar>();
+  }
+
   using CoeffVectorType =
       Matrix<Scalar, RowsAtCompileTime == Dynamic ? Dynamic : RowsAtCompileTime - 1, 1, Options & ~RowMajor,
              MaxRowsAtCompileTime == Dynamic ? Dynamic : MaxRowsAtCompileTime - 1, 1>;
@@ -466,8 +481,9 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   Index leading = 0;
   for (Index k = 0; k < n;) {
     const Index size = diagonalBlockSize(k);
+    const Index next = k + size;
     if (!select(blockEigenvalue(k))) {
-      k += size;
+      k = next;
       continue;
     }
     Index position = k;
@@ -482,7 +498,7 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
       position = previous;
     }
     if (moved) leading = position + size;
-    k = position + size;
+    k = next;
   }
   return leading;
 }
@@ -624,6 +640,8 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
 
   Matrix<Scalar, 4, 4> block = Matrix<Scalar, 4, 4>::Zero();
   block.topLeftCorner(m, m) = m_matT.block(k, k, m, m);
+  // The tests below are relative to the block, and sqrt(eps) * scale must not underflow.
+  scaleIfTiny(block, internal::safe_scaling<Scalar>::max_abs_component(block));
   const Scalar scale = block.cwiseAbs().maxCoeff();
 
   // Two 1x1 blocks need no Sylvester solve: a Givens rotation built from the coupling and the eigenvalue difference
