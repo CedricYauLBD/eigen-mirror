@@ -415,6 +415,7 @@ class SelfAdjointEigenSolver {
    *   eigenvalues are then NaN and the eigenvectors are not available;
    * - \c NumericalIssue if an eigenvalue of the finite input overflows the real scalar type. eigenvalues() then holds
    *   an infinity; the finite eigenvalues and the eigenvectors are as accurate as with \c Success.
+   *   GeneralizedSelfAdjointEigenSolver also reports it, without a usable result, if B is not positive definite.
    *
    * computeDirect() does not validate non-finite input, see there.
    */
@@ -588,7 +589,8 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
     m_eivec.setIdentity(diag.size(), diag.size());
   }
   // |lambda| <= 3 max|t_ij| (Gershgorin). Iterate on T/4 if max|t_ij| > highest()/4: restoring the scale of a block
-  // inside the iteration then cannot overflow, which would end in NoConvergence.
+  // inside the iteration then cannot overflow, which would end in NoConvergence. Entries below 4 min() lose bits, or
+  // vanish under flush-to-zero.
   const Index n = m_eivalues.size();
   auto offDiagonal = m_subdiag.head(n > 1 ? n - 1 : 0);
   const RealScalar limit = NumTraits<RealScalar>::highest() * RealScalar(0.25);

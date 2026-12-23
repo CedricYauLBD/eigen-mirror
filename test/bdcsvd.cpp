@@ -1060,7 +1060,7 @@ template <typename RealScalar>
 void bdcsvd_bidiagonal_overflow_status(Index n) {
   using Vector = Matrix<RealScalar, Dynamic, 1>;
   using Mat = Matrix<RealScalar, Dynamic, Dynamic>;
-  for (bool overflows : {false, true}) {
+  for (bool overflows : {true, false}) {
     const RealScalar c = overflows ? RealScalar(0.9) : RealScalar(0.45);
     const Vector diagonal = Vector::Constant(n, c * NumTraits<RealScalar>::highest());
     const Vector superdiagonal = diagonal.head(n - 1);
@@ -1167,12 +1167,12 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_45(svd_underoverflow<void>());
   CALL_SUBTEST_45((svd_overflowing_modulus<MatrixXcf>(6)));
   CALL_SUBTEST_45((svd_overflowing_modulus<MatrixXcd>(20)));
-  CALL_SUBTEST_45((svd_overflow_status<Matrix2d>(2, 2)));
-  CALL_SUBTEST_45((svd_overflow_status<MatrixXf>(5, 9)));
-  CALL_SUBTEST_45((svd_overflow_status<MatrixXd>(24, 24)));
-  CALL_SUBTEST_45((svd_overflow_status<MatrixXcf>(20, 80)));
-  CALL_SUBTEST_45(bdcsvd_bidiagonal_overflow_status<float>(2));
-  CALL_SUBTEST_45(bdcsvd_bidiagonal_overflow_status<double>(30));
+  CALL_SUBTEST_86((svd_overflow_status<Matrix2d>(2, 2)));
+  CALL_SUBTEST_86((svd_overflow_status<MatrixXf>(5, 9)));
+  CALL_SUBTEST_87((svd_overflow_status<MatrixXd>(24, 24)));
+  CALL_SUBTEST_87((svd_overflow_status<MatrixXcf>(20, 80)));
+  CALL_SUBTEST_88(bdcsvd_bidiagonal_overflow_status<float>(2));
+  CALL_SUBTEST_88(bdcsvd_bidiagonal_overflow_status<double>(30));
   CALL_SUBTEST_70(bdcsvd_power_of_two_scaling<>());
   CALL_SUBTEST_71((svd_zero_matrix_solvers<Matrix3d>(3, 3)));
   CALL_SUBTEST_80((svd_zero_matrix_solvers<Matrix<float, 2, 5>>(2, 5)));

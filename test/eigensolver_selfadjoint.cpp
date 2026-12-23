@@ -1468,8 +1468,8 @@ void generalizedselfadjointeigensolver_no_malloc() {
   }
 }
 
-#if defined(EIGEN_TEST_PART_20) || defined(EIGEN_TEST_PART_22) || defined(EIGEN_TEST_PART_23) || \
-    defined(EIGEN_TEST_PART_ALL)
+#if defined(EIGEN_TEST_PART_24) || defined(EIGEN_TEST_PART_25) || defined(EIGEN_TEST_PART_26) || \
+    defined(EIGEN_TEST_PART_27) || defined(EIGEN_TEST_PART_ALL)
 // eig solved the finite matrix A. The reference is compute() on A 2^-8, whose eigenvalues are finite.
 template <typename SolverType, typename MatrixType>
 void selfadjoint_check_overflow_status(const SolverType& eig, const MatrixType& A, int options, bool overflows) {
@@ -1505,19 +1505,22 @@ void selfadjoint_overflowing_modulus(Index size) {
   selfadjoint_check_overflow_status(eig, A, ComputeEigenvectors, true);
 }
 
-// T = d tridiag(1/2, 1, 1/2), and A, similar to T by a diagonal matrix of phases, have the well-separated eigenvalues
-// d (1 + cos(k pi / (size + 1))), k = 1..size. The largest is in [1.5 d, 2 d).
+// T = tridiag(e, d, e), and A, similar to T by a diagonal matrix of phases, have the well-separated eigenvalues
+// d + 2 e cos(k pi / (size + 1)), k = 1..size.
 template <typename MatrixType>
 void selfadjoint_overflow_status(Index size) {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
   const Scalar phase = NumTraits<Scalar>::IsComplex ? numext::sqrt(Scalar(-1)) : Scalar(1);
-  for (bool overflows : {false, true}) {
-    const RealScalar d = RealScalar(overflows ? 0.9 : 0.45) * NumTraits<RealScalar>::highest();
+  // (d, e) / highest(). computeFromTridiagonal() scales down if d or e exceeds 1/4: here both do, only d, or only e.
+  const double entries[][2] = {{0.45, 0.225}, {0.9, 0.45}, {0.38, 0.38}, {0.9, 0.2}, {0.1, 0.6}};
+  for (const auto& entry : entries) {
+    const bool overflows = entry[0] + 2 * entry[1] * std::cos(EIGEN_PI / double(size + 1)) > 1;
+    const RealScalar e = RealScalar(entry[1]) * NumTraits<RealScalar>::highest();
     MatrixType T = MatrixType::Zero(size, size);
-    T.diagonal().setConstant(d);
-    T.diagonal(1).setConstant(d / RealScalar(2));
-    T.diagonal(-1).setConstant(d / RealScalar(2));
+    T.diagonal().setConstant(RealScalar(entry[0]) * NumTraits<RealScalar>::highest());
+    T.diagonal(1).setConstant(e);
+    T.diagonal(-1).setConstant(e);
     MatrixType A = T;
     A.diagonal(1) *= numext::conj(phase);
     A.diagonal(-1) *= phase;
@@ -1537,14 +1540,21 @@ void selfadjoint_overflow_status(Index size) {
     VERIFY_IS_EQUAL((numext::isinf)(A.template selfadjointView<Lower>().operatorNorm()), overflows);
 
     // Non-finite input keeps its status.
-    A(size - 1, size - 1) = std::numeric_limits<RealScalar>::infinity();
-    VERIFY_IS_EQUAL(eig.compute(A).info(), NoConvergence);
+    for (RealScalar value :
+         {std::numeric_limits<RealScalar>::infinity(), std::numeric_limits<RealScalar>::quiet_NaN()}) {
+      A(size - 1, size - 1) = value;
+      VERIFY_IS_EQUAL(eig.compute(A).info(), NoConvergence);
+      VERIFY(eig.computeDirect(A).info() != NumericalIssue);
+    }
     T(size - 1, size - 1) = std::numeric_limits<RealScalar>::quiet_NaN();
     eig.computeFromTridiagonal(T.diagonal().real(), T.diagonal(-1).real());
     VERIFY_IS_EQUAL(eig.info(), NoConvergence);
   }
 }
+#endif
 
+#if defined(EIGEN_TEST_PART_20) || defined(EIGEN_TEST_PART_22) || defined(EIGEN_TEST_PART_23) || \
+    defined(EIGEN_TEST_PART_ALL)
 template <typename = void>
 void selfadjoint_iterative_scaling_rounding() {
   Matrix4f matrix = Matrix4f::Zero();
@@ -1945,16 +1955,16 @@ void tridiagonalization_1x1() {
 
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());
-  CALL_SUBTEST_20((selfadjoint_overflowing_modulus<MatrixXcf>(6)));
-  CALL_SUBTEST_20((selfadjoint_overflow_status<Matrix2f>(2)));
-  CALL_SUBTEST_20((selfadjoint_overflow_status<Matrix3f>(3)));
-  CALL_SUBTEST_20((selfadjoint_overflow_status<MatrixXf>(8)));
-  CALL_SUBTEST_22((selfadjoint_overflow_status<Matrix2d>(2)));
-  CALL_SUBTEST_22((selfadjoint_overflow_status<Matrix<double, 3, 3, RowMajor>>(3)));
-  CALL_SUBTEST_22((selfadjoint_overflow_status<MatrixXd>(12)));
-  CALL_SUBTEST_23((selfadjoint_overflow_status<Matrix3cf>(3)));
-  CALL_SUBTEST_23((selfadjoint_overflow_status<MatrixXcd>(9)));
-  CALL_SUBTEST_22((selfadjoint_overflowing_modulus<MatrixXcd>(9)));
+  CALL_SUBTEST_24((selfadjoint_overflow_status<Matrix2f>(2)));
+  CALL_SUBTEST_24((selfadjoint_overflow_status<Matrix3f>(3)));
+  CALL_SUBTEST_24((selfadjoint_overflow_status<MatrixXf>(8)));
+  CALL_SUBTEST_25((selfadjoint_overflow_status<Matrix2d>(2)));
+  CALL_SUBTEST_25((selfadjoint_overflow_status<Matrix<double, 3, 3, RowMajor>>(3)));
+  CALL_SUBTEST_25((selfadjoint_overflow_status<MatrixXd>(12)));
+  CALL_SUBTEST_26((selfadjoint_overflowing_modulus<MatrixXcf>(6)));
+  CALL_SUBTEST_26((selfadjoint_overflow_status<Matrix3cf>(3)));
+  CALL_SUBTEST_27((selfadjoint_overflowing_modulus<MatrixXcd>(9)));
+  CALL_SUBTEST_27((selfadjoint_overflow_status<MatrixXcd>(9)));
   CALL_SUBTEST_20((selfadjoint_iterative_scaling_blocks<float, ColMajor>()));
   CALL_SUBTEST_22((selfadjoint_iterative_scaling_blocks<double, RowMajor>()));
   CALL_SUBTEST_23((selfadjoint_iterative_scaling_blocks<std::complex<float>, RowMajor>()));

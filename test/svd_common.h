@@ -519,7 +519,8 @@ void svd_overflow_status(Index rows, Index cols) {
   const Index k = numext::mini(rows, cols);
   // A unit phase that is exact in floating point.
   const Scalar phase = NumTraits<Scalar>::IsComplex ? numext::sqrt(Scalar(-1)) : Scalar(1);
-  for (bool overflows : {false, true}) {
+  // The overflowing case comes first, so that no vectors of an earlier solver are left in its memory.
+  for (bool overflows : {true, false}) {
     const RealScalar c = overflows ? RealScalar(1.2) : RealScalar(0.6);
     MatrixType m = MatrixType::Zero(rows, cols);
     m.topLeftCorner(k, k).template triangularView<Upper>().setConstant(

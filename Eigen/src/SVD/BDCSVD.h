@@ -515,6 +515,8 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
   m_impl.splitNegligibleSuperdiagonal(diagSize());
   m_impl.divide(0, diagSize() - 1, 0, 0, 0);
   m_info = m_impl.info();
+  // In half, the secular equation can produce infinities and NaNs.
+  if (m_info == Success && !m_impl.computed().diagonal().allFinite()) m_info = NumericalIssue;
   m_numIters = m_impl.numIters();
   if (m_info != Success && m_info != NoConvergence) {
     // No singular value is known. Zeros keep this apart from the NumericalIssue of an overflow.
@@ -678,6 +680,8 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
   m_impl.splitNegligibleSuperdiagonal(n);
   m_impl.divide(0, n - 1, 0, 0, 0);
   m_info = m_impl.info();
+  // In half, the secular equation can produce infinities and NaNs.
+  if (m_info == Success && !m_impl.computed().diagonal().allFinite()) m_info = NumericalIssue;
   m_numIters = m_impl.numIters();
   if (m_info != Success && m_info != NoConvergence) {
     m_isInitialized = true;
