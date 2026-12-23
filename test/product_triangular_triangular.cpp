@@ -183,6 +183,43 @@ void triangular_product_operands(Index n) {
   dst = owned.template triangularView<UpLo>() * a.template triangularView<UpLo>();
   VERIFY(verifyProduct(dst, tb.lazyProduct(ta).eval(), tb, ta));
 
+  // A factor may view a product, whatever its operands are.
+  const auto checkFactor = [&](const auto& factor) {
+    const Mat tf = dense_triangle<UpLo>(Mat(factor));
+    dst = factor.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+    VERIFY(verifyProduct(dst, tf.lazyProduct(tb).eval(), tf, tb));
+    dst = b.template triangularView<UpLo>() * factor.template triangularView<UpLo>();
+    VERIFY(verifyProduct(dst, tb.lazyProduct(tf).eval(), tb, tf));
+  };
+  const Mat hermitian = a + a.adjoint();
+  PermutationMatrix<Dynamic> perm;
+  randomPermutationVector(perm.indices(), n);
+  const SparseMatrix<Scalar> sparse = a.sparseView();
+  const Matrix<RealScalar, Dynamic, 1> x = Matrix<RealScalar, Dynamic, 1>::Random(n);
+  const Matrix<Scalar, 1, Dynamic> y = Matrix<Scalar, 1, Dynamic>::Random(n);
+  checkFactor(a * b);
+  checkFactor(x * y);
+  checkFactor(hermitian.template selfadjointView<Lower>() * b);
+  checkFactor(b * hermitian.template selfadjointView<Upper>());
+  checkFactor(perm * a);
+  checkFactor(a * perm.transpose());
+  checkFactor(sparse * b);
+  checkFactor(b * sparse);
+  // The view of a triangular product may have another diagonal than the product.
+  const auto checkImplicitDiagonal = [&](const auto& factor) {
+    constexpr unsigned int Strict = UpLo | ZeroDiag, Unit = UpLo | UnitDiag;
+    const Mat dense = factor, strict = dense_triangle<Strict>(dense), unit = dense_triangle<Unit>(dense);
+    dst = factor.template triangularView<Strict>() * b.template triangularView<UpLo>();
+    VERIFY(verifyProduct(dst, strict.lazyProduct(tb).eval(), strict, tb));
+    dst = b.template triangularView<UpLo>() * factor.template triangularView<Unit>();
+    VERIFY(verifyProduct(dst, tb.lazyProduct(unit).eval(), tb, unit));
+  };
+  const auto triangularProduct = a.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  checkFactor(triangularProduct);
+  checkImplicitDiagonal(triangularProduct);
+  checkImplicitDiagonal(a * b);
+  checkImplicitDiagonal(perm * a);
+
   // A zero factor annihilates stored coefficients that are not finite, but no implicit 1.
   const Mat nan = Mat::Constant(n, n, Scalar(NumTraits<typename NumTraits<Scalar>::Real>::quiet_NaN()));
   const Scalar zero(0);
@@ -381,6 +418,60 @@ void triangular_product_noncommutative(Index n) {
   VERIFY(equal(dst, ta.lazyProduct(tbt)));
   dst = (s * a).template triangularView<UpLo>() * (t * b).template triangularView<UpLo>();
   VERIFY(equal(dst, sa.lazyProduct(tbt)));
+  const Mat atb = dense_triangle<UpLo>(Mat(a.lazyProduct(Mat(t * b))));
+  dst = (a * (t * b)).template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  VERIFY(equal(dst, atb.lazyProduct(tb)));
+}
+
+// Exact results that a scalar factor applied too late, or a sum in the precision of Scalar, would lose.
+template <typename Scalar, unsigned int UpLo>
+void triangular_product_low_precision() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Limits = std::numeric_limits<Scalar>;
+  const Index n = 40;
+  const Mat ones = Mat::Ones(n, n);
+  const Mat count = Mat::NullaryExpr(n, n, [](Index i, Index j) { return Scalar(float(numext::abs(i - j) + 1)); });
+  const Mat square = dense_triangle<UpLo>(count);
+  // big^2 overflows, and big^2 * tiny = 8.
+  const Scalar big(std::ldexp(1.f, Limits::max_exponent / 2)), tiny(std::ldexp(1.f, Limits::min_exponent));
+  const Scalar inverse = Scalar(1.f) / big;
+
+  const Mat large = big * ones, small = ones / big;
+  Mat dst = large.template triangularView<UpLo>() * (inverse * large).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, Mat(big * square));
+  dst = ones.template triangularView<UpLo>() * (big * (big * (tiny * ones))).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, Mat(Scalar(8.f) * square));
+  dst = (big * small).template triangularView<UpLo>() * (big * small).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, square);
+  dst = (big * small).template triangularView<UpLo>() * ones.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, square);
+
+  // A small product applies the factor of its left operand before the sum too.
+  const Index m = 6;
+  dst = (inverse * large.topLeftCorner(m, m)).template triangularView<UpLo>() *
+        large.topLeftCorner(m, m).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, Mat(big * square.topLeftCorner(m, m)));
+  using Small = Matrix<Scalar, 3, 3>;
+  const Small smallLarge = Small::Constant(big), smallOnes = Small::Ones();
+  const Small smallDst =
+      (inverse * smallLarge).template triangularView<UpLo>() * smallLarge.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(smallDst, Small(big * square.template topLeftCorner<3, 3>()));
+  const Small smallUnit =
+      (inverse * smallLarge).template triangularView<(UpLo | UnitDiag)>() * smallOnes.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(smallUnit, Small(square.template topLeftCorner<3, 3>()));
+
+  // A factor that views a dense product is evaluated like the product, whose sums GEMM accumulates in float.
+  const Mat a = Mat::Random(n, 300).cwiseAbs(), product = a * a.transpose(), identity = Mat::Identity(n, n);
+  dst = (a * a.transpose()).template triangularView<UpLo>() * identity.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, dense_triangle<UpLo>(product));
+  dst = identity.template triangularView<UpLo>() * (a * a.transpose()).template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, dense_triangle<UpLo>(product));
+  const Mat r = Mat::Random(300, 300).cwiseAbs(), id = Mat::Identity(300, 300);
+  const auto rr = r.template triangularView<UpLo>() * r.template triangularView<UpLo>();
+  // The storage order of a temporary changes the rounding.
+  const Mat strict = dense_triangle<UpLo | ZeroDiag>(rr.eval());
+  dst = rr.template triangularView<(UpLo | ZeroDiag)>() * id.template triangularView<UpLo>();
+  VERIFY_IS_EQUAL(dst, strict);
 }
 
 template <typename MatrixType, unsigned int UpLo>
@@ -442,6 +533,10 @@ EIGEN_DECLARE_TEST(product_triangular_triangular) {
     CALL_SUBTEST_9((triangular_product_fixed<Matrix<double, 11, 11, RowMajor>, Lower>()));
   }
   CALL_SUBTEST_9(triangular_product_asserts<double>());
+  CALL_SUBTEST_11((triangular_product_low_precision<half, Upper>()));
+  CALL_SUBTEST_11((triangular_product_low_precision<half, Lower>()));
+  CALL_SUBTEST_11((triangular_product_low_precision<bfloat16, Upper>()));
+  CALL_SUBTEST_11((triangular_product_low_precision<bfloat16, Lower>()));
   // Large enough for several depth blocks of the TRMM kernels.
   CALL_SUBTEST_1((triangular_product<float, Upper, Upper, ColMajor, ColMajor, ColMajor>(261, 259, 270)));
   CALL_SUBTEST_4((triangular_product<double, UnitLower, Lower, RowMajor, ColMajor, RowMajor>(270, 259, 261)));
