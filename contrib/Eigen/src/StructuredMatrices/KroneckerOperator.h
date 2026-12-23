@@ -737,9 +737,10 @@ class kron_factor_solver<KroneckerOperator<LhsMatrix, RhsMatrix>, kKronKronecker
  * its eigenpairs, see KroneckerSum.h.
  *
  * A decomposition that fails leaves its outputs unset -- BDCSVD for a
- * non-finite factor (InvalidInput) or on NumericalIssue, ComplexEigenSolver
- * when the Schur iteration does not converge, e.g. on a NaN entry -- and the
- * accessors have no info() to report it through, so they return NaN instead. */
+ * non-finite factor (InvalidInput) or on a breakdown (NumericalIssue),
+ * ComplexEigenSolver when the Schur iteration does not converge, e.g. on a NaN
+ * entry -- and the accessors have no info() to report it through, so they
+ * return NaN instead. */
 template <typename Factor, int Kind = kron_factor_kind<Factor>()>
 struct kron_factor_spectrum {
   using Ops = kron_factor_ops<Factor>;

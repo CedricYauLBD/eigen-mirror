@@ -19,7 +19,7 @@
 
 namespace {
 // Writes the singular values of `svd` to s, U to u and V^H to vt, skipping a null destination, and returns INFO.
-// Eigen's SVDs fill no output for a non-finite A (InvalidInput) or after a numerical failure (NumericalIssue).
+// Eigen's SVDs fill no output for a non-finite A (InvalidInput) or after a breakdown (NumericalIssue).
 // Reference xGESDD and xGESVD scale an Inf in A into NaN singular values, with finite but meaningless vectors, and
 // return INFO = 0. Here NaN goes to every requested output instead, so that no vector reads as a result. INFO = 1
 // reports a failure other than a non-finite A, as INFO > 0 reports a failure to converge in the reference.
