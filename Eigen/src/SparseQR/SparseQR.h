@@ -354,13 +354,18 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   static constexpr Index PivotLookAheadMaxBasisBytes = Index(32) * Index(1024) * Index(1024);
   static constexpr Index PivotLookAheadMaxExtraCandidateColumns = 64;
 
-  // norm, or v.stableNorm() where the squares summed into norm may have overflowed or underflowed.
+  // A sum of squares in half or bfloat16 overflows early, and it stagnates for long columns.
+  using NormReal = typename internal::stable_norm_accumulator<RealScalar>::type;
+  static constexpr bool HasWideNorm = !std::is_same<NormReal, RealScalar>::value;
+  using WideScalar = std::conditional_t<HasWideNorm, NormReal, Scalar>;  // half and bfloat16 are real
+
+  // norm, or v.stableNorm() where the squares summed into norm may be inaccurate.
   static RealScalar _checked_norm(RealScalar norm, const Ref<const ScalarVector>& v) {
     const RealScalar minAccurateNorm =
         numext::sqrt<RealScalar>((std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon());
     // Fast-math compares the squares, so the square of this bound must be finite.
     const RealScalar maxAccurateNorm = numext::sqrt<RealScalar>(NumTraits<RealScalar>::highest() / RealScalar(2));
-    if (norm >= minAccurateNorm && norm <= maxAccurateNorm) return norm;
+    if (!HasWideNorm && norm >= minAccurateNorm && norm <= maxAccurateNorm) return norm;
     return v.stableNorm();
   }
 
@@ -459,6 +464,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   Index nzcolR, nzcolQ;          // Number of nonzero for the current column of R and Q
   ScalarVector tval = ScalarVector::Zero(m);  // The dense vector used to compute the current column
   ScalarVector tvalLookAhead(m);
+  Matrix<WideScalar, Dynamic, 1> reflector;  // A column that is scaled to form its reflector
   Matrix<Scalar, Dynamic, Dynamic> replacementBasis;
 
   m_R.setZero();
@@ -509,9 +515,11 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       // Float and wider scalars: keep the historical computation bit-for-bit, except where it over- or underflowed.
       for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(j));
       if (max2Norm == RealScalar(0)) max2Norm = RealScalar(1);
-      // The norm can round to infinity where beta does not, and an infinite threshold rejects every column. GCC removes
-      // a minimum with highest() under fast-math.
-      max2Norm = numext::mini(max2Norm, NumTraits<RealScalar>::highest() / RealScalar(2));
+      // The norm can round to infinity where beta does not, and an infinite threshold rejects every column. The barrier
+      // keeps fast-math from removing a minimum with highest().
+      RealScalar highest = NumTraits<RealScalar>::highest();
+      internal::pbarrier(highest);
+      if (highest > RealScalar(0)) max2Norm = numext::mini(max2Norm, highest);  // 0 without numeric_limits
       // Scaling by eps = 2^-p is exact, so this rounds as 20 (m+n) norm eps does, without its overflow.
       pivotThreshold = RealScalar(20 * (m + n)) * NumTraits<RealScalar>::epsilon() * max2Norm;
     } else {
@@ -646,39 +654,48 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
     if (nonzeroCol < diagSize) {
       // Compute the Householder reflection that eliminate the current column
-      const Scalar c0 = tval(Qidx(0));
+      const WideScalar c0 = WideScalar(tval(Qidx(0)));
+      WideScalar wideTau(0);
+      NormReal wideBeta;
 
       // First, the squared norm of Q((col+1):m, col)
-      RealScalar sqrNorm = RealScalar(0.);
-      for (Index itq = 1; itq < nzcolQ; ++itq) sqrNorm += numext::abs2(tval(Qidx(itq)));
-      // In [minSqrNorm, highest() / 32], the squares, and 1 / |c0 - beta|^2 >= 1 / (4 sumSqr) of a complex fast-math
+      NormReal sqrNorm = NormReal(0);
+      for (Index itq = 1; itq < nzcolQ; ++itq) sqrNorm += numext::abs2(WideScalar(tval(Qidx(itq))));
+      // In [minSqrNorm, maxSqrNorm], the squares, and 1 / |c0 - beta|^2 >= 1 / (4 sumSqr) of a complex fast-math
       // division, neither overflow nor lose more than eps * sumSqr to underflow.
-      const RealScalar sumSqr = numext::abs2(c0) + sqrNorm;
-      const RealScalar highest = NumTraits<RealScalar>::highest();
-      // The count can exceed the largest half.
-      const RealScalar minSqrNorm = (std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon() *
-                                    numext::mini(RealScalar((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ), highest);
-      const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= highest / RealScalar(32);
-      if (!squaresInRange) {
+      const NormReal sumSqr = numext::abs2(c0) + sqrNorm;
+      const NormReal maxSqrNorm = NumTraits<NormReal>::highest() / NormReal(32);
+      const NormReal minSqrNorm = (std::numeric_limits<NormReal>::min)() / NumTraits<NormReal>::epsilon() *
+                                  NormReal((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ);
+      const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= maxSqrNorm;
+      const bool isReduced = sqrNorm == NormReal(0) && numext::imag(c0) == NormReal(0);
+      // FTZ flushes the squares of tail coefficients of up to sqrt(eps) |c0|. The bound on the norm of the tail stays
+      // below eps |c0| if only gradual underflow lost them.
+      const bool tailIsFlushed =
+          isReduced &&
+          numext::sqrt(NormReal(nzcolQ)) * NormReal(tval(Qidx.segment(1, nzcolQ - 1)).template lpNorm<Infinity>()) >
+              NumTraits<NormReal>::epsilon() * numext::abs(c0);
+      if (!squaresInRange || tailIsFlushed) {
         // makeHouseholder() divides by the largest component. For a subnormal one that overflows under fast-math or
-        // flush-to-zero, so first move the column away from both ends of the range. The look-ahead has not started, so
-        // its workspace is free.
-        RealScalar scale = numext::sqrt((std::numeric_limits<RealScalar>::min)());
-        if (scale == RealScalar(0)) scale = RealScalar(1);  // no numeric_limits
-        if (sumSqr < minSqrNorm) scale = RealScalar(1) / scale;
-        typename ScalarVector::SegmentReturnType reflector = tvalLookAhead.head(nzcolQ);
-        reflector = tval(Qidx.head(nzcolQ)) * scale;
-        reflector.makeHouseholderInPlace(tau, beta);
-        beta /= scale;
-        tval(Qidx.head(nzcolQ)) = reflector;
-      } else if (sqrNorm == RealScalar(0) && numext::imag(c0) == RealScalar(0)) {
-        beta = numext::real(c0);
+        // flush-to-zero, so first move the column away from both ends of the range.
+        NormReal scale = numext::sqrt((std::numeric_limits<NormReal>::min)());
+        if (scale == NormReal(0)) scale = NormReal(1);  // no numeric_limits
+        if (sumSqr <= maxSqrNorm) scale = NormReal(1) / scale;
+        reflector = tval(Qidx.head(nzcolQ)).template cast<WideScalar>() * scale;
+        reflector.makeHouseholderInPlace(wideTau, wideBeta);
+        wideBeta /= scale;
+        tval(Qidx.head(nzcolQ)) = reflector.template cast<Scalar>();
+      } else if (isReduced) {
+        wideBeta = numext::real(c0);
       } else {
-        beta = numext::sqrt(sumSqr);
-        if (numext::real(c0) >= RealScalar(0)) beta = -beta;
-        for (Index itq = 1; itq < nzcolQ; ++itq) tval(Qidx(itq)) /= (c0 - beta);
-        tau = numext::conj((beta - c0) / beta);
+        wideBeta = numext::sqrt(sumSqr);
+        if (numext::real(c0) >= NormReal(0)) wideBeta = -wideBeta;
+        for (Index itq = 1; itq < nzcolQ; ++itq)
+          tval(Qidx(itq)) = Scalar(WideScalar(tval(Qidx(itq))) / (c0 - wideBeta));
+        wideTau = numext::conj((wideBeta - c0) / wideBeta);
       }
+      tau = Scalar(wideTau);
+      beta = RealScalar(wideBeta);
       tval(Qidx(0)) = Scalar(1);
 
       // Stop before a non-finite beta decides a pivot.

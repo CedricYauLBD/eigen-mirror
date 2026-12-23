@@ -25,6 +25,13 @@ void sparseqr_extreme_columns_fastmath() {
     VERIFY_IS_EQUAL(Solver((Dense::Identity(3, 3) * Scalar(scale)).sparseView()).rank(), 3);
   }
 
+  // The default threshold is proportional to the largest column norm, up to highest().
+  EIGEN_IF_CONSTEXPR (sizeof(RealScalar) >= sizeof(float)) {
+    a = Dense::Identity(2, 2) * Scalar(huge * RealScalar(0.75));
+    a(1, 1) *= Scalar(RealScalar(64) * NumTraits<RealScalar>::epsilon());
+    VERIFY_IS_EQUAL(Solver(a.sparseView()).rank(), 1);
+  }
+
   // The reflector stays unitary where its squares overflow, nearly overflow, or underflow.
   for (RealScalar x : {huge / RealScalar(4), RealScalar(0.49f) * numext::sqrt(huge),
                        RealScalar(0.24f) * numext::sqrt(huge), tiny * RealScalar(4)}) {

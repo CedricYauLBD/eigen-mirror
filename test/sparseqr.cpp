@@ -296,7 +296,7 @@ void test_sparseqr_explicit_threshold_disables_lookahead() {
 }
 
 template <typename Scalar>
-void test_sparseqr_16bit_default_threshold(int n, float tol) {
+void test_sparseqr_16bit_default_threshold(int n) {
   // Factorize a well-conditioned, full-rank, diagonally dominant tridiagonal
   // (4 on the diagonal, -1 off-diagonal) system with the default pivot
   // threshold. The default threshold 20*(m+n)*max2Norm*epsilon used to be
@@ -324,8 +324,9 @@ void test_sparseqr_16bit_default_threshold(int n, float tol) {
   VERIFY_IS_EQUAL(solver.info(), Success);
   // Check the relative residual in float: 16-bit norms of length-n vectors are
   // unreliable. A is diagonally dominant with cond(A) <= 3, so a small
-  // residual also implies an accurate solution.
+  // residual also implies an accurate solution. It is about 1 epsilon, or up to 2 for some right-hand sides.
   const VectorXf residual = (A * x - b).template cast<float>();
+  const float tol = 4 * static_cast<float>(NumTraits<Scalar>::epsilon());
   VERIFY(residual.norm() <= tol * b.template cast<float>().norm());
 }
 
@@ -790,12 +791,105 @@ void test_sparseqr_lookahead_extreme_scale() {
   }
 }
 
-// The number of rows exceeds the largest half.
+// Summed in half or bfloat16, the squares of a long column stagnate. The number of rows exceeds the largest half.
+template <typename Scalar>
+void test_sparseqr_long_narrow_column() {
+  using Column = Matrix<Scalar, Dynamic, 1>;
+  const Scalar smallest = (std::numeric_limits<Scalar>::min)(), highest = NumTraits<Scalar>::highest();
+  const float tolerance = 8 * float(NumTraits<Scalar>::epsilon());
+  for (const Scalar x :
+       {smallest * Scalar(16), numext::sqrt(smallest), Scalar(0.5f), Scalar(1), highest / Scalar(512)}) {
+    for (const Index rows : {5000, 70000}) {
+      const SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>> qr(Column::Constant(rows, x).sparseView());
+      VERIFY_IS_EQUAL(qr.info(), Success);
+      const float norm = float(x) * std::sqrt(float(rows));
+      VERIFY(std::abs(std::abs(float(qr.matrixR().coeff(0, 0))) - norm) <= tolerance * norm);
+      const Column q = qr.matrixQ() * Column::Unit(rows, 0);
+      VERIFY(std::abs(q.template cast<double>().norm() - 1) <= tolerance);
+    }
+  }
+}
+
+// The numerical rank does not depend on the scale, up to the largest representable column norm.
+template <typename Scalar>
+void test_sparseqr_threshold_near_highest() {
+  using Dense = Matrix<Scalar, 2, 2>;
+  const Scalar eps = NumTraits<Scalar>::epsilon(), highest = NumTraits<Scalar>::highest();
+  for (const Scalar scale : {Scalar(1), Scalar(0.3) * highest, Scalar(0.75) * highest, highest}) {
+    // The default threshold is 20 (m + n) eps = 80 eps times the largest column norm.
+    for (const int k : {64, 96}) {
+      const Dense a = Matrix<Scalar, 2, 1>(scale, Scalar(k) * eps * scale).asDiagonal();
+      const SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>> qr(a.sparseView());
+      VERIFY_IS_EQUAL(qr.info(), Success);
+      VERIFY_IS_EQUAL(qr.rank(), k > 80 ? 2 : 1);
+    }
+  }
+}
+
+// A = [c c; t 0] with t about sqrt(eps) c / 8: FTZ flushes t^2, but not c^2.
+template <typename Scalar>
+void test_sparseqr_flushed_tail() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Dense = Matrix<Scalar, Dynamic, Dynamic>;
+  const RealScalar eps = NumTraits<RealScalar>::epsilon(), smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar c = RealScalar(4) * numext::sqrt(smallest / eps), t = numext::sqrt(smallest) / RealScalar(2);
+  Dense a(2, 2);
+  a << Scalar(c), Scalar(c), Scalar(t), Scalar(0);
+  // Each coefficient of the tail is below eps times the first one, but the norm of the tail is not.
+  const RealScalar head = RealScalar(16) * c;
+  Dense tail = Dense::Constant(1001, 1, Scalar(eps * head * RealScalar(0.9)));
+  tail(0) = Scalar(head);
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
+    using Solver = SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>>;
+    verify_sparseqr_factors(Solver(a.sparseView()), a, 2);
+    const Dense r = Solver(tail.sparseView()).matrixQ().adjoint() * tail;
+    VERIFY(r.bottomRows(1000).stableNorm() <= RealScalar(8) * eps * head);
+  });
+}
+
+// A real scalar without numeric_limits, whose NumTraits::highest() is 0.
+struct UnlimitedReal {
+  double v;
+  UnlimitedReal() : v(0) {}
+  UnlimitedReal(double x) : v(x) {}
+  template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+  explicit UnlimitedReal(T x) : v(static_cast<double>(x)) {}
+  explicit operator double() const { return v; }
+  UnlimitedReal operator-() const { return -v; }
+  UnlimitedReal& operator+=(const UnlimitedReal& b) { return *this = *this + b; }
+  UnlimitedReal& operator-=(const UnlimitedReal& b) { return *this = *this - b; }
+  UnlimitedReal& operator*=(const UnlimitedReal& b) { return *this = *this * b; }
+  UnlimitedReal& operator/=(const UnlimitedReal& b) { return *this = *this / b; }
+  friend UnlimitedReal operator+(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v + b.v; }
+  friend UnlimitedReal operator-(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v - b.v; }
+  friend UnlimitedReal operator*(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v * b.v; }
+  friend UnlimitedReal operator/(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v / b.v; }
+  friend bool operator==(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v == b.v; }
+  friend bool operator!=(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v != b.v; }
+  friend bool operator<(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v < b.v; }
+  friend bool operator<=(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v <= b.v; }
+  friend bool operator>(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v > b.v; }
+  friend bool operator>=(const UnlimitedReal& a, const UnlimitedReal& b) { return a.v >= b.v; }
+  friend UnlimitedReal abs(const UnlimitedReal& x) { return std::abs(x.v); }
+  friend UnlimitedReal sqrt(const UnlimitedReal& x) { return std::sqrt(x.v); }
+};
+
+namespace Eigen {
+template <>
+struct NumTraits<UnlimitedReal> : GenericNumTraits<UnlimitedReal> {
+  static UnlimitedReal epsilon() { return NumTraits<double>::epsilon(); }
+  static UnlimitedReal dummy_precision() { return NumTraits<double>::dummy_precision(); }
+};
+}  // namespace Eigen
+
 template <typename = void>
-void test_sparseqr_long_half_column() {
-  using Column = Matrix<half, Dynamic, 1>;
-  const SparseQR<SparseMatrix<half>, NaturalOrdering<int>> qr(Column::Constant(70000, half(4)).sparseView());
+void test_sparseqr_scalar_without_limits() {
+  MatrixXd a = MatrixXd::Random(12, 8);
+  a.col(6) = a.col(0) / 3 + a.col(1) / 7;
+  const SparseMatrix<UnlimitedReal> sparse = a.cast<UnlimitedReal>().sparseView();
+  const SparseQR<SparseMatrix<UnlimitedReal>, NaturalOrdering<int>> qr(sparse);
   VERIFY_IS_EQUAL(qr.info(), Success);
+  VERIFY_IS_EQUAL(qr.rank(), 7);
 }
 
 // A column whose norm is within rounding of highest() either overflows or has rank 1.
@@ -846,14 +940,17 @@ EIGEN_DECLARE_TEST(sparseqr) {
   CALL_SUBTEST_10(test_sparseqr_lookahead_extreme_scale<>());
   CALL_SUBTEST_10(test_sparseqr_norm_near_highest<float>());
   CALL_SUBTEST_10(test_sparseqr_norm_near_highest<double>());
-  CALL_SUBTEST_10(test_sparseqr_long_half_column<>());
+  CALL_SUBTEST_10(test_sparseqr_long_narrow_column<half>());
+  CALL_SUBTEST_10(test_sparseqr_long_narrow_column<bfloat16>());
+  CALL_SUBTEST_10(test_sparseqr_threshold_near_highest<float>());
+  CALL_SUBTEST_10(test_sparseqr_threshold_near_highest<double>());
+  CALL_SUBTEST_10(test_sparseqr_flushed_tail<float>());
+  CALL_SUBTEST_10(test_sparseqr_flushed_tail<double>());
+  CALL_SUBTEST_10(test_sparseqr_flushed_tail<std::complex<float>>());
+  CALL_SUBTEST_10(test_sparseqr_scalar_without_limits<>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<float>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<double>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<std::complex<double>>());
-  // The relative residual is a small multiple of the scalar's epsilon; bfloat16's coarser mantissa (7 bits vs
-  // half's 10) loses more per operation, so it needs the larger factor despite the smaller system.
-  CALL_SUBTEST_8(
-      test_sparseqr_16bit_default_threshold<Eigen::half>(400, static_cast<float>(NumTraits<Eigen::half>::epsilon())));
-  CALL_SUBTEST_8(test_sparseqr_16bit_default_threshold<Eigen::bfloat16>(
-      64, 4 * static_cast<float>(NumTraits<Eigen::bfloat16>::epsilon())));
+  CALL_SUBTEST_8(test_sparseqr_16bit_default_threshold<Eigen::half>(400));
+  CALL_SUBTEST_8(test_sparseqr_16bit_default_threshold<Eigen::bfloat16>(64));
 }
