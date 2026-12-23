@@ -1949,6 +1949,14 @@ void householder_eval_into_vectors(Index n) {
         big = copy;
         big.block(1, 2, n, n) = inDst.adjoint();
         VERIFY_IS_APPROX(MatrixType(big.block(1, 2, n, n)), expectedAdjoint);
+        // conjugate() and transpose() read the vectors through a conjugating view, which has no direct access.
+        const MatrixType expectedConjugate = hseq.conjugate(), expectedTranspose = hseq.transpose();
+        big = copy;
+        big.block(1, 2, n, n) = inDst.conjugate();
+        VERIFY_IS_APPROX(MatrixType(big.block(1, 2, n, n)), expectedConjugate);
+        big = copy;
+        big.block(1, 2, n, n) = inDst.transpose();
+        VERIFY_IS_APPROX(MatrixType(big.block(1, 2, n, n)), expectedTranspose);
 
         // Reflectors in rows.
         MatrixType w = MatrixType::Random(n, n);
@@ -1969,6 +1977,11 @@ void householder_eval_into_vectors(Index n) {
         seqInRows.setShift(shift).setLength(length);
         w = seqInRows;
         VERIFY_IS_APPROX(w, expected);
+        w = wCopy.conjugate();
+        auto seqInAdjoint = householderSequence(w.topRows(c).adjoint(), hc);
+        seqInAdjoint.setShift(shift).setLength(length);
+        w = seqInAdjoint;
+        VERIFY_IS_APPROX(w, expected);
         w = wCopy.transpose();
         auto rseqInColumns = rightHouseholderSequence(w.leftCols(c).transpose(), hc);
         rseqInColumns.setShift(shift).setLength(length);
@@ -1982,6 +1995,29 @@ void householder_eval_into_vectors(Index n) {
 template <typename Scalar>
 void householder_eval_into_vectors_sizes() {
   for (Index n : {1, 2, 5, 60}) householder_eval_into_vectors<Scalar>(n);
+}
+
+// Transposed views of dst whose inner stride is not 1 at compile time, for which extract_data() returns null.
+template <typename = void>
+void householder_eval_into_strided_vectors() {
+  const Index n = 5;
+  for (Index c : {n, Index(3)}) {
+    HouseholderQR<MatrixXd> qr(MatrixXd::Random(n, c));
+    const VectorXd hc = qr.hCoeffs();
+    const MatrixXd expected = householderSequence(qr.matrixQR(), hc);
+
+    // The real part of a complex matrix has an inner stride of 2.
+    MatrixXcd z = MatrixXcd::Random(n, n);
+    z.real().topRows(c) = qr.matrixQR().transpose();
+    z.real() = householderSequence(z.real().topRows(c).transpose(), hc);
+    VERIFY_IS_APPROX(MatrixXd(z.real()), expected);
+
+    MatrixXd w = MatrixXd::Random(n, n);
+    w.topRows(c) = qr.matrixQR().transpose();
+    Ref<MatrixXd, 0, Stride<Dynamic, Dynamic>> r(w);
+    r = householderSequence(r.topRows(c).transpose(), hc);
+    VERIFY_IS_APPROX(w, expected);
+  }
 }
 
 // Reflectors in the leading columns of the destination, with a shift of one. The evaluation lost them once
@@ -2257,6 +2293,7 @@ EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_26(householder_real_sequence_complex_matrix<double>(3));
   CALL_SUBTEST_26(householder_eval_into_vectors_leading_columns());
   CALL_SUBTEST_26(householder_eval_into_vectors_sizes<double>());
+  CALL_SUBTEST_26(householder_eval_into_strided_vectors());
   CALL_SUBTEST_26(householder_eval_into_vectors_sizes<std::complex<float>>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(householder(Matrix<double, 2, 2>()));
