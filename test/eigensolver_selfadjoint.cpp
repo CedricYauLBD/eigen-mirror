@@ -1486,8 +1486,14 @@ void selfadjoint_check_overflow_status(const SolverType& eig, const MatrixType& 
   verify_values_match_scaled(eig.eigenvalues(), lambda, down, tolerance);
   if (options == EigenvaluesOnly) return;
   const auto& V = eig.eigenvectors();
-  VERIFY((scaledA * V - V * lambda.asDiagonal()).stableNorm() <= tolerance * lambda.cwiseAbs().maxCoeff());
   VERIFY(V.isUnitary(tolerance));
+  // The eigenvectors of equal infinities are in no particular order: take the Rayleigh quotients for the eigenvalues.
+  const Matrix<RealScalar, Dynamic, 1> rayleigh = (V.adjoint() * scaledA * V).diagonal().real();
+  const RealScalar bound = tolerance * lambda.cwiseAbs().maxCoeff();
+  VERIFY((scaledA * V - V * rayleigh.asDiagonal()).stableNorm() <= bound);
+  for (Index i = 0; i < A.rows(); ++i) {
+    if ((numext::isfinite)(eig.eigenvalues()(i))) VERIFY(numext::abs(rayleigh(i) - lambda(i)) <= bound);
+  }
 }
 
 // A finite off-diagonal coefficient whose modulus overflows made the scale infinite, and compute() reported
@@ -1512,7 +1518,7 @@ void selfadjoint_overflow_status(Index size) {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
   const Scalar phase = NumTraits<Scalar>::IsComplex ? numext::sqrt(Scalar(-1)) : Scalar(1);
-  // (d, e) / highest(). computeFromTridiagonal() scales down if d or e exceeds 1/4: here both do, only d, or only e.
+  // (d, e) / highest().
   const double entries[][2] = {{0.45, 0.225}, {0.9, 0.45}, {0.38, 0.38}, {0.9, 0.2}, {0.1, 0.6}};
   for (const auto& entry : entries) {
     const bool overflows = entry[0] + 2 * entry[1] * std::cos(EIGEN_PI / double(size + 1)) > 1;
@@ -1953,11 +1959,56 @@ void tridiagonalization_1x1() {
   VERIFY_IS_EQUAL(fixed.diagonal()(0), 3.0);
 }
 
+#if defined(EIGEN_TEST_PART_24) || defined(EIGEN_TEST_PART_25) || defined(EIGEN_TEST_PART_ALL)
+// T = diag(B, t [0 1; 1 0]) with a block B near highest() keeps the eigenvalues -t and t, however small t is, whether
+// or not an eigenvalue of B overflows. The coupling of the blocks is zero or negligible against B.
+template <typename RealScalar>
+void selfadjoint_tiny_block_next_to_huge_block() {
+  using VectorType = Matrix<RealScalar, 4, 1>;
+  using SubdiagonalType = Matrix<RealScalar, 3, 1>;
+  const RealScalar eps = NumTraits<RealScalar>::epsilon();
+  const RealScalar highest = NumTraits<RealScalar>::highest();
+  for (const RealScalar t : {std::numeric_limits<RealScalar>::denorm_min(), (std::numeric_limits<RealScalar>::min)()}) {
+    for (const RealScalar b : {RealScalar(0.3), RealScalar(0.9)}) {
+      for (const RealScalar coupling : {RealScalar(0), eps / RealScalar(4)}) {
+        const VectorType diag(b * highest, b * highest, RealScalar(0), RealScalar(0));
+        const SubdiagonalType subdiag(b / 2 * highest, coupling * b * highest, t);
+        for (const bool reversed : {false, true}) {
+          SelfAdjointEigenSolver<Matrix<RealScalar, 4, 4>> eig;
+          forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+            // The deflation test reads a subnormal coupling as zero if the hardware does.
+            if (mode != FlushToZeroMode::None && t < (std::numeric_limits<RealScalar>::min)()) return;
+            if (reversed)
+              eig.computeFromTridiagonal(diag.reverse(), subdiag.reverse());
+            else
+              eig.computeFromTridiagonal(diag, subdiag);
+            const ScopedFlushToZero gradual(FlushToZeroMode::None);
+            VERIFY_IS_EQUAL(eig.info(), b * 1.5 > 1 ? NumericalIssue : Success);
+            const VectorType& lambda = eig.eigenvalues();
+            const RealScalar tolerance = RealScalar(16) * eps;
+            // Eigenvalues of B: b / 2 and 3 b / 2.
+            VERIFY(numext::abs(lambda(2) / highest - b / 2) <= tolerance);
+            // Flushed comparisons of subnormal eigenvalues do not order them.
+            VERIFY(numext::abs(lambda.template head<2>().maxCoeff() / t - 1) <= tolerance);
+            VERIFY(numext::abs(lambda.template head<2>().minCoeff() / t + 1) <= tolerance);
+            const auto tinyRows = eig.eigenvectors().template middleRows<2>(reversed ? 0 : 2);
+            VERIFY((tinyRows.template leftCols<2>().cwiseAbs().array() - std::sqrt(RealScalar(0.5))).abs().maxCoeff() <=
+                   tolerance);
+          });
+        }
+      }
+    }
+  }
+}
+#endif
+
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());
   CALL_SUBTEST_24((selfadjoint_overflow_status<Matrix2f>(2)));
   CALL_SUBTEST_24((selfadjoint_overflow_status<Matrix3f>(3)));
   CALL_SUBTEST_24((selfadjoint_overflow_status<MatrixXf>(8)));
+  CALL_SUBTEST_24(selfadjoint_tiny_block_next_to_huge_block<float>());
+  CALL_SUBTEST_25(selfadjoint_tiny_block_next_to_huge_block<double>());
   CALL_SUBTEST_25((selfadjoint_overflow_status<Matrix2d>(2)));
   CALL_SUBTEST_25((selfadjoint_overflow_status<Matrix<double, 3, 3, RowMajor>>(3)));
   CALL_SUBTEST_25((selfadjoint_overflow_status<MatrixXd>(12)));
