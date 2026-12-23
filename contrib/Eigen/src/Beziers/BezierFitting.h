@@ -81,7 +81,7 @@ void BezierFitting<BezierType>::ChordLengths(const PointArrayType& pts, Paramete
   eigen_assert(n >= 1 && "ChordLengths requires at least one point");
 
   if (n == 1) {
-    params = ParameterVectorType::Zero(1);
+    params.setZero(1);
     return;
   }
 
