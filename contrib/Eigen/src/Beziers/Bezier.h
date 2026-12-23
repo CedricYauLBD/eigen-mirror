@@ -260,7 +260,10 @@ void Bezier<Scalar_, Dim_, Degree_>::split(Scalar u, Bezier& left, Bezier& right
   const Index p = degree();
   const Scalar u1 = Scalar(1) - u;
   // Copying into right first makes the split alias-safe: afterwards only right is read, and right != left.
-  right.m_ctrls = m_ctrls;
+  if (&right != this) {
+    right.m_ctrls.resize(Dimension, p + 1);
+    right.m_ctrls = m_ctrls;
+  }
   ControlPointVectorType& w = right.m_ctrls;
   left.m_ctrls.resize(Dimension, p + 1);
   left.m_ctrls.col(0) = w.col(0);

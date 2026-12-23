@@ -122,7 +122,6 @@ BezierType BezierFitting<BezierType>::Fit(const PointArrayType& pts, Index degre
   const MatrixType A = BasisMatrix(params, degree);
   const CompleteOrthogonalDecomposition<MatrixType> cod(A);
   const MatrixType ctrls = cod.solve(MatrixType(pts.matrix().transpose())).transpose();
-
   return BezierType(ControlPointVectorType(ctrls));
 }
 
