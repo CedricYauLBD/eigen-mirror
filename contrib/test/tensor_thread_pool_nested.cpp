@@ -133,6 +133,41 @@ static void test_pool_unused_after_return() {
                                  });
 }
 
+// Runs its first task inside Schedule(), as ThreadPool does while a queue is full.
+struct FirstInPlacePool : TrackingPool {
+  explicit FirstInPlacePool(Eigen::ThreadPool& p) : TrackingPool(p) {}
+  void Schedule(std::function<void()> fn) override {
+    if (calls++ > 0) {
+      pool.Schedule(std::move(fn));
+      return;
+    }
+    inside = true;
+    fn();
+    calls_inside = calls - 1;
+    inside = false;
+  }
+  // Used by the calling thread only.
+  bool inside = false;
+  int calls_inside = 0;
+};
+
+// A helper that runs inside Schedule() must run no block, since the other helpers are not scheduled yet, but must
+// schedule those that depend on it.
+static void test_helper_run_in_place() {
+  Eigen::ThreadPool pool(7);
+  FirstInPlacePool in_place(pool);
+  const ThreadPoolDevice device(&in_place, 8);
+  const std::thread::id caller = std::this_thread::get_id();
+  std::atomic<int> visits(0), visits_inside(0);
+  device.parallelFor(1000, kExpensive, [&](Index first, Index last) {
+    visits += static_cast<int>(last - first);
+    if (std::this_thread::get_id() == caller && in_place.inside) ++visits_inside;
+  });
+  VERIFY_IS_EQUAL(visits.load(), 1000);
+  VERIFY_IS_EQUAL(visits_inside.load(), 0);
+  VERIFY(in_place.calls_inside > 0);
+}
+
 static void test_memcpy() {
   const std::vector<int> src(1 << 22, 3);
   run_on_all_threads("memcpy", [&src](const ThreadPoolDevice& device) {
@@ -309,6 +344,7 @@ EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_parallel_for());
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_unused_after_return());
+  CALL_SUBTEST(test_helper_run_in_place());
   CALL_SUBTEST(test_memcpy());
   CALL_SUBTEST(test_assignment());
   CALL_SUBTEST(test_full_reduction());
