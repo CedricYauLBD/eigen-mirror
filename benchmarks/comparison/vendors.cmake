@@ -148,7 +148,7 @@ eigen_bench_declare_vendor(mkl
   THREAD_ENV MKL_NUM_THREADS
   PROVIDES blas lapack
   VERSION_RUNTIME_SYMBOL mkl_get_version_string
-  NOTES "On a non-Intel CPU oneMKL takes a conservative code path chosen from the CPUID vendor string.")
+  NOTES "Intel documents MKL_ENABLE_INSTRUCTIONS, its instruction-set switch, as not available on non-Intel processors.")
 
 # LAPACK is AOCL-libFLAME, a separate libflame.so; FindLAPACK's AOCL route
 # resolves it when BLA_VENDOR is AOCL, or pass -DLAPACK_LIBRARIES explicitly.
