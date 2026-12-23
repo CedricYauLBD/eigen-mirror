@@ -19,92 +19,6 @@ namespace Eigen {
 
 namespace internal {
 
-// True when 1 / a neither overflows nor flushes to zero: max(|Re a|, |Im a|) >= min and norm1(a) <= 1 / min, which
-// bound |1 / a| to [min, 1 / min]. Triangular solves multiply by such reciprocals and divide by other diagonal
-// coefficients, as LAPACK's xGETF2 does below min. The tests form neither norm1(a) = |Re a| + |Im a|, which overflows
-// near max, nor min - |Im a|, which is subnormal and flushes to 0 under FTZ. Scalars without IEEE 754 limits always
-// multiply: their numeric_limits::min() need not be the smallest normal number (mpq_class's is 0). Nor need they have
-// an order or abs (a finite field has neither), so their overload does not instantiate the test.
-template <typename Scalar>
-EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar&, false_type) {
-  return true;
-}
-
-template <typename Scalar>
-EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a, true_type) {
-  using RealScalar = typename NumTraits<Scalar>::Real;
-  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
-  const RealScalar re = numext::abs(numext::real(a));
-  const RealScalar im = numext::abs(numext::imag(a));
-  return (int((numext::maxi)(re, im) >= smallest) & int(re <= RealScalar(1) / smallest - im)) != 0;
-}
-
-template <typename Scalar>
-EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
-  return has_safe_reciprocal(a, bool_constant<numeric_limits_is_iec559<typename NumTraits<Scalar>::Real>::value>());
-}
-
-// Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal) through factors computed once:
-// x / a = x (1 / a). Rounded twice, x (1 / a) can overflow where x / a rounds to max. packets<Packet>() divides packets
-// of Scalar the same way.
-template <typename Scalar>
-struct diagonal_divider {
-  Scalar inverse = Scalar(0);
-  EIGEN_STRONG_INLINE void set(const Scalar& a) { inverse = Scalar(1) / a; }
-  EIGEN_STRONG_INLINE Scalar divide(const Scalar& x) const { return x * inverse; }
-
-  template <typename Packet>
-  struct packet_divider {
-    Packet inverse;
-    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const { return pmul(x, inverse); }
-  };
-  template <typename Packet>
-  EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
-    return {pset1<Packet>(inverse)};
-  }
-};
-
-// x / a = (x d) r with d r = conj(b) s, b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min):
-// d = conj(b) / 2, r = 2 s for s <= 1 and d = conj(b) s / 2, r = 2 for s > 1, both from 1 / norm1(a) >= min, since
-// 1 / (2 norm1(a)) can be subnormal. Each term of x d is at most max(|Re x|, |Im x|) / 2 or |x / a| / 2: the quotient
-// overflows only if x / a does, unlike x (1 / a). As r <= 2, underflow in x d costs each component of the quotient at
-// most 2 denorm_min (4 min under flush-to-zero); in d only the smaller component can underflow, harmlessly.
-template <typename T>
-struct diagonal_divider<std::complex<T>> {
-  std::complex<T> direction = std::complex<T>(0);
-  T scale = T(0);
-  EIGEN_STRONG_INLINE void set(const std::complex<T>& a) {
-    const T inverseNorm = T(1) / numext::norm1(a);
-    const T re = numext::real(a) * inverseNorm * T(0.5);
-    const T im = numext::imag(a) * inverseNorm * T(0.5);
-    const T twoS = inverseNorm / (T(2) * (re * re + im * im));
-    const bool fold = twoS > T(2);
-    const T factor = fold ? twoS * T(0.5) : T(1);
-    direction = std::complex<T>(re * factor, -im * factor);
-    scale = fold ? T(2) : twoS;
-  }
-  EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
-    const std::complex<T> rotated = complex_multiply(x, direction);
-    return std::complex<T>(numext::real(rotated) * scale, numext::imag(rotated) * scale);
-  }
-
-  // Scales both components by r, as divide() does: multiplying by (r, 0) maps an infinite component to NaN (inf * 0).
-  template <typename Packet>
-  struct packet_divider {
-    // T when Packet is std::complex<T>: before C++17 EIGEN_IF_CONSTEXPR is a plain if, so trsmKernelR's packet branch
-    // is also instantiated for complex types that no backend vectorizes.
-    using RealPacket = typename real_view<Packet>::type;
-    Packet direction;
-    RealPacket scale;
-    EIGEN_STRONG_INLINE Packet divide(const Packet& x) const {
-      return conj_helper<Packet, RealPacket, false, false>().pmul(pmul(x, direction), scale);
-    }
-  };
-  template <typename Packet>
-  EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
-    return {pset1<Packet>(direction), pset1<typename packet_divider<Packet>::RealPacket>(scale)};
-  }
-};
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
           bool Specialized>
@@ -117,8 +31,8 @@ struct trsmKernelL {
   // (-size, 0]. Both origins are elements of the panel, so callers never form a pointer outside
   // the matrix they solve in. The AVX-512 specializations take both by the top-left element and
   // convert when they delegate here.
-  static void kernel(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
-                     Index otherStride);
+  EIGEN_DEVICE_FUNC static void kernel(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other,
+                                       Index otherIncr, Index otherStride);
 };
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
@@ -126,8 +40,8 @@ template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStor
 struct trsmKernelR {
   // Generic Implementation of triangular solve for triangular matrix on right and multiple lhs.
   // Handles non-packed matrices.
-  static void kernel(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
-                     Index otherStride);
+  EIGEN_DEVICE_FUNC static void kernel(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other,
+                                       Index otherIncr, Index otherStride);
 };
 
 // The packet lanes are independent right-hand sides. Half the registers hold output accumulators,
@@ -153,7 +67,7 @@ struct triangular_solve_packet_traits {
 #endif
 
   template <typename Index>
-  static EIGEN_STRONG_INLINE bool use_unblocked(Index size, Index cols, std::ptrdiff_t l1) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool use_unblocked(Index size, Index cols, std::ptrdiff_t l1) {
     if (!UseUnblocked || size < RegisterRows || size > WorkspaceRows || cols < PacketSize) return false;
     const int packets = cols >= RhsPackets * PacketSize ? RhsPackets : 1;
     // Like GEBP's L1 depth model: the RHS tile, reciprocals, and RegisterRows rows
@@ -173,7 +87,8 @@ struct triangular_solve_packet_kernel {
   static constexpr bool IsLower = (Mode & Lower) != 0;
 
   template <int RhsPackets>
-  static EIGEN_STRONG_INLINE bool all_finite(const PacketBlock<Packet, RhsPackets>& x, bool_constant<true>) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool all_finite(const PacketBlock<Packet, RhsPackets>& x,
+                                                               bool_constant<true>) {
     // Classify bits: fast-math may assume the arithmetic results are finite.
     using FloatTraits = binary_floating_point_traits<Scalar>;
     bool nonfinite = false;
@@ -189,19 +104,20 @@ struct triangular_solve_packet_kernel {
 
   // Keep disabled scalar instantiations valid in C++14.
   template <int RhsPackets>
-  static EIGEN_STRONG_INLINE bool all_finite(const PacketBlock<Packet, RhsPackets>&, bool_constant<false>) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool all_finite(const PacketBlock<Packet, RhsPackets>&,
+                                                               bool_constant<false>) {
     return true;
   }
 
   template <int RhsPackets>
-  static EIGEN_STRONG_INLINE void update(PacketBlock<Packet, RhsPackets>& x, const PacketBlock<Packet, RhsPackets>& y,
-                                         Scalar a) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void update(PacketBlock<Packet, RhsPackets>& x,
+                                                           const PacketBlock<Packet, RhsPackets>& y, Scalar a) {
     const Packet pa = pset1<Packet>(a);
     for (int p = 0; p < RhsPackets; ++p) x.packet[p] = pnmadd(pa, y.packet[p], x.packet[p]);
   }
 
   template <int RhsPackets>
-  static EIGEN_STRONG_INLINE void scale(PacketBlock<Packet, RhsPackets>& x, Scalar a) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void scale(PacketBlock<Packet, RhsPackets>& x, Scalar a) {
     EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) {
       const Packet pa = pset1<Packet>(a);
       for (int p = 0; p < RhsPackets; ++p) x.packet[p] = pmul(x.packet[p], pa);
@@ -209,8 +125,9 @@ struct triangular_solve_packet_kernel {
   }
 
   template <std::size_t Row, int RhsPackets, std::size_t... Next>
-  static EIGEN_STRONG_INLINE void solve_row(PacketBlock<Packet, RhsPackets>* x, const TriMapper& a,
-                                            const Scalar* inverse, Index r0, Index step, std::index_sequence<Next...>) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void solve_row(PacketBlock<Packet, RhsPackets>* x, const TriMapper& a,
+                                                              const Scalar* inverse, Index r0, Index step,
+                                                              std::index_sequence<Next...>) {
     const Index row = r0 + Index(Row) * step;
     scale(x[Row], inverse[row]);
     int unroll[] = {0, (update(x[Row + 1 + Next], x[Row], a(r0 + Index(Row + 1 + Next) * step, row)), 0)...};
@@ -219,9 +136,9 @@ struct triangular_solve_packet_kernel {
 
   // GCC generates extra instructions when the accumulator indices come from a loop.
   template <int RhsPackets, std::size_t... Rows>
-  static EIGEN_STRONG_INLINE void solve_block(Index i, const TriMapper& a, const Scalar* inverse,
-                                              PacketBlock<Packet, RhsPackets>* work, Index r0, Index step,
-                                              std::index_sequence<Rows...>) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void solve_block(Index i, const TriMapper& a, const Scalar* inverse,
+                                                                PacketBlock<Packet, RhsPackets>* work, Index r0,
+                                                                Index step, std::index_sequence<Rows...>) {
     PacketBlock<Packet, RhsPackets> x[] = {work[r0 + Index(Rows) * step]...};
     for (Index k = 0; k < i; ++k) {
       const Index c = IsLower ? k : r0 + i - k;
@@ -238,8 +155,8 @@ struct triangular_solve_packet_kernel {
   }
 
   template <int RhsPackets>
-  static EIGEN_STRONG_INLINE void solve(Index size, const TriMapper& a, const Scalar* inverse, Scalar* other,
-                                        Index otherStride) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void solve(Index size, const TriMapper& a, const Scalar* inverse,
+                                                          Scalar* other, Index otherStride) {
     PacketBlock<Packet, RhsPackets> work[Traits::WorkspaceRows];
     for (int p = 0; p < RhsPackets; ++p) {
       Index row = 0;
@@ -331,8 +248,8 @@ struct triangular_solve_packet_kernel {
   // one packet solve instead of a scalar dot product per coefficient; a column-major triangle's scalar solve
   // is a contiguous axpy per column, which compilers vectorize. Padded lanes are dropped. Inlined, its buffer
   // and second solve<1> copy measured slower even for solves that never pad.
-  static EIGEN_DONT_INLINE void solve_padded(Index size, const TriMapper& a, const Scalar* inverse, Scalar* other,
-                                             Index otherStride, Index cols) {
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void solve_padded(Index size, const TriMapper& a, const Scalar* inverse,
+                                                               Scalar* other, Index otherStride, Index cols) {
     Map<Matrix<Scalar, Dynamic, Dynamic, ColMajor>, Unaligned, OuterStride<>> rest(other, size, cols,
                                                                                    OuterStride<>(otherStride));
     static constexpr int PaddedBytes = Traits::WorkspaceRows * PacketSize * int(sizeof(Scalar));
@@ -349,8 +266,8 @@ struct triangular_solve_packet_kernel {
   }
 
   // Returns false, leaving the right-hand sides untouched, when a diagonal coefficient lacks a safe reciprocal.
-  static EIGEN_DONT_INLINE bool kernel(Index size, Index cols, const Scalar* tri, Index triStride, Scalar* other,
-                                       Index otherStride) {
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE bool kernel(Index size, Index cols, const Scalar* tri, Index triStride,
+                                                         Scalar* other, Index otherStride) {
     eigen_internal_assert(size <= Traits::WorkspaceRows && cols >= PacketSize &&
                           (TriStorageOrder == RowMajor || cols % PacketSize == 0));
     EIGEN_IF_CONSTEXPR (!IsLower) {
@@ -389,10 +306,10 @@ struct triangular_solve_packet_kernel {
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
           bool Specialized>
-EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride,
-                                     Specialized>::kernel(Index size, Index otherSize, const Scalar* _tri,
-                                                          Index triStride, Scalar* _other, Index otherIncr,
-                                                          Index otherStride) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void
+trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride, Specialized>::kernel(
+    Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
+    Index otherStride) {
   EIGEN_IF_CONSTEXPR ((Specialized && OtherInnerStride == 1 && triangular_solve_packet_traits<Scalar>::Enabled)) {
     if (size >= triangular_solve_packet_traits<Scalar>::RegisterRows &&
         size <= triangular_solve_packet_traits<Scalar>::WorkspaceRows && otherSize >= packet_traits<Scalar>::size) {
@@ -463,10 +380,10 @@ EIGEN_STRONG_INLINE void trsmKernelL<Scalar, Index, Mode, Conjugate, TriStorageO
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride,
           bool Specialized>
-EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride,
-                                     Specialized>::kernel(Index size, Index otherSize, const Scalar* _tri,
-                                                          Index triStride, Scalar* _other, Index otherIncr,
-                                                          Index otherStride) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void
+trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride, Specialized>::kernel(
+    Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
+    Index otherStride) {
   using LhsMapper = blas_data_mapper<Scalar, Index, ColMajor, Unaligned, OtherInnerStride>;
   using RhsMapper = const_blas_data_mapper<Scalar, Index, TriStorageOrder>;
   LhsMapper lhs(_other, otherStride, otherIncr);
@@ -564,8 +481,8 @@ EIGEN_STRONG_INLINE void trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageO
 template <typename Scalar, typename Index, int Side, int Mode, bool Conjugate, int TriStorageOrder,
           int OtherInnerStride>
 struct triangular_solve_matrix<Scalar, Index, Side, Mode, Conjugate, TriStorageOrder, RowMajor, OtherInnerStride> {
-  static void run(Index size, Index cols, const Scalar* tri, Index triStride, Scalar* _other, Index otherIncr,
-                  Index otherStride, level3_blocking<Scalar, Scalar>& blocking) {
+  static EIGEN_DEVICE_FUNC void run(Index size, Index cols, const Scalar* tri, Index triStride, Scalar* _other,
+                                    Index otherIncr, Index otherStride, level3_blocking<Scalar, Scalar>& blocking) {
     triangular_solve_matrix<
         Scalar, Index, Side == OnTheLeft ? OnTheRight : OnTheLeft, (Mode & UnitDiag) | ((Mode & Upper) ? Lower : Upper),
         NumTraits<Scalar>::IsComplex && Conjugate, TriStorageOrder == RowMajor ? ColMajor : RowMajor, ColMajor,
@@ -577,7 +494,7 @@ struct triangular_solve_matrix<Scalar, Index, Side, Mode, Conjugate, TriStorageO
  * k-blocks sweep it: a quarter of the L3, which on a multi-die part is the package total of which one
  * core reaches a fraction, and never less than the L2. */
 template <typename Scalar>
-std::ptrdiff_t triangular_solve_budget(std::ptrdiff_t l2, std::ptrdiff_t l3) {
+EIGEN_DEVICE_FUNC std::ptrdiff_t triangular_solve_budget(std::ptrdiff_t l2, std::ptrdiff_t l3) {
   return (numext::maxi)(l3 / 4, l2) / std::ptrdiff_t(sizeof(Scalar));
 }
 
@@ -586,7 +503,7 @@ std::ptrdiff_t triangular_solve_budget(std::ptrdiff_t l2, std::ptrdiff_t l3) {
  * size^2/2 copies against size^2*nc/2 multiply-adds, and panels narrower than 512 columns measured
  * slower than none, so a right-hand side that would need them is solved whole. */
 template <typename Index>
-Index triangular_solve_panel_columns(Index size, Index cols, std::ptrdiff_t budget, Index nr) {
+EIGEN_DEVICE_FUNC Index triangular_solve_panel_columns(Index size, Index cols, std::ptrdiff_t budget, Index nr) {
   eigen_internal_assert(size > 0);
   const std::ptrdiff_t width = numext::round_down<std::ptrdiff_t>(budget / size, nr);
   return width >= 512 && width < cols ? Index(width) : cols;
@@ -603,8 +520,8 @@ Index triangular_solve_panel_columns(Index size, Index cols, std::ptrdiff_t budg
  * buffers fit on the stack at the blocking's depth, no further than the depth at which they still do.
  * A caller that preallocated the buffers sized them for the blocking's depth. */
 template <typename Scalar, typename Index>
-Index triangular_solve_kc(Index size, Index otherSize, Index extent, std::ptrdiff_t budget, bool slabRuns,
-                          level3_blocking<Scalar, Scalar>& blocking) {
+EIGEN_DEVICE_FUNC Index triangular_solve_kc(Index size, Index otherSize, Index extent, std::ptrdiff_t budget,
+                                            bool slabRuns, level3_blocking<Scalar, Scalar>& blocking) {
   EIGEN_UNUSED_VARIABLE(extent);
   const bool deep = std::ptrdiff_t(size) * otherSize > budget || (slabRuns && std::ptrdiff_t(size) * size / 2 > budget);
   if (!deep || blocking.blockA() != nullptr) return blocking.kc();
@@ -619,20 +536,63 @@ Index triangular_solve_kc(Index size, Index otherSize, Index extent, std::ptrdif
   return (numext::maxi)(kc, blocking.kc());
 }
 
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+// The cache-blocked gebp drivers below are CPU-tuned. On device, solve by reusing the device-callable
+//  scalar kernel triangular_solve_vector_device once per right-hand side.
+// OnTheLeft:  T * X = B, column j of X/B is a vector of inner stride otherIncr at _other + j*otherStride.
+// OnTheRight: X * T = B, i.e. T^T * x_row^T = b_row^T; row i is a vector of stride otherStride at
+//             _other + i*otherIncr, and T^T flips the triangle (Lower<->Upper) and the storage order.
+template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
+EIGEN_DEVICE_FUNC void triangular_solve_matrix_device_left(Index size, Index otherSize, const Scalar* _tri,
+                                                           Index triStride, Scalar* _other, Index otherIncr,
+                                                           Index otherStride) {
+  EIGEN_UNUSED_VARIABLE(OtherInnerStride);
+  using LhsMap = Map<const Matrix<Scalar, Dynamic, Dynamic, (TriStorageOrder == RowMajor ? RowMajor : ColMajor)>, 0,
+                     OuterStride<>>;
+  const LhsMap lhs(_tri, size, size, OuterStride<>(triStride));
+  std::conditional_t<Conjugate, const CwiseUnaryOp<internal::scalar_conjugate_op<Scalar>, LhsMap>, const LhsMap&> cjLhs(
+      lhs);
+  for (Index j = 0; j < otherSize; ++j)
+    triangular_solve_vector_device<(Mode & Lower) != 0, (Mode & UnitDiag) != 0>(size, cjLhs, _other + j * otherStride,
+                                                                                otherIncr);
+}
+
+template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
+EIGEN_DEVICE_FUNC void triangular_solve_matrix_device_right(Index size, Index otherSize, const Scalar* _tri,
+                                                            Index triStride, Scalar* _other, Index otherIncr,
+                                                            Index otherStride) {
+  EIGEN_UNUSED_VARIABLE(OtherInnerStride);
+  constexpr bool FlipLower = (Mode & Lower) != 0 ? false : true;  // T^T swaps the triangle.
+  using LhsMap = Map<const Matrix<Scalar, Dynamic, Dynamic, (TriStorageOrder == RowMajor ? ColMajor : RowMajor)>, 0,
+                     OuterStride<>>;
+  const LhsMap lhs(_tri, size, size, OuterStride<>(triStride));
+  std::conditional_t<Conjugate, const CwiseUnaryOp<internal::scalar_conjugate_op<Scalar>, LhsMap>, const LhsMap&> cjLhs(
+      lhs);
+  for (Index i = 0; i < otherSize; ++i)
+    triangular_solve_vector_device<FlipLower, (Mode & UnitDiag) != 0>(size, cjLhs, _other + i * otherIncr, otherStride);
+}
+#endif  // EIGEN_GPU_COMPILE_PHASE
+
 /* Optimized triangular solver with multiple right hand side and the triangular matrix on the left
  */
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
 struct triangular_solve_matrix<Scalar, Index, OnTheLeft, Mode, Conjugate, TriStorageOrder, ColMajor, OtherInnerStride> {
-  static EIGEN_DONT_INLINE void run(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other,
-                                    Index otherIncr, Index otherStride, level3_blocking<Scalar, Scalar>& blocking);
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void run(Index size, Index otherSize, const Scalar* _tri, Index triStride,
+                                                      Scalar* _other, Index otherIncr, Index otherStride,
+                                                      level3_blocking<Scalar, Scalar>& blocking);
 };
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
-EIGEN_DONT_INLINE void triangular_solve_matrix<Scalar, Index, OnTheLeft, Mode, Conjugate, TriStorageOrder, ColMajor,
-                                               OtherInnerStride>::run(Index size, Index otherSize, const Scalar* _tri,
-                                                                      Index triStride, Scalar* _other, Index otherIncr,
-                                                                      Index otherStride,
-                                                                      level3_blocking<Scalar, Scalar>& blocking) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void
+triangular_solve_matrix<Scalar, Index, OnTheLeft, Mode, Conjugate, TriStorageOrder, ColMajor, OtherInnerStride>::run(
+    Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
+    Index otherStride, level3_blocking<Scalar, Scalar>& blocking) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+  EIGEN_UNUSED_VARIABLE(blocking);
+  triangular_solve_matrix_device_left<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride>(
+      size, otherSize, _tri, triStride, _other, otherIncr, otherStride);
+  return;
+#endif
   std::ptrdiff_t l1, l2, l3;
   manage_caching_sizes(GetAction, &l1, &l2, &l3);
   EIGEN_IF_CONSTEXPR ((OtherInnerStride == 1 && triangular_solve_packet_traits<Scalar>::Enabled)) {
@@ -823,16 +783,22 @@ EIGEN_DONT_INLINE void triangular_solve_matrix<Scalar, Index, OnTheLeft, Mode, C
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
 struct triangular_solve_matrix<Scalar, Index, OnTheRight, Mode, Conjugate, TriStorageOrder, ColMajor,
                                OtherInnerStride> {
-  static EIGEN_DONT_INLINE void run(Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other,
-                                    Index otherIncr, Index otherStride, level3_blocking<Scalar, Scalar>& blocking);
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void run(Index size, Index otherSize, const Scalar* _tri, Index triStride,
+                                                      Scalar* _other, Index otherIncr, Index otherStride,
+                                                      level3_blocking<Scalar, Scalar>& blocking);
 };
 
 template <typename Scalar, typename Index, int Mode, bool Conjugate, int TriStorageOrder, int OtherInnerStride>
-EIGEN_DONT_INLINE void triangular_solve_matrix<Scalar, Index, OnTheRight, Mode, Conjugate, TriStorageOrder, ColMajor,
-                                               OtherInnerStride>::run(Index size, Index otherSize, const Scalar* _tri,
-                                                                      Index triStride, Scalar* _other, Index otherIncr,
-                                                                      Index otherStride,
-                                                                      level3_blocking<Scalar, Scalar>& blocking) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void
+triangular_solve_matrix<Scalar, Index, OnTheRight, Mode, Conjugate, TriStorageOrder, ColMajor, OtherInnerStride>::run(
+    Index size, Index otherSize, const Scalar* _tri, Index triStride, Scalar* _other, Index otherIncr,
+    Index otherStride, level3_blocking<Scalar, Scalar>& blocking) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+  EIGEN_UNUSED_VARIABLE(blocking);
+  triangular_solve_matrix_device_right<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride>(
+      size, otherSize, _tri, triStride, _other, otherIncr, otherStride);
+  return;
+#endif
   Index rows = otherSize;
 
   std::ptrdiff_t l1, l2, l3;

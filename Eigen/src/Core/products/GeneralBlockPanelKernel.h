@@ -34,7 +34,9 @@ template <typename LhsScalar_, typename RhsScalar_, bool ConjLhs_ = false, bool 
 class gebp_traits;
 
 /** \internal \returns b if a<=0, and returns a otherwise. */
-inline std::ptrdiff_t manage_caching_sizes_helper(std::ptrdiff_t a, std::ptrdiff_t b) { return a <= 0 ? b : a; }
+EIGEN_DEVICE_FUNC inline std::ptrdiff_t manage_caching_sizes_helper(std::ptrdiff_t a, std::ptrdiff_t b) {
+  return a <= 0 ? b : a;
+}
 
 #if defined(EIGEN_DEFAULT_L1_CACHE_SIZE)
 #define EIGEN_SET_DEFAULT_L1_CACHE_SIZE(val) EIGEN_DEFAULT_L1_CACHE_SIZE
@@ -77,6 +79,81 @@ const std::ptrdiff_t defaultL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(512 * 
 const std::ptrdiff_t defaultL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(512 * 1024);
 #endif
 
+#ifdef EIGEN_CUDA_ARCH
+#if EIGEN_CUDA_ARCH >= 1000
+// Blackwell
+//   - the L1 cache is configurable at runtime, with a minimum of 28 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 384 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(28 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(384 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif EIGEN_CUDA_ARCH >= 900
+// Hopper
+//   - the L1 cache is configurable at runtime, with a minimum of 28 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 64 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(28 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(64 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif EIGEN_CUDA_ARCH >= 890
+// Ada Lovelace
+//   - the L1 cache is configurable at runtime, with a minimum of 28 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 128 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(28 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(128 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif EIGEN_CUDA_ARCH >= 860
+// Ampere
+//   - the L1 cache is configurable at runtime, with a minimum of 28 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 64 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(28 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(64 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif EIGEN_CUDA_ARCH >= 800
+// Ampere (A100)
+//   - the L1 cache is configurable at runtime, with a minimum of 28 KB/SM
+//   - the L2 is                                                 320 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(28 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(320 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif EIGEN_CUDA_ARCH >= 700
+// Volta, Turing
+//   - the L1 cache is configurable at runtime, with a minimum of 32 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 64 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(32 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(64 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#else
+// Kepler, Maxwell, Pascal
+//   - the L1 cache is configurable at runtime, with a minimum of 16 KB/SM
+//   - the L2 cache depends on the actual card, with a minimum of 64 KB/SM
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(16 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(64 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#endif
+#elif defined(EIGEN_HIP_DEVICE_COMPILE)
+#if defined(__gfx90a__) || defined(__gfx940__) || defined(__gfx941__) || defined(__gfx942__)
+// CDNA2/CDNA3 (MI200/MI300 series)
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(16 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(256 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif defined(__gfx908__)
+// CDNA (MI100)
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(16 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(128 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__)
+// RDNA3 (Radeon RX 7000 / Radeon Pro W7000 series)
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(32 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(128 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#else
+// Older/unrecognized AMD GPU architectures (RDNA1/2, GCN, ...).
+const std::ptrdiff_t gpuL1CacheSize = EIGEN_SET_DEFAULT_L1_CACHE_SIZE(16 * 1024);
+const std::ptrdiff_t gpuL2CacheSize = EIGEN_SET_DEFAULT_L2_CACHE_SIZE(64 * 1024);
+const std::ptrdiff_t gpuL3CacheSize = EIGEN_SET_DEFAULT_L3_CACHE_SIZE(0);
+#endif
+#endif
+
 #undef EIGEN_SET_DEFAULT_L1_CACHE_SIZE
 #undef EIGEN_SET_DEFAULT_L2_CACHE_SIZE
 #undef EIGEN_SET_DEFAULT_L3_CACHE_SIZE
@@ -100,8 +177,9 @@ struct CacheSizes {
 };
 
 /** \internal */
-inline void manage_caching_sizes(Action action, std::ptrdiff_t* l1, std::ptrdiff_t* l2, std::ptrdiff_t* l3,
-                                 std::ptrdiff_t* l3_per_cpu = nullptr) {
+EIGEN_DEVICE_FUNC inline void manage_caching_sizes(Action action, std::ptrdiff_t* l1, std::ptrdiff_t* l2,
+                                                   std::ptrdiff_t* l3, std::ptrdiff_t* l3_per_cpu = nullptr) {
+#if !defined(EIGEN_GPU_COMPILE_PHASE)
   static CacheSizes m_cacheSizes;
 
   if (action == SetAction) {
@@ -120,6 +198,18 @@ inline void manage_caching_sizes(Action action, std::ptrdiff_t* l1, std::ptrdiff
   } else {
     eigen_internal_assert(false);
   }
+#else
+  // No OS to query on device; use the per-architecture GPU cache sizes
+  if (action == GetAction) {
+    eigen_internal_assert(l1 != 0 && l2 != 0);
+    *l1 = manage_caching_sizes_helper(gpuL1CacheSize, defaultL1CacheSize);
+    *l2 = manage_caching_sizes_helper(gpuL2CacheSize, defaultL2CacheSize);
+    *l3 = gpuL3CacheSize;
+    if (l3_per_cpu != nullptr) *l3_per_cpu = 0;
+  } else {
+    eigen_internal_assert(false);
+  }
+#endif
 }
 
 /* Helper for computeProductBlockingSizes.
@@ -156,16 +246,17 @@ struct gebp_kernel_overwrites<Gebp, std::enable_if_t<Gebp::CanOverwrite>> : std:
 // Whether an overwriting kernel should overwrite a rows x cols x depth product rather than have the driver zero the
 // result first: Gebp::overwrite_pays where the kernel declares it, true otherwise.
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(int, Index rows, Index cols, Index depth,
-                                                  decltype(Gebp::overwrite_pays(rows, cols, depth))* = nullptr) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(int, Index rows, Index cols, Index depth,
+                                                                    decltype(Gebp::overwrite_pays(rows, cols,
+                                                                                                  depth))* = nullptr) {
   return Gebp::overwrite_pays(rows, cols, depth);
 }
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(long, Index, Index, Index) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays_impl(long, Index, Index, Index) {
   return true;
 }
 template <typename Gebp, typename Index>
-EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays(Index rows, Index cols, Index depth) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool gebp_overwrite_pays(Index rows, Index cols, Index depth) {
   return gebp_overwrite_pays_impl<Gebp>(0, rows, cols, depth);
 }
 
@@ -257,8 +348,8 @@ void evaluateProductBlockingSizesHeuristicForSme(Index& k, Index& m, Index& n) {
 // After reserving the result tile, both panels share the same depth. Budget per depth step
 // so neither panel's full byte count has to fit in Index, even for overlapping input columns.
 template <typename FixedScalar, typename PanelScalar, typename Index>
-EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::size_t result_bytes, Index depth,
-                                              Index fixed_width) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::size_t result_bytes,
+                                                                Index depth, Index fixed_width) {
   if (cache_bytes <= 0 || depth <= 0 || static_cast<std::size_t>(cache_bytes) <= result_bytes) return 0;
   using Size = std::common_type_t<std::size_t, Index>;
   const Size budget = (static_cast<Size>(cache_bytes) - result_bytes) / static_cast<Size>(depth);
@@ -269,7 +360,7 @@ EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::s
 }
 
 template <typename LhsScalar, typename RhsScalar, int KcFactor, typename Index>
-void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index num_threads = 1) {
+EIGEN_DEVICE_FUNC void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index num_threads = 1) {
   using Traits = gebp_traits<LhsScalar, RhsScalar>;
 
   // Explanations:
@@ -489,7 +580,7 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
 }
 
 template <typename Index>
-inline bool useSpecificBlockingSizes(Index& k, Index& m, Index& n) {
+EIGEN_DEVICE_FUNC inline bool useSpecificBlockingSizes(Index& k, Index& m, Index& n) {
 #ifdef EIGEN_TEST_SPECIFIC_BLOCKING_SIZES
   if (EIGEN_TEST_SPECIFIC_BLOCKING_SIZES) {
     k = numext::mini<Index>(k, EIGEN_TEST_SPECIFIC_BLOCKING_SIZE_K);
@@ -527,7 +618,7 @@ inline bool useSpecificBlockingSizes(Index& k, Index& m, Index& n) {
  * \sa setCpuCacheSizes */
 
 template <typename LhsScalar, typename RhsScalar, int KcFactor, typename Index>
-void computeProductBlockingSizes(Index& k, Index& m, Index& n, Index num_threads = 1) {
+EIGEN_DEVICE_FUNC void computeProductBlockingSizes(Index& k, Index& m, Index& n, Index num_threads = 1) {
   if (!useSpecificBlockingSizes(k, m, n)) {
     evaluateProductBlockingSizesHeuristic<LhsScalar, RhsScalar, KcFactor, Index>(k, m, n, num_threads);
   }
@@ -543,7 +634,7 @@ void computeProductBlockingSizes(Index& k, Index& m, Index& n, Index num_threads
 }
 
 template <typename LhsScalar, typename RhsScalar, typename Index>
-inline void computeProductBlockingSizes(Index& k, Index& m, Index& n, Index num_threads = 1) {
+EIGEN_DEVICE_FUNC inline void computeProductBlockingSizes(Index& k, Index& m, Index& n, Index num_threads = 1) {
   computeProductBlockingSizes<LhsScalar, RhsScalar, 1, Index>(k, m, n, num_threads);
 }
 
@@ -661,39 +752,42 @@ class gebp_traits {
   using RhsPacketx4 = QuadPacket<RhsPacket>;
   using AccPacket = ResPacket;
 
-  EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
     dest = pset1<RhsPacketType>(*b);
   }
 
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
     auto* packets = dest.data();
     pbroadcast4(b, packets[0], packets[1], packets[2], packets[3]);
   }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
     loadRhs(b, dest);
   }
 
-  EIGEN_ALWAYS_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
-  EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const { dest = ploadquad<RhsPacket>(b); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const {
+    dest = ploadquad<RhsPacket>(b);
+  }
 
   template <typename LhsPacketType>
-  EIGEN_ALWAYS_INLINE void loadLhs(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void loadLhs(const LhsScalar* a, LhsPacketType& dest) const {
     dest = pload<LhsPacketType>(a);
   }
 
   template <typename LhsPacketType>
-  EIGEN_ALWAYS_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
     dest = ploadu<LhsPacketType>(a);
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c, LaneIdType) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b,
+                                                         AccPacketType& c, LaneIdType) {
     conj_helper<LhsPacketType, RhsPacketType, ConjLhs, ConjRhs> cj;
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     c = cj.pmadd(a, b, c);
@@ -704,17 +798,18 @@ class gebp_traits {
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
-  EIGEN_STRONG_INLINE void acc(const AccPacket& c, const ResPacket& alpha, ResPacket& r) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const AccPacket& c, const ResPacket& alpha, ResPacket& r) const {
     r = pmadd(c, alpha, r);
   }
 
   template <typename ResPacketHalf>
-  EIGEN_STRONG_INLINE void acc(const ResPacketHalf& c, const ResPacketHalf& alpha, ResPacketHalf& r) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const ResPacketHalf& c, const ResPacketHalf& alpha,
+                                                 ResPacketHalf& r) const {
     r = pmadd(c, alpha, r);
   }
 };
@@ -760,55 +855,59 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
 
   using AccPacket = ResPacket;
 
-  EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
     dest = pset1<RhsPacketType>(*b);
   }
 
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
     pbroadcast4(b, dest[0], dest[1], dest[2], dest[3]);
   }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
-  EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const {
     loadRhsQuad_impl(b, dest, bool_constant<RhsPacketSize == 16>());
   }
 
-  EIGEN_STRONG_INLINE void loadRhsQuad_impl(const RhsScalar* b, RhsPacket& dest, const std::true_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad_impl(const RhsScalar* b, RhsPacket& dest,
+                                                              const std::true_type&) const {
     // FIXME: replace with a dedicated ploadheight operation for more efficient quad loading.
     RhsScalar tmp[4] = {b[0], b[0], b[1], b[1]};
     dest = ploadquad<RhsPacket>(tmp);
   }
 
-  EIGEN_STRONG_INLINE void loadRhsQuad_impl(const RhsScalar* b, RhsPacket& dest, const std::false_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad_impl(const RhsScalar* b, RhsPacket& dest,
+                                                              const std::false_type&) const {
     eigen_internal_assert(RhsPacketSize <= 8);
     dest = pset1<RhsPacket>(*b);
   }
 
-  EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const { dest = pload<LhsPacket>(a); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const {
+    dest = pload<LhsPacket>(a);
+  }
 
   template <typename LhsPacketType>
-  EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
     dest = ploadu<LhsPacketType>(a);
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                const LaneIdType&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                                  const LaneIdType&) const {
     madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType>
-  EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                     const std::true_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                                       const std::true_type&) const {
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     // Conjugation is deferred to acc().
     conj_helper<LhsPacketType, RhsPacketType, false, false> cj;
@@ -818,19 +917,20 @@ class gebp_traits<std::complex<RealScalar>, RealScalar, ConjLhs_, false, Arch, P
 #endif
   }
 
-  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
-                                     const std::false_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
+                                                       const std::false_type&) const {
     c += a * b;
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
-  EIGEN_STRONG_INLINE void acc(const AccPacketType& c, const ResPacketType& alpha, ResPacketType& r) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const AccPacketType& c, const ResPacketType& alpha,
+                                                 ResPacketType& r) const {
     conj_helper<ResPacketType, ResPacketType, ConjLhs, false> cj;
     r = cj.pmadd(c, alpha, r);
   }
@@ -848,7 +948,7 @@ template <typename Packet>
 struct is_double_packet<DoublePacket<Packet>> : std::true_type {};
 
 template <typename Packet>
-DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Packet>& b) {
+EIGEN_DEVICE_FUNC DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Packet>& b) {
   DoublePacket<Packet> res;
   res.first = padd(a.first, b.first);
   res.second = padd(a.second, b.second);
@@ -856,14 +956,14 @@ DoublePacket<Packet> padd(const DoublePacket<Packet>& a, const DoublePacket<Pack
 }
 
 template <typename Packet, std::enable_if_t<unpacket_traits<Packet>::size <= 8, int> = 0>
-const DoublePacket<Packet>& predux_half(const DoublePacket<Packet>& a) {
+EIGEN_DEVICE_FUNC const DoublePacket<Packet>& predux_half(const DoublePacket<Packet>& a) {
   return a;
 }
 
 template <typename Packet, std::enable_if_t<unpacket_traits<Packet>::size >= 16 &&
                                                 !NumTraits<typename unpacket_traits<Packet>::type>::IsComplex,
                                             int> = 0>
-DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePacket<Packet>& a) {
+EIGEN_DEVICE_FUNC DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePacket<Packet>& a) {
   // Workaround: reduce real packets to half size by reinterpreting as complex.
   DoublePacket<typename unpacket_traits<Packet>::half> res;
   using Cplx = std::complex<typename unpacket_traits<Packet>::type>;
@@ -875,7 +975,7 @@ DoublePacket<typename unpacket_traits<Packet>::half> predux_half(const DoublePac
 
 // same here, "quad" actually means "8" in terms of real coefficients
 template <typename Scalar, typename RealPacket, std::enable_if_t<unpacket_traits<RealPacket>::size <= 8, int> = 0>
-void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
+EIGEN_DEVICE_FUNC void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
   dest.first = pset1<RealPacket>(numext::real(*b));
   dest.second = pset1<RealPacket>(numext::imag(*b));
 }
@@ -885,7 +985,7 @@ void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
 // listed twice. Sized off N rather than a fixed 16: SVE reaches 32 real lanes
 // at VL=1024 and 64 at VL=2048, which no fixed overload covers.
 template <typename Scalar, typename RealPacket, std::enable_if_t<(unpacket_traits<RealPacket>::size > 8), int> = 0>
-void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
+EIGEN_DEVICE_FUNC void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   constexpr int kQuads = unpacket_traits<RealPacket>::size / 4;
   RealScalar r[kQuads], i[kQuads];
@@ -950,24 +1050,26 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
   // this actually holds 8 packets!
   using RhsPacketx4 = QuadPacket<RhsPacket>;
 
-  EIGEN_STRONG_INLINE void initAcc(Scalar& p) const { p = Scalar(0); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initAcc(Scalar& p) const { p = Scalar(0); }
 
-  EIGEN_STRONG_INLINE void initAcc(DoublePacketType& p) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initAcc(DoublePacketType& p) const {
     p.first = pset1<RealPacket>(RealScalar(0));
     p.second = pset1<RealPacket>(RealScalar(0));
   }
 
   // Scalar path
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, ScalarPacket& dest) const { dest = pset1<ScalarPacket>(*b); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, ScalarPacket& dest) const {
+    dest = pset1<ScalarPacket>(*b);
+  }
 
   // Vectorized path
   template <typename RealPacketType>
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, DoublePacket<RealPacketType>& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, DoublePacket<RealPacketType>& dest) const {
     dest.first = pset1<RealPacketType>(numext::real(*b));
     dest.second = pset1<RealPacketType>(numext::imag(*b));
   }
 
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
     loadRhs(b, dest[0]);
     loadRhs(b + 1, dest[1]);
     loadRhs(b + 2, dest[2]);
@@ -975,54 +1077,61 @@ class gebp_traits<std::complex<RealScalar>, std::complex<RealScalar>, ConjLhs_, 
   }
 
   // Scalar path
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, ScalarPacket& dest) const { loadRhs(b, dest); }
-
-  // Vectorized path
-  template <typename RealPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, DoublePacket<RealPacketType>& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, ScalarPacket& dest) const {
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  // Vectorized path
+  template <typename RealPacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, DoublePacket<RealPacketType>& dest) const {
+    loadRhs(b, dest);
+  }
 
-  EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, ResPacket& dest) const { loadRhs(b, dest); }
-  EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, DoublePacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, ResPacket& dest) const {
+    loadRhs(b, dest);
+  }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, DoublePacketType& dest) const {
     loadQuadToDoublePacket(b, dest);
   }
 
   // nothing special here
-  EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const {
     dest = pload<LhsPacket>((const typename unpacket_traits<LhsPacket>::type*)(a));
   }
 
   template <typename LhsPacketType>
-  EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
     dest = ploadu<LhsPacketType>((const typename unpacket_traits<LhsPacketType>::type*)(a));
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename ResPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE std::enable_if_t<!std::is_same<RhsPacketType, RhsPacketx4>::value> madd(
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::enable_if_t<!std::is_same<RhsPacketType, RhsPacketx4>::value> madd(
       const LhsPacketType& a, const RhsPacketType& b, DoublePacket<ResPacketType>& c, const LaneIdType&) const {
     c.first = pmadd(a, b.first, c.first);
     c.second = pmadd(a, b.second, c.second);
   }
 
   template <typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacket& a, const RhsPacket& b, ResPacket& c, const LaneIdType&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacket& a, const RhsPacket& b, ResPacket& c,
+                                                  const LaneIdType&) const {
     c = cj.pmadd(a, b, c);
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
-  EIGEN_STRONG_INLINE void acc(const Scalar& c, const Scalar& alpha, Scalar& r) const { r += alpha * c; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const Scalar& c, const Scalar& alpha, Scalar& r) const {
+    r += alpha * c;
+  }
 
   template <typename RealPacketType, typename ResPacketType>
-  EIGEN_STRONG_INLINE void acc(const DoublePacket<RealPacketType>& c, const ResPacketType& alpha,
-                               ResPacketType& r) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const DoublePacket<RealPacketType>& c, const ResPacketType& alpha,
+                                                 ResPacketType& r) const {
     // assemble c
     ResPacketType tmp;
     EIGEN_IF_CONSTEXPR ((!ConjLhs) && (!ConjRhs)) {
@@ -1089,42 +1198,46 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
   using RhsPacketx4 = QuadPacket<RhsPacket>;
   using AccPacket = ResPacket;
 
-  EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void initAcc(AccPacket& p) const { p = pset1<ResPacket>(ResScalar(0)); }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketType& dest) const {
     dest = pset1<RhsPacketType>(*b);
   }
 
-  EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhs(const RhsScalar* b, RhsPacketx4& dest) const {
     pbroadcast4(b, dest[0], dest[1], dest[2], dest[3]);
   }
 
   template <typename RhsPacketType>
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar* b, RhsPacketType& dest) const {
     loadRhs(b, dest);
   }
 
-  EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void updateRhs(const RhsScalar*, RhsPacketx4&) const {}
 
-  EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const { dest = ploaddup<LhsPacket>(a); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhs(const LhsScalar* a, LhsPacket& dest) const {
+    dest = ploaddup<LhsPacket>(a);
+  }
 
-  EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const { dest = ploadquad<RhsPacket>(b); }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadRhsQuad(const RhsScalar* b, RhsPacket& dest) const {
+    dest = ploadquad<RhsPacket>(b);
+  }
 
   template <typename LhsPacketType>
-  EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void loadLhsUnaligned(const LhsScalar* a, LhsPacketType& dest) const {
     dest = ploaddup<LhsPacketType>(a);
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                const LaneIdType&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                                  const LaneIdType&) const {
     madd_impl(a, b, c, bool_constant<Vectorizable>());
   }
 
   template <typename LhsPacketType, typename RhsPacketType, typename AccPacketType>
-  EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
-                                     const std::true_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd_impl(const LhsPacketType& a, const RhsPacketType& b, AccPacketType& c,
+                                                       const std::true_type&) const {
 #ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
     // Conjugation is deferred to acc().
     conj_helper<LhsPacketType, RhsPacketType, false, false> cj;
@@ -1134,19 +1247,20 @@ class gebp_traits<RealScalar, std::complex<RealScalar>, false, ConjRhs_, Arch, P
 #endif
   }
 
-  EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
-                                     const std::false_type&) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd_impl(const LhsScalar& a, const RhsScalar& b, ResScalar& c,
+                                                       const std::false_type&) const {
     c += a * b;
   }
 
   template <typename LhsPacketType, typename AccPacketType, typename LaneIdType>
-  EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
-                                const LaneIdType& lane) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void madd(const LhsPacketType& a, const RhsPacketx4& b, AccPacketType& c,
+                                                  const LaneIdType& lane) const {
     madd(a, std::get<LaneIdType::value>(b), c, lane);
   }
 
   template <typename ResPacketType, typename AccPacketType>
-  EIGEN_STRONG_INLINE void acc(const AccPacketType& c, const ResPacketType& alpha, ResPacketType& r) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void acc(const AccPacketType& c, const ResPacketType& alpha,
+                                                 ResPacketType& r) const {
     conj_helper<ResPacketType, ResPacketType, false, ConjRhs> cj;
     r = cj.pmadd(alpha, c, r);
   }
@@ -1214,45 +1328,49 @@ struct gebp_kernel {
   // into a zeroed result does (see gebp_overwritable_scalar for the scalars that holds for).
   static constexpr bool CanOverwrite = gebp_overwritable_scalar<ResScalar>::value;
 
-  EIGEN_STRONG_INLINE void operator()(const DataMapper& res, const LhsScalar* blockA, const RhsScalar* blockB,
-                                      Index rows, Index depth, Index cols, ResScalar alpha, Index strideA = -1,
-                                      Index strideB = -1, Index offsetA = 0, Index offsetB = 0) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void operator()(const DataMapper& res, const LhsScalar* blockA,
+                                                        const RhsScalar* blockB, Index rows, Index depth, Index cols,
+                                                        ResScalar alpha, Index strideA = -1, Index strideB = -1,
+                                                        Index offsetA = 0, Index offsetB = 0) const {
     run(false, res, blockA, blockB, rows, depth, cols, alpha, strideA, strideB, offsetA, offsetB);
   }
   // C = alpha * A' * B' over the block, whatever C held (see gebp_overwrite_t).
-  EIGEN_STRONG_INLINE void operator()(gebp_overwrite_t, const DataMapper& res, const LhsScalar* blockA,
-                                      const RhsScalar* blockB, Index rows, Index depth, Index cols, ResScalar alpha,
-                                      Index strideA = -1, Index strideB = -1, Index offsetA = 0,
-                                      Index offsetB = 0) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void operator()(gebp_overwrite_t, const DataMapper& res,
+                                                        const LhsScalar* blockA, const RhsScalar* blockB, Index rows,
+                                                        Index depth, Index cols, ResScalar alpha, Index strideA = -1,
+                                                        Index strideB = -1, Index offsetA = 0,
+                                                        Index offsetB = 0) const {
     run(true, res, blockA, blockB, rows, depth, cols, alpha, strideA, strideB, offsetA, offsetB);
   }
 
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
-  EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res, const LhsScalar* blockA,
-                                                 const RhsScalar* blockB, Index rows, Index depth, Index cols,
-                                                 ResScalar alpha, Index strideA, Index strideB, Index offsetA,
-                                                 Index offsetB) const;
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(bool overwrite, const DataMapper& res,
+                                                                   const LhsScalar* blockA, const RhsScalar* blockB,
+                                                                   Index rows, Index depth, Index cols, ResScalar alpha,
+                                                                   Index strideA, Index strideB, Index offsetA,
+                                                                   Index offsetB) const;
 };
 
 // One scalar result, alpha * c: added to the destination, or, overwriting, assigned as the sum onto zero that
 // accumulating into a zeroed destination computes. A scalar that cannot overwrite (CanOverwrite) takes an overload
 // without the overwriting form, so that accumulation asks of it only the `dst += alpha * c` it always did.
 template <typename ResScalar, typename Alpha, typename Acc>
-EIGEN_ALWAYS_INLINE void gebp_store_scalar_impl(std::false_type, bool, ResScalar& dst, const Alpha& alpha,
-                                                const Acc& c) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_store_scalar_impl(std::false_type, bool, ResScalar& dst,
+                                                                  const Alpha& alpha, const Acc& c) {
   dst += alpha * c;
 }
 template <typename ResScalar, typename Alpha, typename Acc>
-EIGEN_ALWAYS_INLINE void gebp_store_scalar_impl(std::true_type, bool overwrite, ResScalar& dst, const Alpha& alpha,
-                                                const Acc& c) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_store_scalar_impl(std::true_type, bool overwrite, ResScalar& dst,
+                                                                  const Alpha& alpha, const Acc& c) {
   if (overwrite)
     dst = ResScalar(0) + alpha * c;
   else
     dst += alpha * c;
 }
 template <bool CanOverwrite, typename ResScalar, typename Alpha, typename Acc>
-EIGEN_ALWAYS_INLINE void gebp_store_scalar(bool overwrite, ResScalar& dst, const Alpha& alpha, const Acc& c) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_store_scalar(bool overwrite, ResScalar& dst, const Alpha& alpha,
+                                                             const Acc& c) {
   gebp_store_scalar_impl(bool_constant<CanOverwrite>(), overwrite, dst, alpha, c);
 }
 
@@ -1270,9 +1388,10 @@ struct last_row_process_16_packets {
   using SResPacket = typename SwappedTraits::ResPacket;
   using SAccPacket = typename SwappedTraits::AccPacket;
 
-  EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits, const LhsScalar* blA,
-                                      const RhsScalar* blB, Index depth, const Index endk, Index i, Index j2,
-                                      ResScalar alpha, SAccPacket& C0, bool overwrite = false) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits,
+                                                        const LhsScalar* blA, const RhsScalar* blB, Index depth,
+                                                        const Index endk, Index i, Index j2, ResScalar alpha,
+                                                        SAccPacket& C0, bool overwrite = false) const {
     EIGEN_UNUSED_VARIABLE(overwrite);
     EIGEN_UNUSED_VARIABLE(res);
     EIGEN_UNUSED_VARIABLE(straits);
@@ -1299,9 +1418,10 @@ struct last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, 
   using SResPacket = typename SwappedTraits::ResPacket;
   using SAccPacket = typename SwappedTraits::AccPacket;
 
-  EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits, const LhsScalar* blA,
-                                      const RhsScalar* blB, Index depth, const Index endk, Index i, Index j2,
-                                      ResScalar alpha, SAccPacket& C0, bool overwrite = false) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void operator()(const DataMapper& res, SwappedTraits& straits,
+                                                        const LhsScalar* blA, const RhsScalar* blB, Index depth,
+                                                        const Index endk, Index i, Index j2, ResScalar alpha,
+                                                        SAccPacket& C0, bool overwrite = false) const {
     using SResPacketQuarter = typename unpacket_traits<typename unpacket_traits<SResPacket>::half>::half;
     using SLhsPacketQuarter = typename unpacket_traits<typename unpacket_traits<SLhsPacket>::half>::half;
     using SRhsPacketQuarter = typename unpacket_traits<typename unpacket_traits<SRhsPacket>::half>::half;
@@ -1320,7 +1440,7 @@ struct last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, 
         SRhsPacketQuarter b0;
         straits.loadLhsUnaligned(blB, a0);
         straits.loadRhs(blA, b0);
-        straits.madd(a0, b0, c0, fix<0>);
+        straits.madd(a0, b0, c0, internal::FixedInt<0>());
         blB += SwappedTraits::LhsProgress / 4;
         blA += 1;
       }
@@ -1342,27 +1462,28 @@ struct gebp_rhs_cols;
 template <int J, int MrPackets, int NrCols>
 struct gebp_rhs_cols<J, MrPackets, NrCols, false> {
   template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename AccArray, typename RhsScalar>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const RhsScalar*, Index, LhsArray&, RhsPanelType&, AccArray&) {}
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const RhsScalar*, Index, LhsArray&, RhsPanelType&,
+                                                        AccArray&) {}
 };
 
 // Active case: J < NrCols.
 template <int J, int MrPackets, int NrCols>
 struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
   template <typename Traits, typename Packet>
-  static EIGEN_ALWAYS_INLINE
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE
       std::enable_if_t<std::is_same<Traits, typename Traits::GenericMaddTraits>::value, const Packet&>
       select_rhs(const QuadPacket<Packet>& panel, int) {
     return std::get<J % 4>(panel);
   }
 
   template <typename Traits, typename Panel>
-  static EIGEN_ALWAYS_INLINE const Panel& select_rhs(const Panel& panel, long) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE const Panel& select_rhs(const Panel& panel, long) {
     return panel;
   }
 
   template <typename GEBPTraits, typename LhsArray, typename RhsPanelType, typename AccArray, typename RhsScalar>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset, LhsArray& A,
-                                      RhsPanelType& rhs_panel, AccArray& C) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const RhsScalar* blB, Index rhs_offset,
+                                                        LhsArray& A, RhsPanelType& rhs_panel, AccArray& C) {
     constexpr int lane = J % 4;
     EIGEN_IF_CONSTEXPR (lane == 0)
       traits.loadRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
@@ -1370,9 +1491,9 @@ struct gebp_rhs_cols<J, MrPackets, NrCols, true> {
       traits.updateRhs(blB + (J + rhs_offset) * GEBPTraits::RhsProgress, rhs_panel);
 
     const auto& rhs = select_rhs<GEBPTraits>(rhs_panel, 0);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], fix<lane>);
-    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], fix<lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], rhs, C[J + 0 * NrCols], internal::FixedInt<lane>());
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], rhs, C[J + 1 * NrCols], internal::FixedInt<lane>());
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], rhs, C[J + 2 * NrCols], internal::FixedInt<lane>());
 
     gebp_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, blB, rhs_offset, A, rhs_panel, C);
   }
@@ -1395,8 +1516,9 @@ template <int K, int MrPackets, int NrCols>
 struct gebp_micro_step {
   template <typename GEBPTraits, typename LhsScalar_, typename RhsScalar_, typename LhsArray, typename RhsPanelType,
             typename AccArray>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA, const RhsScalar_* blB, LhsArray& A,
-                                      RhsPanelType& rhs_panel, AccArray& C) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA,
+                                                        const RhsScalar_* blB, LhsArray& A, RhsPanelType& rhs_panel,
+                                                        AccArray& C) {
     constexpr int LhsProg = GEBPTraits::LhsProgress;
 
     EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.loadLhs(&blA[(0 + MrPackets * K) * LhsProg], A[0]);
@@ -1432,7 +1554,7 @@ struct gebp_micro_step {
 // ARM64 NEON: pin 3 LHS packets in vector registers.
 // Old GCC (< 9) misallocates registers for 3-packet paths without this hint.
 template <int MrPackets, typename GEBPTraits_, typename FullLhsPacket_, typename LhsArray_>
-EIGEN_ALWAYS_INLINE void gebp_neon_3p_workaround(LhsArray_& A) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_neon_3p_workaround(LhsArray_& A) {
 #if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON) && EIGEN_GNUC_STRICT_LESS_THAN(9, 0, 0)
   using LhsElement = std::remove_all_extents_t<std::remove_reference_t<LhsArray_>>;
   constexpr bool apply = GEBPTraits_::Vectorizable && MrPackets == 3 && std::is_same<LhsElement, FullLhsPacket_>::value;
@@ -1449,7 +1571,7 @@ EIGEN_ALWAYS_INLINE void gebp_neon_3p_workaround(LhsArray_& A) {
 // C++14: pin LHS packets with relaxed "+x,m" (memory fallback for non-SSE types).
 template <int MrPackets, int NrCols, typename GEBPTraits_, typename FullLhsPacket_, typename LhsArray_,
           typename AccArray_>
-EIGEN_ALWAYS_INLINE void gebp_sse_spilling_workaround(LhsArray_& A, AccArray_& ACC) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_sse_spilling_workaround(LhsArray_& A, AccArray_& ACC) {
   EIGEN_UNUSED_VARIABLE(A);
   EIGEN_UNUSED_VARIABLE(ACC);
 #if EIGEN_GNUC_STRICT_AT_LEAST(6, 0, 0) && defined(EIGEN_VECTORIZE_SSE)
@@ -1480,7 +1602,8 @@ EIGEN_ALWAYS_INLINE void gebp_sse_spilling_workaround(LhsArray_& A, AccArray_& A
 // packets instead, which are off those chains. 32-bit x86 has 8 ymm registers, so its accumulators spill anyway and
 // pinning only adds stack traffic. A barrier sends a class through memory, so complex packets are pinned through their
 // vector member. Not Packet8i: its madd needs a 17th register, and pinning made rare stack layouts up to 2.8x slower.
-#if EIGEN_COMP_CLANG && EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_AVX) && !defined(EIGEN_VECTORIZE_AVX512)
+#if EIGEN_COMP_CLANG && EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_AVX) && !defined(EIGEN_VECTORIZE_AVX512) && \
+    !defined(EIGEN_GPU_COMPILE_PHASE)
 #define EIGEN_GEBP_AVX_CLANG_PIN_ACCUMULATORS
 template <typename Packet>
 EIGEN_ALWAYS_INLINE void gebp_avx_clang_pin_accumulator(Packet& x) {
@@ -1490,7 +1613,7 @@ EIGEN_ALWAYS_INLINE void gebp_avx_clang_pin_accumulator(Packet4cf& x) { pbarrier
 EIGEN_ALWAYS_INLINE void gebp_avx_clang_pin_accumulator(Packet2cd& x) { pbarrier(x.v); }
 #endif
 template <int MrPackets, int NrCols, typename GEBPTraits_, typename FullLhsPacket_, typename AccArray_>
-EIGEN_ALWAYS_INLINE void gebp_avx_clang_spilling_workaround(AccArray_& ACC) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_avx_clang_spilling_workaround(AccArray_& ACC) {
   EIGEN_UNUSED_VARIABLE(ACC);
 #ifdef EIGEN_GEBP_AVX_CLANG_PIN_ACCUMULATORS
   using AccElement = std::decay_t<decltype(ACC[0])>;
@@ -1530,9 +1653,9 @@ struct gebp_peeled_loop {
             std::enable_if_t<MrPackets == 2 && NrCols == 4 && has_native_packet_scalar_product<Packet>::value &&
                                  std::is_same<Scalar, typename unpacket_traits<Packet>::type>::value,
                              int> = 0>
-  static EIGEN_ALWAYS_INLINE void run(gebp_traits<Scalar, Scalar, false, false, Arch, GEBPPacketFull>&,
-                                      const Scalar* blA, const Scalar* blB, LhsArray&, QuadPacket<Packet>&, AccArray& C,
-                                      AccArrayD&) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(
+      gebp_traits<Scalar, Scalar, false, false, Arch, GEBPPacketFull>&, const Scalar* blA, const Scalar* blB, LhsArray&,
+      QuadPacket<Packet>&, AccArray& C, AccArrayD&) {
     constexpr int width = unpacket_traits<Packet>::size;
     Packet lo0 = C[0], hi0 = C[4];
     Packet lo1 = C[1], hi1 = C[5];
@@ -1581,8 +1704,9 @@ struct gebp_peeled_loop {
 
   template <typename FullLhsPacket, typename GEBPTraits, typename LhsScalar_, typename RhsScalar_, typename LhsArray,
             typename RhsPanelType, typename AccArray, typename AccArrayD>
-  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA, const RhsScalar_* blB, LhsArray& A,
-                                      RhsPanelType& rhs_panel, AccArray& C, AccArrayD& D) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const LhsScalar_* blA,
+                                                        const RhsScalar_* blB, LhsArray& A, RhsPanelType& rhs_panel,
+                                                        AccArray& C, AccArrayD& D) {
     constexpr bool use_double_accum = gebp_use_double_accum<typename GEBPTraits::AccPacket, MrPackets, NrCols>::value;
 
     // Prefetch for 4-col paths
@@ -1628,11 +1752,12 @@ struct gebp_peeled_loop {
 // Accumulator layout: C[j + p * NrCols] for column j, LHS packet p.
 template <int MrPackets, int NrCols, typename GEBPTraits, typename LhsScalar_, typename RhsScalar_, typename ResScalar_,
           typename Index_, typename DataMapper_, typename LinearMapper_, typename FullLhsPacket>
-EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMapper_& res, const LhsScalar_* blockA,
-                                               const RhsScalar_* blockB, ResScalar_ alpha, Index_ i, Index_ j2,
-                                               Index_ depth, Index_ strideA, Index_ strideB, Index_ offsetA,
-                                               Index_ offsetB, int prefetch_res_offset, Index_ peeled_kc, int pk,
-                                               bool overwrite) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMapper_& res,
+                                                                 const LhsScalar_* blockA, const RhsScalar_* blockB,
+                                                                 ResScalar_ alpha, Index_ i, Index_ j2, Index_ depth,
+                                                                 Index_ strideA, Index_ strideB, Index_ offsetA,
+                                                                 Index_ offsetB, int prefetch_res_offset,
+                                                                 Index_ peeled_kc, int pk, bool overwrite) {
   using LhsPacketLocal = typename GEBPTraits::LhsPacket;
   using RhsPacketLocal = typename GEBPTraits::RhsPacket;
   using ResPacketLocal = typename GEBPTraits::ResPacket;
@@ -1981,7 +2106,7 @@ EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Sca
 #endif
 template <typename LhsScalar, typename RhsScalar, typename Index, typename DataMapper, int mr, int nr,
           bool ConjugateLhs, bool ConjugateRhs>
-EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void
 gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, ConjugateRhs>::run(
     bool overwrite_, const DataMapper& res, const LhsScalar* blockA, const RhsScalar* blockB, Index rows, Index depth,
     Index cols, ResScalar alpha, Index strideA, Index strideB, Index offsetA, Index offsetB) const {
@@ -2059,18 +2184,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-            micro_panel(fix<3>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<3>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-          micro_panel(fix<3>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<3>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += 3 * LhsProgress) {
-          micro_panel(fix<3>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<3>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2084,18 +2209,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-            micro_panel(fix<2>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<2>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-          micro_panel(fix<2>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<2>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += 2 * LhsProgress) {
-          micro_panel(fix<2>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<2>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2107,14 +2232,14 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
     for (Index i = peeled_mc2; i < peeled_mc1; i += LhsProgress) {
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
-          micro_panel(fix<1>, fix<8>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<8>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
-        micro_panel(fix<1>, fix<4>, traits, i, j2);
+        micro_panel(internal::FixedInt<1>(), internal::FixedInt<4>(), traits, i, j2);
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
-        micro_panel(fix<1>, fix<1>, traits, i, j2);
+        micro_panel(internal::FixedInt<1>(), internal::FixedInt<1>(), traits, i, j2);
       }
     }
   } else EIGEN_IF_CONSTEXPR (mr == 1 * Traits::LhsProgress) {
@@ -2126,18 +2251,18 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
       EIGEN_IF_CONSTEXPR (nr >= 8) {
         for (Index j2 = 0; j2 < packet_cols8; j2 += 8) {
           for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-            micro_panel(fix<1>, fix<8>, traits, i, j2);
+            micro_panel(internal::FixedInt<1>(), internal::FixedInt<8>(), traits, i, j2);
           }
         }
       }
       for (Index j2 = packet_cols8; j2 < packet_cols4; j2 += 4) {
         for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-          micro_panel(fix<1>, fix<4>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<4>(), traits, i, j2);
         }
       }
       for (Index j2 = packet_cols4; j2 < cols; j2++) {
         for (Index i = i1; i < actual_panel_end; i += LhsProgress) {
-          micro_panel(fix<1>, fix<1>, traits, i, j2);
+          micro_panel(internal::FixedInt<1>(), internal::FixedInt<1>(), traits, i, j2);
         }
       }
     }
@@ -2289,15 +2414,15 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadRhsQuad(blA + 0 * spk, B_0);
             straits.loadRhsQuad(blA + 1 * spk, B_1);
-            straits.madd(A0, B_0, C0, fix<0>);
-            straits.madd(A1, B_1, C1, fix<0>);
+            straits.madd(A0, B_0, C0, internal::FixedInt<0>());
+            straits.madd(A1, B_1, C1, internal::FixedInt<0>());
 
             straits.loadLhsUnaligned(blB + 2 * SwappedTraits::LhsProgress, A0);
             straits.loadLhsUnaligned(blB + 3 * SwappedTraits::LhsProgress, A1);
             straits.loadRhsQuad(blA + 2 * spk, B_0);
             straits.loadRhsQuad(blA + 3 * spk, B_1);
-            straits.madd(A0, B_0, C2, fix<0>);
-            straits.madd(A1, B_1, C3, fix<0>);
+            straits.madd(A0, B_0, C2, internal::FixedInt<0>());
+            straits.madd(A1, B_1, C3, internal::FixedInt<0>());
 
             blB += 4 * SwappedTraits::LhsProgress;
             blA += 4 * spk;
@@ -2309,7 +2434,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
             straits.loadLhsUnaligned(blB, A0);
             straits.loadRhsQuad(blA, B_0);
-            straits.madd(A0, B_0, C0, fix<0>);
+            straits.madd(A0, B_0, C0, internal::FixedInt<0>());
 
             blB += SwappedTraits::LhsProgress;
             blA += spk;
@@ -2335,7 +2460,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.loadLhsUnaligned(blB, a0);
               straits.loadRhs(blA, b0);
               SAccPacketHalf c0 = predux_half(C0);
-              straits.madd(a0, b0, c0, fix<0>);
+              straits.madd(a0, b0, c0, internal::FixedInt<0>());
               straits.acc(c0, alphav, R);
             } else {
               straits.acc(predux_half(C0), alphav, R);
@@ -2655,15 +2780,15 @@ template <typename Scalar, typename Index, typename DataMapper, int Pack1, int P
           bool PanelMode>
 struct gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, ColMajor, Conjugate, PanelMode> {
   using LinearMapper = typename DataMapper::LinearMapper;
-  EIGEN_DONT_INLINE void operator()(Scalar* blockA, const DataMapper& lhs, Index depth, Index rows, Index stride = 0,
-                                    Index offset = 0) const;
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void operator()(Scalar* blockA, const DataMapper& lhs, Index depth, Index rows,
+                                                      Index stride = 0, Index offset = 0) const;
 };
 
 template <typename Scalar, typename Index, typename DataMapper, int Pack1, int Pack2, typename Packet, bool Conjugate,
           bool PanelMode>
-EIGEN_DONT_INLINE void gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, ColMajor, Conjugate,
-                                     PanelMode>::operator()(Scalar* blockA, const DataMapper& lhs, Index depth,
-                                                            Index rows, Index stride, Index offset) const {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void
+gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, ColMajor, Conjugate, PanelMode>::operator()(
+    Scalar* blockA, const DataMapper& lhs, Index depth, Index rows, Index stride, Index offset) const {
   using HalfPacket = typename unpacket_traits<Packet>::half;
   using QuarterPacket = typename unpacket_traits<typename unpacket_traits<Packet>::half>::half;
   enum {
@@ -2813,15 +2938,15 @@ template <typename Scalar, typename Index, typename DataMapper, int Pack1, int P
           bool PanelMode>
 struct gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, RowMajor, Conjugate, PanelMode> {
   using LinearMapper = typename DataMapper::LinearMapper;
-  EIGEN_DONT_INLINE void operator()(Scalar* blockA, const DataMapper& lhs, Index depth, Index rows, Index stride = 0,
-                                    Index offset = 0) const;
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void operator()(Scalar* blockA, const DataMapper& lhs, Index depth, Index rows,
+                                                      Index stride = 0, Index offset = 0) const;
 };
 
 template <typename Scalar, typename Index, typename DataMapper, int Pack1, int Pack2, typename Packet, bool Conjugate,
           bool PanelMode>
-EIGEN_DONT_INLINE void gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, RowMajor, Conjugate,
-                                     PanelMode>::operator()(Scalar* blockA, const DataMapper& lhs, Index depth,
-                                                            Index rows, Index stride, Index offset) const {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void
+gemm_pack_lhs<Scalar, Index, DataMapper, Pack1, Pack2, Packet, RowMajor, Conjugate, PanelMode>::operator()(
+    Scalar* blockA, const DataMapper& lhs, Index depth, Index rows, Index stride, Index offset) const {
   using HalfPacket = typename unpacket_traits<Packet>::half;
   using QuarterPacket = typename unpacket_traits<typename unpacket_traits<Packet>::half>::half;
   enum {
@@ -2948,13 +3073,15 @@ struct gemm_pack_rhs<Scalar, Index, DataMapper, nr, ColMajor, Conjugate, PanelMo
   using Packet = typename packet_traits<Scalar>::type;
   using LinearMapper = typename DataMapper::LinearMapper;
   enum { PacketSize = packet_traits<Scalar>::size };
-  EIGEN_DONT_INLINE void operator()(Scalar* blockB, const DataMapper& rhs, Index depth, Index cols, Index stride = 0,
-                                    Index offset = 0) const;
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void operator()(Scalar* blockB, const DataMapper& rhs, Index depth, Index cols,
+                                                      Index stride = 0, Index offset = 0) const;
 };
 
 template <typename Scalar, typename Index, typename DataMapper, int nr, bool Conjugate, bool PanelMode>
-EIGEN_DONT_INLINE void gemm_pack_rhs<Scalar, Index, DataMapper, nr, ColMajor, Conjugate, PanelMode>::operator()(
-    Scalar* blockB, const DataMapper& rhs, Index depth, Index cols, Index stride, Index offset) const {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void gemm_pack_rhs<Scalar, Index, DataMapper, nr, ColMajor, Conjugate,
+                                                       PanelMode>::operator()(Scalar* blockB, const DataMapper& rhs,
+                                                                              Index depth, Index cols, Index stride,
+                                                                              Index offset) const {
   EIGEN_ASM_COMMENT("EIGEN PRODUCT PACK RHS COLMAJOR");
   EIGEN_UNUSED_VARIABLE(stride);
   EIGEN_UNUSED_VARIABLE(offset);
@@ -3150,8 +3277,8 @@ struct gemm_pack_rhs<Scalar, Index, DataMapper, nr, RowMajor, Conjugate, PanelMo
     HalfPacketSize = unpacket_traits<HalfPacket>::size,
     QuarterPacketSize = unpacket_traits<QuarterPacket>::size
   };
-  EIGEN_DONT_INLINE void operator()(Scalar* blockB, const DataMapper& rhs, Index depth, Index cols, Index stride = 0,
-                                    Index offset = 0) const {
+  EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void operator()(Scalar* blockB, const DataMapper& rhs, Index depth, Index cols,
+                                                      Index stride = 0, Index offset = 0) const {
     EIGEN_ASM_COMMENT("EIGEN PRODUCT PACK RHS ROWMAJOR");
     EIGEN_UNUSED_VARIABLE(stride);
     EIGEN_UNUSED_VARIABLE(offset);

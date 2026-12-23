@@ -18,6 +18,31 @@ namespace Eigen {
 
 namespace internal {
 
+template <int Mode, typename Mat, typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename Mat::Scalar selfadjoint_mat_coeff(const Mat& m, Index i, Index j) {
+  using Scalar = typename Mat::Scalar;
+  if ((Mode & SelfAdjoint) == 0) return Scalar(m(i, j));
+  if (i == j) return Scalar(numext::real(m(i, i)));
+  const bool stored = ((Mode & Upper) == Upper) ? (i < j) : (i > j);
+  return stored ? Scalar(m(i, j)) : Scalar(numext::conj(m(j, i)));
+}
+
+template <int LhsMode, int RhsMode, typename Lhs, typename Rhs, typename Dst>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void selfadjoint_matmat_device(const Lhs& a_lhs, const Rhs& a_rhs, Dst& dst,
+                                                                     const typename Dst::Scalar& alpha) {
+  using Scalar = typename Dst::Scalar;
+  const Index rows = a_lhs.rows();
+  const Index inner = a_lhs.cols();
+  const Index cols = a_rhs.cols();
+  for (Index i = 0; i < rows; ++i)
+    for (Index j = 0; j < cols; ++j) {
+      Scalar acc(0);
+      for (Index k = 0; k < inner; ++k)
+        acc += selfadjoint_mat_coeff<LhsMode>(a_lhs, i, k) * selfadjoint_mat_coeff<RhsMode>(a_rhs, k, j);
+      dst(i, j) += alpha * acc;
+    }
+}
+
 // pack a selfadjoint block diagonal for use with the gebp_kernel
 //
 // The panel-width schedule and depth-major layout must match gemm_pack_lhs:
@@ -395,7 +420,10 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
   };
 
   template <typename Dest>
-  static void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+    selfadjoint_matmat_device<LhsMode, RhsMode>(a_lhs, a_rhs, dst, alpha);
+#else
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(dst, a_lhs);
     EIGEN_INTERNAL_ASSERT_SAME_COLS(dst, a_rhs);
 
@@ -432,6 +460,7 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
                                              &dst.coeffRef(0, 0), dst.innerStride(), dst.outerStride(),  // result info
                                              actualAlpha, blocking                                       // alpha
     );
+#endif
   }
 };
 

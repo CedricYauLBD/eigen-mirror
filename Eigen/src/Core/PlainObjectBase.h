@@ -969,7 +969,7 @@ struct conservative_resize_like_impl {
 #else
   static constexpr bool MustInitializeAppended = false;
 #endif
-  static void run(DenseBase<Derived>& _this, Index rows, Index cols) {
+  EIGEN_DEVICE_FUNC static void run(DenseBase<Derived>& _this, Index rows, Index cols) {
     if (_this.rows() == rows && _this.cols() == cols) return;
     EIGEN_STATIC_ASSERT_DYNAMIC_SIZE(Derived)
 
@@ -990,7 +990,7 @@ struct conservative_resize_like_impl {
     _this.derived().swap(tmp);
   }
 
-  static void run(DenseBase<Derived>& _this, const DenseBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC static void run(DenseBase<Derived>& _this, const DenseBase<OtherDerived>& other) {
     if (_this.rows() == other.rows() && _this.cols() == other.cols()) return;
 
     // Note: Here is space for improvement. Basically, for conservativeResize(Index,Index),
@@ -1035,7 +1035,7 @@ struct conservative_resize_like_impl<Derived, OtherDerived, true>
   using Base::IsRelocatable;
   using Base::MustInitializeAppended;
 
-  static void run(DenseBase<Derived>& _this, Index rows, Index cols) {
+  EIGEN_DEVICE_FUNC static void run(DenseBase<Derived>& _this, Index rows, Index cols) {
     EIGEN_STATIC_ASSERT_DYNAMIC_SIZE(Derived)
     const Index size = Derived::RowsAtCompileTime == 1 ? cols : rows;
     eigen_assert((Derived::RowsAtCompileTime == 1 ? rows == 1 : cols == 1) &&
@@ -1043,7 +1043,7 @@ struct conservative_resize_like_impl<Derived, OtherDerived, true>
     run(_this, size);
   }
 
-  static void run(DenseBase<Derived>& _this, Index size) {
+  EIGEN_DEVICE_FUNC static void run(DenseBase<Derived>& _this, Index size) {
     eigen_assert(size >= 0 && "Invalid sizes when resizing a vector.");
     if (_this.size() == size) return;
     const Index new_rows = Derived::RowsAtCompileTime == 1 ? 1 : size;
@@ -1057,7 +1057,7 @@ struct conservative_resize_like_impl<Derived, OtherDerived, true>
     Base::run(_this.derived(), new_rows, new_cols);
   }
 
-  static void run(DenseBase<Derived>& _this, const DenseBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC static void run(DenseBase<Derived>& _this, const DenseBase<OtherDerived>& other) {
     if (_this.rows() == other.rows() && _this.cols() == other.cols()) return;
 
     const Index num_new_elements = other.size() - _this.size();

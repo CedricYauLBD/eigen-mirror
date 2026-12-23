@@ -173,9 +173,9 @@ struct IndexedViewHelper {
   static constexpr Index SizeAtCompileTime = array_size<Indices>::value;
   static constexpr Index IncrAtCompileTime = Undefined;
 
-  static constexpr Index first(const Indices& indices) { return static_cast<Index>(indices[0]); }
-  static constexpr Index size(const Indices& indices) { return index_list_size(indices); }
-  static constexpr Index incr(const Indices& /*indices*/) { return Undefined; }
+  EIGEN_DEVICE_FUNC static constexpr Index first(const Indices& indices) { return static_cast<Index>(indices[0]); }
+  EIGEN_DEVICE_FUNC static constexpr Index size(const Indices& indices) { return index_list_size(indices); }
+  EIGEN_DEVICE_FUNC static constexpr Index incr(const Indices& /*indices*/) { return Undefined; }
 };
 
 //--------------------------------------------------------------------------------

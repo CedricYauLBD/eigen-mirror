@@ -18,6 +18,27 @@ namespace Eigen {
 
 namespace internal {
 
+template <int UpLo, typename Mat, typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename Mat::Scalar selfadjoint_matvec_sym_coeff(const Mat& m, Index i,
+                                                                                        Index j) {
+  using Scalar = typename Mat::Scalar;
+  if (i == j) return Scalar(numext::real(m(i, i)));
+  const bool stored = ((UpLo & Upper) == Upper) ? (i < j) : (i > j);
+  return stored ? Scalar(m(i, j)) : Scalar(numext::conj(m(j, i)));
+}
+
+template <int UpLo, typename Lhs, typename Rhs, typename Dest>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void selfadjoint_matvec_device(const Lhs& lhs, const Rhs& rhs, Dest& dest,
+                                                                     const typename Dest::Scalar& alpha) {
+  using Scalar = typename Dest::Scalar;
+  const Index n = lhs.rows();
+  for (Index i = 0; i < n; ++i) {
+    Scalar acc(0);
+    for (Index j = 0; j < n; ++j) acc += selfadjoint_matvec_sym_coeff<UpLo>(lhs, i, j) * rhs(j);
+    dest(i) += alpha * acc;
+  }
+}
+
 /* Optimized selfadjoint matrix * vector product:
  * This algorithm processes 4 columns at once to reduce the number of
  * load/stores of the result vector by a factor of 4 compared to the
@@ -336,6 +357,9 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, true> {
 
   template <typename Dest>
   static EIGEN_DEVICE_FUNC void run(Dest& dest, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+    selfadjoint_matvec_device<LhsUpLo>(a_lhs, a_rhs, dest, alpha);
+#else
     using ResScalar = typename Dest::Scalar;
     using RhsScalar = typename Rhs::Scalar;
 
@@ -389,6 +413,7 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, true> {
     );
 
     internal::gemv_copy_destination<EvalToDest>(dest, actualDestPtr);
+#endif
   }
 };
 
@@ -398,7 +423,7 @@ struct selfadjoint_product_impl<Lhs, 0, true, Rhs, RhsMode, false> {
   enum { RhsUpLo = RhsMode & (Upper | Lower) };
 
   template <typename Dest>
-  static void run(Dest& dest, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(Dest& dest, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
     // let's simply transpose the product
     Transpose<Dest> destT(dest);
     selfadjoint_product_impl<Transpose<const Rhs>, int(RhsUpLo) == Upper ? Lower : Upper, false, Transpose<const Lhs>,

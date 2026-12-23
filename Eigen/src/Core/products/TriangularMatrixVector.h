@@ -18,6 +18,31 @@ namespace Eigen {
 
 namespace internal {
 
+template <int Mode, typename Lhs, typename Rhs, typename Dest>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void triangular_matvec_device(const Lhs& lhs, const Rhs& rhs, Dest& dest,
+                                                                    const typename Dest::Scalar& alpha) {
+  using Scalar = typename Dest::Scalar;
+  constexpr bool IsLower = (Mode & Lower) == Lower;
+  constexpr bool HasUnitDiag = (Mode & UnitDiag) == UnitDiag;
+  constexpr bool HasZeroDiag = (Mode & ZeroDiag) == ZeroDiag;
+  const Index rows = lhs.rows();
+  const Index cols = lhs.cols();
+  for (Index i = 0; i < rows; ++i) {
+    Scalar acc(0);
+    const Index jbegin = IsLower ? 0 : i;
+    const Index jend = IsLower ? (i + 1 < cols ? i + 1 : cols) : cols;
+    for (Index j = jbegin; j < jend; ++j) {
+      if (j != i)
+        acc += lhs(i, j) * rhs(j);
+      else if (HasUnitDiag)
+        acc += rhs(j);
+      else if (!HasZeroDiag)
+        acc += lhs(i, i) * rhs(j);
+    }
+    dest(i) += alpha * acc;
+  }
+}
+
 // GCC 15.1 and 15.2 at -O3 with AVX2 miscompile run() for a real matrix times a complex vector: the SLP vectorizer
 // breaks copies of it specialized for a constant size (#3214); see EIGEN_GCC15_SLP_BUG.
 #if EIGEN_GCC15_SLP_BUG
@@ -238,7 +263,7 @@ namespace internal {
 template <int Mode, typename Lhs, typename Rhs>
 struct triangular_product_impl<Mode, true, Lhs, false, Rhs, true> {
   template <typename Dest>
-  static void run(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(dst, lhs);
     EIGEN_INTERNAL_ASSERT_SAME_COLS(dst, rhs);
 
@@ -250,7 +275,7 @@ struct triangular_product_impl<Mode, true, Lhs, false, Rhs, true> {
 template <int Mode, typename Lhs, typename Rhs>
 struct triangular_product_impl<Mode, false, Lhs, true, Rhs, false> {
   template <typename Dest>
-  static void run(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(dst, lhs);
     EIGEN_INTERNAL_ASSERT_SAME_COLS(dst, rhs);
 
@@ -303,7 +328,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void trmv_correct_unit_diagonal(const Lhs&
                                                                       const LhsScalar& lhs_alpha) {
   EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == UnitDiag) {
     if (!numext::is_exactly_one(lhs_alpha)) {
-      Index diagSize = (std::min)(lhs.rows(), lhs.cols());
+      Index diagSize = lhs.rows() < lhs.cols() ? lhs.rows() : lhs.cols();
       dest.matrix().col(0).head(diagSize) -= (alpha * (lhs_alpha - LhsScalar(1))) * rhs.head(diagSize);
     }
   }
@@ -312,7 +337,10 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void trmv_correct_unit_diagonal(const Lhs&
 template <int Mode>
 struct trmv_selector<Mode, ColMajor> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+    triangular_matvec_device<Mode>(lhs, rhs, dest, alpha);
+#else
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
     using ResScalar = typename Dest::Scalar;
@@ -358,6 +386,7 @@ struct trmv_selector<Mode, ColMajor> {
     destPolicy.copy_back(dest, actualDestPtr);
 
     trmv_correct_unit_diagonal<Mode>(lhs, rhs, dest, alpha, lhs_alpha);
+#endif
   }
 };
 
@@ -367,7 +396,7 @@ struct trmv_selector<Mode, RowMajor> {
   // with direct access. The RealView of a strided complex vector reports both without it, so evaluate into a plain
   // object there.
   template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     // Settle a zero factor before the temporary is allocated.
     if (is_identically_zero(alpha)) return;
     if (triangular_product_zero_scale<Mode, true>(dest, lhs, rhs, alpha)) return;
@@ -377,7 +406,10 @@ struct trmv_selector<Mode, RowMajor> {
   }
 
   template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+    triangular_matvec_device<Mode>(lhs, rhs, dest, alpha);
+#else
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
     using ResScalar = typename Dest::Scalar;
@@ -419,6 +451,7 @@ struct trmv_selector<Mode, RowMajor> {
                                                                                               actualAlpha);
 
     trmv_correct_unit_diagonal<Mode>(lhs, rhs, dest, alpha, lhs_alpha);
+#endif
   }
 };
 

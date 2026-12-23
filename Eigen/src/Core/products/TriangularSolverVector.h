@@ -17,6 +17,111 @@
 namespace Eigen {
 
 namespace internal {
+// True when 1 / a neither overflows nor flushes to zero: max(|Re a|, |Im a|) >= min and norm1(a) <= 1 / min, which
+// bound |1 / a| to [min, 1 / min]. Triangular solves multiply by such reciprocals and divide by other diagonal
+// coefficients, as LAPACK's xGETF2 does below min. The tests form neither norm1(a) = |Re a| + |Im a|, which overflows
+// near max, nor min - |Im a|, which is subnormal and flushes to 0 under FTZ. Scalars without IEEE 754 limits always
+// multiply: their numeric_limits::min() need not be the smallest normal number (mpq_class's is 0). Nor need they have
+// an order or abs (a finite field has neither), so their overload does not instantiate the test.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar&, false_type) {
+  return true;
+}
+
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a, true_type) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar re = numext::abs(numext::real(a));
+  const RealScalar im = numext::abs(numext::imag(a));
+  return (int((numext::maxi)(re, im) >= smallest) & int(re <= RealScalar(1) / smallest - im)) != 0;
+}
+
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
+  return has_safe_reciprocal(a, bool_constant<numeric_limits_is_iec559<typename NumTraits<Scalar>::Real>::value>());
+}
+
+// Divides by a diagonal coefficient a with a safe reciprocal (see has_safe_reciprocal) through factors computed once:
+// x / a = x (1 / a). Rounded twice, x (1 / a) can overflow where x / a rounds to max. packets<Packet>() divides packets
+// of Scalar the same way.
+template <typename Scalar>
+struct diagonal_divider {
+  Scalar inverse = Scalar(0);
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void set(const Scalar& a) { inverse = Scalar(1) / a; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar divide(const Scalar& x) const { return x * inverse; }
+
+  template <typename Packet>
+  struct packet_divider {
+    Packet inverse;
+    EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet divide(const Packet& x) const { return pmul(x, inverse); }
+  };
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
+    return {pset1<Packet>(inverse)};
+  }
+};
+
+// x / a = (x d) r with d r = conj(b) s, b = a / norm1(a) and s = 1 / (|b|^2 norm1(a)) <= (1 + sqrt(2)) / (2 min):
+// d = conj(b) / 2, r = 2 s for s <= 1 and d = conj(b) s / 2, r = 2 for s > 1, both from 1 / norm1(a) >= min, since
+// 1 / (2 norm1(a)) can be subnormal. Each term of x d is at most max(|Re x|, |Im x|) / 2 or |x / a| / 2: the quotient
+// overflows only if x / a does, unlike x (1 / a). As r <= 2, underflow in x d costs each component of the quotient at
+// most 2 denorm_min (4 min under flush-to-zero); in d only the smaller component can underflow, harmlessly.
+template <typename T>
+struct diagonal_divider<std::complex<T>> {
+  std::complex<T> direction = std::complex<T>(0);
+  T scale = T(0);
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void set(const std::complex<T>& a) {
+    const T inverseNorm = T(1) / numext::norm1(a);
+    const T re = numext::real(a) * inverseNorm * T(0.5);
+    const T im = numext::imag(a) * inverseNorm * T(0.5);
+    const T twoS = inverseNorm / (T(2) * (re * re + im * im));
+    const bool fold = twoS > T(2);
+    const T factor = fold ? twoS * T(0.5) : T(1);
+    direction = std::complex<T>(re * factor, -im * factor);
+    scale = fold ? T(2) : twoS;
+  }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> divide(const std::complex<T>& x) const {
+    const std::complex<T> rotated = complex_multiply(x, direction);
+    return std::complex<T>(numext::real(rotated) * scale, numext::imag(rotated) * scale);
+  }
+
+  // Scales both components by r, as divide() does: multiplying by (r, 0) maps an infinite component to NaN (inf * 0).
+  template <typename Packet>
+  struct packet_divider {
+    // T when Packet is std::complex<T>: before C++17 EIGEN_IF_CONSTEXPR is a plain if, so trsmKernelR's packet branch
+    // is also instantiated for complex types that no backend vectorizes.
+    using RealPacket = typename real_view<Packet>::type;
+    Packet direction;
+    RealPacket scale;
+    EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet divide(const Packet& x) const {
+      return conj_helper<Packet, RealPacket, false, false>().pmul(pmul(x, direction), scale);
+    }
+  };
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE packet_divider<Packet> packets() const {
+    return {pset1<Packet>(direction), pset1<typename packet_divider<Packet>::RealPacket>(scale)};
+  }
+};
+
+
+// rhsIncr is the stride between consecutive elements of the right-hand-side vector (1 for a
+// contiguous vector; a matrix solve reuses this kernel once per right-hand side with its inner stride).
+template <bool IsLower, bool UnitDiag, typename Index, typename RhsScalar, typename CjLhs>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void triangular_solve_vector_device(Index size, const CjLhs& cjLhs,
+                                                                          RhsScalar* rhs, Index rhsIncr) {
+  for (Index n = 0; n < size; ++n) {
+    const Index i = IsLower ? n : size - n - 1;
+    const Index jbegin = IsLower ? 0 : i + 1;
+    const Index jend = IsLower ? i : size;
+    RhsScalar acc = rhs[i * rhsIncr];
+    for (Index j = jbegin; j < jend; ++j) acc -= cjLhs(i, j) * rhs[j * rhsIncr];
+    if (!UnitDiag) {
+      if (acc != RhsScalar(0)) acc /= cjLhs(i, i);
+    }
+    rhs[i * rhsIncr] = acc;
+  }
+}
 
 template <typename Scalar>
 EIGEN_STRONG_INLINE Scalar trsv_multiply(const Scalar& a, const Scalar& b) {
@@ -173,7 +278,7 @@ EIGEN_ALWAYS_INLINE bool trsv_try_panel_in_registers(Index w, const Tri& tri, In
 template <typename LhsScalar, typename RhsScalar, typename Index, int Mode, bool Conjugate, int StorageOrder,
           bool SafeDiagonal>
 struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheRight, Mode, Conjugate, StorageOrder, SafeDiagonal> {
-  static void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
+  static EIGEN_DEVICE_FUNC void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
     triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft,
                             ((Mode & Upper) == Upper ? Lower : Upper) | (Mode & UnitDiag), Conjugate,
                             StorageOrder == RowMajor ? ColMajor : RowMajor, SafeDiagonal>::run(size, _lhs, lhsStride,
@@ -185,7 +290,17 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheRight, Mode, Co
 template <typename LhsScalar, typename RhsScalar, typename Index, int Mode, bool Conjugate, bool SafeDiagonal>
 struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Conjugate, RowMajor, SafeDiagonal> {
   enum { IsLower = ((Mode & Lower) == Lower) };
-  static void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
+  static EIGEN_DEVICE_FUNC void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+
+    using LhsMap = Map<const Matrix<LhsScalar, Dynamic, Dynamic, RowMajor>, 0, OuterStride<>>;
+    const LhsMap lhs(_lhs, size, size, OuterStride<>(lhsStride));
+    std::conditional_t<Conjugate, const CwiseUnaryOp<typename internal::scalar_conjugate_op<LhsScalar>, LhsMap>,
+                       const LhsMap&>
+        cjLhs(lhs);
+    triangular_solve_vector_device<(IsLower != 0), (Mode & UnitDiag) != 0>(size, cjLhs, rhs, Index(1));
+#else
+
     using LhsMap = Map<const Matrix<LhsScalar, Dynamic, Dynamic, RowMajor>, 0, OuterStride<> >;
     const LhsMap lhs(_lhs, size, size, OuterStride<>(lhsStride));
 
@@ -195,9 +310,9 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
     std::conditional_t<Conjugate, const CwiseUnaryOp<typename internal::scalar_conjugate_op<LhsScalar>, LhsMap>,
                        const LhsMap&>
         cjLhs(lhs);
-    static const Index PanelWidth = EIGEN_TUNE_TRIANGULAR_PANEL_WIDTH;
+    constexpr Index PanelWidth = EIGEN_TUNE_TRIANGULAR_PANEL_WIDTH;
     for (Index pi = IsLower ? 0 : size; IsLower ? pi < size : pi > 0; IsLower ? pi += PanelWidth : pi -= PanelWidth) {
-      Index actualPanelWidth = (std::min)(IsLower ? size - pi : pi, PanelWidth);
+      Index actualPanelWidth = numext::mini(IsLower ? size - pi : pi, PanelWidth);
 
       Index r = IsLower ? pi : size - pi;  // remaining size
       if (r > 0) {
@@ -229,6 +344,7 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
         EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs[i] /= cjLhs(i, i);
       }
     }
+#endif
   }
 };
 
@@ -236,7 +352,17 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
 template <typename LhsScalar, typename RhsScalar, typename Index, int Mode, bool Conjugate, bool SafeDiagonal>
 struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Conjugate, ColMajor, SafeDiagonal> {
   enum { IsLower = ((Mode & Lower) == Lower) };
-  static void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
+  static EIGEN_DEVICE_FUNC void run(Index size, const LhsScalar* _lhs, Index lhsStride, RhsScalar* rhs) {
+#if defined(EIGEN_GPU_COMPILE_PHASE)
+
+    using LhsMap = Map<const Matrix<LhsScalar, Dynamic, Dynamic, ColMajor>, 0, OuterStride<>>;
+    const LhsMap lhs(_lhs, size, size, OuterStride<>(lhsStride));
+    std::conditional_t<Conjugate, const CwiseUnaryOp<typename internal::scalar_conjugate_op<LhsScalar>, LhsMap>,
+                       const LhsMap&>
+        cjLhs(lhs);
+    triangular_solve_vector_device<(IsLower != 0), (Mode & UnitDiag) != 0>(size, cjLhs, rhs, Index(1));
+#else
+
     using LhsMap = Map<const Matrix<LhsScalar, Dynamic, Dynamic, ColMajor>, 0, OuterStride<> >;
     const LhsMap lhs(_lhs, size, size, OuterStride<>(lhsStride));
     using LhsMapper = const_blas_data_mapper<LhsScalar, Index, ColMajor>;
@@ -244,10 +370,10 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
     std::conditional_t<Conjugate, const CwiseUnaryOp<typename internal::scalar_conjugate_op<LhsScalar>, LhsMap>,
                        const LhsMap&>
         cjLhs(lhs);
-    static const Index PanelWidth = EIGEN_TUNE_TRIANGULAR_PANEL_WIDTH;
+    constexpr Index PanelWidth = EIGEN_TUNE_TRIANGULAR_PANEL_WIDTH;
 
     for (Index pi = IsLower ? 0 : size; IsLower ? pi < size : pi > 0; IsLower ? pi += PanelWidth : pi -= PanelWidth) {
-      Index actualPanelWidth = (std::min)(IsLower ? size - pi : pi, PanelWidth);
+      Index actualPanelWidth = numext::mini(IsLower ? size - pi : pi, PanelWidth);
       Index startBlock = IsLower ? pi : pi - actualPanelWidth;
       Index endBlock = IsLower ? pi + actualPanelWidth : 0;
 
@@ -280,6 +406,7 @@ struct triangular_solve_vector<LhsScalar, RhsScalar, Index, OnTheLeft, Mode, Con
                                                   RhsMapper(rhs + startBlock, 1), rhs + endBlock, 1, RhsScalar(-1));
       }
     }
+#endif
   }
 };
 
