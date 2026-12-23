@@ -154,21 +154,21 @@ Index pivoted_qr_solve_pivots(const QRMatrix&, Index nonzero_pivots, false_type)
 
 template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots, true_type) {
-  if (nonzero_pivots == 0) return 0;
   using RealScalar = typename NumTraits<typename QRMatrix::Scalar>::Real;
   using Binary = binary_floating_point_traits<RealScalar>;
+  // The scan reads the representation, so that it costs no subnormal arithmetic; the probe below, which does, runs
+  // only where a leading pivot is zero or subnormal.
+  Index i = 0;
+  while (i < nonzero_pivots && !is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) ++i;
+  if (EIGEN_PREDICT_TRUE(i == nonzero_pivots)) return nonzero_pivots;
+
   // The product is normal unless the subnormal operand is flushed on input. Keep the operands volatile so the
   // probe runs in the current mode, which may differ from the mode used for factorization.
   const typename Binary::Bits half_min_bits = Binary::kExponentUnit >> 1;
   volatile RealScalar half_min = numext::bit_cast<RealScalar>(half_min_bits);
   volatile RealScalar two = RealScalar(2);
-  if (EIGEN_PREDICT_TRUE(!numext::is_exactly_zero(half_min * two))) return nonzero_pivots;
-
   // The triangular solve and the Householder sequence must use the same leading pivots.
-  for (Index i = 0; i < nonzero_pivots; ++i) {
-    if (is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) return i;
-  }
-  return nonzero_pivots;
+  return numext::is_exactly_zero(half_min * two) ? i : nonzero_pivots;
 }
 
 /** \internal Size of the leading triangular system with divisors usable in the current floating-point mode. */
