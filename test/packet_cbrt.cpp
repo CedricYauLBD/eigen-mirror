@@ -90,12 +90,51 @@ void packet_roots_of_subnormals() {
   });
 }
 
+// The coefficients that do not fill a packet, and those of an expression that is not vectorized, get the result that a
+// packet gives.
+template <typename Scalar, typename Root>
+void root_is_independent_of_position(Scalar value, const Root& root) {
+  using Values = Eigen::Array<Scalar, Eigen::Dynamic, 1>;
+  const Values packet = root(Values::Constant(internal::packet_traits<Scalar>::size, value).eval());
+  const auto verify_root = [&](const auto& x) {
+    const auto actual = root(x).eval();
+    VERIFY_IS_CWISE_EQUAL(actual, Values::Constant(actual.size(), packet[0]).eval());
+  };
+  verify_root(Eigen::Array<Scalar, 1, 1>::Constant(value).eval());
+  verify_root(Eigen::Array<Scalar, 7, 1>::Constant(value).eval());
+  verify_root(Eigen::Array<Scalar, 37, 1>::Constant(value).eval());
+  const Values values = Values::Constant(2 * 37, value);
+  for (Index size = 1; size <= 37; ++size) {
+    verify_root(values.head(size));
+    verify_root(values(Eigen::seqN(0, size, 2)));
+  }
+}
+
+template <typename Scalar>
+void roots_are_independent_of_position() {
+  const auto cbrt = [](const auto& x) { return x.cbrt(); };
+  const auto rcbrt = [](const auto& x) { return x.rcbrt(); };
+  // For each fixed value, the root from std::cbrt of glibc 2.43 differs from that of a packet in one of the types. The
+  // inputs of cbrt are not random: with AVX2 and FMA, the kernels for 2 and 4 doubles differ in the last bit for about
+  // 1 input in 10^6.
+  for (double value : {0.283418804, 0.37720799374672398}) {
+    root_is_independent_of_position(static_cast<Scalar>(value), cbrt);
+  }
+  for (double value : {0.125731722, 0.13242623984184224, internal::random<double>(0.125, 1.0)}) {
+    root_is_independent_of_position(static_cast<Scalar>(value), rcbrt);
+  }
+}
+
 EIGEN_DECLARE_TEST(packet_cbrt) {
   const Eigen::Array<double, 4, 1> cubes(8.0, -27.0, 64.0, -125.0);
   const Eigen::Array<double, 4, 1> roots(2.0, -3.0, 4.0, -5.0);
   VERIFY_IS_APPROX(cubes.cbrt().eval(), roots);
   packet_roots_of_subnormals<float>();
   packet_roots_of_subnormals<double>();
+  roots_are_independent_of_position<float>();
+  roots_are_independent_of_position<double>();
+  roots_are_independent_of_position<Eigen::half>();
+  roots_are_independent_of_position<Eigen::bfloat16>();
 #if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA)
   packetmath_cbrt_avx2_midpoints();
   packetmath_cbrt_avx2_subnormal();

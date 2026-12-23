@@ -852,7 +852,8 @@ On targets whose packet multiply-add is fused (FMA on x86, NEON on AArch64, SVE,
 packet cbrt uses a compensated residual in the last Halley step. The AVX2/FMA float path had a
 measured maximum error of 1 ULP and rounded correctly on 97.9% of the measured inputs. The four-lane AVX2/FMA
 binary64 specialization uses an inverse cube-root seed and a compensated reconstruction, with
-a round-to-nearest error bound of 0.50000000000001 ULP.
+a round-to-nearest error bound of 0.50000000000001 ULP. The coefficients that do not fill a packet
+also take a packet kernel, not std::cbrt.
 
 \anchor CoeffwiseMathFunctionsAccuracy_note7
 <b>7. sqrt with AVX512:</b>
@@ -876,9 +877,7 @@ entries. With AVX2 and FMA the same measurements give 5 ULP in float and 8 ULP i
 Scaling x by 8 scales rcbrt(x) by exactly 1/2, so the maximum errors are measured on [1/8, 1]: every float, and 13.9
 million doubles. The other columns are measured over the full range with a step of 10<sup>-5</sup> in float and
 10<sup>-4</sup> in double. With a fused multiply-add (AVX2 or AVX512), 99.1% of the float and 99.98% of the double
-results are exact, and the max error is also 1 ULP. These errors are those of whole packets. The coefficients that do
-not fill a packet are computed as 1/std::cbrt(x), with a max error of 1.5 ULP in float and 5.4 ULP in double measured
-with glibc 2.43.
+results are exact, and the max error is also 1 ULP. The coefficients that do not fill a packet have the same accuracy.
 
 */
 
