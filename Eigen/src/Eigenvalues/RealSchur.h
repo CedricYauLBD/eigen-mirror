@@ -367,6 +367,7 @@ class RealSchur {
   Index diagonalBlockSize(Index k) const;
   ComplexScalar blockEigenvalue(Index k) const;
   bool swapAdjacentBlocks(Index k);
+  void moveBlockUp(Index k, Index& leading);
   bool solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q, Matrix<Scalar, 4, 2>& solution) const;
   template <typename TMatrix, typename ReflectorType>
   static void applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
@@ -480,21 +481,29 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   Index size = 0;
   for (Index k = 0; k < n; k += size) {
     size = diagonalBlockSize(k);
-    if (!select(blockEigenvalue(k))) continue;
-    Index position = k;
-    bool moved = true;
-    while (position > leading) {
-      const Index previous = diagonalBlockStart(position - 1);
-      if (!swapAdjacentBlocks(previous)) {
-        // The two blocks share an eigenvalue to working precision, so their order is not defined; leave it alone.
-        moved = false;
-        break;
-      }
-      position = previous;
-    }
-    if (moved) leading = position + size;
+    if (select(blockEigenvalue(k))) moveBlockUp(k, leading);
   }
   return leading;
+}
+
+/** \internal Moves the diagonal block at row \p k up to row \p leading, and adds its size to \p leading if it gets
+ * there. */
+template <typename MatrixType>
+void RealSchur<MatrixType>::moveBlockUp(Index k, Index& leading) {
+  const Index size = diagonalBlockSize(k);
+  while (k > leading) {
+    const Index previous = diagonalBlockStart(k - 1);
+    // Two blocks that share an eigenvalue to working precision have no defined order; leave them alone.
+    if (!swapAdjacentBlocks(previous)) return;
+    k = previous;
+    if (size == 2 && diagonalBlockSize(k) == 1) {
+      // Rounding split the pair into two real eigenvalues, which move one after the other.
+      moveBlockUp(k, leading);
+      moveBlockUp(k + 1, leading);
+      return;
+    }
+  }
+  leading += size;
 }
 
 /** \internal Returns the index of the first row of the diagonal block that contains row \p k. */

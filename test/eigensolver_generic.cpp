@@ -435,6 +435,8 @@ void eigensolver_subnormal_scale() {
       MatrixType storage = A;
       const EigenSolver<MatrixType> eig(A), valuesOnly(A, EigenvaluesOnly);
       const EigenSolver<Ref<MatrixType>> inPlace(storage);
+      const auto V = eig.eigenvectors(), expectedV = reference.eigenvectors();
+      const MatrixType D = eig.pseudoEigenvalueMatrix(), expectedD = reference.pseudoEigenvalueMatrix();
       const ScopedFlushToZero gradualChecks(FlushToZeroMode::None);
       VERIFY_IS_EQUAL(eig.info(), Success);
       VERIFY_IS_EQUAL(valuesOnly.info(), Success);
@@ -442,8 +444,9 @@ void eigensolver_subnormal_scale() {
       VERIFY_IS_APPROX(eig.pseudoEigenvectors(), reference.pseudoEigenvectors());
       VERIFY_IS_APPROX(inPlace.pseudoEigenvectors(), reference.pseudoEigenvectors());
       // The real view, because std::complex<half> does not convert to std::complex<float>.
-      const auto V = eig.eigenvectors(), expectedV = reference.eigenvectors();
       VERIFY_IS_APPROX(V.realView(), expectedV.realView());
+      const WideMatrix errorD = D.template cast<long double>() - expectedD.template cast<long double>() * wideScale;
+      VERIFY(errorD.cwiseAbs().template maxCoeff<PropagateNaN>() <= static_cast<long double>(denorm));
       const WideMatrix expected = reference.eigenvalues().realView().template cast<long double>() * wideScale;
       for (const auto& lambda : {eig.eigenvalues(), valuesOnly.eigenvalues(), inPlace.eigenvalues()}) {
         const WideMatrix error = lambda.realView().template cast<long double>() - expected;
@@ -459,9 +462,15 @@ void eigensolver_subnormal_scale() {
   general << 1, -2, -2, -1, 0, -1, 0, 1, -2, -2, 0, 1, -1, -1, 0, 1;
   check(pair.cast<Scalar>(), denorm);
   check(general.cast<Scalar>(), denorm);
+  // Defective eigenvalues 0 and -3, which rounding turns into pairs whose imaginary part is below denorm_min / 2.
+  Matrix3i defective[2];
+  defective[0] << -17, 0, 0, -5, 0, 0, 5, -20, 0;
+  defective[1] << 2, 5, 0, -5, -8, 0, 4, 10, 0;
+  for (const Matrix3i& matrix : defective) check(matrix.cast<Scalar>(), denorm);
   // Multiples of 1/64, so that the product with the scale is exact.
   const auto random = [] { return Scalar(internal::random<int>(-64, 64)) / Scalar(64); };
-  check(MatrixType::NullaryExpr(6, 6, random), (std::numeric_limits<Scalar>::min)() / Scalar(2));
+  for (const Scalar factor : {Scalar(0.5), Scalar(8)})
+    check(MatrixType::NullaryExpr(6, 6, random), (std::numeric_limits<Scalar>::min)() * factor);
 }
 
 EIGEN_DECLARE_TEST(eigensolver_generic) {

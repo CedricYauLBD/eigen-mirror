@@ -474,6 +474,28 @@ void schur_reorder_rejected() {
   VERIFY_IS_EQUAL(clustered.reorder([](const ComplexScalar& lambda) { return lambda.real() != Scalar(1); }), 0);
 }
 
+// Rounding can split a selected pair while it moves up. Both of its eigenvalues, 1 +- O(sqrt(eps)), must still lead.
+template <typename Scalar>
+void schur_reorder_split_pair() {
+  using MatrixType = Matrix<Scalar, 6, 6>;
+  const Scalar unit = NumTraits<Scalar>::epsilon() / 16;
+  MatrixType a, b;
+  // The third block splits in the swaps of a in float and of b in double, when they are compiled without FMA.
+  a << -1, 1, 0, 0.75, 0.5, -0.75, -1.5, -1, -0.5, 1, 0.25, -0.25, 0, 0, -1, 0.25, 1, 0.75, 0, 0, -1.75, -1, -0.75,
+      0.75, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, -33 * unit, 1;
+  b << -1, 2, 0.75, 0.5, -1, 0, -1.5, -1, -0.75, -1, -0.25, -1, 0, 0, -1, 0.25, 1, -0.5, 0, 0, -1.5, -1, -0.25, 1, 0, 0,
+      0, 0, 1, 0.25, 0, 0, 0, 0, -34 * unit, 1;
+  for (const MatrixType& matrix : {a, b}) {
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(matrix, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() > Scalar(0); }), 2);
+    verifyIsQuasiTriangular(schur.matrixT());
+    VERIFY_IS_EQUAL(schur.matrixT()(2, 1), Scalar(0));
+    VERIFY((schur.matrixT().diagonal().template head<2>().array() > Scalar(0)).all());
+  }
+}
+
 // Finite input near the scalar limits must not turn the decomposition into NaN.
 template <typename Scalar>
 void schur_reorder_overflow() {
@@ -667,6 +689,8 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_18(schur_reorder_repeated<double>());
   CALL_SUBTEST_19(schur_reorder_rejected<float>());
   CALL_SUBTEST_19(schur_reorder_rejected<double>());
+  CALL_SUBTEST_19(schur_reorder_split_pair<float>());
+  CALL_SUBTEST_19(schur_reorder_split_pair<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
 
