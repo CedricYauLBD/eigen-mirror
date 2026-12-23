@@ -2143,13 +2143,13 @@ EIGEN_STRONG_INLINE __m256i pisunordered_helper(const __m256i& a, const __m256i&
 EIGEN_STRONG_INLINE __m256i pmin_float16(const __m256i& a, const __m256i& b) {
   __m256i lo = _mm256_min_epi16(a, b);
   __m256i hi = _mm256_max_epi16(a, b);
-  return _mm256_blendv_epi8(lo, hi, _mm256_srai_epi16(hi, 15));
+  return _mm256_xor_si256(lo, _mm256_and_si256(_mm256_srai_epi16(hi, 15), _mm256_xor_si256(lo, hi)));
 }
 
 EIGEN_STRONG_INLINE __m256i pmax_float16(const __m256i& a, const __m256i& b) {
   __m256i lo = _mm256_min_epi16(a, b);
   __m256i hi = _mm256_max_epi16(a, b);
-  return _mm256_blendv_epi8(hi, lo, _mm256_srai_epi16(hi, 15));
+  return _mm256_xor_si256(hi, _mm256_and_si256(_mm256_srai_epi16(hi, 15), _mm256_xor_si256(lo, hi)));
 }
 
 EIGEN_STRONG_INLINE __m256i pflip_negative(const __m256i& a) {

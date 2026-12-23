@@ -6027,73 +6027,77 @@ EIGEN_STRONG_INLINE int16x8_t pmax_half_numbers(int16x8_t a, int16x8_t b) {
 }
 
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmin<Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmin<Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(pmin_float16(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmin<PropagateNaN, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmin<PropagateNaN, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(vorr_s16(pmin_float16(sa, sb), pisunordered_half(sa, sb)));
 }
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmin<PropagateNumbers, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmin<PropagateNumbers, Packet4hf>(const Packet4hf& a,
+                                                                                  const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(pmin_half_numbers(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmax<Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmax<Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(pmax_float16(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmax<PropagateNaN, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmax<PropagateNaN, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(vorr_s16(pmax_float16(sa, sb), pisunordered_half(sa, sb)));
 }
 template <>
-EIGEN_STRONG_INLINE Packet4hf pmax<PropagateNumbers, Packet4hf>(const Packet4hf& a, const Packet4hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet4hf pmax<PropagateNumbers, Packet4hf>(const Packet4hf& a,
+                                                                                  const Packet4hf& b) {
   int16x4_t sa = vreinterpret_s16_f16(a);
   int16x4_t sb = vreinterpret_s16_f16(b);
   return vreinterpret_f16_s16(pmax_half_numbers(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmin<Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmin<Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(pmin_float16(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmin<PropagateNaN, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmin<PropagateNaN, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(vorrq_s16(pmin_float16(sa, sb), pisunordered_half(sa, sb)));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmin<PropagateNumbers, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmin<PropagateNumbers, Packet8hf>(const Packet8hf& a,
+                                                                                  const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(pmin_half_numbers(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmax<Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmax<Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(pmax_float16(sa, sb));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmax<PropagateNaN, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmax<PropagateNaN, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(vorrq_s16(pmax_float16(sa, sb), pisunordered_half(sa, sb)));
 }
 template <>
-EIGEN_STRONG_INLINE Packet8hf pmax<PropagateNumbers, Packet8hf>(const Packet8hf& a, const Packet8hf& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pmax<PropagateNumbers, Packet8hf>(const Packet8hf& a,
+                                                                                  const Packet8hf& b) {
   int16x8_t sa = vreinterpretq_s16_f16(a);
   int16x8_t sb = vreinterpretq_s16_f16(b);
   return vreinterpretq_f16_s16(pmax_half_numbers(sa, sb));

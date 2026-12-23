@@ -216,7 +216,8 @@ EIGEN_STRONG_INLINE Packet4bf pabs(const Packet4bf& a) {
   return Packet4bf(vand_u16(a, vdup_n_u16(0x7fff)));
 }
 
-// Float min and max give NaN propagation for fewer operations than integer code. On AArch32 they flush subnormals.
+// Float min and max give NaN propagation for fewer operations than integer code. They flush subnormals on AArch32, and
+// on AArch64 when FPCR.FZ is set.
 template <>
 EIGEN_STRONG_INLINE Packet4bf pmin<PropagateNumbers, Packet4bf>(const Packet4bf& a, const Packet4bf& b) {
   return F32ToBf16Truncate(pmin<PropagateNumbers, Packet4f>(Bf16ToF32(a), Bf16ToF32(b)));

@@ -2142,16 +2142,17 @@ EIGEN_STRONG_INLINE __m128i pisunordered_helper(const __m128i& a, const __m128i&
 
 // min and max of 16-bit floats as integers. The encodings order like signed integers, except that two negative numbers
 // order backwards; hi < 0 exactly when both are negative. -0 orders below +0.
+// Bitwise select: _mm_blendv_epi8 is slow on Intel E-cores.
 EIGEN_STRONG_INLINE __m128i pmin_float16(const __m128i& a, const __m128i& b) {
   __m128i lo = _mm_min_epi16(a, b);
   __m128i hi = _mm_max_epi16(a, b);
-  return _mm_blendv_epi8(lo, hi, _mm_srai_epi16(hi, 15));
+  return _mm_xor_si128(lo, _mm_and_si128(_mm_srai_epi16(hi, 15), _mm_xor_si128(lo, hi)));
 }
 
 EIGEN_STRONG_INLINE __m128i pmax_float16(const __m128i& a, const __m128i& b) {
   __m128i lo = _mm_min_epi16(a, b);
   __m128i hi = _mm_max_epi16(a, b);
-  return _mm_blendv_epi8(hi, lo, _mm_srai_epi16(hi, 15));
+  return _mm_xor_si128(hi, _mm_and_si128(_mm_srai_epi16(hi, 15), _mm_xor_si128(lo, hi)));
 }
 
 // Sign-magnitude to two's complement with -0 -> -1, which makes the map its own inverse.
