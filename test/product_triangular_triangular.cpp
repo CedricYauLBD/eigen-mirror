@@ -459,6 +459,19 @@ void triangular_product_low_precision() {
   const Small smallUnit =
       (inverse * smallLarge).template triangularView<(UpLo | UnitDiag)>() * smallOnes.template triangularView<UpLo>();
   VERIFY_IS_EQUAL(smallUnit, Small(square.template topLeftCorner<3, 3>()));
+  // The same for a k x k triangle times a k x l trapezoid (Upper) or an l x k trapezoid times a k x k triangle (Lower).
+  for (Index k = 1; k <= 3; ++k) {
+    for (Index l = 7; l + 2 * k < 20; ++l) {
+      const Index rows = UpLo == Upper ? k : l, cols = UpLo == Upper ? l : k;
+      const auto lhs = large.topLeftCorner(rows, k), rhs = large.topLeftCorner(k, cols);
+      const Mat terms = dense_triangle<UpLo>(Mat(ones.topLeftCorner(rows, k))) *
+                        dense_triangle<UpLo>(Mat(ones.topLeftCorner(k, cols)));
+      dst = (inverse * lhs).template triangularView<UpLo>() * rhs.template triangularView<UpLo>();
+      VERIFY_IS_EQUAL(dst, Mat(big * terms));
+      dst = lhs.template triangularView<UpLo>() * (inverse * rhs).template triangularView<UpLo>();
+      VERIFY_IS_EQUAL(dst, Mat(big * terms));
+    }
+  }
 
   // A factor that views a dense product is evaluated like the product, whose sums GEMM accumulates in float.
   const Mat a = Mat::Random(n, 300).cwiseAbs(), product = a * a.transpose(), identity = Mat::Identity(n, n);
