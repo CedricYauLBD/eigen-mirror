@@ -5296,6 +5296,8 @@ template <>
 struct pminmax_propagates_nan<Packet4hf> : bool_constant<EIGEN_HAS_ARM64_FP16_VECTOR_ARITHMETIC> {};
 template <>
 struct pminmax_propagates_nan<Packet8hf> : bool_constant<EIGEN_HAS_ARM64_FP16_VECTOR_ARITHMETIC> {};
+template <>
+struct pminmax_propagates_nan<half> : bool_constant<EIGEN_HAS_ARM64_FP16_VECTOR_ARITHMETIC> {};
 
 template <>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet8hf pset1(const half& from) {
@@ -5880,6 +5882,25 @@ EIGEN_STRONG_INLINE Eigen::half predux_max<Packet8hf>(const Packet8hf& a) {
 template <>
 EIGEN_STRONG_INLINE Eigen::half predux_max<Packet4hf>(const Packet4hf& a) {
   return half_impl::half_from_rep(vmaxv_f16(a));
+}
+
+// The scalar forms go through the packets, so that they agree on NaN and signed zeros. vminh_f16 and vmaxh_f16 do not:
+// GCC 14 compiles them to fminnm and fmaxnm.
+template <>
+EIGEN_ALWAYS_INLINE half pmin<half>(const half& a, const half& b) {
+  return pfirst(pmin(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
+}
+template <>
+EIGEN_ALWAYS_INLINE half pmax<half>(const half& a, const half& b) {
+  return pfirst(pmax(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
+}
+template <>
+EIGEN_ALWAYS_INLINE half pmin<PropagateNumbers, half>(const half& a, const half& b) {
+  return pfirst(pmin<PropagateNumbers>(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
+}
+template <>
+EIGEN_ALWAYS_INLINE half pmax<PropagateNumbers, half>(const half& a, const half& b) {
+  return pfirst(pmax<PropagateNumbers>(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
 }
 
 #else

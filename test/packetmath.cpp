@@ -4259,7 +4259,8 @@ void packetmath_float16_compare_bits() {
 // pmin and pmax for every encoding of a 16-bit float against representative right-hand sides, with the reference of
 // packetmath_float16_compare_bits. Either operand may win a tie, which only zeros of opposite sign can tell apart.
 // NEON's own float min and max do not qualify for CheckPropagation: the denormal mode applies to them, and vminnm
-// returns NaN for a signaling NaN.
+// returns NaN for a signaling NaN. The scalar functions agree with every packet function but the NaN-propagating ones
+// of bfloat16 on NEON, which differ in the same two respects.
 template <typename Packet, bool CheckPropagation = true>
 void packetmath_float16_minmax_bits() {
   using Scalar = typename internal::unpacket_traits<Packet>::type;
@@ -4274,7 +4275,8 @@ void packetmath_float16_minmax_bits() {
   EIGEN_ALIGN_MAX Scalar input[packet_size], output[packet_size];
   for (int magnitude : magnitudes) {
     for (int b : {magnitude, magnitude | 0x8000}) {
-      Packet rhs = internal::pset1<Packet>(numext::bit_cast<Scalar>(static_cast<uint16_t>(b)));
+      Scalar other = numext::bit_cast<Scalar>(static_cast<uint16_t>(b));
+      Packet rhs = internal::pset1<Packet>(other);
       for (int first = 0; first < 65536; first += packet_size) {
         for (int i = 0; i < packet_size; ++i) input[i] = numext::bit_cast<Scalar>(static_cast<uint16_t>(first + i));
         Packet lhs = internal::pload<Packet>(input);
@@ -4283,12 +4285,6 @@ void packetmath_float16_minmax_bits() {
           for (int i = 0; i < packet_size; ++i) {
             int a = first + i;
             int lane = numext::bit_cast<uint16_t>(output[i]);
-            // The packet lanes and the scalar tail of an expression agree, also on NaN and signed zeros.
-            if (propagation == PropagateFast && !internal::pminmax_propagates_nan<Packet>::value) {
-              Scalar other = numext::bit_cast<Scalar>(static_cast<uint16_t>(b));
-              Scalar scalar = is_max ? internal::pmax(input[i], other) : internal::pmin(input[i], other);
-              VERIFY_IS_EQUAL(lane, int(numext::bit_cast<uint16_t>(scalar)));
-            }
             if (is_nan(a) || is_nan(b)) {
               if (propagation == PropagateFast) continue;
               if (propagation == PropagateNaN || (is_nan(a) && is_nan(b)))
@@ -4302,6 +4298,27 @@ void packetmath_float16_minmax_bits() {
             }
           }
         };
+        // The packet lanes and the scalar tail of an expression agree, up to the payload of a NaN.
+        auto check_scalar = [&](const Packet& result, auto scalar_op) {
+          internal::pstore(output, result);
+          for (int i = 0; i < packet_size; ++i) {
+            int lane = numext::bit_cast<uint16_t>(output[i]);
+            int scalar = numext::bit_cast<uint16_t>(scalar_op(input[i], other));
+            VERIFY(lane == scalar || (is_nan(lane) && is_nan(scalar)));
+          }
+        };
+        check_scalar(internal::pmin(lhs, rhs), [](const Scalar& x, const Scalar& y) { return internal::pmin(x, y); });
+        check_scalar(internal::pmax(lhs, rhs), [](const Scalar& x, const Scalar& y) { return internal::pmax(x, y); });
+        EIGEN_IF_CONSTEXPR (CheckPropagation || std::is_same<Scalar, half>::value) {
+          auto scalar_min_nan = [](const Scalar& x, const Scalar& y) { return internal::pmin<PropagateNaN>(x, y); };
+          auto scalar_max_nan = [](const Scalar& x, const Scalar& y) { return internal::pmax<PropagateNaN>(x, y); };
+          auto scalar_min_num = [](const Scalar& x, const Scalar& y) { return internal::pmin<PropagateNumbers>(x, y); };
+          auto scalar_max_num = [](const Scalar& x, const Scalar& y) { return internal::pmax<PropagateNumbers>(x, y); };
+          check_scalar(internal::pmin<PropagateNaN>(lhs, rhs), scalar_min_nan);
+          check_scalar(internal::pmax<PropagateNaN>(lhs, rhs), scalar_max_nan);
+          check_scalar(internal::pmin<PropagateNumbers>(lhs, rhs), scalar_min_num);
+          check_scalar(internal::pmax<PropagateNumbers>(lhs, rhs), scalar_max_num);
+        }
         check(internal::pmin(lhs, rhs), false, PropagateFast);
         check(internal::pmax(lhs, rhs), true, PropagateFast);
         EIGEN_IF_CONSTEXPR (CheckPropagation) {
