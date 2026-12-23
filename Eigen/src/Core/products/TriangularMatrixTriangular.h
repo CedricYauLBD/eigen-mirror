@@ -45,7 +45,13 @@ struct triangular_triangular_product {
     const Index cols = IsUpper ? rhs.cols() : (numext::mini)(rhs.cols(), depth);
     if (rows == 0 || cols == 0) return;
     if ((numext::maxi)(rows, cols) <= LeafSize) {
-      leaf(dst, lhs, rhs, alpha, 0, rows, depth, cols);
+      // Like the other products, a small one scales the coefficients of lhs rather than the sums. The factor of a unit
+      // triangle is already applied.
+      constexpr bool CanScaleLhs = LhsDiag != UnitDiag;
+      if (CanScaleLhs && rows + depth + cols < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD)
+        leaf<CanScaleLhs>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
+      else
+        leaf<false>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
       return;
     }
     const Index size = IsUpper ? rows : cols;
@@ -59,7 +65,7 @@ struct triangular_triangular_product {
   static void square(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Index begin, Index size) {
     const Index end = begin + size;
     if (size <= LeafSize) {
-      leaf(dst, lhs, rhs, alpha, begin, end, end, end);
+      leaf<false>(dst, lhs, rhs, alpha, begin, end, end, end);
       return;
     }
     const Index half = numext::div_ceil(size, 2 * LeafSize) * LeafSize;
@@ -123,8 +129,9 @@ struct triangular_triangular_product {
       dst.noalias() += lhs * rhs;
   }
 
-  // dst(i, j) += alpha * sum_k A(i, k) B(k, j) over the k between i and j.
-  template <typename Dst, typename Lhs, typename Rhs>
+  // dst(i, j) += alpha * sum_k A(i, k) B(k, j) over the k between i and j, or sum_k (alpha * A(i, k)) B(k, j) if
+  // ScaleLhs, which needs LhsDiag != UnitDiag.
+  template <bool ScaleLhs, typename Dst, typename Lhs, typename Rhs>
   static void leaf(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Index begin, Index rows, Index depth,
                    Index cols) {
     // Offsets of the first and past-the-end k that drop an implicit diagonal from the sum.
@@ -134,37 +141,49 @@ struct triangular_triangular_product {
     const conj_if<ConjRhs> conjRhs;
     const evaluator<Lhs> a(lhs);
     const evaluator<Rhs> b(rhs);
+    const auto lhsCoeff = [&](Index i, Index k) {
+      return ScaleLhs ? Scalar(alpha * conjLhs(a.coeff(i, k))) : Scalar(conjLhs(a.coeff(i, k)));
+    };
     for (Index j = begin; j < cols; ++j) {
       const Index iEnd = IsUpper ? (numext::mini)(j + 1, rows) : rows;
       for (Index i = IsUpper ? begin : j; i < iEnd; ++i) {
         const Index first = IsUpper ? i : j, last = IsUpper ? j : i;
         const Index kEnd = (numext::mini)(last + 1 - skipLast, depth);
         Scalar sum(0);
-        for (Index k = first + skipFirst; k < kEnd; ++k) sum += conjLhs(a.coeff(i, k)) * conjRhs(b.coeff(k, j));
+        for (Index k = first + skipFirst; k < kEnd; ++k) sum += lhsCoeff(i, k) * conjRhs(b.coeff(k, j));
         EIGEN_IF_CONSTEXPR (LhsDiag == UnitDiag) {
           if (i < depth && (i != j || RhsDiag == 0)) sum += conjRhs(b.coeff(i, j));
         }
         EIGEN_IF_CONSTEXPR (RhsDiag == UnitDiag) {
-          if (j < depth && (i != j || LhsDiag == 0)) sum += conjLhs(a.coeff(i, j));
+          if (j < depth && (i != j || LhsDiag == 0)) sum += lhsCoeff(i, j);
         }
         EIGEN_IF_CONSTEXPR (LhsDiag == UnitDiag && RhsDiag == UnitDiag) {
           if (i < depth && i == j) sum += Scalar(1);
         }
-        dst.coeffRef(i, j) += alpha * sum;
+        dst.coeffRef(i, j) += ScaleLhs ? sum : Scalar(alpha * sum);
       }
     }
   }
 };
 
+// Whether to evaluate all of Xpr, not only the triangle that a view of it with this Mode owns: a dense product, unless
+// triangular_product_to_triangular_selector computes that triangle. The general assignment of a product to a triangular
+// view does not support every operand, and it sums half and bfloat16 in their own precision, where GEMM sums in float.
+template <typename Xpr, unsigned int Mode>
+struct evaluate_product_whole : std::false_type {};
+template <typename Lhs, typename Rhs, unsigned int Mode>
+struct evaluate_product_whole<Product<Lhs, Rhs, DefaultProduct>, Mode>
+    : bool_constant<triangular_product_side<Lhs, Rhs>::value != Mode> {};
+
 /** \internal
  * A triangular view as triangular_triangular_product reads it: a matrix with direct access, whether to conjugate it,
- * and a scalar factor. The part that the view owns is copied, with the scalar factor applied, if
+ * and a scalar factor. The view is copied, with the scalar factor applied, if
  *  - the nested expression has no direct access with a unit inner stride,
  *  - the diagonal is implicit, so that the factor does not scale the whole view,
  *  - the factor does not commute with the coefficients, or
- *  - OtherIsScaled: in (s * A) * (t * B), the product s * t can leave the range of Scalar.
+ *  - ApplyFactor is set.
  */
-template <typename View, bool OtherIsScaled = false>
+template <typename View, bool ApplyFactor>
 struct triangular_product_factor {
   using Scalar = typename View::Scalar;
   using Nested = typename View::NestedExpression;
@@ -173,7 +192,7 @@ struct triangular_product_factor {
   static constexpr bool Copy =
       !bool(Traits::HasUsableDirectAccess) ||
       (bool(Traits::HasScalarFactor) &&
-       (Diag == UnitDiag || OtherIsScaled || !functor_is_commutative<scalar_product_op<Scalar, Scalar>>::value));
+       (Diag == UnitDiag || ApplyFactor || !functor_is_commutative<scalar_product_op<Scalar, Scalar>>::value));
   static constexpr bool IsScaled = bool(Traits::HasScalarFactor) && !Copy;
   static constexpr bool Conjugate = bool(Traits::NeedToConjugate) && !Copy;
   using MatrixType = std::conditional_t<Copy, const typename Nested::PlainObject,
@@ -186,11 +205,18 @@ struct triangular_product_factor {
   static Scalar scale(const View& view) {
     return IsScaled ? Scalar(Traits::extractScalarFactor(view.nestedExpression())) : Scalar(1);
   }
-  static MatrixType matrix(const View& view) { return matrix(view, bool_constant<Copy>()); }
+  static MatrixType matrix(const View& view) {
+    return matrix(view, bool_constant<Copy>(), evaluate_product_whole<Nested, View::Mode>());
+  }
 
  private:
-  static MatrixType matrix(const View& view, std::false_type) { return Traits::extract(view.nestedExpression()); }
-  static MatrixType matrix(const View& view, std::true_type) {
+  static MatrixType matrix(const View& view, std::false_type, std::false_type) {
+    return Traits::extract(view.nestedExpression());
+  }
+  static MatrixType matrix(const View& view, std::true_type, std::true_type) {
+    return typename Nested::PlainObject(view.nestedExpression());
+  }
+  static MatrixType matrix(const View& view, std::true_type, std::false_type) {
     // The coefficients that view does not own need not be readable.
     constexpr unsigned int Stored = (unsigned(View::Mode) & unsigned(Upper | Lower)) | (Diag != 0 ? ZeroDiag : 0);
     typename Nested::PlainObject copy(view.rows(), view.cols());
@@ -207,8 +233,9 @@ template <typename Lhs, typename Rhs>
 struct triangular_triangular_product_impl
     : generic_product_impl_base<Lhs, Rhs, triangular_triangular_product_impl<Lhs, Rhs>> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
-  using LhsFactor = triangular_product_factor<Lhs>;
-  using RhsFactor = triangular_product_factor<Rhs, LhsFactor::IsScaled>;
+  using LhsFactor = triangular_product_factor<Lhs, false>;
+  // A * (t * B) as t * (A * B) could overflow in A * B, and (s * A) * (t * B) as (s * t) * (A * B) in s * t.
+  using RhsFactor = triangular_product_factor<Rhs, true>;
   static constexpr unsigned int UpLo = triangular_product_side<Lhs, Rhs>::value;
   using Kernel = triangular_triangular_product<Scalar, UpLo, LhsFactor::Diag, LhsFactor::Conjugate, RhsFactor::Diag,
                                                RhsFactor::Conjugate>;
@@ -218,7 +245,7 @@ struct triangular_triangular_product_impl
     if (is_identically_zero(alpha) || LhsFactor::isZero(lhs) || RhsFactor::isZero(rhs)) return;
     typename LhsFactor::MatrixType a = LhsFactor::matrix(lhs);
     typename RhsFactor::MatrixType b = RhsFactor::matrix(rhs);
-    Kernel::run(dst, a, b, Scalar(alpha * LhsFactor::scale(lhs) * RhsFactor::scale(rhs)));
+    Kernel::run(dst, a, b, Scalar(alpha * LhsFactor::scale(lhs)));
   }
 };
 
@@ -248,7 +275,7 @@ struct triangular_product_to_triangular_selector {
     // A factor without direct access is evaluated here, before mat is written.
     LhsMatrix a = LhsFactor::matrix(prod.lhs());
     RhsMatrix b = RhsFactor::matrix(prod.rhs());
-    const typename Impl::Scalar scale = alpha * LhsFactor::scale(prod.lhs()) * RhsFactor::scale(prod.rhs());
+    const typename Impl::Scalar scale = alpha * LhsFactor::scale(prod.lhs());
     if (internal::storage_may_overlap<MatrixType, internal::remove_all_t<LhsMatrix>>::run(mat, a) ||
         internal::storage_may_overlap<MatrixType, internal::remove_all_t<RhsMatrix>>::run(mat, b)) {
       using PlainObject = typename ProductType::PlainObject;

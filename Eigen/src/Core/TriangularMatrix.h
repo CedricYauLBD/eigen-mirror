@@ -369,9 +369,9 @@ class TriangularBase : public EigenBase<Derived> {
    * \c solveInPlace() solve with the two factors in turn, and its product with a further view of that side, or with
    * another such product, is triangular again. Assigning it to a triangular view of that side, as in
    * <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R. Views of matrices with direct
-   * access and a unit inner stride need no dense temporary. The triangle of any other expression, such as \c A+B, is
-   * evaluated into one, and so is one of the two operands in
-   * <tt>(s*A).triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>.
+   * access and a unit inner stride need no dense temporary, except for a right factor that is scaled, as in
+   * <tt>A.triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>. The triangle of any other expression, such as
+   * \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B.
    *
    * For any other pair of views, one factor is evaluated into a dense temporary and the product runs the kernel of the
    * other one times a dense matrix.
