@@ -970,6 +970,15 @@
 #define EIGEN_GCC15_SLP_BUG 0
 #endif
 
+// EIGEN_HIDE_FROM_SLP(X) is (X), a scalar product or factor. Where PR 124802 applies, it hides the real part of a
+// complex X from the optimizer, so that the lanes {re, im, re, im} do not form when X scales several real coefficients.
+// Only x86 has the FMADDSUB pattern of that defect. A complex product formed by a user's functor stays exposed.
+#if EIGEN_GCC15_SLP_BUG && EIGEN_ARCH_i386_OR_x86_64
+#define EIGEN_HIDE_FROM_SLP(...) Eigen::internal::hide_from_slp(__VA_ARGS__)
+#else
+#define EIGEN_HIDE_FROM_SLP(...) (__VA_ARGS__)
+#endif
+
 #ifndef EIGEN_DONT_INLINE
 #if EIGEN_COMP_GNUC
 #define EIGEN_DONT_INLINE __attribute__((noinline))

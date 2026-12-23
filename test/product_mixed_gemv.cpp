@@ -3,6 +3,7 @@
 
 #include "main.h"
 #include "product_test_helpers.h"
+#include <Eigen/LU>
 
 template <typename Scalar, int Order>
 struct MixedGemvValueMapper {
@@ -521,6 +522,70 @@ void mixed_strided_packets() {
   }
 }
 
+template <typename Lhs, typename Rhs, typename RealRhs>
+EIGEN_DONT_INLINE Matrix<typename Lhs::Scalar, Lhs::RowsAtCompileTime, RealRhs::ColsAtCompileTime> scaled_outer_product(
+    const Lhs& u, const Rhs& v, const RealRhs& r) {
+  return u * v * r;
+}
+
+// GCC 15.1 and 15.2 with FMA miscompiled u * v * r with a complex outer product u * v and a real matrix r; see
+// EIGEN_HIDE_FROM_SLP. The operands are small integers, so every result is exact.
+template <typename Real, int Rows, int Depth, int Cols>
+void mixed_outer_product() {
+  using Complex = std::complex<Real>;
+  const auto small_integer = [] { return Real(internal::random<int>(-4, 4)); };
+  using RealLhs = Matrix<Real, Rows, 1>;
+  using RealRhs = Matrix<Real, 1, Depth>;
+  const RealLhs u_re = RealLhs::NullaryExpr(small_integer), u_im = RealLhs::NullaryExpr(small_integer);
+  const RealRhs v_re = RealRhs::NullaryExpr(small_integer), v_im = RealRhs::NullaryExpr(small_integer);
+  const Matrix<Real, Depth, Cols> r = Matrix<Real, Depth, Cols>::NullaryExpr(small_integer);
+  Matrix<Complex, Rows, 1> u;
+  u.real() = u_re;
+  u.imag() = u_im;
+  Matrix<Complex, 1, Depth> v;
+  v.real() = v_re;
+  v.imag() = v_im;
+  const Matrix<Complex, Rows, Cols> result = scaled_outer_product(u, v, r);
+  VERIFY_IS_CWISE_EQUAL(result.real().eval(), ((u_re * v_re - u_im * v_im) * r).eval());
+  VERIFY_IS_CWISE_EQUAL(result.imag().eval(), ((u_re * v_im + u_im * v_re) * r).eval());
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 2> real_times_complex_inverse(
+    const Matrix<Real, 2, 2>& r, const Matrix<std::complex<Real>, 2, 2>& a) {
+  return r * a.inverse();
+}
+
+// The same defect affected r * a.inverse(). The matrix a = [1, z; w, 1+i+wz] has determinant 1+i, whose inverse (1-i)/2
+// is exact, so every result is.
+template <typename Real>
+void mixed_inverse_product() {
+  using RealMatrix = Matrix<Real, 2, 2>;
+  using Complex = std::complex<Real>;
+  const auto small_integer = [] { return Real(internal::random<int>(-4, 4)); };
+  const RealMatrix r = RealMatrix::NullaryExpr(small_integer), wz = RealMatrix::NullaryExpr(small_integer);
+  const Real w_re = wz(0, 0), w_im = wz(1, 0), z_re = wz(0, 1), z_im = wz(1, 1);
+  const Real d_re = 1 + w_re * z_re - w_im * z_im, d_im = 1 + w_re * z_im + w_im * z_re;
+  Matrix<Complex, 2, 2> a;
+  a << Complex(1), Complex(z_re, z_im), Complex(w_re, w_im), Complex(d_re, d_im);
+  const Matrix<Complex, 2, 2> res = real_times_complex_inverse(r, a);
+  RealMatrix adj_re, adj_im;
+  adj_re << d_re, -z_re, -w_re, Real(1);
+  adj_im << d_im, -z_im, -w_im, Real(0);
+  VERIFY_IS_CWISE_EQUAL(res.real().eval(), (r * (adj_re + adj_im) / Real(2)).eval());
+  VERIFY_IS_CWISE_EQUAL(res.imag().eval(), (r * (adj_im - adj_re) / Real(2)).eval());
+}
+
+template <typename Real>
+void mixed_repeated_complex_products() {
+  mixed_outer_product<Real, 1, 2, 2>();
+  mixed_outer_product<Real, 1, 3, 2>();
+  mixed_outer_product<Real, 1, 3, 3>();
+  mixed_outer_product<Real, 2, 1, 2>();
+  mixed_outer_product<Real, 2, 2, 2>();
+  mixed_inverse_product<Real>();
+}
+
 template <typename Real>
 void mixed_packet_tests() {
   mixed_proxy_packets<Real, ColMajor>();
@@ -541,7 +606,9 @@ EIGEN_DECLARE_TEST(product_mixed_gemv) {
     CALL_SUBTEST_1(complex_gemv_value_rhs<false>());
     CALL_SUBTEST_1(complex_gemv_value_rhs<true>());
     CALL_SUBTEST_1(mixed_packet_tests<float>());
+    CALL_SUBTEST_1(mixed_repeated_complex_products<float>());
     CALL_SUBTEST_2(mixed_gemv<double>());
     CALL_SUBTEST_2(mixed_packet_tests<double>());
+    CALL_SUBTEST_2(mixed_repeated_complex_products<double>());
   }
 }

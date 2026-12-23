@@ -1867,12 +1867,14 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet ploadt_ro(const typename unpacket_t
 
 template <>
 inline std::complex<float> pmul(const std::complex<float>& a, const std::complex<float>& b) {
-  return std::complex<float>(a.real() * b.real() - a.imag() * b.imag(), a.imag() * b.real() + a.real() * b.imag());
+  return EIGEN_HIDE_FROM_SLP(
+      std::complex<float>(a.real() * b.real() - a.imag() * b.imag(), a.imag() * b.real() + a.real() * b.imag()));
 }
 
 template <>
 inline std::complex<double> pmul(const std::complex<double>& a, const std::complex<double>& b) {
-  return std::complex<double>(a.real() * b.real() - a.imag() * b.imag(), a.imag() * b.real() + a.real() * b.imag());
+  return EIGEN_HIDE_FROM_SLP(
+      std::complex<double>(a.real() * b.real() - a.imag() * b.imag(), a.imag() * b.real() + a.real() * b.imag()));
 }
 
 #endif

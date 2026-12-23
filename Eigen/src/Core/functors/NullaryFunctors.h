@@ -20,7 +20,8 @@ namespace internal {
 
 template <typename Scalar>
 struct scalar_constant_op {
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_constant_op(const Scalar& other) : m_other(other) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_constant_op(const Scalar& other)
+      : m_other(EIGEN_HIDE_FROM_SLP(other)) {}
   template <typename T, std::enable_if_t<std::is_arithmetic<T>::value && std::is_arithmetic<Scalar>::value, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_constant_op(T other) : m_other(static_cast<Scalar>(other)) {}
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar operator()() const { return m_other; }

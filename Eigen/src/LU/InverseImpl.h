@@ -68,10 +68,10 @@ EIGEN_DEVICE_FUNC inline void compute_inverse_size2_helper(const MatrixType& mat
                                                            const typename ResultType::Scalar& invdet,
                                                            ResultType& result) {
   typename ResultType::Scalar temp = matrix.coeff(0, 0);
-  result.coeffRef(0, 0) = matrix.coeff(1, 1) * invdet;
-  result.coeffRef(1, 0) = -matrix.coeff(1, 0) * invdet;
-  result.coeffRef(0, 1) = -matrix.coeff(0, 1) * invdet;
-  result.coeffRef(1, 1) = temp * invdet;
+  result.coeffRef(0, 0) = EIGEN_HIDE_FROM_SLP(matrix.coeff(1, 1) * invdet);
+  result.coeffRef(1, 0) = EIGEN_HIDE_FROM_SLP(-matrix.coeff(1, 0) * invdet);
+  result.coeffRef(0, 1) = EIGEN_HIDE_FROM_SLP(-matrix.coeff(0, 1) * invdet);
+  result.coeffRef(1, 1) = EIGEN_HIDE_FROM_SLP(temp * invdet);
 }
 
 template <typename MatrixType, typename ResultType>
@@ -114,12 +114,12 @@ EIGEN_DEVICE_FUNC inline void compute_inverse_size3_helper(
     const Matrix<typename ResultType::Scalar, 3, 1>& cofactors_col0, ResultType& result) {
   // Compute cofactors in a way that avoids aliasing issues.
   using Scalar = typename ResultType::Scalar;
-  const Scalar c01 = cofactor_3x3<MatrixType, 0, 1>(matrix) * invdet;
-  const Scalar c11 = cofactor_3x3<MatrixType, 1, 1>(matrix) * invdet;
-  const Scalar c02 = cofactor_3x3<MatrixType, 0, 2>(matrix) * invdet;
-  result.coeffRef(1, 2) = cofactor_3x3<MatrixType, 2, 1>(matrix) * invdet;
-  result.coeffRef(2, 1) = cofactor_3x3<MatrixType, 1, 2>(matrix) * invdet;
-  result.coeffRef(2, 2) = cofactor_3x3<MatrixType, 2, 2>(matrix) * invdet;
+  const Scalar c01 = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 0, 1>(matrix) * invdet);
+  const Scalar c11 = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 1, 1>(matrix) * invdet);
+  const Scalar c02 = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 0, 2>(matrix) * invdet);
+  result.coeffRef(1, 2) = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 2, 1>(matrix) * invdet);
+  result.coeffRef(2, 1) = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 1, 2>(matrix) * invdet);
+  result.coeffRef(2, 2) = EIGEN_HIDE_FROM_SLP(cofactor_3x3<MatrixType, 2, 2>(matrix) * invdet);
   result.coeffRef(1, 0) = c01;
   result.coeffRef(1, 1) = c11;
   result.coeffRef(2, 0) = c02;
