@@ -305,8 +305,7 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   /** \brief Reports whether previous computation was successful.
    *
    * \returns \c Success if computation was successful,
-   *          \c NumericalIssue if the QR factorization reports a numerical problem: the matrix holds a NaN or an
-   *             infinity, or a column norm or an intermediate value of the elimination overflows
+   *          \c NumericalIssue if the matrix holds a NaN or an infinity, or the factorization overflows
    *          \c InvalidInput if the input matrix is invalid
    *
    * After analyzePattern() info() may be queried; it reports \c NumericalIssue until factorize() has run to completion.
@@ -356,18 +355,17 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   static constexpr Index PivotLookAheadMaxExtraCandidateColumns = 64;
 
   // norm, or v.stableNorm() where the squares summed into norm may have overflowed or underflowed.
-  template <typename Derived>
-  static RealScalar _checked_norm(RealScalar norm, const MatrixBase<Derived>& v) {
+  static RealScalar _checked_norm(RealScalar norm, const Ref<const ScalarVector>& v) {
     const RealScalar minAccurateNorm =
         numext::sqrt<RealScalar>((std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon());
     if (norm >= minAccurateNorm && norm <= NumTraits<RealScalar>::highest()) return norm;
     return v.stableNorm();
   }
 
-  // Norm of column j of an uncompressed matrix.
-  static RealScalar _column_norm(const QRMatrixType& mat, Index j) {
-    return _checked_norm(mat.col(j).norm(),
-                         Map<const ScalarVector>(mat.valuePtr() + mat.outerIndexPtr()[j], mat.innerNonZeroPtr()[j]));
+  // Norm of column j of m_pmat, which is uncompressed.
+  RealScalar _column_norm(Index j) const {
+    return _checked_norm(m_pmat.col(j).norm(),
+                         ScalarVector::Map(m_pmat.valuePtr() + m_pmat.outerIndexPtr()[j], m_pmat.innerNonZeroPtr()[j]));
   }
 
   template <typename, typename>
@@ -507,9 +505,9 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
     using ThresholdReal = std::conditional_t<(sizeof(RealScalar) < sizeof(float)), double, RealScalar>;
     if (EIGEN_CONST_CONDITIONAL((std::is_same<ThresholdReal, RealScalar>::value))) {
       // ThresholdReal == RealScalar (float and wider scalars): keep the historical computation bit-for-bit.
-      for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(m_pmat, j));
+      for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(j));
       if (max2Norm == RealScalar(0)) max2Norm = RealScalar(1);
-      // eps = 2^-p: 20 (m+n) eps is exact, so this rounds as 20 (m+n) norm eps does, without its overflow.
+      // Scaling by eps = 2^-p is exact, so this rounds as 20 (m+n) norm eps does, without its overflow.
       pivotThreshold = RealScalar(20 * (m + n)) * NumTraits<RealScalar>::epsilon() * max2Norm;
     } else {
       ThresholdReal maxColNorm = ThresholdReal(0);
@@ -656,23 +654,22 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
                                     RealScalar((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ);
       const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= NumTraits<RealScalar>::highest() / RealScalar(2);
       if (!squaresInRange) {
-        // Tiny, huge, zero or non-finite: use the scaled construction of the Householder module. The look-ahead
-        // workspace is free until the reflector is formed.
+        // The Householder module scales such columns. The look-ahead has not started, so its workspace is free.
         typename ScalarVector::SegmentReturnType reflector = tvalLookAhead.head(nzcolQ);
-        for (Index itq = 0; itq < nzcolQ; ++itq) reflector(itq) = tval(Qidx(itq));
+        reflector = tval(Qidx.head(nzcolQ));
         reflector.makeHouseholderInPlace(tau, beta);
-        for (Index itq = 1; itq < nzcolQ; ++itq) tval(Qidx(itq)) = reflector(itq);
+        tval(Qidx.head(nzcolQ)) = reflector;
       } else if (sqrNorm == RealScalar(0) && numext::imag(c0) == RealScalar(0)) {
         beta = numext::real(c0);
       } else {
-        beta = numext::sqrt<RealScalar>(sumSqr);
+        beta = numext::sqrt(sumSqr);
         if (numext::real(c0) >= RealScalar(0)) beta = -beta;
         for (Index itq = 1; itq < nzcolQ; ++itq) tval(Qidx(itq)) /= (c0 - beta);
         tau = numext::conj((beta - c0) / beta);
       }
       tval(Qidx(0)) = Scalar(1);
 
-      // A NaN or infinity in the column, or a norm that overflows. Stop before it decides a pivot.
+      // Stop before a non-finite beta decides a pivot.
       if (!(numext::isfinite)(beta)) {
         m_lastError = "Non-finite column norm found during numerical factorization";
         return;
@@ -704,7 +701,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
     const RealScalar maxReplaceablePivotThreshold = max2Norm * weakPivotTolerance;
     if (nonzeroCol < diagSize && canRejectColumn && m_useDefaultThreshold && absBeta >= pivotThreshold &&
         absBeta < maxReplaceablePivotThreshold) {
-      const RealScalar colNorm = _column_norm(m_pmat, col);
+      const RealScalar colNorm = _column_norm(col);
       // Per-column replacement gate, mirroring the global max2Norm * weakPivotTolerance threshold.
       const RealScalar replaceablePivotThreshold = colNorm * weakPivotTolerance;
       if (absBeta < replaceablePivotThreshold) {
@@ -727,7 +724,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
           // inputs cannot trigger unbounded dense work.
           for (; candidateCol < n && !hasReplacement && inspectedCandidateCount < maxLookAheadCandidateColumns;
                ++candidateCol, ++inspectedCandidateCount) {
-            if (_column_norm(m_pmat, candidateCol) < replaceablePivotThreshold) continue;
+            if (_column_norm(candidateCol) < replaceablePivotThreshold) continue;
             tvalLookAhead.setZero();
             for (typename QRMatrixType::InnerIterator itp(m_pmat, candidateCol); itp; ++itp) {
               tvalLookAhead(itp.row()) = itp.value();
@@ -817,7 +814,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
   m_R.makeCompressed();
   m_isQSorted = false;
 
-  // Entries above the diagonal do not enter a column norm: a NaN or infinity, or an overflow, can be in R alone.
+  // beta does not depend on the entries above the diagonal, so a NaN or an infinity can be in R alone.
   if (!m_R.coeffs().allFinite()) {
     m_lastError = "Non-finite entry found in the factor R";
     return;
