@@ -673,6 +673,25 @@ void check_lsq_step_float() {
              (kappa * (reference.norm() + exactPts.matrix().norm() / sigmaMax) + kappa * kappa * r.norm() / sigmaMax));
 }
 
+// Near convergence the step goes to zero but the residual does not, and the refinement stagnates at the rounding level
+// of the residual: this must not be taken for a divergence, which costs a dense O(d n^3) step.
+void check_lsq_step_near_convergence() {
+  const Index n = 200;
+  Array<double, 2, Dynamic> pts(2, n);
+  for (Index i = 0; i < n; ++i) {
+    const double u = double(i) / double(n - 1);
+    pts.col(i) << 3. * u + 1e-3 * std::sin(7. * double(i * i)), 4. * u + 1e-3 * std::cos(5. * double(i * i));
+  }
+  Bezier2d::ParameterVectorType params;
+  BezierFitting<Bezier2d>::ChordLengths(pts, params);
+  VectorXd step;
+  for (int k = 0; k < 4; ++k) {
+    VERIFY(BezierLsqFitting<Bezier2d>::GaussNewtonStep(pts, 1, params, step));
+    BezierLsqFitting<Bezier2d>::Fit(pts, 1, params, 1, 0.);
+  }
+  VERIFY(step.norm() <= 1e-12);
+}
+
 // Fewer than degree+1 distinct parameters make A(t) rank deficient; Fit must reinitialize them.
 template <typename BezierType>
 void check_lsq_repeated_parameters() {
@@ -827,6 +846,7 @@ EIGEN_DECLARE_TEST(beziers) {
   CALL_SUBTEST(check_lsq_near_coalescent());
   CALL_SUBTEST(check_lsq_high_degree_float());
   CALL_SUBTEST(check_lsq_step_float());
+  CALL_SUBTEST(check_lsq_step_near_convergence());
   for (int i = 0; i < 10; ++i) CALL_SUBTEST(check_lsq_far_from_origin());
   CALL_SUBTEST(check_lsq_fitting_data2d());
   CALL_SUBTEST((check_aligned_new<Bezier<float, 2, 3> >()));
