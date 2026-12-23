@@ -399,7 +399,7 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool
   const Index n = matT.rows();
   EIGEN_INTERNAL_ASSERT_SQUARE(matT);
 
-  const Scalar maxCoeff = n == 0 ? Scalar(0) : matT.cwiseAbs().template maxCoeff<PropagateNaN>();
+  const Scalar maxCoeff = internal::safe_scaling<Scalar>::max_abs_component(matT);
   if (!(numext::isfinite)(maxCoeff)) {
     if (!internal::is_same_dense(m_matT, matT)) m_matT = matT;
     m_info = NoConvergence;
@@ -407,7 +407,8 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool
     m_matUisUptodate = false;
     return *this;
   }
-  if (internal::is_zero_or_below_min(maxCoeff)) {
+  // Only an exactly zero matrix returns early: scaling brings subnormal coefficients into the normal range.
+  if (numext::is_exactly_zero_no_flush(maxCoeff)) {
     // Ref has no setZero(rows, cols) overload.
     m_matT.resize(n, n);
     m_matT.setZero();
