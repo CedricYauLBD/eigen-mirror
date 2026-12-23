@@ -339,6 +339,9 @@ void ComplexEigenSolver<MatrixType>::doComputeEigenvectors(RealScalar matrixnorm
   // already computed.
   typename ComplexSchur<MatrixType>::MatrixTType& matX = m_schur.m_matT;
   matX.template triangularView<StrictlyLower>().setZero();
+  // Replaces z = 0 for equal eigenvalues. eps |T| is zero only for T = 0, where any divisor gives X = I.
+  RealScalar equalEigenvalueDivisor = NumTraits<RealScalar>::epsilon() * matrixnorm;
+  if (numext::is_exactly_zero(equalEigenvalueDivisor)) equalEigenvalueDivisor = RealScalar(1);
   // Equal eigenvalues give z = eps * |T|, so one step can multiply the column by 1/eps and a chain of them overflows.
   // A column of X is only defined up to a factor: if |X(i,k)| would exceed B, divide by g the part of the column
   // computed so far, the pending entries T(0..i-1,k) and the diagonal entry (which tracks the factor), so that
@@ -357,13 +360,7 @@ void ComplexEigenSolver<MatrixType>::doComputeEigenvectors(RealScalar matrixnorm
       if (k - i - 1 > 0)
         matX.coeffRef(i, k) -= (matX.row(i).segment(i + 1, k - i - 1) * matX.col(k).segment(i + 1, k - i - 1)).value();
       ComplexScalar z = matX.coeff(i, i) - matX.coeff(k, k);
-      if (z == ComplexScalar(0)) {
-        // If the i-th and k-th eigenvalue are equal, then z equals 0.
-        // Use a small value instead, to prevent division by zero.
-        // eps |T| is zero only for T = 0, where any divisor gives X = I.
-        numext::real_ref(z) = NumTraits<RealScalar>::epsilon() * matrixnorm;
-        if (numext::is_exactly_zero(numext::real(z))) numext::real_ref(z) = RealScalar(1);
-      }
+      if (z == ComplexScalar(0)) numext::real_ref(z) = equalEigenvalueDivisor;
       const RealScalar numMax =
           numext::maxi(numext::abs(numext::real(matX.coeff(i, k))), numext::abs(numext::imag(matX.coeff(i, k))));
       const RealScalar zMax = numext::maxi(numext::abs(numext::real(z)), numext::abs(numext::imag(z)));
