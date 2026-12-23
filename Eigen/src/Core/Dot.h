@@ -583,6 +583,8 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x
     const Accumulator sum = scaled.cwiseAbs().unaryExpr(lp_norm_divide_op<Accumulator>(s)).array().pow(p).sum();
     norm *= lp_norm_root(sum, p, std::false_type());
   });
+  // Fast-math could merge s and 1 / a into max_i |x_i|, which can be subnormal where the norm is not.
+  pbarrier(norm);
   return static_cast<RealScalar>(norm * factors.scale);
 }
 

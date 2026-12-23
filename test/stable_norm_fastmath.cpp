@@ -111,11 +111,20 @@ void lp_norm_fastmath() {
   const RealScalar highest = (std::numeric_limits<RealScalar>::max)();
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   const RealScalar cbrt_nine = std::cbrt(RealScalar(9));
-  for (const RealScalar c : {highest * RealScalar(0.4), std::sqrt(highest), std::sqrt(smallest), smallest}) {
+  const RealScalar root_seventeen = std::pow(RealScalar(17), RealScalar(1e-3));
+  for (const RealScalar c : {highest * RealScalar(0.4), std::sqrt(highest), std::sqrt(smallest)}) {
     VERIFY_IS_APPROX((VectorX::Constant(9, c).template lpNorm<3>()), c * cbrt_nine);
-    VERIFY_IS_APPROX((VectorX::Constant(17, c).template lpNorm<1000>()),
-                     c * std::pow(RealScalar(17), RealScalar(1e-3)));
+    VERIFY_IS_APPROX((VectorX::Constant(17, c).template lpNorm<1000>()), c * root_seventeen);
   }
+  // Compare multiples of the smallest normal number: near it, FTZ flushes the difference that VERIFY_IS_APPROX takes.
+  const RealScalar inv_smallest = RealScalar(1) / smallest;
+  VERIFY_IS_APPROX((VectorX::Constant(9, smallest).template lpNorm<3>()) * inv_smallest, cbrt_nine);
+  VERIFY_IS_APPROX((VectorX::Constant(17, smallest).template lpNorm<1000>()) * inv_smallest, root_seventeen);
+  // Subnormal coefficients, 0.75 smallest, with a normal norm. FTZ would flush the product.
+  using Binary = internal::binary_floating_point_traits<RealScalar>;
+  const RealScalar subnormal = numext::bit_cast<RealScalar>(Binary::kExponentUnit / 4 * 3);
+  VERIFY_IS_APPROX((VectorX::Constant(16, subnormal).template lpNorm<3>()) * inv_smallest,
+                   RealScalar(0.75) * std::cbrt(RealScalar(16)));
   // The largest coefficient has a subnormal reciprocal, and the others contribute 16 (0.4)^3.
   VectorX x = VectorX::Constant(17, highest * RealScalar(0.28));
   x(5) = highest * RealScalar(0.7);
