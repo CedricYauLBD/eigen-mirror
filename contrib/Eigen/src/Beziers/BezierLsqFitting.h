@@ -35,9 +35,9 @@ namespace Eigen {
  *
  * The Gauss-Newton step is computed without forming the \f$ dn \times n \f$ Jacobian (see GaussNewtonStep()): for
  * \f$ n \f$ points of dimension \f$ d \f$ and \f$ m = p+1 \f$ control points, an iteration takes
- * \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ time and \f$ O(n\,d\,m) \f$ memory. In degenerate cases (rank-deficient basis matrix,
- * zero curve speed at a parameter) it falls back to the dense Jacobian, \f$ O(d\,n^3) \f$ time and
- * \f$ O(d\,n^2) \f$ memory.
+ * \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ time and \f$ O(n\,d\,m) \f$ memory. The dense Jacobian, \f$ O(d\,n^3) \f$ time and
+ * \f$ O(d\,n^2) \f$ memory, is used for small problems, \f$ n - 2 < 2dm \f$, where it is cheaper, and as a fallback in
+ * degenerate cases (rank-deficient basis matrix, zero curve speed at a parameter).
  *
  * The objective is not regularized: its minimizers can cluster the parameters, and on noisy or scattered data the
  * fitted curve can then leave the bounding box of the points by far. The linear fit of BezierFitting at chord-length
@@ -118,9 +118,10 @@ struct BezierLsqFitting {
    * \f$ E = R^{-T} (A' P)^T \f$, and \f$ Q_1^T r_j = 0 \f$. Hence \f$ J_F^T J_F = \Delta + U S U^T \f$ with
    * \f$ \Delta = \sum_j D_j^2 \f$ diagonal and \f$ U \f$ of rank at most \f$ 2dm \f$. The Woodbury identity solves
    * these normal equations, and iterative refinement with residuals formed from \f$ J_F \f$ itself brings the step to
-   * the accuracy of a dense least-squares solve, in \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ overall. When \f$ A \f$ is rank
-   * deficient, \f$ \Delta \f$ is singular or the refinement does not converge, the step is computed from the dense
-   * Jacobian instead (minimum-norm least-squares solution).
+   * the accuracy of a dense least-squares solve, in \f$ O(n\,d^2 m^2 + d^3 m^3) \f$ overall. The step is computed from
+   * the dense Jacobian instead (minimum-norm least-squares solution) when \f$ n - 2 < 2dm \f$, where this is cheaper,
+   * or when \f$ A \f$ is rank deficient, \f$ \Delta \f$ or the Woodbury core matrix is numerically singular, or the
+   * refinement does not converge.
    *
    * \param[in] pts The n >= 3 data points, one per column.
    * \param[in] degree The degree of the fitted curve.
@@ -278,6 +279,8 @@ bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, In
   const Index m = degree + 1;
   const Index nf = n - 2;
   eigen_assert(params.size() == n && n >= 3);
+  // The core matrix below is 2dm x 2dm: with fewer unknowns than that, the dense step is cheaper.
+  if (nf < 2 * dim * m) return DenseGaussNewtonStep(pts, degree, params, step);
 
   const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
   const ColPivHouseholderQR<MatrixType> qr(A);

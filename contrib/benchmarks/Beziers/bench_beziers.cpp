@@ -26,7 +26,8 @@ static Array<Scalar, Dim, Dynamic> noisyCubic(Index n) {
   return pts.template cast<Scalar>();
 }
 
-// The counter "structured" is 1 when the O(n) step is timed, and 0 when it falls back to the dense O(n^3) one.
+// The counter "structured" is 1 when the O(n) step is timed, and 0 when the dense O(n^3) one is, for a small
+// problem (n - 2 < 2dm) or as a fallback.
 template <typename Scalar, int Dim>
 static void BM_GaussNewtonStep(benchmark::State& state) {
   using BezierType = Bezier<Scalar, Dim>;
@@ -70,7 +71,7 @@ static void BM_BezierLsqFit(benchmark::State& state) {
   }
 }
 
-#define BEZIER_SIZES ArgsProduct({{50, 100, 200, 500, 1000}, {3, 5, 6}})
+#define BEZIER_SIZES ArgsProduct({{10, 20, 30, 50, 100, 200, 500, 1000}, {3, 5, 6}})
 
 BENCHMARK(BM_GaussNewtonStep<double, 2>)->BEZIER_SIZES->Name("GaussNewtonStep_2D");
 BENCHMARK(BM_GaussNewtonStep<double, 3>)->BEZIER_SIZES->Name("GaussNewtonStep_3D");

@@ -607,9 +607,10 @@ void check_lsq_step() {
     noisy.col(i) += Scalar(0.01) * numext::sin(Scalar(7 * i)) * PointArrayType::Ones(BezierType::Dimension, 1);
   VERIFY(checkStep(noisy, 3));
 
-  // A symmetric degree-1 fit has zero slope, so Delta = 0: the dense minimum-norm step must be returned.
-  PointArrayType flat = PointArrayType::Zero(BezierType::Dimension, 5);
-  flat.row(0) << Scalar(0), Scalar(1), Scalar(0), Scalar(1), Scalar(0);
+  // A symmetric degree-1 fit has zero slope, so Delta = 0: the dense minimum-norm step must be returned. Here
+  // n - 2 >= 2dm, so that the dense step is not already taken for the size of the problem.
+  PointArrayType flat = PointArrayType::Zero(BezierType::Dimension, 15);
+  for (Index i = 1; i < flat.cols(); i += 2) flat(0, i) = Scalar(1);
   VERIFY(!checkStep(flat, 1));
 }
 
