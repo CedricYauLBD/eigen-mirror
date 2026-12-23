@@ -328,7 +328,7 @@ bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, In
   core.diagonal().head(dim * m).array() += Scalar(1);
   core.diagonal().tail(dim * m).array() -= Scalar(1);
   const PartialPivLU<MatrixType> lu(core);
-  if (!(lu.rcond() > Scalar(numext::maxi(n, core.rows())) * NumTraits<Scalar>::epsilon()))
+  if (!(lu.rcond() > Scalar(core.rows()) * NumTraits<Scalar>::epsilon()))
     return DenseGaussNewtonStep(pts, degree, params, step);
   const auto solveNormal = [&](const VectorType& rhs) -> VectorType {
     const VectorType y = invSqrtDelta.cwiseProduct(rhs);
