@@ -522,9 +522,8 @@ EIGEN_DEVICE_FUNC inline RealScalar lp_norm_root(const RealScalar& sum, int p, s
   return lp_norm_integer_root(sum, p, bool_constant<std::is_integral<RealScalar>::value>());
 }
 
-// Whether the unscaled S = sum_i |x_i|^p is accurate. Terms below the smallest normal number m may be lost to
-// underflow, gradual or flushed, an absolute error of at most n m in S. With m / eps < S that is below n eps S, the
-// order of the rounding error of the sum itself. A NaN or an overflowed S is rejected.
+// Whether the unscaled S = sum_i |x_i|^p is accurate. Underflow, gradual or flushed, changes S by at most n m, with m
+// the smallest normal number; for m / eps < S that is below n eps S, the order of the rounding error of the sum.
 template <typename RealScalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar& sum) {
   using Accumulator = typename stable_norm_accumulator<RealScalar>::type;
@@ -537,8 +536,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar
          s <= highest;
 }
 
-// ||x||_p = c ||x / c||_p with c = max_i |x_i|. The sum of the p-th powers of |x_i| / c lies in [1, n] for every p > 0,
-// which a power of two near c does not ensure for large p; and 1 / c can overflow, so divide.
+// ||x||_p = c ||x / c||_p with c = max_i |x_i|, where sum_i (|x_i| / c)^p is in [1, n] for every p > 0. A power of two
+// near c does not ensure that for large p, and 1 / c can overflow.
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x) {
   using Accumulator = typename stable_norm_accumulator<RealScalar>::type;
@@ -570,8 +569,7 @@ struct lpNorm_selector {
   EIGEN_DEVICE_FUNC static inline RealScalar run(const MatrixBase<Derived>& m) {
     // Evaluate a product only once: the rescaled path reads the argument again.
     typename nested_eval<Derived, 1>::type nested(m.derived());
-    static constexpr bool kRescale = p > 0 && !NumTraits<RealScalar>::IsInteger;
-    return lp_norm_impl<p>(nested, bool_constant<kRescale>());
+    return lp_norm_impl<p>(nested, bool_constant<(p > 0 && !NumTraits<RealScalar>::IsInteger)>());
   }
 };
 
@@ -609,9 +607,9 @@ struct lpNorm_selector<Derived, Infinity> {
  *
  * In all cases, if \c *this is empty, then the value 0 is returned.
  *
- * For floating-point scalar types and \a p > 0, intermediate overflow and underflow are avoided: if the sum of the
- * p-th powers overflows, or is so small that underflow could affect it, it is recomputed with the coefficients divided
- * by the largest absolute value. A lazy expression may then be evaluated more than once.
+ * For floating-point scalar types and \a p >= 3, a sum of p-th powers that overflows, or is so small that underflow
+ * could affect it, is recomputed with the coefficients divided by the largest absolute value. A lazy expression may
+ * then be evaluated more than once.
  *
  * For the built-in integer scalar types the root is truncated to the integer type, as norm() does for \a p = 2: the
  * result is the largest integer whose \a p-th power does not exceed the sum, which is exact for every sum that the type
