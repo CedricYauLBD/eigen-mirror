@@ -710,6 +710,25 @@ struct functor_traits<scalar_rsqrt_op<Scalar>> {
 };
 
 /** \internal
+ * \brief Template functor to compute the reciprocal cube root of a scalar
+ * \sa class CwiseUnaryOp, ArrayBase::rcbrt()
+ */
+template <typename Scalar>
+struct scalar_rcbrt_op {
+  EIGEN_DEVICE_FUNC constexpr Scalar operator()(const Scalar& a) const { return numext::rcbrt(a); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC Packet packetOp(const Packet& a) const {
+    return internal::prcbrt(a);
+  }
+};
+
+template <typename Scalar>
+struct functor_traits<scalar_rcbrt_op<Scalar>> {
+  static constexpr int Cost = 20 * NumTraits<Scalar>::MulCost;
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasRcbrt;
+};
+
+/** \internal
  * \brief Template functor to compute the cosine of a scalar
  * \sa class CwiseUnaryOp, ArrayBase::cos()
  */

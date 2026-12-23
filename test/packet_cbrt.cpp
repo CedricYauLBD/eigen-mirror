@@ -55,10 +55,47 @@ static void packetmath_cbrt_avx2_subnormal() {
 }
 #endif
 
+// Out of line, so that the compiler cannot move the arithmetic across the mode changes of ScopedFlushToZero.
+template <typename Values>
+EIGEN_DONT_INLINE void eval_packet_roots(const Values& x, Values& root, Values& reciprocal_root) {
+  root = x.cbrt();
+  reciprocal_root = x.rcbrt();
+}
+
+// If the hardware treats subnormal operands as zero, the packet cube roots of a subnormal may be those of a zero, but
+// not another value.
+template <typename Scalar>
+void packet_roots_of_subnormals() {
+  using PacketTraits = internal::packet_traits<Scalar>;
+  EIGEN_IF_CONSTEXPR (!PacketTraits::HasCbrt || !PacketTraits::HasRcbrt) return;
+  using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  // The smallest subnormal is 2^(1 - 3 * 50) for float and 2^(-3 * 358) for double.
+  constexpr bool kIsFloat = std::is_same<Scalar, float>::value;
+  const double unit_root = kIsFloat ? std::ldexp(std::cbrt(2.0), -50) : std::ldexp(1.0, -358);
+  const Bits multiples[] = {1, 8, 5, static_cast<Bits>(Bits(1) << (NumTraits<Scalar>::digits() - 2))};
+  Eigen::Array<Scalar, 64, 1> x, root, reciprocal_root;
+  for (int i = 0; i < x.size(); ++i) x[i] = numext::bit_cast<Scalar>(multiples[i % 4]);
+  forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+    eval_packet_roots(x, root, reciprocal_root);
+    ScopedFlushToZero gradual(FlushToZeroMode::None);
+    for (int i = 0; i < x.size(); ++i) {
+      const double expected = unit_root * std::cbrt(static_cast<double>(multiples[i % 4]));
+      const bool may_be_zero = mode != FlushToZeroMode::None || EIGEN_ARCH_ARM;
+      const bool root_of_zero = root[i] == Scalar(0) || root[i] == x[i];
+      const bool reciprocal_root_of_zero = reciprocal_root[i] == NumTraits<Scalar>::infinity();
+      VERIFY((may_be_zero && root_of_zero) || test_isApprox(root[i], static_cast<Scalar>(expected)));
+      VERIFY((may_be_zero && reciprocal_root_of_zero) ||
+             test_isApprox(reciprocal_root[i], static_cast<Scalar>(1.0 / expected)));
+    }
+  });
+}
+
 EIGEN_DECLARE_TEST(packet_cbrt) {
   const Eigen::Array<double, 4, 1> cubes(8.0, -27.0, 64.0, -125.0);
   const Eigen::Array<double, 4, 1> roots(2.0, -3.0, 4.0, -5.0);
   VERIFY_IS_APPROX(cubes.cbrt().eval(), roots);
+  packet_roots_of_subnormals<float>();
+  packet_roots_of_subnormals<double>();
 #if defined(EIGEN_VECTORIZE_AVX2) && defined(EIGEN_VECTORIZE_FMA)
   packetmath_cbrt_avx2_midpoints();
   packetmath_cbrt_avx2_subnormal();
