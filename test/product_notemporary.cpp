@@ -548,8 +548,8 @@ void gemv_dynamic_unit_stride_notemporary() {
 }
 
 // A destination can map several coefficients to one address, through a repeated index or a zero inner stride. An
-// accumulation keeps every contribution to that address, as it does without noalias(); an assignment to a repeated
-// index keeps the last one. All values are small integers, so the results are exact.
+// accumulation keeps every contribution to that address, as it does without noalias(); an assignment keeps the last
+// one. All values are small integers, so the results are exact.
 template <typename Scalar, int StorageOrder>
 void gemv_repeated_destination_coefficients(const Scalar& alpha) {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -609,6 +609,12 @@ void gemv_repeated_destination_coefficients(const Scalar& alpha) {
     v = y0(0);
     v_repeated.noalias() -= alpha * A * xr;
     VERIFY_IS_EQUAL(v, y0(0) - alpha * sum.sum());
+    // The column-major kernel needs a unit stride, so it always buffers this destination.
+    if (StorageOrder == ColMajor) {
+      v = y0(0);
+      v_repeated.noalias() = A * x;
+      VERIFY_IS_EQUAL(v, last(idx.back()));
+    }
   }
 }
 
