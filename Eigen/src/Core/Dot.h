@@ -536,18 +536,23 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar
          s <= highest;
 }
 
-// ||x||_p = c ||x / c||_p with c = max_i |x_i|, where sum_i (|x_i| / c)^p is in [1, n] for every p > 0. A power of two
-// near c does not ensure that for large p, and 1 / c can overflow.
+// ||x||_p = c s ||y / s||_p with c = max_i |x_i|, y_i = |x_i / c| and s = max_i y_i, where sum_i (y_i / s)^p is in [1,
+// n] for every p > 0. A power of two near c does not ensure that for large p, and 1 / c can overflow. s = 1 for real x.
+// A subnormal complex modulus has few digits, so divide before taking it; s then corrects the rounding of c.
 template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x) {
+  using Scalar = typename Derived::Scalar;
   using Accumulator = typename stable_norm_accumulator<RealScalar>::type;
-  typename nested_eval<Derived, 2>::type nested(x);
+  using Quotient = std::conditional_t<NumTraits<Scalar>::IsComplex, Scalar, Accumulator>;
+  typename nested_eval<Derived, 3>::type nested(x);
   const RealScalar maxAbs = nested.template lpNorm<Infinity>();
   // A maximum of 0, +inf or NaN is the norm.
   if (!(maxAbs > RealScalar(0) && maxAbs <= NumTraits<RealScalar>::highest())) return maxAbs;
   const Accumulator c = static_cast<Accumulator>(maxAbs);
-  const Accumulator sum = (nested.cwiseAbs().template cast<Accumulator>() / c).array().pow(p).sum();
-  return static_cast<RealScalar>(c * lp_norm_root(sum, p, std::false_type()));
+  const auto y = (nested.template cast<Quotient>() / c).cwiseAbs();
+  const Accumulator s = NumTraits<Scalar>::IsComplex ? Accumulator(y.maxCoeff()) : Accumulator(1);
+  const Accumulator sum = (y / s).array().pow(p).sum();
+  return static_cast<RealScalar>(c * (s * lp_norm_root(sum, p, std::false_type())));
 }
 
 // Integer scalars, which cannot be rescaled, and p <= 0.

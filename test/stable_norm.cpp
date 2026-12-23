@@ -1080,6 +1080,14 @@ void lp_norm_scales() {
     check_lp_norms(lp_norm_input<Matrix<Scalar, 4, 1>>(scale, 4));
   }
 
+  // Subnormal moduli that are not multiples of the smallest subnormal: |(1, -1)| = sqrt(2).
+  for (const int k : {1, 3, 1000}) {
+    VectorX x(37);
+    x.realView().setConstant(denorm * RealScalar(k));
+    check_lp_norms(x);
+    check_lp_norms(x.template head<2>());
+  }
+
   // The norm exceeds the largest finite value.
   VERIFY(isPlusInf(VectorX::Constant(1000, Scalar(highest)).template lpNorm<3>()));
 
