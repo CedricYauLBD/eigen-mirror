@@ -505,7 +505,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
     // square of every finite 16-bit value, and with float's epsilon: 20*(m+n)*epsilon() exceeds 1 for m+n as small as
     // 52 (half) or 7 (bfloat16), which would reject every pivot and collapse the reported rank to zero.
     using ThresholdReal = std::conditional_t<(sizeof(RealScalar) < sizeof(float)), double, RealScalar>;
-    if (EIGEN_CONST_CONDITIONAL((std::is_same<ThresholdReal, RealScalar>::value))) {
+    EIGEN_IF_CONSTEXPR (EIGEN_CONST_CONDITIONAL((std::is_same<ThresholdReal, RealScalar>::value))) {
       // Float and wider scalars: keep the historical computation bit-for-bit, except where it over- or underflowed.
       for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(j));
       if (max2Norm == RealScalar(0)) max2Norm = RealScalar(1);
