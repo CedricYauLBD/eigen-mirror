@@ -945,17 +945,21 @@ EIGEN_STRONG_INLINE const
 
 namespace internal {
 /** \internal
- * Types of a sum or difference of the sparse expression \c SparseDerived and the diagonal, permutation or scaled
- * permutation \c StructuredDerived. The structured operand is converted to \c StructuredSparse, in the storage order
- * of the sparse operand as the sparse sum requires, and the sum is evaluated into \c ReturnType.
+ * Types of the sum or difference \c BinaryOp of the sparse expression \c SparseDerived and the diagonal, permutation or
+ * scaled permutation \c StructuredDerived, which is the left operand if \c StructuredOnTheLeft. The structured operand
+ * is converted to \c StructuredSparse, in the storage order of the sparse operand as the sparse sum requires, and the
+ * sum is evaluated into \c ReturnType.
  */
-template <typename SparseDerived, typename StructuredDerived>
+template <template <typename, typename> class BinaryOp, typename SparseDerived, typename StructuredDerived,
+          bool StructuredOnTheLeft>
 struct sparse_structured_sum {
   using SparseScalar = typename traits<SparseDerived>::Scalar;
   using OwnScalar = typename traits<StructuredDerived>::Scalar;
   // The scalar type of a permutation is void.
   using StructuredScalar = std::conditional_t<std::is_void<OwnScalar>::value, SparseScalar, OwnScalar>;
-  using Scalar = typename ScalarBinaryOpTraits<SparseScalar, StructuredScalar>::ReturnType;
+  using LhsScalar = std::conditional_t<StructuredOnTheLeft, StructuredScalar, SparseScalar>;
+  using RhsScalar = std::conditional_t<StructuredOnTheLeft, SparseScalar, StructuredScalar>;
+  using Scalar = typename ScalarBinaryOpTraits<LhsScalar, RhsScalar, BinaryOp<LhsScalar, RhsScalar>>::ReturnType;
   using StorageIndex = typename traits<SparseDerived>::StorageIndex;
   static constexpr int Options = SparseDerived::IsRowMajor ? RowMajor : ColMajor;
   using StructuredSparse = SparseMatrix<StructuredScalar, Options, StorageIndex>;
@@ -976,9 +980,9 @@ struct sparse_structured_sum {
  */
 template <typename SparseDerived, typename StructuredDerived,
           std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
-typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator+(
-    const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
-  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+typename internal::sparse_structured_sum<internal::scalar_sum_op, SparseDerived, StructuredDerived, false>::ReturnType
+operator+(const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
+  using Sum = internal::sparse_structured_sum<internal::scalar_sum_op, SparseDerived, StructuredDerived, false>;
   const typename Sum::StructuredSparse structuredSparse(structured.derived());
   return typename Sum::ReturnType(sparse.derived() + structuredSparse);
 }
@@ -990,9 +994,9 @@ typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::Retu
  */
 template <typename StructuredDerived, typename SparseDerived,
           std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
-typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator+(
-    const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
-  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+typename internal::sparse_structured_sum<internal::scalar_sum_op, SparseDerived, StructuredDerived, true>::ReturnType
+operator+(const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
+  using Sum = internal::sparse_structured_sum<internal::scalar_sum_op, SparseDerived, StructuredDerived, true>;
   const typename Sum::StructuredSparse structuredSparse(structured.derived());
   return typename Sum::ReturnType(structuredSparse + sparse.derived());
 }
@@ -1004,9 +1008,10 @@ typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::Retu
  */
 template <typename SparseDerived, typename StructuredDerived,
           std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
-typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator-(
-    const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
-  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+typename internal::sparse_structured_sum<internal::scalar_difference_op, SparseDerived, StructuredDerived,
+                                         false>::ReturnType
+operator-(const SparseMatrixBase<SparseDerived>& sparse, const EigenBase<StructuredDerived>& structured) {
+  using Sum = internal::sparse_structured_sum<internal::scalar_difference_op, SparseDerived, StructuredDerived, false>;
   const typename Sum::StructuredSparse structuredSparse(structured.derived());
   return typename Sum::ReturnType(sparse.derived() - structuredSparse);
 }
@@ -1018,9 +1023,10 @@ typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::Retu
  */
 template <typename StructuredDerived, typename SparseDerived,
           std::enable_if_t<internal::is_sparse_assignable_structured<StructuredDerived>::value, int> = 0>
-typename internal::sparse_structured_sum<SparseDerived, StructuredDerived>::ReturnType operator-(
-    const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
-  using Sum = internal::sparse_structured_sum<SparseDerived, StructuredDerived>;
+typename internal::sparse_structured_sum<internal::scalar_difference_op, SparseDerived, StructuredDerived,
+                                         true>::ReturnType
+operator-(const EigenBase<StructuredDerived>& structured, const SparseMatrixBase<SparseDerived>& sparse) {
+  using Sum = internal::sparse_structured_sum<internal::scalar_difference_op, SparseDerived, StructuredDerived, true>;
   const typename Sum::StructuredSparse structuredSparse(structured.derived());
   return typename Sum::ReturnType(structuredSparse - sparse.derived());
 }

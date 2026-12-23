@@ -6,6 +6,35 @@
 #include "sparse.h"
 #include "sparse_test_helpers.h"
 
+// Position + Displacement, Displacement + Position and Position - Displacement are positions. Displacement - Position
+// and the products have no trait.
+template <int Kind>
+struct AffineScalar {
+  AffineScalar() = default;
+  AffineScalar(double v) : value(v) {}
+  double value = 0;
+};
+using Position = AffineScalar<0>;
+using Displacement = AffineScalar<1>;
+Position operator+(const Position& a, const Displacement& b) { return a.value + b.value; }
+Position operator+(const Displacement& a, const Position& b) { return a.value + b.value; }
+Position operator-(const Position& a, const Displacement& b) { return a.value - b.value; }
+
+namespace Eigen {
+template <>
+struct ScalarBinaryOpTraits<Position, Displacement, internal::scalar_sum_op<Position, Displacement>> {
+  using ReturnType = Position;
+};
+template <>
+struct ScalarBinaryOpTraits<Displacement, Position, internal::scalar_sum_op<Displacement, Position>> {
+  using ReturnType = Position;
+};
+template <>
+struct ScalarBinaryOpTraits<Position, Displacement, internal::scalar_difference_op<Position, Displacement>> {
+  using ReturnType = Position;
+};
+}  // namespace Eigen
+
 template <typename SparseType>
 Matrix<bool, Dynamic, Dynamic> stored_pattern(const SparseType& sparse) {
   Matrix<bool, Dynamic, Dynamic> pattern =
@@ -246,6 +275,32 @@ void sparse_structured_sums_fixed_size() {
                    Pattern(permutationPattern.transpose()));
 }
 
+// The result scalar comes from the trait of the sum or difference, not of the product, with the operands in order.
+template <int Options>
+void sparse_structured_sums_without_product() {
+  const auto check = [](const SparseMatrix<Position, Options>& result, double at00, double at10, double at11) {
+    VERIFY_IS_EQUAL(result.nonZeros(), 3);
+    VERIFY_IS_EQUAL(result.coeff(0, 0).value, at00);
+    VERIFY_IS_EQUAL(result.coeff(1, 0).value, at10);
+    VERIFY_IS_EQUAL(result.coeff(1, 1).value, at11);
+  };
+  SparseMatrix<Position, Options> positions(2, 2);
+  positions.insert(0, 0) = 1.0;
+  positions.insert(1, 0) = 2.0;
+  SparseMatrix<Displacement, Options> displacements(2, 2);
+  displacements.insert(0, 0) = 1.0;
+  displacements.insert(1, 0) = 2.0;
+  const DiagonalMatrix<Position, 2> diagonalPositions(8.0, 16.0);
+  const DiagonalMatrix<Displacement, 2> diagonalDisplacements(8.0, 16.0);
+
+  check(positions + diagonalDisplacements, 9.0, 2.0, 16.0);
+  check(diagonalDisplacements + positions, 9.0, 2.0, 16.0);
+  check(displacements + diagonalPositions, 9.0, 2.0, 16.0);
+  check(diagonalPositions + displacements, 9.0, 2.0, 16.0);
+  check(positions - diagonalDisplacements, -7.0, 2.0, -16.0);
+  check(diagonalPositions - displacements, 7.0, -2.0, 16.0);
+}
+
 #ifdef EIGEN_EXCEPTIONS
 // An 8-bit StorageIndex holds at most 127 entries. A structured operand with more, or a sum whose merged pattern has
 // more, throws and leaves the destination as it was.
@@ -305,8 +360,9 @@ void structured_shape_traits() {
 }
 
 EIGEN_DECLARE_TEST(sparse_structured_sums) {
-  for (int i = 0; i < g_repeat; i++) {
-    // Sizes 0 to 2 have no room for the forced empty vector, missing diagonal and shared coefficient.
+  for (int i = 0; i < g_repeat + 3; i++) {
+    // Sizes 0 to 2 have no room for the forced empty vector, missing diagonal and shared coefficient. They come on top
+    // of g_repeat, which can be 1.
     const Index n = i < 3 ? Index(i) : internal::random<Index>(3, 40);
     EIGEN_UNUSED_VARIABLE(n);
     CALL_SUBTEST_1((sparse_structured_sums<double, double, ColMajor, int, int>(n)));
@@ -323,6 +379,8 @@ EIGEN_DECLARE_TEST(sparse_structured_sums) {
     CALL_SUBTEST_5((sparse_structured_sums_fixed_size<std::complex<double>, RowMajor>()));
   }
   CALL_SUBTEST_5((structured_shape_traits()));
+  CALL_SUBTEST_5((sparse_structured_sums_without_product<ColMajor>()));
+  CALL_SUBTEST_5((sparse_structured_sums_without_product<RowMajor>()));
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_5((sparse_structured_sums_index_overflow<ColMajor>()));
   CALL_SUBTEST_5((sparse_structured_sums_index_overflow<RowMajor>()));
