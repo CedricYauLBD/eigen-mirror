@@ -445,8 +445,8 @@ namespace internal {
 
 template <typename Scalar, typename OtherScalar, int SizeAtCompileTime, int MinAlignment, bool Vectorizable>
 struct apply_rotation_in_the_plane_selector {
-  EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP static void run(Scalar* x, Index incrx, Scalar* y, Index incry, Index size,
-                                                       OtherScalar c, OtherScalar s) {
+  static EIGEN_DEVICE_FUNC inline void run(Scalar* x, Index incrx, Scalar* y, Index incry, Index size, OtherScalar c,
+                                           OtherScalar s) {
     for (Index i = 0; i < size; ++i) {
       Scalar xi = *x;
       Scalar yi = *y;
@@ -563,6 +563,15 @@ struct apply_rotation_in_the_plane_selector<Scalar, OtherScalar, SizeAtCompileTi
   }
 };
 
+#if EIGEN_GCC15_FMADDSUB_BUG
+// PR 124802 breaks a real rotation of complex products that are computed in the same function.
+template <typename Selector, typename Scalar, typename OtherScalar>
+EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP void apply_rotation_without_slp(Scalar* x, Index incrx, Scalar* y, Index incry,
+                                                                     Index size, OtherScalar c, OtherScalar s) {
+  Selector::run(x, incrx, y, incry, size, c, s);
+}
+#endif
+
 template <typename VectorX, typename VectorY, typename OtherScalar>
 EIGEN_DEVICE_FUNC void inline apply_rotation_in_the_plane(DenseBase<VectorX>& xpr_x, DenseBase<VectorY>& xpr_y,
                                                           const JacobiRotation<OtherScalar>& j) {
@@ -585,8 +594,14 @@ EIGEN_DEVICE_FUNC void inline apply_rotation_in_the_plane(DenseBase<VectorX>& xp
   if (numext::is_exactly_one(c) && numext::is_exactly_zero(s)) return;
 
   constexpr int Alignment = (std::min)(int(evaluator<VectorX>::Alignment), int(evaluator<VectorY>::Alignment));
-  apply_rotation_in_the_plane_selector<Scalar, OtherScalar, VectorX::SizeAtCompileTime, Alignment, Vectorizable>::run(
-      x, incrx, y, incry, size, c, s);
+  using Selector =
+      apply_rotation_in_the_plane_selector<Scalar, OtherScalar, VectorX::SizeAtCompileTime, Alignment, Vectorizable>;
+#if EIGEN_GCC15_FMADDSUB_BUG
+  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex && !NumTraits<OtherScalar>::IsComplex)
+    apply_rotation_without_slp<Selector>(x, incrx, y, incry, size, c, s);
+  else
+#endif
+    Selector::run(x, incrx, y, incry, size, c, s);
 }
 
 template <typename MatrixType, typename RealScalar, typename Index>

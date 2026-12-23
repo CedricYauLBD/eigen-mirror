@@ -398,11 +398,26 @@ template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
 struct dense_assignment_loop_impl;
 
 #if EIGEN_GCC15_FMADDSUB_BUG
-// Whether an assignment to Xpr stores complex coefficients, possibly through their real view as in v *= real.
-template <typename Xpr>
-struct stores_complex_coeffs : bool_constant<NumTraits<typename Xpr::Scalar>::IsComplex> {};
-template <typename Xpr>
-struct stores_complex_coeffs<RealView<Xpr>> : std::true_type {};
+// Whether PR 124802 can break the assignment of a kernel: Eigen does not vectorize it, and it stores complex
+// coefficients, possibly through their real view as in v *= real.
+template <typename Kernel, typename DstXprType = typename Kernel::DstEvaluatorType::XprType>
+struct gcc15_fmaddsub_bug_affects
+    : bool_constant<!Kernel::AssignmentTraits::Vectorized && NumTraits<typename DstXprType::Scalar>::IsComplex> {};
+template <typename Kernel, typename Xpr>
+struct gcc15_fmaddsub_bug_affects<Kernel, RealView<Xpr>> : bool_constant<!Kernel::AssignmentTraits::Vectorized> {};
+
+// Hides the real part of the coefficient x just stored, so that GCC does not combine x with a store of the same complex
+// product to the next coefficient. A barrier on all of x would force it through memory.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar&, std::false_type) {}
+template <typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar& x, std::true_type) {
+  // internal::is_constant_evaluated() is always false before C++20.
+  if (__builtin_is_constant_evaluated()) return;
+  typename NumTraits<Scalar>::Real re = numext::real_ref(x);
+  EIGEN_OPTIMIZATION_BARRIER(re)
+  numext::real_ref(x) = re;
+}
 #endif
 
 template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
@@ -417,8 +432,7 @@ struct dense_assignment_loop {
     else
 #endif
 #if EIGEN_GCC15_FMADDSUB_BUG
-        EIGEN_IF_CONSTEXPR (stores_complex_coeffs<typename Kernel::DstEvaluatorType::XprType>::value &&
-                            !Kernel::AssignmentTraits::Vectorized)
+        EIGEN_IF_CONSTEXPR (gcc15_fmaddsub_bug_affects<Kernel>::value && !Kernel::IsolateCoeffs::value)
       run_without_slp(kernel);
     else
 #endif
@@ -427,8 +441,6 @@ struct dense_assignment_loop {
 
 #if EIGEN_GCC15_FMADDSUB_BUG
  private:
-  // For the complex assignments that Eigen does not vectorize: they include mixed products of real and complex
-  // coefficients, which PR 124802 can break.
   EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP static constexpr void run_without_slp(Kernel& kernel) {
     dense_assignment_loop_impl<Kernel, Traversal, Unrolling>::run(kernel);
   }
@@ -866,6 +878,12 @@ class generic_dense_assignment_kernel {
   using Scalar = typename DstEvaluatorType::Scalar;
   using AssignmentTraits = copy_using_evaluator_traits<DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor>;
   using PacketType = typename AssignmentTraits::PacketType;
+#if EIGEN_GCC15_FMADDSUB_BUG
+  // For up to 4 coefficients, barriers are faster than a call of run_without_slp.
+  using IsolateCoeffs =
+      bool_constant<AssignmentTraits::Unrolling == CompleteUnrolling && AssignmentTraits::SizeAtCompileTime <= 4 &&
+                    gcc15_fmaddsub_bug_affects<generic_dense_assignment_kernel>::value>;
+#endif
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr generic_dense_assignment_kernel(DstEvaluatorType& dst,
                                                                                   const SrcEvaluatorType& src,
@@ -890,11 +908,17 @@ class generic_dense_assignment_kernel {
   /// Assign src(row,col) to dst(row,col) through the assignment functor.
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void assignCoeff(Index row, Index col) {
     m_functor.assignCoeff(m_dst.coeffRef(row, col), m_src.coeff(row, col));
+#if EIGEN_GCC15_FMADDSUB_BUG
+    gcc15_isolate_coeff(m_dst.coeffRef(row, col), IsolateCoeffs());
+#endif
   }
 
   /// \sa assignCoeff(Index,Index)
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void assignCoeff(Index index) {
     m_functor.assignCoeff(m_dst.coeffRef(index), m_src.coeff(index));
+#if EIGEN_GCC15_FMADDSUB_BUG
+    gcc15_isolate_coeff(m_dst.coeffRef(index), IsolateCoeffs());
+#endif
   }
 
   /// \sa assignCoeff(Index,Index)

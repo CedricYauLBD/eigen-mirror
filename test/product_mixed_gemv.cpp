@@ -618,7 +618,7 @@ EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> stored_product_times_real_in_
   return v;
 }
 
-// The same defect when user code computes and stores the products, and Eigen only scales them.
+// The same defect when user code computes the products, and Eigen stores and scales them.
 template <typename Real>
 void mixed_stored_products() {
   using Complex = std::complex<Real>;
@@ -648,6 +648,72 @@ void mixed_stored_products() {
   const Matrix<Complex, 2, 1> scaled_in_place = stored_product_times_real_in_place(s(0), a, b);
   VERIFY_IS_CWISE_EQUAL(scaled_in_place.real().eval(), (Matrix<Real, 2, 1>::Constant(p_re(0) * s(0))));
   VERIFY_IS_CWISE_EQUAL(scaled_in_place.imag().eval(), (Matrix<Real, 2, 1>::Constant(p_im(0) * s(0))));
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> construct_2(const std::complex<Real>& a, const std::complex<Real>& b,
+                                                               const Matrix<Real, 2, 1>& r) {
+  const Matrix<std::complex<Real>, 2, 1> v(a * b, a * b);
+  return v.cwiseProduct(r);
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 6, 1> construct_6(const std::complex<Real>& a, const std::complex<Real>& b,
+                                                               const Matrix<Real, 6, 1>& r) {
+  using Vector6 = Matrix<std::complex<Real>, 6, 1>;
+  Matrix<std::complex<Real>, 12, 1> stacked;
+  stacked << Vector6(a * b, a * b, a * b, a * b, a * b, a * b), Vector6(a * b, a * b, a * b, a * b, a * b, a * b);
+  const Vector6 v = stacked.template tail<6>();
+  return v.cwiseProduct(r);
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 1> comma_initialize_2(const std::complex<Real>& a,
+                                                                      const std::complex<Real>& b,
+                                                                      const Matrix<Real, 2, 1>& r) {
+  Matrix<std::complex<Real>, 2, 1> v;
+  v << a * b, a * b;
+  return v.cwiseProduct(r);
+}
+
+// GCC 15 miscompiles the next two as plain functions, but not as templates.
+EIGEN_DONT_INLINE Vector3cf construct_matrix_3(const std::complex<float>& a, const std::complex<float>& b,
+                                               const Vector3f& r) {
+  const Vector3cf v = RowVector3cf(a * b, a * b, a * b).transpose();
+  return v.cwiseProduct(r);
+}
+
+EIGEN_DONT_INLINE Vector3cf construct_array_3(const std::complex<float>& a, const std::complex<float>& b,
+                                              const Vector3f& r) {
+  const VectorXcf stored = Array3cf(a * b, a * b, a * b).matrix();
+  const Vector3cf v = stored;
+  return v.cwiseProduct(r);
+}
+
+// The same defect when user code passes one product for several coefficients; see EIGEN_GCC15_ISOLATE_COEFF.
+template <typename Real, int Size>
+void check_repeated_coefficients(Matrix<std::complex<Real>, Size, 1> (*scaled_products)(const std::complex<Real>&,
+                                                                                        const std::complex<Real>&,
+                                                                                        const Matrix<Real, Size, 1>&)) {
+  const auto small_integer = [] { return Real(internal::random<int>(-4, 4)); };
+  const Real a_re = small_integer(), a_im = small_integer(), b_re = small_integer(), b_im = small_integer();
+  const Real re = a_re * b_re - a_im * b_im, im = a_re * b_im + a_im * b_re;
+  const Matrix<Real, Size, 1> r = Matrix<Real, Size, 1>::NullaryExpr(small_integer);
+  const Matrix<std::complex<Real>, Size, 1> actual =
+      scaled_products(std::complex<Real>(a_re, a_im), std::complex<Real>(b_re, b_im), r);
+  for (Index i = 0; i < Size; ++i) VERIFY_IS_EQUAL(actual(i), std::complex<Real>(re * r(i), im * r(i)));
+}
+
+template <typename Real>
+void repeated_coefficients() {
+  check_repeated_coefficients(construct_2<Real>);
+  check_repeated_coefficients(construct_6<Real>);
+  check_repeated_coefficients(comma_initialize_2<Real>);
+}
+
+void repeated_coefficients_3() {
+  check_repeated_coefficients(construct_matrix_3);
+  check_repeated_coefficients(construct_array_3);
 }
 
 template <typename Real>
@@ -714,6 +780,9 @@ EIGEN_DECLARE_TEST(product_mixed_gemv) {
     CALL_SUBTEST_2(mixed_gemv<double>());
     CALL_SUBTEST_2(mixed_packet_tests<double>());
     CALL_SUBTEST_2(mixed_repeated_complex_products<double>());
+    CALL_SUBTEST_3(repeated_coefficients<float>());
+    CALL_SUBTEST_3(repeated_coefficients<double>());
+    CALL_SUBTEST_3(repeated_coefficients_3());
     CALL_SUBTEST_3(rotated_stored_products<float>());
     CALL_SUBTEST_3(rotated_stored_products<double>());
   }
