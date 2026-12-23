@@ -1001,6 +1001,212 @@ void integer_norms() {
   VERIFY_IS_EQUAL(r.hypotNorm(), r.norm());
 }
 
+// ||x||_p = c ||x / c||_p with c = max_i |x_i|, in long double. The sum of the p-th powers is in [1, n].
+template <typename Derived>
+long double lp_norm_reference(const MatrixBase<Derived>& x, int p) {
+  using Wide = std::complex<long double>;
+  long double c = 0;
+  for (Index j = 0; j < x.cols(); ++j)
+    for (Index i = 0; i < x.rows(); ++i) c = numext::maxi(c, std::abs(Wide(x.coeff(i, j))));
+  if (c == 0) return 0;
+  long double sum = 0;
+  for (Index j = 0; j < x.cols(); ++j)
+    for (Index i = 0; i < x.rows(); ++i) sum += std::pow(std::abs(Wide(x.coeff(i, j))) / c, (long double)p);
+  return c * std::pow(sum, 1.0L / p);
+}
+
+// With u = eps / 2: the sum of n powers has a relative error of (n - 1) u, which the root divides by p, and the powers,
+// the root and the scaling add a few u each; a complex coefficient adds its modulus. The root is taken in the
+// accumulator type, where rounding 1/p moves S^(1/p) by |ln S| / p u, at most |ln ||x||_p| u. A subnormal result is
+// rounded to a multiple of the smallest subnormal.
+template <typename Scalar>
+void check_lp_norm_value(typename NumTraits<Scalar>::Real actual, long double expected, Index n, int p) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  const long double eps = static_cast<long double>(NumTraits<RealScalar>::epsilon());
+  const long double highest = static_cast<long double>(NumTraits<RealScalar>::highest());
+  const long double smallest = static_cast<long double>(std::numeric_limits<RealScalar>::denorm_min());
+  if (expected == 0) {
+    VERIFY_IS_EQUAL(actual, RealScalar(0));
+    return;
+  }
+  const long double accumulator_eps =
+      static_cast<long double>(NumTraits<typename internal::stable_norm_accumulator<RealScalar>::type>::epsilon());
+  const long double factor = 4 + (NumTraits<Scalar>::IsComplex ? 2 : 0) + (long double)n / p;
+  const long double tolerance = (factor * eps + std::abs(std::log(expected)) * accumulator_eps) * expected + smallest;
+  // Within the tolerance of the largest finite value the result may round either way.
+  if (expected > highest - tolerance && isPlusInf(actual)) return;
+  VERIFY(expected <= highest + tolerance);
+  VERIFY((numext::isfinite)(actual));
+  VERIFY(!(std::abs(static_cast<long double>(actual) - expected) > tolerance));
+}
+
+template <int p, typename Derived>
+void check_lp_norm(const MatrixBase<Derived>& x) {
+  check_lp_norm_value<typename Derived::Scalar>(x.template lpNorm<p>(), lp_norm_reference(x, p), x.size(), p);
+}
+
+template <typename Derived>
+void check_lp_norms(const MatrixBase<Derived>& x) {
+  check_lp_norm<3>(x);
+  check_lp_norm<4>(x);
+  check_lp_norm<5>(x);
+  check_lp_norm<10>(x);
+  check_lp_norm<1000>(x);
+}
+
+template <typename Scalar>
+Scalar lp_norm_coeff(typename NumTraits<Scalar>::Real re, typename NumTraits<Scalar>::Real im, std::true_type) {
+  return Scalar(re, im);
+}
+template <typename Scalar>
+Scalar lp_norm_coeff(typename NumTraits<Scalar>::Real re, typename NumTraits<Scalar>::Real, std::false_type) {
+  return re;
+}
+
+// Magnitudes between scale / 4 and scale, times sqrt(5) / 2 for complex scalars.
+template <typename VectorType>
+VectorType lp_norm_input(typename NumTraits<typename VectorType::Scalar>::Real scale, Index n) {
+  using Scalar = typename VectorType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  VectorType x(n);
+  for (Index i = 0; i < n; ++i) {
+    const float weight = (i % 2 ? -1.0f : 1.0f) * (1.0f - 0.25f * float(i % 4));
+    const RealScalar value = static_cast<RealScalar>(scale * RealScalar(weight));
+    x(i) = lp_norm_coeff<Scalar>(value, static_cast<RealScalar>(value * RealScalar(0.5f)),
+                                 internal::bool_constant<NumTraits<Scalar>::IsComplex>());
+  }
+  return x;
+}
+
+template <typename Scalar>
+void lp_norm_scales() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+  const RealScalar lowest_positive = std::numeric_limits<RealScalar>::denorm_min();
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar highest = NumTraits<RealScalar>::highest();
+  const RealScalar scales[] = {lowest_positive,
+                               static_cast<RealScalar>(lowest_positive * RealScalar(16)),
+                               static_cast<RealScalar>(smallest / RealScalar(4)),
+                               smallest,
+                               numext::sqrt(smallest),
+                               numext::pow(smallest, RealScalar(0.25f)),
+                               RealScalar(1),
+                               numext::pow(highest, RealScalar(0.25f)),
+                               numext::sqrt(highest),
+                               static_cast<RealScalar>(highest / RealScalar(4)),
+                               static_cast<RealScalar>(highest / RealScalar(2))};
+  for (const RealScalar& scale : scales) {
+    for (const Index n : {Index(1), Index(2), Index(5), Index(17), Index(37)}) {
+      check_lp_norms(lp_norm_input<VectorX>(scale, n));
+    }
+    check_lp_norms(lp_norm_input<Matrix<Scalar, 2, 1>>(scale, 2));
+    check_lp_norms(lp_norm_input<Matrix<Scalar, 3, 1>>(scale, 3));
+    check_lp_norms(lp_norm_input<Matrix<Scalar, 4, 1>>(scale, 4));
+  }
+
+  // The norm exceeds the largest finite value.
+  const VectorX huge = VectorX::Constant(1000, Scalar(highest));
+  VERIFY(isPlusInf(huge.template lpNorm<3>()));
+
+  // Huge and tiny coefficients together.
+  VectorX mixed(5);
+  mixed << Scalar(static_cast<RealScalar>(highest / RealScalar(4))), Scalar(lowest_positive), Scalar(RealScalar(1)),
+      Scalar(smallest), Scalar(static_cast<RealScalar>(highest / RealScalar(8)));
+  check_lp_norms(mixed);
+  check_lp_norms(mixed.reverse());
+
+  // An ordinary input takes the unscaled sum, bit for bit.
+  const VectorX ordinary = lp_norm_input<VectorX>(RealScalar(1.5f), 7);
+  VERIFY_IS_EQUAL(ordinary.template lpNorm<3>(),
+                  internal::lp_norm_root(RealScalar(ordinary.cwiseAbs().array().pow(3).sum()), 3, std::false_type()));
+  VERIFY_IS_EQUAL(ordinary.template lpNorm<4>(),
+                  internal::lp_norm_root(RealScalar(ordinary.cwiseAbs().array().pow(4).sum()), 4, std::false_type()));
+  // So does a unit vector, which in half is the closest to the underflow bound.
+  const VectorX unit = VectorX::Constant(16, Scalar(RealScalar(0.25f)));
+  VERIFY_IS_EQUAL(unit.template lpNorm<3>(),
+                  internal::lp_norm_root(RealScalar(unit.cwiseAbs().array().pow(3).sum()), 3, std::false_type()));
+}
+
+template <typename Scalar>
+void lp_norm_special_values() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+  const RealScalar inf = std::numeric_limits<RealScalar>::infinity();
+  const RealScalar nan = std::numeric_limits<RealScalar>::quiet_NaN();
+
+  VERIFY_IS_EQUAL(VectorX().template lpNorm<3>(), RealScalar(0));
+  VERIFY_IS_EQUAL((Matrix<Scalar, 0, 1>().template lpNorm<3>()), RealScalar(0));
+  VERIFY_IS_EQUAL(VectorX::Zero(9).template lpNorm<3>(), RealScalar(0));
+  VERIFY_IS_EQUAL((Matrix<Scalar, 3, 1>::Zero().template lpNorm<10>()), RealScalar(0));
+
+  for (const Index position : {Index(0), Index(4), Index(8)}) {
+    VectorX x = VectorX::Constant(9, Scalar(RealScalar(2)));
+    x(position) = Scalar(inf);
+    VERIFY(isPlusInf(x.template lpNorm<3>()));
+    x(position) = Scalar(-inf);
+    VERIFY(isPlusInf(x.template lpNorm<10>()));
+    x(position) = Scalar(nan);
+    VERIFY((numext::isnan)(x.template lpNorm<3>()));
+    x((position + 1) % 9) = Scalar(inf);
+    VERIFY((numext::isnan)(x.template lpNorm<3>()));
+  }
+}
+
+// The reproducers of issue #3428, which overflow or underflow in the unscaled sum.
+template <typename = void>
+void lp_norm_issue_3428() {
+  check_lp_norm<10>(Vector2f(1e4f, 1e4f));
+  check_lp_norm<10>(Vector2f(1e-5f, 1e-5f));
+  check_lp_norm<3>(Vector2d(1e105, 1e105));
+  check_lp_norm<3>(Vector2d(1e-110, 1e-110));
+}
+
+template <typename = void>
+void lp_norm_expressions() {
+  const MatrixXd m = (MatrixXd(3, 3) << 1e200, 1e-200, 1, -2e200, 2e-200, -2, 3e199, 3e-201, 3).finished();
+  const ArrayXXd a = m.array();
+
+  check_lp_norm<3>(m);
+  VERIFY_IS_EQUAL(a.lpNorm<3>(), m.lpNorm<3>());
+  VERIFY_IS_EQUAL(a.col(1).lpNorm<4>(), m.col(1).lpNorm<4>());
+  const RowVectorXd colwise = m.colwise().lpNorm<3>();
+  const RowVectorXd array_colwise = a.colwise().lpNorm<3>();
+  const VectorXd rowwise = m.rowwise().lpNorm<5>();
+  for (Index i = 0; i < 3; ++i) {
+    check_lp_norm_value<double>(colwise(i), lp_norm_reference(m.col(i), 3), 3, 3);
+    check_lp_norm_value<double>(array_colwise(i), lp_norm_reference(m.col(i), 3), 3, 3);
+    check_lp_norm_value<double>(rowwise(i), lp_norm_reference(m.row(i), 5), 3, 5);
+  }
+  check_lp_norm<3>(m.row(0));
+  check_lp_norm<3>(m * Vector3d(1, 0, 0));
+  check_lp_norm<3>(m * 2.0 - m);
+
+  // No heap allocation for fixed-size or direct-access arguments.
+  VectorXd storage = VectorXd::Constant(8, 1e-200);
+  Map<const VectorXd, Unaligned, InnerStride<2>> strided(storage.data(), 4);
+  const Vector3d fixed = Vector3d::Constant(1e200);
+  internal::set_is_malloc_allowed(false);
+  const double strided_norm = strided.lpNorm<3>();
+  const double storage_norm = storage.lpNorm<3>();
+  const double fixed_norm = fixed.lpNorm<3>();
+  internal::set_is_malloc_allowed(true);
+  check_lp_norm_value<double>(strided_norm, lp_norm_reference(strided, 3), 4, 3);
+  check_lp_norm_value<double>(storage_norm, lp_norm_reference(storage, 3), 8, 3);
+  check_lp_norm_value<double>(fixed_norm, lp_norm_reference(fixed, 3), 3, 3);
+
+  // The unscaled path reads an expression once.
+  Index evaluation_count = 0;
+  const auto expression = VectorXd::NullaryExpr(31, StableNormCountingOp(&evaluation_count));
+  VERIFY(expression.lpNorm<3>() > 31.0);
+  VERIFY_IS_EQUAL(evaluation_count, Index(31));
+
+  // p <= 0 keeps the unscaled formula.
+  const Vector3d v(1.0, 2.0, 4.0);
+  VERIFY_IS_APPROX(v.lpNorm<-2>(), std::pow(1.0 + 0.25 + 0.0625, -0.5));
+  VERIFY_IS_EQUAL(v.lpNorm<0>(), std::numeric_limits<double>::infinity());
+}
+
 EIGEN_DECLARE_TEST(stable_norm) {
   CALL_SUBTEST_1(test_empty<>());
   CALL_SUBTEST_1(stable_normalization_empty_reductions<float>());
@@ -1062,4 +1268,17 @@ EIGEN_DECLARE_TEST(stable_norm) {
   CALL_SUBTEST_13(integer_norms<int>());
   CALL_SUBTEST_13(integer_norms<int64_t>());
   CALL_SUBTEST_13(integer_norms<int16_t>());
+  CALL_SUBTEST_14(lp_norm_issue_3428<>());
+  CALL_SUBTEST_14(lp_norm_scales<float>());
+  CALL_SUBTEST_14(lp_norm_scales<double>());
+  CALL_SUBTEST_14(lp_norm_scales<half>());
+  CALL_SUBTEST_14(lp_norm_scales<bfloat16>());
+  CALL_SUBTEST_14(lp_norm_scales<std::complex<float>>());
+  CALL_SUBTEST_14(lp_norm_scales<std::complex<double>>());
+  CALL_SUBTEST_14(lp_norm_special_values<float>());
+  CALL_SUBTEST_14(lp_norm_special_values<double>());
+  CALL_SUBTEST_14(lp_norm_special_values<half>());
+  CALL_SUBTEST_14(lp_norm_special_values<bfloat16>());
+  CALL_SUBTEST_14(lp_norm_special_values<std::complex<float>>());
+  CALL_SUBTEST_14(lp_norm_expressions<>());
 }

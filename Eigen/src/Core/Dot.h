@@ -522,11 +522,56 @@ EIGEN_DEVICE_FUNC inline RealScalar lp_norm_root(const RealScalar& sum, int p, s
   return lp_norm_integer_root(sum, p, bool_constant<std::is_integral<RealScalar>::value>());
 }
 
+// Whether the unscaled S = sum_i |x_i|^p is accurate. Terms below the smallest normal number m may be lost to
+// underflow, gradual or flushed, an absolute error of at most n m in S. With m / eps < S that is below n eps S, the
+// order of the rounding error of the sum itself. A NaN or an overflowed S is rejected.
+template <typename RealScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool lp_norm_sum_in_range(const RealScalar& sum) {
+  using Accumulator = typename stable_norm_accumulator<RealScalar>::type;
+  const Accumulator s = static_cast<Accumulator>(sum);
+  const Accumulator highest = static_cast<Accumulator>(NumTraits<RealScalar>::highest());
+  // A custom scalar whose NumTraits leaves highest() at zero gives nothing to test against.
+  if (!(highest > Accumulator(0))) return true;
+  return s > stable_normalization_normal_min<RealScalar, Accumulator>::run() /
+                 static_cast<Accumulator>(NumTraits<RealScalar>::epsilon()) &&
+         s <= highest;
+}
+
+// ||x||_p = c ||x / c||_p with c = max_i |x_i|. The sum of the p-th powers of |x_i| / c lies in [1, n] for every p > 0,
+// which a power of two near c does not ensure for large p; and 1 / c can overflow, so divide.
+template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE RealScalar lp_norm_rescaled(const Derived& x) {
+  using Accumulator = typename stable_norm_accumulator<RealScalar>::type;
+  typename nested_eval<Derived, 2>::type nested(x);
+  const RealScalar maxAbs = nested.template lpNorm<Infinity>();
+  // A maximum of 0, +inf or NaN is the norm.
+  if (!(maxAbs > RealScalar(0) && maxAbs <= NumTraits<RealScalar>::highest())) return maxAbs;
+  const Accumulator c = static_cast<Accumulator>(maxAbs);
+  const Accumulator sum = (nested.cwiseAbs().template cast<Accumulator>() / c).array().pow(p).sum();
+  return static_cast<RealScalar>(c * lp_norm_root(sum, p, std::false_type()));
+}
+
+// Integer scalars, which cannot be rescaled, and p <= 0.
+template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar lp_norm_impl(const Derived& x, std::false_type /* Rescale */) {
+  return lp_norm_root(x.cwiseAbs().array().pow(p).sum(), p, bool_constant<NumTraits<RealScalar>::IsInteger>());
+}
+
+template <int p, typename Derived, typename RealScalar = typename Derived::RealScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar lp_norm_impl(const Derived& x, std::true_type /* Rescale */) {
+  const RealScalar sum = x.cwiseAbs().array().pow(p).sum();
+  if (EIGEN_PREDICT_TRUE(lp_norm_sum_in_range(sum))) return lp_norm_root(sum, p, std::false_type());
+  return lp_norm_rescaled<p>(x);
+}
+
 template <typename Derived, int p>
 struct lpNorm_selector {
   using RealScalar = typename NumTraits<typename traits<Derived>::Scalar>::Real;
   EIGEN_DEVICE_FUNC static inline RealScalar run(const MatrixBase<Derived>& m) {
-    return lp_norm_root(m.cwiseAbs().array().pow(p).sum(), p, bool_constant<NumTraits<RealScalar>::IsInteger>());
+    // Evaluate a product only once: the rescaled path reads the argument again.
+    typename nested_eval<Derived, 1>::type nested(m.derived());
+    static constexpr bool kRescale = p > 0 && !NumTraits<RealScalar>::IsInteger;
+    return lp_norm_impl<p>(nested, bool_constant<kRescale>());
   }
 };
 
@@ -563,6 +608,10 @@ struct lpNorm_selector<Derived, Infinity> {
  * \c *this.
  *
  * In all cases, if \c *this is empty, then the value 0 is returned.
+ *
+ * For floating-point scalar types and \a p > 0, intermediate overflow and underflow are avoided: if the sum of the
+ * p-th powers overflows, or is so small that underflow could affect it, it is recomputed with the coefficients divided
+ * by the largest absolute value. A lazy expression may then be evaluated more than once.
  *
  * For the built-in integer scalar types the root is truncated to the integer type, as norm() does for \a p = 2: the
  * result is the largest integer whose \a p-th power does not exceed the sum, which is exact for every sum that the type
