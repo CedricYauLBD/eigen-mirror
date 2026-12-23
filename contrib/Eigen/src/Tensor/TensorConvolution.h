@@ -23,7 +23,7 @@ template <typename Index, int NumKernelDims, typename InputDims, typename Kernel
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void convolution_dimensions(const InputDims& input, const KernelDims& kernel,
                                                                   const Indices& indices, OutputDims& output) {
   output = input;
-  for (std::size_t i = 0; i < NumKernelDims; ++i) {
+  for (std::size_t i = 0; i != NumKernelDims; ++i) {
     const auto axis = static_cast<std::size_t>(indices[i]);
     output[axis] = checked_window_count<Index>(input[axis], kernel[i], Index(1));
   }
@@ -35,9 +35,9 @@ class IndexMapper {
   IndexMapper(const InputDims& input_dims, const array<Index, static_cast<std::size_t>(NumKernelDims)>& kernel_dims,
               const array<Index, static_cast<std::size_t>(NumKernelDims)>& indices) {
     array<Index, static_cast<std::size_t>(NumDims)> dimensions;
-    convolution_dimensions<Index, static_cast<std::size_t>(NumKernelDims)>(input_dims, kernel_dims, indices, dimensions);
+    convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, indices, dimensions);
 
-    const auto inputStrides = strides_impl<Layout, Index, static_cast<std::size_t>(NumDims)>(input_dims);
+    const auto inputStrides = strides_impl<Layout, Index, NumDims>(input_dims);
     const auto outputStrides = strides<Layout>(dimensions);
 
     array<Index, static_cast<std::size_t>(NumDims)> gpuInputDimensions;

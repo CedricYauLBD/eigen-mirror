@@ -693,7 +693,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
     }
 
     EIGEN_IF_CONSTEXPR (NumInputDims > 0) {
-      const auto input_strides = internal::strides_impl<Layout, Index, static_cast<std::size_t>(NumInputDims)>(input_dims);
+      const auto input_strides = internal::strides_impl<Layout, Index, NumInputDims>(input_dims);
       std::size_t outputIndex = 0;
       std::size_t reduceIndex = 0;
       for (std::size_t i = 0; i < NumInputDims; ++i) {

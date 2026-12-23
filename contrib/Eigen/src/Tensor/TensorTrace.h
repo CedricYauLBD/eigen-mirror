@@ -107,7 +107,7 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
 
     const auto& input_dims = m_impl.dimensions();
     // The emulated array's default constructor leaves its elements uninitialized.
-    array<bool, NumInputDims> reduced;
+    array<bool, static_cast<std::size_t>(NumInputDims)> reduced;
     for (std::size_t i = 0; i < NumInputDims; ++i) reduced[i] = false;
     for (std::size_t i = 0; i < NumReducedDims; ++i) {
       const auto axis = internal::dimension_at(op.dims(), i);
