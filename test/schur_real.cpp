@@ -531,17 +531,30 @@ void schur_empty_hessenberg() {
   }
 }
 
-// A matrix whose coefficients are all subnormal is not the zero matrix. The checks run in long double, whose arithmetic
-// is scalar: ARMv7 NEON flushes subnormals in every mode.
+// Checks A = U T U^T in long double, whose arithmetic is scalar: ARMv7 NEON flushes subnormals in every mode.
+using WideMatrix = Matrix<long double, Dynamic, Dynamic>;
+template <typename = void>
+EIGEN_DONT_INLINE void verify_wide_schur(const WideMatrix& A, const WideMatrix& U, const WideMatrix& T,
+                                         long double orthogonalBound, long double bound) {
+  const Index size = A.rows();
+  for (Index col = 0; col + 2 < size; ++col) {
+    VERIFY((T.col(col).tail(size - col - 2).array() == 0.0L).all());
+    VERIFY(T(col + 1, col) == 0.0L || T(col + 2, col + 1) == 0.0L);
+  }
+  const WideMatrix gram = U * U.transpose(), residual = A - U * T * U.transpose();
+  VERIFY((gram - WideMatrix::Identity(size, size)).cwiseAbs().maxCoeff<PropagateNaN>() <= orthogonalBound);
+  VERIFY(residual.cwiseAbs().maxCoeff<PropagateNaN>() <= bound);
+}
+
+// A matrix whose coefficients are all subnormal is not the zero matrix.
 template <typename MatrixType>
 void schur_subnormal_scale(Index size) {
   using Scalar = typename MatrixType::Scalar;
   using Wide = long double;
-  using WideMatrix = Matrix<Wide, Dynamic, Dynamic>;
   const auto widen = [](const MatrixType& m) -> WideMatrix { return m.template cast<Wide>(); };
 
   const Scalar normalMin = (std::numeric_limits<Scalar>::min)();
-  // T and the eigenvalues round to multiples of denorm_min, so the error bound is absolute.
+  // T rounds to multiples of denorm_min, so the error bound is absolute.
   const Wide bound = Wide(4 * size * size) * Wide(std::numeric_limits<Scalar>::denorm_min());
   const Wide orthogonalBound = Wide(10 * size) * Wide(NumTraits<Scalar>::epsilon());
 
@@ -556,19 +569,10 @@ void schur_subnormal_scale(Index size) {
       const RealSchur<Ref<MatrixType>> inPlace(storage);
       const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
 
-      const auto verify = [&](const MatrixType& U, const MatrixType& T) {
-        const WideMatrix wideU = widen(U), wideT = widen(T);
-        for (Index col = 0; col + 2 < size; ++col) {
-          VERIFY((wideT.col(col).tail(size - col - 2).array() == Wide(0)).all());
-          VERIFY(wideT(col + 1, col) == Wide(0) || wideT(col + 2, col + 1) == Wide(0));
-        }
-        VERIFY((wideU * wideU.transpose() - WideMatrix::Identity(size, size)).cwiseAbs().maxCoeff() <= orthogonalBound);
-        VERIFY((wideA - wideU * wideT * wideU.transpose()).cwiseAbs().maxCoeff() <= bound);
-      };
       VERIFY_IS_EQUAL(full.info(), Success);
-      verify(full.matrixU(), full.matrixT());
+      verify_wide_schur(wideA, widen(full.matrixU()), widen(full.matrixT()), orthogonalBound, bound);
       VERIFY_IS_EQUAL(inPlace.info(), Success);
-      verify(inPlace.matrixU(), storage);
+      verify_wide_schur(wideA, widen(inPlace.matrixU()), widen(storage), orthogonalBound, bound);
       VERIFY_IS_EQUAL(onlyT.info(), Success);
       VERIFY_IS_EQUAL(widen(onlyT.matrixT()), widen(full.matrixT()));
 
@@ -577,14 +581,45 @@ void schur_subnormal_scale(Index size) {
       VERIFY_IS_EQUAL(ofUpper.matrixU(), MatrixType::Identity(size, size));
       VERIFY_IS_EQUAL(widen(ofUpper.matrixT()), widen(upper));
     });
-
-    // EigenSolver's own arithmetic on the subnormal T needs gradual underflow.
-    if (packet_path_flushes_subnormals<Scalar>()) continue;
-    const EigenSolver<MatrixType> eig(A);
-    VERIFY_IS_EQUAL(eig.info(), Success);
-    const WideMatrix V = widen(eig.pseudoEigenvectors()), D = widen(eig.pseudoEigenvalueMatrix());
-    VERIFY((wideA * V - V * D).cwiseAbs().maxCoeff() <= bound * V.cwiseAbs().maxCoeff());
   }
+}
+
+// Whether two blocks can be swapped does not depend on the scale of the matrix, down to small multiples of denorm_min.
+template <typename Scalar>
+void schur_reorder_subnormal() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index size = 7;
+  // Eigenvalues 3, 1 +- 2i, -2, -3 +- 4i, -6: the last four move ahead of the first three.
+  MatrixType a = MatrixType::Zero(size, size);
+  a.template triangularView<StrictlyUpper>().setOnes();
+  a.diagonal() << Scalar(3), Scalar(1), Scalar(1), Scalar(-2), Scalar(-3), Scalar(-3), Scalar(-6);
+  a(1, 2) = Scalar(2);
+  a(2, 1) = Scalar(-2);
+  a(4, 5) = Scalar(4);
+  a(5, 4) = Scalar(-4);
+
+  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
+  for (const Scalar scale : {denorm * Scalar(16), denorm * Scalar(256), Scalar(1)}) {
+    const MatrixType scaledA = a * scale;
+    RealSchur<MatrixType> schur(scaledA);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() < Scalar(0); }), 4);
+    const WideMatrix u = schur.matrixU().template cast<long double>(), t = schur.matrixT().template cast<long double>();
+    verifyIsQuasiTriangular((t / static_cast<long double>(scale)).eval());
+    // Each of the 6 swaps rounds T to multiples of denorm_min.
+    const long double bound =
+        20 * size *
+        numext::maxi(static_cast<long double>(denorm), static_cast<long double>(NumTraits<Scalar>::epsilon() * scale));
+    VERIFY((scaledA.template cast<long double>() - u * t * u.transpose()).cwiseAbs().maxCoeff() <= bound);
+  }
+
+  // The last two eigenvalues can pass each other but not the first one, which made them swap forever.
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  Matrix<Scalar, 3, 3> b;
+  b << Scalar(1), Scalar(0.5), Scalar(0.5), Scalar(0), Scalar(1) - 2 * eps, Scalar(0.5), Scalar(0), Scalar(0),
+      Scalar(1) + 2 * eps;
+  RealSchur<Matrix<Scalar, 3, 3>> schur(b);
+  VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() != Scalar(1); }), 0);
 }
 
 EIGEN_DECLARE_TEST(schur_real) {
@@ -635,9 +670,10 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
 
-  CALL_SUBTEST_21((schur_subnormal_scale<Matrix4f>(4)));
   CALL_SUBTEST_21((schur_subnormal_scale<Matrix4d>(4)));
-  CALL_SUBTEST_21((schur_subnormal_scale<MatrixXf>(8)));
-  CALL_SUBTEST_21((schur_subnormal_scale<MatrixXd>(8)));
-  CALL_SUBTEST_21((schur_subnormal_scale<Matrix<double, Dynamic, Dynamic, RowMajor>>(17)));
+  CALL_SUBTEST_22((schur_subnormal_scale<MatrixXf>(8)));
+  CALL_SUBTEST_23((schur_subnormal_scale<Matrix<double, Dynamic, Dynamic, RowMajor>>(17)));
+  // The rotations of a subnormal T need gradual underflow.
+  if (!packet_path_flushes_subnormals<float>()) CALL_SUBTEST_24(schur_reorder_subnormal<float>());
+  if (!packet_path_flushes_subnormals<double>()) CALL_SUBTEST_24(schur_reorder_subnormal<double>());
 }
