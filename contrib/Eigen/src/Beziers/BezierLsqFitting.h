@@ -234,7 +234,7 @@ void BezierLsqFitting<BezierType>::ResidualAndJacobian(const PointArrayType& pts
   for (Index i = 0; i < n; ++i) dA.row(i) = BezierType::BasisFunctionDerivatives(params(i), degree).matrix();
 
   const ColPivHouseholderQR<MatrixType> qr(A);
-  const MatrixType pinvA = qr.solve(MatrixType::Identity(n, n));
+  const MatrixType pinvA = qr.pseudoInverse();  // A^+ = R^{-1} Q^T
   const MatrixType projOrth = MatrixType::Identity(n, n) - A * pinvA;  // P^perp = I - A A^+
   const MatrixType Pi = dA * pinvA;
 
