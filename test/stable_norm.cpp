@@ -1001,26 +1001,39 @@ void integer_norms() {
   VERIFY_IS_EQUAL(r.hypotNorm(), r.norm());
 }
 
-// Compares with c ||x / c||_p, c = max_i |x_i|, in long double. With u = eps / 2, the relative error is (n - 1) u / p
-// from the sum S, a few u from the powers, the root, the scaling and a complex modulus, and, from rounding 1 / p in the
-// accumulator type, |ln S| / p = |ln ||x||_p| times the u of that type. A subnormal result has an absolute error.
+// Compares with c ||x / c||_p, c = max_i |x_i|, in long double. With S the sum that is rooted, in the scalar type for
+// the unscaled sum and in the accumulator type otherwise, the relative error is (n - 1) u / p from S, |ln S| / p times
+// the u of the accumulator from rounding 1 / p, and a few u from the powers, the root, the scaling and a complex
+// modulus. The unscaled |ln S| / p is |ln ||x||_p|; the rescaled S is in [1, n]. A subnormal result has an absolute
+// error.
 template <typename Derived>
 void check_lp_norm_value(const MatrixBase<Derived>& x, int p, typename Derived::RealScalar actual) {
   using RealScalar = typename Derived::RealScalar;
   using Accumulator = typename internal::stable_norm_accumulator<RealScalar>::type;
   using Wide = long double;
-  const Matrix<Wide, Dynamic, Dynamic> magnitudes = x.template cast<std::complex<Wide>>().cwiseAbs();
+  const Wide eps(NumTraits<RealScalar>::epsilon()), accumulator_eps(NumTraits<Accumulator>::epsilon());
+  const Wide highest(NumTraits<RealScalar>::highest()), smallest((std::numeric_limits<RealScalar>::min)());
+  const Matrix<Wide, Dynamic, Dynamic> magnitudes = x.unaryExpr([](const typename Derived::Scalar& z) {
+    return std::abs(std::complex<Wide>(Wide(numext::real(z)), Wide(numext::imag(z))));
+  });
   const Wide c = magnitudes.maxCoeff();
+  const Wide n(x.size());
   const Wide expected = c * std::pow((magnitudes / c).array().pow(Wide(p)).sum(), Wide(1) / p);
+  if (expected > (std::numeric_limits<Wide>::max)()) {
+    VERIFY(isPlusInf(actual));
+    return;
+  }
 
-  const Wide factor = 4 + (NumTraits<typename Derived::Scalar>::IsComplex ? 2 : 0) + Wide(x.size()) / p;
-  const Wide tolerance = (factor * Wide(NumTraits<RealScalar>::epsilon()) +
-                          std::abs(std::log(expected)) * Wide(NumTraits<Accumulator>::epsilon())) *
-                             expected +
-                         Wide(std::numeric_limits<RealScalar>::denorm_min());
+  const Wide log_norm = std::log(expected);
+  // One unit of ln S on either side covers the rounding of S at the bounds.
+  const bool may_be_unscaled = p * log_norm > std::log(smallest / eps) - 1 && p * log_norm < std::log(highest) + 1;
+  const Wide factor = 4 + (NumTraits<typename Derived::Scalar>::IsComplex ? 2 : 0) + n / p;
+  const Wide relative_error = may_be_unscaled ? factor * eps + std::abs(log_norm) * accumulator_eps
+                                              : (factor + std::log(n) / p) * accumulator_eps + eps / 2;
+  const Wide tolerance = relative_error * expected + Wide(std::numeric_limits<RealScalar>::denorm_min());
   // Within the tolerance of the largest finite value the result may round either way.
   if (isPlusInf(actual)) {
-    VERIFY(expected > Wide(NumTraits<RealScalar>::highest()) - tolerance);
+    VERIFY(expected > highest - tolerance);
   } else {
     VERIFY(std::abs(Wide(actual) - expected) <= tolerance);
   }
@@ -1093,14 +1106,14 @@ void lp_norm_scales() {
 
   // Huge and tiny coefficients together.
   VectorX mixed(5);
-  mixed << Scalar(highest / RealScalar(4)), Scalar(denorm), Scalar(1), Scalar(smallest),
+  mixed << Scalar(highest / RealScalar(4)), Scalar(denorm), Scalar(RealScalar(1)), Scalar(smallest),
       Scalar(highest / RealScalar(8));
   check_lp_norms(mixed);
   check_lp_norms(mixed.reverse());
 
   // An ordinary input takes the unscaled sum, bit for bit. So does a unit vector, which in half is the closest to the
   // underflow bound.
-  const VectorX unit = VectorX::Constant(16, Scalar(0.25f));
+  const VectorX unit = VectorX::Constant(16, Scalar(RealScalar(0.25f)));
   for (const VectorX& x : {lp_norm_input<VectorX>(RealScalar(1.5f), 7), unit}) {
     const RealScalar sum = x.cwiseAbs().array().pow(3).sum();
     VERIFY_IS_EQUAL(x.template lpNorm<3>(), internal::lp_norm_root(sum, 3, std::false_type()));
@@ -1185,6 +1198,30 @@ void lp_norm_expressions() {
   VERIFY_IS_EQUAL(v.lpNorm<0>(), std::numeric_limits<double>::infinity());
 }
 
+// Subnormal inputs with the results and the inputs of floating-point operations flushed to zero. The norms are normal.
+template <typename Scalar>
+void lp_norm_flush_to_zero() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar largest_subnormal = smallest - std::numeric_limits<RealScalar>::denorm_min();
+  for (const Index n : {3, 4, 17, 64}) {
+    VectorX x = VectorX::Constant(n, Scalar(largest_subnormal));
+    VectorX mixed = x;
+    mixed(n / 2) = Scalar(smallest);
+    RealScalar norm(0), mixed_norm(0), zero_norm(1);
+    {
+      ScopedFlushToZero flush_to_zero(FlushToZeroMode::Both);
+      norm = x.template lpNorm<3>();
+      mixed_norm = mixed.template lpNorm<10>();
+      zero_norm = VectorX::Zero(n).template lpNorm<3>();
+    }
+    check_lp_norm_value(x, 3, norm);
+    check_lp_norm_value(mixed, 10, mixed_norm);
+    VERIFY_IS_EQUAL(zero_norm, RealScalar(0));
+  }
+}
+
 EIGEN_DECLARE_TEST(stable_norm) {
   CALL_SUBTEST_1(test_empty<>());
   CALL_SUBTEST_1(stable_normalization_empty_reductions<float>());
@@ -1253,6 +1290,13 @@ EIGEN_DECLARE_TEST(stable_norm) {
   CALL_SUBTEST_14(lp_norm_scales<bfloat16>());
   CALL_SUBTEST_14(lp_norm_scales<std::complex<float>>());
   CALL_SUBTEST_14(lp_norm_scales<std::complex<double>>());
+  CALL_SUBTEST_14(lp_norm_scales<std::complex<half>>());
+  CALL_SUBTEST_14(lp_norm_scales<std::complex<bfloat16>>());
+  CALL_SUBTEST_14(lp_norm_flush_to_zero<float>());
+  CALL_SUBTEST_14(lp_norm_flush_to_zero<double>());
+  CALL_SUBTEST_14(lp_norm_flush_to_zero<half>());
+  CALL_SUBTEST_14(lp_norm_flush_to_zero<bfloat16>());
+  CALL_SUBTEST_14(lp_norm_flush_to_zero<std::complex<float>>());
   CALL_SUBTEST_14(lp_norm_special_values<float>());
   CALL_SUBTEST_14(lp_norm_special_values<double>());
   CALL_SUBTEST_14(lp_norm_special_values<half>());

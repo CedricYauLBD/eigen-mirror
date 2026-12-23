@@ -103,7 +103,34 @@ void stable_norm_multiblock_fastmath() {
   VERIFY_IS_APPROX(input.stableNorm(), expected);
 }
 
+// lpNorm() near both ends of the range, where fast-math can form a subnormal or an infinite reciprocal.
+template <typename RealScalar>
+void lp_norm_fastmath() {
+  using VectorX = Matrix<RealScalar, Dynamic, 1>;
+  using ComplexVector2 = Matrix<std::complex<RealScalar>, 2, 1>;
+  const RealScalar highest = (std::numeric_limits<RealScalar>::max)();
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar cbrt_nine = std::pow(RealScalar(9), RealScalar(1) / RealScalar(3));
+  for (const RealScalar c : {highest * RealScalar(0.4), std::sqrt(highest), std::sqrt(smallest), smallest}) {
+    VERIFY_IS_APPROX((VectorX::Constant(9, c).template lpNorm<3>()), c * cbrt_nine);
+    VERIFY_IS_APPROX((VectorX::Constant(17, c).template lpNorm<1000>()),
+                     c * std::pow(RealScalar(17), RealScalar(1e-3)));
+  }
+  // The largest coefficient has a subnormal reciprocal, and the others contribute 16 (0.4)^3.
+  VectorX x = VectorX::Constant(17, highest * RealScalar(0.28));
+  x(5) = highest * RealScalar(0.7);
+  VERIFY_IS_APPROX(x.template lpNorm<3>(),
+                   highest * RealScalar(0.7) * std::pow(RealScalar(2.024), RealScalar(1) / RealScalar(3)));
+  ComplexVector2 z;
+  z << std::complex<RealScalar>(highest * RealScalar(0.6), highest * RealScalar(0.45)), RealScalar(1);
+  VERIFY_IS_APPROX(z.template lpNorm<3>(), highest * RealScalar(0.75));
+  VERIFY_IS_APPROX((Matrix<RealScalar, 2, 1>(highest * RealScalar(0.9), RealScalar(1)).template lpNorm<10>()),
+                   highest * RealScalar(0.9));
+}
+
 EIGEN_DECLARE_TEST(stable_norm_fastmath) {
+  CALL_SUBTEST_1(lp_norm_fastmath<float>());
+  CALL_SUBTEST_2(lp_norm_fastmath<double>());
   CALL_SUBTEST_1(stable_normalize_fastmath<float>());
   CALL_SUBTEST_2(stable_normalize_fastmath<double>());
   CALL_SUBTEST_1(stable_norm_multiblock_fastmath<float>());
