@@ -368,7 +368,7 @@ typename EigenSolver<MatrixType>::PlainMatrixType EigenSolver<MatrixType>::pseud
     RealScalar imag = numext::imag(m_eivalues.coeff(i));
     matD.coeffRef(i, i) = real;
     // The eigenvalue of a real scalar block has an exactly zero imaginary part, whatever the size of the real part.
-    if (!numext::is_exactly_zero(imag)) {
+    if (!numext::is_exactly_zero_no_flush(imag)) {
       matD.coeffRef(i, i + 1) = imag;
       matD.coeffRef(i + 1, i) = -imag;
       matD.coeffRef(i + 1, i + 1) = real;
@@ -390,7 +390,7 @@ typename EigenSolver<MatrixType>::EigenvectorsType EigenSolver<MatrixType>::eige
   Index n = eivec.cols();
   EigenvectorsType matV(n, n);
   for (Index j = 0; j < n; ++j) {
-    if (numext::is_exactly_zero(numext::imag(m_eivalues.coeff(j))) || j + 1 == n) {
+    if (numext::is_exactly_zero_no_flush(numext::imag(m_eivalues.coeff(j))) || j + 1 == n) {
       // we have a real eigen value
       matV.col(j) = eivec.col(j).template cast<ComplexScalar>();
       matV.col(j).normalize();
@@ -429,7 +429,16 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeE
   const auto factors = m_realSchur.scaleIfTiny(matT, maxCoeff);
   m_realSchur.compute(matT, computeEigenvectors);
   computeFromSchur(computeEigenvectors);
-  internal::safe_scaling<Scalar>::unscale_in_place(m_eivalues, maxCoeff, factors);
+  for (Index i = 0; i < m_eivalues.size(); ++i) {
+    auto lambda = m_eivalues.segment(i, 1);
+    const Scalar imag = numext::imag(lambda.coeff(0));
+    internal::safe_scaling<Scalar>::unscale_in_place(lambda, maxCoeff, factors);
+    // An imaginary part that rounds to zero would turn the pair into two real eigenvalues.
+    if (imag != Scalar(0) && numext::is_exactly_zero_no_flush(numext::imag(lambda.coeff(0)))) {
+      const Scalar tiny = std::numeric_limits<Scalar>::denorm_min();
+      lambda.coeffRef(0) = ComplexScalar(numext::real(lambda.coeff(0)), imag > Scalar(0) ? tiny : -tiny);
+    }
+  }
   return *this;
 }
 
