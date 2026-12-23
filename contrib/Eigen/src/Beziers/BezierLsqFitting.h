@@ -137,13 +137,11 @@ struct BezierLsqFitting {
   template <typename PointArrayType>
   static bool DenseGaussNewtonStep(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
                                    VectorType& step);
-  // Smallest pivot ratio |r_kk| / |r_11| of A(trial) P = Q R that the line search started from params accepts.
-  static Scalar PivotThreshold(const ParameterVectorType& params, Index degree);
-  // Returns false when a pivot ratio of A(params) is not above threshold; otherwise sets residual to
-  // SquaredResidual(pts, degree, params) from the same factorization.
+  // SquaredResidual(pts, degree, params), with the numerical rank of A(params) P = Q R and the ratio of its smallest
+  // pivot within that rank to its largest one.
   template <typename PointArrayType>
-  static bool ConditionedSquaredResidual(const PointArrayType& pts, Index degree, const ParameterVectorType& params,
-                                         const Scalar& threshold, Scalar& residual);
+  static Scalar SquaredResidual(const PointArrayType& pts, Index degree, const ParameterVectorType& params, Index& rank,
+                                Scalar& pivotRatio);
   // Returns whether params takes at least count distinct values, in O(n * count).
   static bool HasDistinctParameters(const ParameterVectorType& params, Index count);
   // Euclidean projection of the interior parameters onto the set monotone from params(0) to params(n-1).
@@ -199,43 +197,22 @@ template <typename BezierType>
 template <typename PointArrayType>
 typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::SquaredResidual(
     const PointArrayType& pts, Index degree, const ParameterVectorType& params) {
+  Index rank;
+  Scalar pivotRatio;
+  return SquaredResidual(pts, degree, params, rank, pivotRatio);
+}
+
+template <typename BezierType>
+template <typename PointArrayType>
+typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::SquaredResidual(
+    const PointArrayType& pts, Index degree, const ParameterVectorType& params, Index& rank, Scalar& pivotRatio) {
   const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
   MatrixType X = pts.matrix().transpose();
   const ColPivHouseholderQR<MatrixType> qr(A);
-  const Index r = qr.rank();
-  X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
-  return X.bottomRows(X.rows() - r).squaredNorm();
-}
-
-// With rho(t) = min_k |r_kk| / |r_11| for A(t) P = Q R, the threshold is max(tau, min(sqrt(eps), rho(params) / 10)).
-// The Bernstein basis is ill-conditioned at high degree: rho < sqrt(eps) in float from about degree 14 on, even for
-// well-spread parameters, so that sqrt(eps) alone would reject every trial. tau is the default threshold of rank(),
-// which SquaredResidual and the final linear fit use: below it, they would drop a pivot that is counted here.
-template <typename BezierType>
-typename BezierLsqFitting<BezierType>::Scalar BezierLsqFitting<BezierType>::PivotThreshold(
-    const ParameterVectorType& params, Index degree) {
-  const ColPivHouseholderQR<MatrixType> qr(BezierFitting<BezierType>::BasisMatrix(params, degree));
-  const VectorType pivots = qr.matrixR().diagonal().cwiseAbs();
-  const Scalar ratio = pivots.minCoeff() / pivots.maxCoeff();
-  return numext::maxi(qr.threshold(), numext::mini(numext::sqrt(NumTraits<Scalar>::epsilon()), ratio / Scalar(10)));
-}
-
-// The control points R^{-1} Q^T x amplify the data by up to 1 / |r_kk|, while the residual barely depends on a small
-// pivot r_kk: the residual alone does not reject such parameters.
-template <typename BezierType>
-template <typename PointArrayType>
-bool BezierLsqFitting<BezierType>::ConditionedSquaredResidual(const PointArrayType& pts, Index degree,
-                                                              const ParameterVectorType& params,
-                                                              const Scalar& threshold, Scalar& residual) {
-  const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
-  ColPivHouseholderQR<MatrixType> qr(A);
-  qr.setThreshold(threshold);
-  const Index r = numext::mini(A.rows(), A.cols());
-  if (qr.rank() < r) return false;
-  MatrixType X = pts.matrix().transpose();
-  X.applyOnTheLeft(qr.householderQ().setLength(r).adjoint());
-  residual = X.bottomRows(X.rows() - r).squaredNorm();
-  return true;
+  rank = qr.rank();
+  pivotRatio = qr.matrixR().diagonal().head(rank).cwiseAbs().minCoeff() / qr.maxPivot();
+  X.applyOnTheLeft(qr.householderQ().setLength(rank).adjoint());
+  return X.bottomRows(X.rows() - rank).squaredNorm();
 }
 
 template <typename BezierType>
@@ -407,8 +384,14 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
     VectorType step;
     ParameterVectorType trial;
     // The objective is always evaluated with SquaredResidual so that accepted steps are guaranteed to decrease it.
-    Scalar f = SquaredResidual(X, degree, params);
-    const Scalar pivotThreshold = PivotThreshold(params, degree);
+    Index rank, trialRank;
+    Scalar pivotRatio, trialPivotRatio;
+    Scalar f = SquaredResidual(X, degree, params, rank, pivotRatio);
+    // The control points R^{-1} Q^T x amplify the data by up to 1 / |r_kk|, while the residual barely depends on a
+    // small pivot: f alone does not reject distinct but near-coalescent parameters, for which the final linear fit
+    // would blow up. The limit is relative to the start because the Bernstein basis is ill-conditioned at
+    // high degree: in float, the ratio is below sqrt(eps) from about degree 14 on, even for well-spread parameters.
+    const Scalar minPivotRatio = numext::mini(numext::sqrt(NumTraits<Scalar>::epsilon()), pivotRatio / Scalar(10));
     // Rounding level of f: such a residual cannot be reduced any further.
     Scalar fMin = Scalar(n) * numext::abs2(NumTraits<Scalar>::epsilon()) * X.matrix().squaredNorm();
     for (Index iter = 0; iter < maxIterations; ++iter) {
@@ -429,9 +412,9 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
         // P(t + alpha s) == t means s is in the normal cone of the convex ordered set at t, hence so is beta s for
         // every beta > 0: no smaller alpha can move t, nor decrease f.
         if ((trial == params).all()) break;
-        // A trial whose basis matrix is numerically rank deficient is rejected: distinct but near-coalescent
-        // parameters would otherwise let the final linear fit blow up its control points.
-        if (ConditionedSquaredResidual(X, degree, trial, pivotThreshold, fTrial) && fTrial < f) {
+        // The basis matrix must keep its rank, and stay well enough conditioned within it.
+        fTrial = SquaredResidual(X, degree, trial, trialRank, trialPivotRatio);
+        if (trialRank >= rank && trialPivotRatio > minPivotRatio && fTrial < f) {
           accepted = true;
           break;
         }

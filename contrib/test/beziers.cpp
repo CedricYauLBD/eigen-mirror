@@ -476,8 +476,9 @@ void check_lsq_near_coalescent() {
   VERIFY(curve_squared_residual(bezier, params, pts) <= linear);
 }
 
-// At high degree the smallest pivot of the basis matrix is below sqrt(eps) in float for the chord lengths themselves: the
-// line search must not reject every trial for that, which left the parameters unchanged from about degree 14 on.
+// At high degree the smallest pivot of the basis matrix is below sqrt(eps) in float for the chord lengths themselves,
+// and at degree 20 the matrix is numerically rank deficient: the line search must not reject every trial for that,
+// which left the parameters unchanged from about degree 14 on.
 void check_lsq_high_degree_float() {
   const Index n = 60;
   Array<float, 2, Dynamic> pts(2, n);
