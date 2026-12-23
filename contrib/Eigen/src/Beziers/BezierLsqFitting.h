@@ -388,8 +388,10 @@ BezierType BezierLsqFitting<BezierType>::Fit(const PointArrayType& pts, Index de
     ParameterVectorType trial;
     // The objective is always evaluated with SquaredResidual so that accepted steps are guaranteed to decrease it.
     Scalar f = SquaredResidual(X, degree, params);
+    // Rounding level of f: such a residual cannot be reduced any further.
+    Scalar fMin = Scalar(n) * numext::abs2(NumTraits<Scalar>::epsilon()) * X.matrix().squaredNorm();
     for (Index iter = 0; iter < maxIterations; ++iter) {
-      if (f <= (std::numeric_limits<Scalar>::min)()) break;
+      if (f <= fMin) break;
 
       // Gauss-Newton step on the interior parameters (the end parameters are kept fixed).
       GaussNewtonStep(X, degree, params, step);

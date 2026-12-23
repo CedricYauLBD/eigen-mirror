@@ -529,13 +529,13 @@ void check_lsq_fitting() {
   const Scalar final_residual = LsqFitting::SquaredResidual(pts, degree, params);
 
   VERIFY_IS_EQUAL(bezier.degree(), degree);
-  VERIFY(final_residual <= initial);
+  // Each residual carries a rounding error of order eps ||x_i||, hence the absolute slack on the sums of squares.
+  Scalar slack = Scalar(4 * n) * NumTraits<Scalar>::epsilon() * pts.matrix().squaredNorm();
+  VERIFY(final_residual <= initial + slack);
   // SquaredResidual cannot see control points blown up by a near rank-deficient basis matrix; the returned curve
-  // must fit at least as well as the linear fit at chord lengths. Each C(t_i) carries a rounding error of order
-  // eps ||x_i||, hence the absolute slack on the sum of squares.
+  // must fit at least as well as the linear fit at chord lengths.
   const Scalar linear = curve_squared_residual(BezierFitting<BezierType>::Fit(pts, degree, chord), chord, pts);
-  VERIFY(curve_squared_residual(bezier, params, pts) <=
-         linear + Scalar(4 * n) * NumTraits<Scalar>::epsilon() * pts.matrix().squaredNorm());
+  VERIFY(curve_squared_residual(bezier, params, pts) <= linear + slack);
   VERIFY_IS_EQUAL(params(0), Scalar(0));
   VERIFY_IS_EQUAL(params(n - 1), Scalar(1));
   VERIFY((params >= Scalar(0)).all() && (params <= Scalar(1)).all());
