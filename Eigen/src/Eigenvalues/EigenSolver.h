@@ -148,13 +148,8 @@ class EigenSolver {
    */
   template <typename InputType>
   explicit EigenSolver(const EigenBase<InputType>& matrix, bool computeEigenvectors = true)
-      : m_eivalues(matrix.cols()),
-        m_isInitialized(false),
-        m_eigenvectorsOk(false),
-        m_realSchur(matrix.derived(), typename RealSchur<MatrixType>::StoreOnly()),
-        m_tmp(matrix.cols()) {
-    check_template_parameters();
-    computeInStorage(computeEigenvectors);
+      : EigenSolver(matrix.cols()) {
+    compute(matrix.derived(), computeEigenvectors);
   }
 
   /** \overload
