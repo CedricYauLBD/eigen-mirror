@@ -158,6 +158,21 @@ static void test_trace_in_expr() {
 }
 
 template <int Layout>
+static void test_two_entry_trace() {
+  Tensor<float, 4, Layout> input(3, 2, 5, 2);
+  for (Index i = 0; i < input.size(); ++i) input.data()[i] = static_cast<float>(i);
+  const array<Index, 2> axes{{1, 3}};
+  const Tensor<float, 2, Layout> result = input.trace(axes);
+  VERIFY_IS_EQUAL(result.dimension(0), 3);
+  VERIFY_IS_EQUAL(result.dimension(1), 5);
+  for (Index i = 0; i < 3; ++i) {
+    for (Index j = 0; j < 5; ++j) {
+      VERIFY_IS_EQUAL(result(i, j), input(i, 0, j, 0) + input(i, 1, j, 1));
+    }
+  }
+}
+
+template <int Layout>
 static void test_trace_boundary_extents() {
   const array<Index, 2> axes{{0, 2}};
   for (int extent : {0, 1, 2}) {
@@ -172,6 +187,8 @@ static void test_trace_boundary_extents() {
 }
 
 EIGEN_DECLARE_TEST(tensor_trace) {
+  CALL_SUBTEST(test_two_entry_trace<ColMajor>());
+  CALL_SUBTEST(test_two_entry_trace<RowMajor>());
   CALL_SUBTEST(test_trace_boundary_extents<ColMajor>());
   CALL_SUBTEST(test_trace_boundary_extents<RowMajor>());
   CALL_SUBTEST(test_0D_trace<ColMajor>());

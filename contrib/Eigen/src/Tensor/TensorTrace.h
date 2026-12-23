@@ -106,7 +106,9 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
                         YOU_MADE_A_PROGRAMMING_MISTAKE);
 
     const auto& input_dims = m_impl.dimensions();
-    array<bool, NumInputDims> reduced{};
+    // The emulated array's default constructor leaves its elements uninitialized.
+    array<bool, NumInputDims> reduced;
+    for (std::size_t i = 0; i < NumInputDims; ++i) reduced[i] = false;
     for (std::size_t i = 0; i < NumReducedDims; ++i) {
       const auto axis = internal::dimension_at(op.dims(), i);
       eigen_assert(axis >= 0 && axis < NumInputDims);
@@ -131,8 +133,8 @@ struct TensorEvaluator<const TensorTraceOp<Dims, ArgType>, Device> {
     }
     // Empty tensors can have unrepresentable partial products.
     if (empty) {
-      m_preservedStrides = {};
-      m_outputStrides = {};
+      m_preservedStrides = Dimensions();
+      m_outputStrides = Dimensions();
       return;
     }
     const auto input_strides = internal::strides_impl<Layout, Index, NumInputDims>(input_dims);
