@@ -27,7 +27,9 @@ template <typename SVD>
 EIGEN_BLAS_INT store_svd(const SVD &svd, EIGEN_BLAS_INT diag_size, RealScalar *s, Scalar *u, EIGEN_BLAS_INT ldu,
                          Scalar *vt, EIGEN_BLAS_INT ldvt) {
   const Eigen::ComputationInfo status = svd.info();
-  const bool unfilled = status != Eigen::Success && status != Eigen::NoConvergence;
+  // An overflowing singular value is returned as infinity with INFO = 0; U and V^H are filled.
+  const bool overflowed = status == Eigen::NumericalIssue && !svd.singularValues().allFinite();
+  const bool unfilled = status != Eigen::Success && status != Eigen::NoConvergence && !overflowed;
   const Scalar nan(Eigen::NumTraits<RealScalar>::quiet_NaN());
   if (unfilled)
     make_vector(s, diag_size).setConstant(Eigen::numext::real(nan));
@@ -47,7 +49,7 @@ EIGEN_BLAS_INT store_svd(const SVD &svd, EIGEN_BLAS_INT diag_size, RealScalar *s
     else
       dst = svd.matrixV().adjoint();
   }
-  return status == Eigen::Success || status == Eigen::InvalidInput ? 0 : 1;
+  return status == Eigen::Success || status == Eigen::InvalidInput || overflowed ? 0 : 1;
 }
 }  // namespace
 

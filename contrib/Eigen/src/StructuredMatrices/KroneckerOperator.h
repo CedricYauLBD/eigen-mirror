@@ -758,10 +758,11 @@ struct kron_factor_spectrum {
   static Result nanResult(Index rows, Index cols) {
     return Result::Constant(rows, cols, typename Result::Scalar(NumTraits<RealScalar>::quiet_NaN()));
   }
-  // NoConvergence is not enough: the LAPACKE wrappers leave the singular vectors unwritten then.
+  // NoConvergence is not enough: the LAPACKE wrappers leave the singular vectors unwritten then. An overflowing
+  // singular value (NumericalIssue with an infinity) leaves the vectors accurate.
   template <typename Svd>
   static bool hasResult(const Svd& svd) {
-    return svd.info() == Success;
+    return svd.info() == Success || (svd.info() == NumericalIssue && !svd.singularValues().allFinite());
   }
   static ComplexVector eigenvalues(const Factor& f) {
     ComplexEigenSolver<ComplexMatrix> es(complexFactor(f), /*computeEigenvectors=*/false);

@@ -74,6 +74,8 @@ namespace Eigen {
     m_info = (info == 0) ? Success : NoConvergence;                                                                  \
     /* No eigenvalue is known after a rejected call or failed convergence. */                                        \
     if (info != 0) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                                       \
+    /* An infinity without a NaN is an overflowing eigenvalue; non-finite input gives NaN. */                        \
+    if (info == 0 && !m_eivalues.allFinite() && !m_eivalues.hasNaN()) m_info = NumericalIssue;                       \
     m_isInitialized = true;                                                                                          \
     m_eigenvectorsOk = computeEigenvectors && info == 0;                                                             \
     return *this;                                                                                                    \

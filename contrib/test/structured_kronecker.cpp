@@ -609,6 +609,20 @@ void test_kron_svd(Index m1, Index n1, Index m2, Index n2) {
            RealScalar(100) * NumTraits<RealScalar>::epsilon() * svd.singularValues()[0]);
 }
 
+// A factor whose singular value overflows reports NumericalIssue with accurate singular vectors, which the operator
+// must keep. A = c [1 1; 1 1] has sigma = (2c, 0).
+template <typename = void>
+void test_kron_svd_overflowing_factor() {
+  const double c = 0.9 * NumTraits<double>::highest();
+  const MatrixXd A = MatrixXd::Constant(2, 2, c), B = MatrixXd::Identity(2, 2);
+  const KroneckerOperator<MatrixXd, MatrixXd> K(A, B);
+  const VectorXd sv = K.singularValues();
+  VERIFY_IS_EQUAL((sv.array() == NumTraits<double>::infinity()).count(), 2);
+  const MatrixXd U = K.matrixU(), V = K.matrixV();
+  VERIFY(U.isUnitary());
+  VERIFY(V.isUnitary());
+}
+
 template <typename Scalar>
 void test_kron_inverse_determinant(Index n1, Index n2) {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -2185,6 +2199,7 @@ EIGEN_DECLARE_TEST(structured_kronecker) {
     CALL_SUBTEST_4((test_kron_eigen<double>(4, 5)));
     CALL_SUBTEST_4((test_kron_eigen<double>(1, 6)));
     CALL_SUBTEST_16((test_kron_eigen<std::complex<double>>(3, 4)));
+    CALL_SUBTEST_4(test_kron_svd_overflowing_factor<>());
     CALL_SUBTEST_4((test_kron_svd<double>(4, 4, 5, 5)));
     CALL_SUBTEST_4((test_kron_svd<double>(6, 4, 3, 5)));  // rectangular: structural zeros
     CALL_SUBTEST_20((test_kron_svd<std::complex<double>>(4, 3, 4, 4)));

@@ -263,7 +263,8 @@ class SelfAdjointEigenSolver {
    * for Success before using the results; the fallback can report NoConvergence.
    * Non-finite inputs have no guaranteed decomposition. In particular, infinite
    * coefficients can also enter the 3x3 fallback and report NoConvergence;
-   * a Success status alone does not validate non-finite input.
+   * a Success status alone does not validate non-finite input. An eigenvalue of a finite input that overflows gives
+   * NumericalIssue, as for compute().
    *
    * Currently only 2x2 and 3x3 matrices for which the sizes are known at compile time are supported (e.g., Matrix3d).
    *
@@ -409,7 +410,14 @@ class SelfAdjointEigenSolver {
 
   /** \brief Reports whether previous computation was successful.
    *
-   * \returns \c Success if computation was successful, \c NoConvergence otherwise.
+   * \returns
+   * - \c Success if computation was successful;
+   * - \c NoConvergence if the iteration did not converge or the input has an infinite or NaN coefficient; the
+   *   eigenvalues are then NaN and the eigenvectors are not available;
+   * - \c NumericalIssue if an eigenvalue of the finite input overflows the real scalar type. eigenvalues() then holds
+   *   an infinity; the finite eigenvalues and the eigenvectors are as accurate as with \c Success.
+   *
+   * computeDirect() does not validate non-finite input, see there.
    */
   EIGEN_DEVICE_FUNC ComputationInfo info() const {
     eigen_assert(m_isInitialized && "SelfAdjointEigenSolver is not initialized.");
@@ -546,10 +554,13 @@ EIGEN_DEVICE_FUNC SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<Mat
 
   // Scale back the eigenvalues.
   internal::safe_scaling<RealScalar>::unscale_in_place(m_eivalues, maxCoeff, factors);
-  if (m_info != Success) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());
+  if (m_info != Success)
+    m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());
+  else if (!m_eivalues.allFinite())
+    m_info = NumericalIssue;  // The input is finite: an eigenvalue exceeds highest().
 
   m_isInitialized = true;
-  m_eigenvectorsOk = computeEigenvectors && m_info == Success;
+  m_eigenvectorsOk = computeEigenvectors && m_info != NoConvergence;
   return *this;
 }
 
@@ -577,14 +588,28 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
   if (computeEigenvectors) {
     m_eivec.setIdentity(diag.size(), diag.size());
   }
+  // |lambda| <= 3 max|t_ij| (Gershgorin). Iterate on T/4 if max|t_ij| > highest()/4: restoring the scale of a block
+  // inside the iteration then cannot overflow, which would end in NoConvergence.
+  const Index n = m_eivalues.size();
+  const RealScalar limit = NumTraits<RealScalar>::highest() * RealScalar(0.25);
+  const bool nearLimit =
+      (m_eivalues.array().abs() > limit).any() || (n > 1 && (m_subdiag.head(n - 1).array().abs() > limit).any());
+  if (nearLimit) {
+    m_eivalues *= RealScalar(0.25);
+    if (n > 1) m_subdiag.head(n - 1) *= RealScalar(0.25);
+  }
   // Use per-deflation-block scaling (the scaling, not the deflation test, of LAPACK's DSTERF) to avoid losing
   // precision when the tridiagonal entries span a wide range of magnitudes.
   m_info =
       internal::computeFromTridiagonal_impl<true>(m_eivalues, m_subdiag, m_maxIterations, computeEigenvectors, m_eivec);
-  if (m_info != Success) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());
+  if (nearLimit) m_eivalues *= RealScalar(4);
+  if (m_info != Success)
+    m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());
+  else if (!m_eivalues.allFinite())
+    m_info = NumericalIssue;  // The input is finite: an eigenvalue exceeds highest().
 
   m_isInitialized = true;
-  m_eigenvectorsOk = computeEigenvectors && m_info == Success;
+  m_eigenvectorsOk = computeEigenvectors && m_info != NoConvergence;
   return *this;
 }
 
@@ -1001,7 +1026,10 @@ struct direct_selfadjoint_eigenvalues<SolverType, Size, false, true> {
     } else {
       run_centered(solver, scaledMat, options);
     }
+    // Finite in scaled coordinates and infinite after: an eigenvalue of the finite input exceeds highest().
+    const bool scaledFinite = (numext::isfinite)(recoveredMax) && solver.m_eivalues.allFinite();
     safe_scaling<Scalar>::unscale_in_place(solver.m_eivalues, recoveredMax, inputFactors);
+    if (scaledFinite && solver.m_info == Success && !solver.m_eivalues.allFinite()) solver.m_info = NumericalIssue;
   }
 
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE static void run(SolverType& solver, const MatrixType& mat, int options) {
