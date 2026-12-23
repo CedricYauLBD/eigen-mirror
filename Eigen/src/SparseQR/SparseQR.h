@@ -358,8 +358,9 @@ class SparseQR : public SparseSolverBase<SparseQR<MatrixType_, OrderingType_> > 
   static RealScalar _checked_norm(RealScalar norm, const Ref<const ScalarVector>& v) {
     const RealScalar minAccurateNorm =
         numext::sqrt<RealScalar>((std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon());
-    // -ffinite-math-only folds norm <= highest() to true.
-    if (norm >= minAccurateNorm && norm <= NumTraits<RealScalar>::highest() / RealScalar(2)) return norm;
+    // Fast-math compares the squares, so the square of this bound must be finite.
+    const RealScalar maxAccurateNorm = numext::sqrt<RealScalar>(NumTraits<RealScalar>::highest() / RealScalar(2));
+    if (norm >= minAccurateNorm && norm <= maxAccurateNorm) return norm;
     return v.stableNorm();
   }
 
@@ -508,6 +509,8 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       // Float and wider scalars: keep the historical computation bit-for-bit, except where it over- or underflowed.
       for (int j = 0; j < n; j++) max2Norm = numext::maxi(max2Norm, _column_norm(j));
       if (max2Norm == RealScalar(0)) max2Norm = RealScalar(1);
+      // The norm can round to infinity where beta does not, and an infinite threshold rejects every column.
+      max2Norm = numext::mini(max2Norm, NumTraits<RealScalar>::highest());
       // Scaling by eps = 2^-p is exact, so this rounds as 20 (m+n) norm eps does, without its overflow.
       pivotThreshold = RealScalar(20 * (m + n)) * NumTraits<RealScalar>::epsilon() * max2Norm;
     } else {
@@ -647,11 +650,14 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
       // First, the squared norm of Q((col+1):m, col)
       RealScalar sqrNorm = RealScalar(0.);
       for (Index itq = 1; itq < nzcolQ; ++itq) sqrNorm += numext::abs2(tval(Qidx(itq)));
-      // In [minSqrNorm, highest() / 2], the squares neither overflow nor lose more than eps * sumSqr to underflow.
+      // In [minSqrNorm, highest() / 8], the squares, including |c0 - beta|^2 <= 4 sumSqr of a fast-math division,
+      // neither overflow nor lose more than eps * sumSqr to underflow.
       const RealScalar sumSqr = numext::abs2(c0) + sqrNorm;
+      const RealScalar highest = NumTraits<RealScalar>::highest();
+      // The count can exceed the largest half.
       const RealScalar minSqrNorm = (std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon() *
-                                    RealScalar((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ);
-      const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= NumTraits<RealScalar>::highest() / RealScalar(2);
+                                    numext::mini(RealScalar((NumTraits<Scalar>::IsComplex ? 2 : 1) * nzcolQ), highest);
+      const bool squaresInRange = sumSqr >= minSqrNorm && sumSqr <= highest / RealScalar(8);
       if (!squaresInRange) {
         // makeHouseholder() divides by the largest component. For a subnormal one that overflows under fast-math or
         // flush-to-zero, so first move the column away from both ends of the range. The look-ahead has not started, so
@@ -747,7 +753,7 @@ void SparseQR<MatrixType, OrderingType>::factorize(const MatrixType& mat) {
 
             const RealScalar candidateNorm = _checked_norm(candidateTail.norm(), candidateTail);
             if (candidateNorm >= replaceablePivotThreshold) {
-              replacementBasis.col(replacementCount) = candidateTail * (RealScalar(1) / candidateNorm);
+              replacementBasis.col(replacementCount) = candidateTail / candidateNorm;
               ++replacementCount;
               hasReplacement = replacementCount >= requiredReplacementCount;
             }

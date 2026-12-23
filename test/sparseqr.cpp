@@ -16,6 +16,7 @@ static void on_sparse_allocation();
 #define EIGEN_SPARSE_COMPRESSED_STORAGE_REALLOCATE_PLUGIN on_sparse_allocation();
 
 #include "sparse_solver.h"
+#include "fp_control.h"
 #include <Eigen/SparseQR>
 
 // When nonnegative, the number of dynamic allocations that succeed before one fails.
@@ -774,15 +775,39 @@ void test_sparseqr_lookahead_extreme_scale() {
   // Two replacements are needed, and the residual norm of the second candidate decides.
   Matrix<double, 3, 4> wide;
   wide << 1.0, 1.0, 0.0, 0.0, 0.0, 5e-13, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0;
-  for (int exponent : {-600, 0, 600}) {
+  // The reciprocal of a norm near 2^1023 is subnormal.
+  for (int exponent : {-600, 0, 600, 1023}) {
     const double scale = std::ldexp(1.0, exponent);
-    const Solver qr((base * scale).sparseView());
-    VERIFY_IS_EQUAL(qr.info(), Success);
-    VERIFY_IS_EQUAL(qr.rank(), 2);
-    VERIFY_IS_EQUAL(qr.colsPermutation().indices(), Vector3i(0, 2, 1));
-    // The accepted columns are already triangular, so their part of R is exact.
-    VERIFY_IS_EQUAL(MatrixXd(qr.matrixR()).leftCols(2), scale * MatrixXd::Identity(2, 2));
-    VERIFY_IS_EQUAL(Solver((wide * scale).sparseView()).rank(), 3);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      const Solver qr((base * scale).sparseView());
+      VERIFY_IS_EQUAL(qr.info(), Success);
+      VERIFY_IS_EQUAL(qr.rank(), 2);
+      VERIFY_IS_EQUAL(qr.colsPermutation().indices(), Vector3i(0, 2, 1));
+      // The accepted columns are already triangular, so their part of R is exact.
+      VERIFY_IS_EQUAL(MatrixXd(qr.matrixR()).leftCols(2), scale * MatrixXd::Identity(2, 2));
+      VERIFY_IS_EQUAL(Solver((wide * scale).sparseView()).rank(), 3);
+    });
+  }
+}
+
+// The number of rows exceeds the largest half.
+template <typename = void>
+void test_sparseqr_long_half_column() {
+  using Column = Matrix<half, Dynamic, 1>;
+  const SparseQR<SparseMatrix<half>, NaturalOrdering<int>> qr(Column::Constant(70000, half(4)).sparseView());
+  VERIFY_IS_EQUAL(qr.info(), Success);
+}
+
+// A column whose norm is within rounding of highest() either overflows or has rank 1.
+template <typename Scalar>
+void test_sparseqr_norm_near_highest() {
+  using Solver = SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>>;
+  for (int i = 1; i < 2000; ++i) {
+    const double angle = i * (EIGEN_PI / 4000);
+    const Matrix<Scalar, 2, 1> column =
+        Matrix<Scalar, 2, 1>(Scalar(std::cos(angle)), Scalar(std::sin(angle))) * NumTraits<Scalar>::highest();
+    const Solver qr(column.sparseView());
+    VERIFY(qr.info() == NumericalIssue || qr.rank() == 1);
   }
 }
 
@@ -821,6 +846,9 @@ EIGEN_DECLARE_TEST(sparseqr) {
   CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<half>());
   CALL_SUBTEST_10(test_sparseqr_tiny_default_threshold<bfloat16>());
   CALL_SUBTEST_10(test_sparseqr_lookahead_extreme_scale<>());
+  CALL_SUBTEST_10(test_sparseqr_norm_near_highest<float>());
+  CALL_SUBTEST_10(test_sparseqr_norm_near_highest<double>());
+  CALL_SUBTEST_10(test_sparseqr_long_half_column<>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<float>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<double>());
   CALL_SUBTEST_10(test_sparseqr_non_finite<std::complex<double>>());
