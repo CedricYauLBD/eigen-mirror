@@ -248,7 +248,8 @@ class RealSchur {
    * continuous-time Riccati solver needs. A 2x2 block holds a complex conjugate pair, whose two eigenvalues cannot
    * be separated by a real orthogonal transformation, so a block moves as a unit and \p select is called once for
    * the pair, with the eigenvalue whose imaginary part is non-negative. A 2x2 block is therefore moved whenever
-   * \p select accepts that half of the pair, and the returned count includes both eigenvalues.
+   * \p select accepts that half of the pair, and the returned count includes both eigenvalues. If rounding turns a
+   * moving block into two real eigenvalues, they move one after the other.
    *
    * Each selected block is moved up by adjacent transpositions. A transposition of neighbouring blocks of sizes
    * \f$ p \f$ and \f$ q \f$ is one small Sylvester solve for the invariant subspace of the trailing block, followed by
