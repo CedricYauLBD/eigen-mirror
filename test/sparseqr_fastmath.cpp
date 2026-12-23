@@ -28,10 +28,8 @@ void sparseqr_extreme_columns_fastmath() {
   // The reflector stays unitary where its squares overflow, nearly overflow, or underflow.
   for (RealScalar x : {huge / RealScalar(4), RealScalar(0.49f) * numext::sqrt(huge), tiny * RealScalar(4)}) {
     const Solver qr(Dense::Constant(2, 1, Scalar(x)).sparseView());
-    SparseMatrix<Scalar> q;
-    q = qr.matrixQ();
-    const Dense Q = q;
-    VERIFY((Q.adjoint() * Q - Dense::Identity(2, 2)).cwiseAbs().maxCoeff() <=
+    const Dense q = qr.matrixQ() * Dense::Identity(2, 2);
+    VERIFY((q.adjoint() * q - Dense::Identity(2, 2)).cwiseAbs().maxCoeff() <=
            RealScalar(40) * NumTraits<RealScalar>::epsilon());
   }
 }

@@ -804,9 +804,8 @@ void test_sparseqr_norm_near_highest() {
   using Solver = SparseQR<SparseMatrix<Scalar>, NaturalOrdering<int>>;
   for (int i = 1; i < 2000; ++i) {
     const double angle = i * (EIGEN_PI / 4000);
-    const Matrix<Scalar, 2, 1> column =
-        Matrix<Scalar, 2, 1>(Scalar(std::cos(angle)), Scalar(std::sin(angle))) * NumTraits<Scalar>::highest();
-    const Solver qr(column.sparseView());
+    const Matrix<Scalar, 2, 1> direction(Scalar(std::cos(angle)), Scalar(std::sin(angle)));
+    const Solver qr((direction * NumTraits<Scalar>::highest()).sparseView());
     VERIFY(qr.info() == NumericalIssue || qr.rank() == 1);
   }
 }
