@@ -216,6 +216,7 @@ EIGEN_STRONG_INLINE Packet4bf pabs(const Packet4bf& a) {
   return Packet4bf(vand_u16(a, vdup_n_u16(0x7fff)));
 }
 
+// Float min and max give NaN propagation for fewer operations than integer code. On AArch32 they flush subnormals.
 template <>
 EIGEN_STRONG_INLINE Packet4bf pmin<PropagateNumbers, Packet4bf>(const Packet4bf& a, const Packet4bf& b) {
   return F32ToBf16Truncate(pmin<PropagateNumbers, Packet4f>(Bf16ToF32(a), Bf16ToF32(b)));
@@ -227,17 +228,7 @@ EIGEN_STRONG_INLINE Packet4bf pmin<PropagateNaN, Packet4bf>(const Packet4bf& a, 
 
 template <>
 EIGEN_STRONG_INLINE Packet4bf pmin<Packet4bf>(const Packet4bf& a, const Packet4bf& b) {
-  // The encodings order like signed integers, except that two negative numbers order backwards; hi < 0 exactly when
-  // both are negative. AArch32 keeps the float path, whose flushing of subnormals the PropagateNaN form shares.
-#if EIGEN_ARCH_ARM64
-  int16x4_t sa = vreinterpret_s16_u16(a);
-  int16x4_t sb = vreinterpret_s16_u16(b);
-  int16x4_t lo = vmin_s16(sa, sb);
-  int16x4_t hi = vmax_s16(sa, sb);
-  return Packet4bf(vreinterpret_u16_s16(vbsl_s16(vreinterpret_u16_s16(vshr_n_s16(hi, 15)), hi, lo)));
-#else
-  return F32ToBf16Truncate(pmin<Packet4f>(Bf16ToF32(a), Bf16ToF32(b)));
-#endif
+  return Packet4bf(vreinterpret_u16_s16(pmin_float16(vreinterpret_s16_u16(a), vreinterpret_s16_u16(b))));
 }
 
 template <>
@@ -251,15 +242,7 @@ EIGEN_STRONG_INLINE Packet4bf pmax<PropagateNaN, Packet4bf>(const Packet4bf& a, 
 
 template <>
 EIGEN_STRONG_INLINE Packet4bf pmax<Packet4bf>(const Packet4bf& a, const Packet4bf& b) {
-#if EIGEN_ARCH_ARM64
-  int16x4_t sa = vreinterpret_s16_u16(a);
-  int16x4_t sb = vreinterpret_s16_u16(b);
-  int16x4_t lo = vmin_s16(sa, sb);
-  int16x4_t hi = vmax_s16(sa, sb);
-  return Packet4bf(vreinterpret_u16_s16(vbsl_s16(vreinterpret_u16_s16(vshr_n_s16(hi, 15)), lo, hi)));
-#else
-  return F32ToBf16Truncate(pmax<Packet4f>(Bf16ToF32(a), Bf16ToF32(b)));
-#endif
+  return Packet4bf(vreinterpret_u16_s16(pmax_float16(vreinterpret_s16_u16(a), vreinterpret_s16_u16(b))));
 }
 
 template <>
@@ -534,16 +517,7 @@ EIGEN_STRONG_INLINE Packet8bf pmin<PropagateNaN, Packet8bf>(const Packet8bf& a, 
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pmin<Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
-#if EIGEN_ARCH_ARM64
-  int16x8_t sa = vreinterpretq_s16_u16(a);
-  int16x8_t sb = vreinterpretq_s16_u16(b);
-  int16x8_t lo = vminq_s16(sa, sb);
-  int16x8_t hi = vmaxq_s16(sa, sb);
-  return Packet8bf(vreinterpretq_u16_s16(vbslq_s16(vreinterpretq_u16_s16(vshrq_n_s16(hi, 15)), hi, lo)));
-#else
-  return F32ToBf16Truncate(pmin<Packet4f>(Bf16ToF32Low(a), Bf16ToF32Low(b)),
-                           pmin<Packet4f>(Bf16ToF32High(a), Bf16ToF32High(b)));
-#endif
+  return Packet8bf(vreinterpretq_u16_s16(pmin_float16(vreinterpretq_s16_u16(a), vreinterpretq_s16_u16(b))));
 }
 
 template <>
@@ -559,16 +533,7 @@ EIGEN_STRONG_INLINE Packet8bf pmax<PropagateNaN, Packet8bf>(const Packet8bf& a, 
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pmax<Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
-#if EIGEN_ARCH_ARM64
-  int16x8_t sa = vreinterpretq_s16_u16(a);
-  int16x8_t sb = vreinterpretq_s16_u16(b);
-  int16x8_t lo = vminq_s16(sa, sb);
-  int16x8_t hi = vmaxq_s16(sa, sb);
-  return Packet8bf(vreinterpretq_u16_s16(vbslq_s16(vreinterpretq_u16_s16(vshrq_n_s16(hi, 15)), lo, hi)));
-#else
-  return F32ToBf16Truncate(pmax<Packet4f>(Bf16ToF32Low(a), Bf16ToF32Low(b)),
-                           pmax<Packet4f>(Bf16ToF32High(a), Bf16ToF32High(b)));
-#endif
+  return Packet8bf(vreinterpretq_u16_s16(pmax_float16(vreinterpretq_s16_u16(a), vreinterpretq_s16_u16(b))));
 }
 
 template <>
