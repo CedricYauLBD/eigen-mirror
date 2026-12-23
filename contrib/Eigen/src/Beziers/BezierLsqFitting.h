@@ -278,6 +278,8 @@ bool BezierLsqFitting<BezierType>::GaussNewtonStep(const PointArrayType& pts, In
   const Index m = degree + 1;
   const Index nf = n - 2;
   eigen_assert(params.size() == n && n >= 3);
+  // The core matrix below is 2dm x 2dm: with fewer unknowns than that, the dense step is cheaper.
+  if (nf < 2 * dim * m) return DenseGaussNewtonStep(pts, degree, params, step);
 
   const MatrixType A = BezierFitting<BezierType>::BasisMatrix(params, degree);
   const ColPivHouseholderQR<MatrixType> qr(A);
