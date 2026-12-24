@@ -9,7 +9,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
-#include "product_test_helpers.h"
+#include "product_one_column_helpers.h"
+#include "AnnoyingScalar.h"
+
+// Lets AnnoyingScalar take the vector kernels, which reorder scalar products.
+namespace Eigen {
+template <>
+struct ScalarBinaryOpTraits<AnnoyingScalar, AnnoyingScalar,
+                            internal::scalar_product_op<AnnoyingScalar, AnnoyingScalar>> {
+  using ReturnType = AnnoyingScalar;
+  static constexpr bool IsCommutative = true;
+};
+}  // namespace Eigen
 
 template <typename MatrixType>
 void trmv(const MatrixType& m) {
@@ -182,6 +193,206 @@ void trmv_runtime_block_destination(Scalar scale) {
   VERIFY((cols.bottomRows(n - 2).array() == Scalar(1)).all());
 }
 
+// triangularView<Mode>() of `m` written out coefficient by coefficient.
+template <int Mode, typename Derived>
+Matrix<typename Derived::Scalar, Dynamic, Dynamic> densify_triangle(const MatrixBase<Derived>& m) {
+  using Scalar = typename Derived::Scalar;
+  Matrix<Scalar, Dynamic, Dynamic> dense(m.rows(), m.cols());
+  for (Index j = 0; j < m.cols(); ++j)
+    for (Index i = 0; i < m.rows(); ++i) {
+      if (i == j && (Mode & (UnitDiag | ZeroDiag)) != 0)
+        dense(i, j) = Scalar((Mode & UnitDiag) != 0 ? 1 : 0);
+      else
+        dense(i, j) = ((Mode & Lower) != 0 ? i >= j : i <= j) ? Scalar(m.coeff(i, j)) : Scalar(0);
+    }
+  return dense;
+}
+
+template <DirectionType Direction, typename Lhs, typename Rhs, typename Dest>
+constexpr bool uses_vector_kernel() {
+  return internal::may_use_vector_product<Direction, Lhs, Rhs, Dest>::value;
+}
+
+template <int Mode, typename Triangle>
+void trmv_one_column_plain(const Triangle& a) {
+  check_one_column_products(a.template triangularView<Mode>(), densify_triangle<Mode>(a));
+}
+
+// The triangle with the conjugation, transposition and scalar factors that blas_traits extracts. Under a unit
+// triangle, the random factor s takes the matrix kernel.
+template <int Mode, typename Triangle>
+void trmv_one_column_wrapped(const Triangle& a) {
+  using Scalar = typename Triangle::Scalar;
+  const Scalar s = internal::random<Scalar>();
+  trmv_one_column_plain<Mode>(a);
+  check_one_column_products(a.conjugate().template triangularView<Mode>(), densify_triangle<Mode>(a.conjugate()));
+  check_one_column_products(a.adjoint().template triangularView<Mode>(), densify_triangle<Mode>(a.adjoint()));
+  check_one_column_products((s * a).template triangularView<Mode>(), densify_triangle<Mode>(s * a));
+  check_one_column_products((-a).template triangularView<Mode>(), densify_triangle<Mode>(-a));
+}
+
+// The modes are in two halves, and each part runs one half in one storage order, to bound the memory needed to compile
+// it.
+template <typename Scalar, int Order>
+void trmv_one_column(std::integral_constant<int, 0>, Index rows, Index cols) {
+  const Matrix<Scalar, Dynamic, Dynamic, Order> a = Matrix<Scalar, Dynamic, Dynamic, Order>::Random(rows, cols);
+  trmv_one_column_wrapped<Lower>(a);
+  trmv_one_column_plain<Upper>(a);
+  trmv_one_column_plain<StrictlyUpper>(a);
+}
+
+template <typename Scalar, int Order>
+void trmv_one_column(std::integral_constant<int, 1>, Index rows, Index cols) {
+  const Matrix<Scalar, Dynamic, Dynamic, Order> a = Matrix<Scalar, Dynamic, Dynamic, Order>::Random(rows, cols);
+  trmv_one_column_wrapped<UnitUpper>(a);
+  trmv_one_column_plain<UnitLower>(a);
+  trmv_one_column_plain<StrictlyLower>(a);
+}
+
+// Sizes around the TRMV panel width of 8 and the coefficient-based threshold, square and trapezoidal.
+template <typename Scalar, int Order, int Half>
+void trmv_one_column_sizes() {
+  const std::integral_constant<int, Half> half{};
+  for (Index n : {1, 2, 3, 7, 8, 9, 16, 17, 33, 129}) {
+    trmv_one_column<Scalar, Order>(half, n, n);
+    trmv_one_column<Scalar, Order>(half, n + 5, n);
+    trmv_one_column<Scalar, Order>(half, n, n + 5);
+  }
+  // Empty, below and above the coefficient-based threshold.
+  trmv_one_column<Scalar, Order>(half, 0, 0);
+  trmv_one_column<Scalar, Order>(half, 0, 4);
+  trmv_one_column<Scalar, Order>(half, 4, 0);
+  trmv_one_column<Scalar, Order>(half, 0, 40);
+  trmv_one_column<Scalar, Order>(half, 40, 0);
+}
+
+// A compile-time number of rows, and a destination whose column count is fixed at 1 or 0. The size is above the
+// coefficient-based threshold.
+void trmv_one_column_fixed_dimensions() {
+  const Matrix<double, 16, 16> a = Matrix<double, 16, 16>::Random();
+  const Matrix<double, 16, Dynamic> x = Matrix<double, 16, Dynamic>::Random(16, 1);
+  const Matrix<double, 16, 1> y = a.triangularView<Lower>() * x;
+  const MatrixXd dense = densify_triangle<Lower>(a);
+  VERIFY(verifyProduct(y, dense.lazyProduct(x.col(0)).eval(), dense, x));
+  const Matrix<double, 16, 0> empty = a.triangularView<Lower>() * MatrixXd(16, 0);
+  VERIFY_IS_EQUAL(empty.size(), 0);
+}
+
+void trmv_one_column_real_view_destination() {
+  // Below and above the coefficient-based threshold.
+  for (Index size : {8, 40}) {
+    const MatrixXd a = MatrixXd::Random(size, size);
+    check_one_column_real_view(a.triangularView<Lower>(), densify_triangle<Lower>(a));
+    check_one_column_real_view(a.triangularView<UnitUpper>(), densify_triangle<UnitUpper>(a));
+  }
+}
+
+void trmv_one_column_extreme_factors() {
+  const auto lower = [](const auto& m) { return m.template triangularView<Lower>(); };
+  for (double alpha : {1e-200, 1e200}) {
+    const MatrixXd a = MatrixXd::Random(24, 24) / alpha;
+    check_one_column_extreme_factors(lower, a, densify_triangle<Lower>(a), alpha);
+  }
+  // The helper does not apply to a unit triangle: viewOf(alpha * a) != alpha * viewOf(a).
+  const MatrixXd a = 1e200 * MatrixXd::Random(24, 24), x = 1e-200 * MatrixXd::Random(24, 1);
+  MatrixXd y(24, 1);
+  y.noalias() = 1e-200 * (a.triangularView<UnitUpper>() * x);
+  VERIFY_IS_APPROX(y / 1e-200, densify_triangle<UnitUpper>(a).lazyProduct(x).eval());
+}
+
+void trmv_one_column_noncommutative() {
+  for (Index n : {16, 40}) {
+    const NoncommutativeMatrix a = random_quaternions(n, n);
+    check_one_column_noncommutative(a.triangularView<Lower>(), densify_triangle<Lower>(a));
+    check_one_column_noncommutative(a.triangularView<UnitUpper>(), densify_triangle<UnitUpper>(a));
+  }
+}
+
+// sum_j a(i, j) * x(j) overflows while alpha times it does not. The column-major matrix kernel scales partial sums of
+// at most one panel, which stay in range, so the product must fall back to it.
+void trmv_one_column_overflowing_sum() {
+  const Index n = 64;
+  const MatrixXd a = MatrixXd::Ones(n, n), x = MatrixXd::Constant(n, 1, 5e306);
+  const double alpha = 1e-10;
+  MatrixXd y(n, 1);
+  y.noalias() = alpha * (a.triangularView<Lower>() * x);
+  VERIFY_IS_APPROX(y / (alpha * 5e306), VectorXd::LinSpaced(n, 1, double(n)));
+}
+
+// The compile-time conditions for the vector kernel; the column count decides at run time.
+void trmv_one_column_dispatch_conditions() {
+  STATIC_CHECK((uses_vector_kernel<Vertical, MatrixXd, MatrixXd, MatrixXd>()));
+  STATIC_CHECK((uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, MatrixXd>()));
+  STATIC_CHECK((uses_vector_kernel<Vertical, MatrixXd, MatrixXd, VectorXd>()));
+  STATIC_CHECK((uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, RowVectorXd>()));
+  STATIC_CHECK((uses_vector_kernel<Vertical, MatrixXcd, MatrixXd, MatrixXcd>()));
+
+  // A vector at compile time takes another path, and a destination with 3 columns (rows) has no single one.
+  STATIC_CHECK((!uses_vector_kernel<Vertical, MatrixXd, VectorXd, VectorXd>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, RowVectorXd, MatrixXd, RowVectorXd>()));
+  STATIC_CHECK((!uses_vector_kernel<Vertical, MatrixXd, MatrixXd, MatrixX3d>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, Matrix<double, 3, Dynamic>>()));
+
+  STATIC_CHECK((!uses_vector_kernel<Vertical, NoncommutativeMatrix, NoncommutativeMatrix, NoncommutativeMatrix>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, NoncommutativeMatrix, NoncommutativeMatrix, NoncommutativeMatrix>()));
+
+  using Strided = Map<MatrixXcd, 0, Stride<Dynamic, Dynamic>>;
+  using StridedRealView = decltype(std::declval<Strided&>().realView());
+  STATIC_CHECK((uses_vector_kernel<Vertical, MatrixXd, MatrixXd, decltype(std::declval<MatrixXcd&>().realView())>()));
+  STATIC_CHECK((!uses_vector_kernel<Vertical, MatrixXd, MatrixXd, StridedRealView>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, StridedRealView>()));
+
+#if EIGEN_STACK_ALLOCATION_LIMIT
+  // Bounded sizes must fit the stack, with the coefficients that align the buffer by hand.
+  constexpr int Padding = EIGEN_MAX_STATIC_ALIGN_BYTES == 0 ? EIGEN_MAX_ALIGN_BYTES : 0;
+  constexpr int MaxFit = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(double)) - Padding;
+  using Fits = Matrix<double, Dynamic, Dynamic, ColMajor, MaxFit, Dynamic>;
+  using TooLong = Matrix<double, Dynamic, Dynamic, ColMajor, MaxFit + 1, Dynamic>;
+  using TooWide = Matrix<double, Dynamic, Dynamic, RowMajor, Dynamic, MaxFit + 1>;
+  STATIC_CHECK((uses_vector_kernel<Vertical, MatrixXd, Fits, Fits>()));
+  STATIC_CHECK((!uses_vector_kernel<Vertical, MatrixXd, TooLong, MatrixXd>()));
+  STATIC_CHECK((!uses_vector_kernel<Vertical, MatrixXd, MatrixXd, TooLong>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, TooWide, MatrixXd, MatrixXd>()));
+  STATIC_CHECK((!uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, TooWide>()));
+#endif
+}
+
+// A scalar with no packet type and a non-trivial destructor. Its small integer values keep every product exact.
+void trmv_one_column_custom_scalar() {
+  using Mat = Matrix<AnnoyingScalar, Dynamic, Dynamic>;
+  STATIC_CHECK((uses_vector_kernel<Vertical, Mat, Mat, Mat>()));
+  AnnoyingScalar::dont_throw = true;
+  {
+    const Index n = 30;
+    Mat a(n, n), x(n, 1), y(n, 1), w(1, n), z(1, n);
+    for (Index j = 0; j < n; ++j) {
+      x(j, 0) = AnnoyingScalar(int(j % 7));
+      w(0, j) = AnnoyingScalar(int(j % 5));
+      for (Index i = 0; i < n; ++i) a(i, j) = AnnoyingScalar(int((i * 7 + j) % 5));
+    }
+    const Mat upper = a.triangularView<UnitUpper>().toDenseMatrix();
+    Mat symmetric = a.triangularView<Lower>().toDenseMatrix();
+    for (Index j = 0; j < n; ++j)
+      for (Index i = 0; i < j; ++i) symmetric(i, j) = symmetric(j, i);
+
+    y.noalias() = a.triangularView<UnitUpper>() * x;
+    VERIFY_IS_EQUAL(y, Mat(upper.lazyProduct(x)));
+    z.noalias() = w * a.triangularView<UnitUpper>();
+    VERIFY_IS_EQUAL(z, Mat(w.lazyProduct(upper)));
+    y.noalias() = a.selfadjointView<Lower>() * x;
+    VERIFY_IS_EQUAL(y, Mat(symmetric.lazyProduct(x)));
+    z.noalias() = w * a.selfadjointView<Lower>();
+    VERIFY_IS_EQUAL(z, Mat(w.lazyProduct(symmetric)));
+    // A factor other than 1 and -1 sums into a temporary.
+    const AnnoyingScalar three(3);
+    y.noalias() = a.triangularView<UnitUpper>() * (three * x);
+    VERIFY_IS_EQUAL(y, Mat(upper.lazyProduct(three * x)));
+    z.noalias() = (three * w) * a.selfadjointView<Lower>();
+    VERIFY_IS_EQUAL(z, Mat((three * w).lazyProduct(symmetric)));
+  }
+  VERIFY(AnnoyingScalar::instances == 0 && "memory leak");
+}
+
 EIGEN_DECLARE_TEST(product_trmv) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -213,4 +424,23 @@ EIGEN_DECLARE_TEST(product_trmv) {
   CALL_SUBTEST_7(trmv_negative_stride_destination_all<double>());
   CALL_SUBTEST_7(trmv_negative_stride_destination_all<std::complex<float>>());
   CALL_SUBTEST_7(trmv_negative_stride_destination_all<std::complex<double>>());
+  CALL_SUBTEST_9(trmv_one_column_fixed_dimensions());
+  CALL_SUBTEST_9(trmv_one_column_custom_scalar());
+  CALL_SUBTEST_9(trmv_one_column_real_view_destination());
+  CALL_SUBTEST_9(trmv_one_column_noncommutative());
+  CALL_SUBTEST_9(trmv_one_column_extreme_factors());
+  CALL_SUBTEST_9(trmv_one_column_overflowing_sum());
+  CALL_SUBTEST_9(trmv_one_column_dispatch_conditions());
+  CALL_SUBTEST_10((trmv_one_column_sizes<float, ColMajor, 0>()));
+  CALL_SUBTEST_11((trmv_one_column_sizes<float, ColMajor, 1>()));
+  CALL_SUBTEST_12((trmv_one_column_sizes<float, RowMajor, 0>()));
+  CALL_SUBTEST_13((trmv_one_column_sizes<float, RowMajor, 1>()));
+  CALL_SUBTEST_14((trmv_one_column_sizes<double, ColMajor, 0>()));
+  CALL_SUBTEST_15((trmv_one_column_sizes<double, ColMajor, 1>()));
+  CALL_SUBTEST_16((trmv_one_column_sizes<double, RowMajor, 0>()));
+  CALL_SUBTEST_17((trmv_one_column_sizes<double, RowMajor, 1>()));
+  CALL_SUBTEST_18((trmv_one_column_sizes<std::complex<double>, ColMajor, 0>()));
+  CALL_SUBTEST_19((trmv_one_column_sizes<std::complex<double>, ColMajor, 1>()));
+  CALL_SUBTEST_20((trmv_one_column_sizes<std::complex<double>, RowMajor, 0>()));
+  CALL_SUBTEST_21((trmv_one_column_sizes<std::complex<double>, RowMajor, 1>()));
 }
