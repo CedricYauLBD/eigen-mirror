@@ -511,7 +511,8 @@ void float_pow_test_impl() {
 }
 
 // x.pow(y) in whole packets of the dynamic-size expression, and in fixed-size arrays of 4, which take half packets
-// where the full packet is wider. Both must be within 1.5 eps of std::pow; Eigen and std::pow are each within 1 ulp.
+// where the full packet is wider. Eigen and std::pow are each off by less than 1 ulp, so they differ by at most
+// 2^e (1 + eps) - 2^e (1 - eps/2) = 1.5 eps 2^e, where |expected| >= 2^e (1 - eps/2).
 template <typename Scalar>
 void pow_accuracy_test(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y) {
   const Index n = x.size();
@@ -525,7 +526,8 @@ void pow_accuracy_test(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y) {
   for (Index i = 0; i < 4 * (n / 4); ++i) {
     const Scalar expected = std::pow(x(i), y(i));
     for (const ArrayX<Scalar>& result : actual) {
-      const bool success = numext::abs(result(i) - expected) <= Scalar(1.5) * eps * numext::abs(expected);
+      const Scalar tolerance = Scalar(1.5) * eps * (Scalar(1) + eps) * numext::abs(expected);
+      const bool success = numext::abs(result(i) - expected) <= tolerance;
       all_pass &= success;
       if (!success) {
         std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << result(i) << " != " << expected
@@ -592,6 +594,54 @@ void pow_subnormal_result_test() {
     }
   }
 }
+
+// Packets alone, since the coefficients outside packets take std::pow.
+template <typename Scalar>
+EIGEN_DONT_INLINE void packet_pow(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y, ArrayX<Scalar>& result) {
+  using Packet = typename internal::packet_traits<Scalar>::type;
+  const internal::scalar_pow_op<Scalar, Scalar> pow_op;
+  for (Index i = 0; i < x.size(); i += internal::packet_traits<Scalar>::size) {
+    internal::pstoreu(&result(i), pow_op.packetOp(internal::ploadu<Packet>(&x(i)), internal::ploadu<Packet>(&y(i))));
+  }
+}
+
+// x^1 is x to the bit, also where arithmetic flushes subnormals or rounds in a directed mode.
+template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exponent_one_test() {
+  using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  const Index size = internal::packet_traits<Scalar>::size;
+  ArrayX<Scalar> x(64 * size), result(64 * size);
+  const ArrayX<Scalar> y = ArrayX<Scalar>::Ones(x.size());
+  const int max_exponent = std::numeric_limits<Scalar>::max_exponent;
+  // Positive bases, to stay out of the special cases: those already return x.
+  for (Index i = 0; i < x.size(); ++i) {
+    const int exponent = internal::random<int>(std::numeric_limits<Scalar>::min_exponent, max_exponent);
+    x(i) = std::ldexp(internal::random<Scalar>(Scalar(0.5), Scalar(1)), exponent);
+  }
+  x.head(size).setConstant((std::numeric_limits<Scalar>::max)());
+  x.segment(size, size).setConstant((std::numeric_limits<Scalar>::min)());
+  x.segment(2 * size, size).setConstant(std::numeric_limits<Scalar>::denorm_min());
+  const auto verify_unchanged = [&] {
+    for (Index i = 0; i < x.size(); ++i) {
+      VERIFY_IS_EQUAL(numext::bit_cast<Bits>(result(i)), numext::bit_cast<Bits>(x(i)));
+    }
+  };
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
+    packet_pow(x, y, result);
+    verify_unchanged();
+  });
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+  const int saved = std::fegetround();
+  for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    if (std::fesetround(mode) != 0) continue;
+    packet_pow(x, y, result);
+    std::fesetround(saved);
+    verify_unchanged();
+  }
+#endif
+}
+template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exponent_one_test() {}
 
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
 // max_exponent) and x^-y = 2^(0.75 max_exponent) are normal, although (1 + eps)^y overflows. Both the array and the
@@ -694,6 +744,8 @@ void float_pow_test() {
   pow_subnormal_base_test<float>();
   pow_subnormal_base_test<double>();
   pow_subnormal_result_test<>();
+  pow_exponent_one_test<float>();
+  pow_exponent_one_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }

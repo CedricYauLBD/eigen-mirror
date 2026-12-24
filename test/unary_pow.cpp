@@ -160,16 +160,19 @@ void real_pow_test() {
     VERIFY_IS_CWISE_EQUAL(x.pow(true), x);
     VERIFY_IS_CWISE_EQUAL(x.pow(false), ArrayX<Scalar>::Ones(x.size()));
   }
-  // A subnormal power beside normal ones, 2^-n and 1^n in one packet, raises neither FE_INVALID nor FE_OVERFLOW.
-  {
-    const int n = 1 - min_exponent + std::numeric_limits<Scalar>::digits / 2;
-    const Scalar tiny = Scalar(std::ldexp(1.0, -n));
+  // A subnormal power beside normal ones, (2^-k)^n and 1^n in one packet, raises neither FE_INVALID nor FE_OVERFLOW.
+  // n lies above the squaring cutoff for k = 1 and at most at it for the other k.
+  const int shift = 1 - min_exponent + std::numeric_limits<Scalar>::digits / 2;
+  for (const int k : {1, (shift + int(cutoff) - 1) / int(cutoff)}) {
+    const int n = shift / k;
+    VERIFY((n > cutoff) == (k == 1));
+    const Scalar tiny = Scalar(std::ldexp(1.0, -k * n));
     ArrayX<Scalar> x = ArrayX<Scalar>::Ones(2 * internal::packet_traits<Scalar>::size + 1), y;
-    x(0) = Scalar(0.5);
+    x(0) = Scalar(std::ldexp(1.0, -k));
     VERIFY_IS_EQUAL(pow_exceptions(x, n, y), 0);
-    for (Index k = 0; k < x.size(); ++k) VERIFY(within_ulps(y(k), k == 0 ? tiny : Scalar(1), 0.0));
+    for (Index i = 0; i < x.size(); ++i) VERIFY(within_ulps(y(i), i == 0 ? tiny : Scalar(1), 0.0));
     VERIFY_IS_EQUAL(pow_exceptions(x, Scalar(n), y), 0);
-    for (Index k = 0; k < x.size(); ++k) VERIFY(within_ulps(y(k), k == 0 ? tiny : Scalar(1), 0.0));
+    for (Index i = 0; i < x.size(); ++i) VERIFY(within_ulps(y(i), i == 0 ? tiny : Scalar(1), 0.0));
   }
   // Exponents beyond the squaring cutoff, on bases within a few ulps of one, where the power stays finite for
   // every exponent up to INT_MAX. The reference pow then carries the full rounding error of its own exponent

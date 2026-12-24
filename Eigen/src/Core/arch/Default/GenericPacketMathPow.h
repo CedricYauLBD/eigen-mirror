@@ -321,7 +321,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   if (any_subnormal) e = psub(e, pand(x_is_subnormal, pset1<Packet>(1022.0)));
 
   // r_hi + r_lo = z / u for z = m - 1, which is exact, and u_hi + u_lo = m + 1.
-  const Packet z = psub(m, one);
+  const Packet z = pow_exact_sub(m, one);
   const Packet u = padd(m, one);
   const Packet u_hi = pow_head(u);
   const Packet u_lo = pow_tail(u_hi, one, m);
@@ -484,7 +484,9 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
     kernel_y = pand(in_kernel, y);
   }
   Packet result = pow_kernel<Packet>::run(kernel_x, kernel_y);
-  if (all_regular) return result;
+  // The kernel does not return x^1 = x where arithmetic flushes subnormals or the rounding mode is directed.
+  const Packet y_is_one = pcmp_eq(y, cst_one);
+  if (all_regular) return pselect(y_is_one, x, result);
 
   // In the following we enforce the special case handling prescribed in
   // https://en.cppreference.com/w/cpp/numeric/math/pow.
@@ -501,7 +503,6 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   const Packet y_abs_is_inf = pcmp_eq(y_abs, cst_inf);
   const Packet y_is_negative = pcmp_lt(y, cst_zero);
   const Packet y_is_zero = pcmp_eq(y, cst_zero);
-  const Packet y_is_one = pcmp_eq(y, cst_one);
   // Predicates for whether y is integer and odd/even.
   const Packet y_is_int = pandnot(pcmp_eq(pfloor(y), y), y_abs_is_inf);
   const Packet y_div_2 = pmul(y, pset1<Packet>(Scalar(0.5)));
