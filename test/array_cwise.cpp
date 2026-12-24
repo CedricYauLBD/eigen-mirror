@@ -566,6 +566,31 @@ void pow_subnormal_base_test() {
   pow_accuracy_test(x, y);
 }
 
+// In the first three cases 2^y rounds to an odd multiple of denorm_min. Rounding the significand to
+// double before scaling instead gives an even multiple. References computed with 192-bit MPFR.
+template <typename = void>
+void pow_subnormal_result_test() {
+  if (!internal::packet_traits<double>::HasPow || packet_path_flushes_subnormals<double>()) return;
+  const Index n = 2 * internal::packet_traits<double>::size;
+  const double tiny = std::numeric_limits<double>::denorm_min();
+  const double cases[][2] = {{-1022.0000000000034, 4503599627359849.0 * tiny},
+                             {-1022.029296875, 4413067155839763.0 * tiny},
+                             {-1022.1279296875, 4121441134003555.0 * tiny},
+                             {-1022, (std::numeric_limits<double>::min)()},
+                             {-1074, tiny},
+                             {-1075, 0}};
+  const ArrayXd x = ArrayXd::Constant(n, 2);
+  ArrayXd y = ArrayXd::Constant(n, 3), result(n);
+  for (const auto& c : cases) {
+    for (Index i = 0; i < n; ++i) {
+      y(i) = c[0];
+      result = x.pow(y);
+      for (Index j = 0; j < n; ++j) VERIFY_IS_EQUAL(result(j), j == i ? c[1] : 8.0);
+      y(i) = 3;
+    }
+  }
+}
+
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
 // max_exponent) and x^-y = 2^(0.75 max_exponent) are normal, although (1 + eps)^y overflows. Both the array and the
 // scalar exponent take the vectorized generic pow (y is an integer far above the repeated squaring limit).
@@ -666,6 +691,7 @@ void float_pow_test() {
   pow_magnified_log_test<double>();
   pow_subnormal_base_test<float>();
   pow_subnormal_base_test<double>();
+  pow_subnormal_result_test<>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }

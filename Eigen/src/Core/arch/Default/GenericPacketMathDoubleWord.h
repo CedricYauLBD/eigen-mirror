@@ -17,19 +17,18 @@
 namespace Eigen {
 namespace internal {
 
-// Splits x into the nearest integer n and the fraction r = x - n, which is exact, for |x| < 2^(digits - 2).
+// Split a double x = n + r at the nearest integer n for |x| < 2^50. The low bits of the rounded sum
+// also give the biased exponent n + 1023 used to construct 2^n.
 template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void absolute_split(const Packet& x, Packet& n, Packet& r) {
-  using Scalar = typename unpacket_traits<Packet>::type;
-  // The sum with 1.5 * 2^(digits - 1) has no fraction bits.
-  const Packet shift =
-      pset1<Packet>(Scalar(1.5) * Scalar(numext::uint64_t(1) << (numext::numeric_limits<Scalar>::digits - 1)));
-  n = padd(x, shift);
-  pbarrier(n);
-  n = psub(n, shift);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet absolute_split(const Packet& x, Packet& n, Packet& r) {
+  const Packet shift = pset1<Packet>(6755399441055744.0 + 1023.0);  // 1.5 * 2^52 + 1023
+  Packet shifted = padd(x, shift);
+  pbarrier(shifted);
+  n = psub(shifted, shift);
   pbarrier(n);
   r = psub(x, n);
   pbarrier(r);
+  return shifted;
 }
 
 // Knuth two-sum: x + y = s_hi + s_lo exactly, with no magnitude ordering required.
