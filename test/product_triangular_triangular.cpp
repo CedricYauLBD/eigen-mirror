@@ -63,7 +63,9 @@ void triangular_product(Index rows, Index depth, Index cols) {
 #ifdef EIGEN_USE_BLAS
   const bool kernelCopiesOperands = true;  // The ?trmm wrapper copies its dense operand.
 #else
-  const bool kernelCopiesOperands = false;
+  // The copy of a small triangle is on the heap if it exceeds EIGEN_STACK_ALLOCATION_LIMIT.
+  const bool kernelCopiesOperands =
+      internal::triangular_triangular_product<Scalar, UpLo, 0, false, 0, false>::SmallTriangleCapacity == Dynamic;
 #endif
   // No operand is copied whole. A block with a single row or column can still need a vector.
   const Index vectorSize = (std::max)(rows, (std::max)(depth, cols));
@@ -82,7 +84,10 @@ void triangular_product(Index rows, Index depth, Index cols) {
   dst.noalias() += lhs * rhs;
   VERIFY(verifyProductUpdate(dst, (saved + expected).eval(), Scalar(1), ta, tb, saved));
   dst = saved;
+  largest_temporary = 0;
   dst.noalias() -= s * (lhs * rhs);
+  // A unit triangle cannot take the factor in place.
+  VERIFY(kernelCopiesOperands || (LhsMode & UnitDiag) || largest_temporary <= vectorSize);
   VERIFY(verifyProductUpdate(dst, (saved - s * expected).eval(), Scalar(-s), ta, tb, saved));
 
   // Only the product's triangle is written when it is assigned to a triangular view.
@@ -343,6 +348,9 @@ void triangular_product_chains(Index n) {
   VERIFY(close(ab.lazyProduct(x), rhs));
   x = (ta * tb * tc).solve(rhs);
   VERIFY(close(abc.lazyProduct(x), rhs));
+  auto product = ta * tb;  // Not const, and so is the nested expression of its view.
+  x = (product.template triangularView<UpLo>() * tc).solve(rhs);
+  VERIFY(close(abc.lazyProduct(x), rhs));
   x = rhs;
   x = (ta * tb).solve(x);
   VERIFY(close(ab.lazyProduct(x), rhs));
@@ -365,6 +373,44 @@ void triangular_product_chains(Index n) {
   x = (d1.template triangularView<UpLo>() * d1.template triangularView<UpLo>() * d2.template triangularView<UpLo>())
           .solve(Mat(big * Mat::Identity(n, n)));
   VERIFY_IS_APPROX(x, Mat(Mat::Identity(n, n) / RealScalar(16)));
+  auto square = d1.template triangularView<UpLo>() * d1.template triangularView<UpLo>();
+  x = (square.template triangularView<UpLo>() * d2.template triangularView<UpLo>())
+          .solve(Mat(big * Mat::Identity(n, n)));
+  VERIFY_IS_APPROX(x, Mat(Mat::Identity(n, n) / RealScalar(16)));
+}
+
+// Views with different scalar types do not have the kernel: their products are those of views of different sides.
+template <typename RealScalar, unsigned int UpLo>
+void triangular_product_mixed_scalars(Index n) {
+  using Scalar = std::complex<RealScalar>;
+  using RealMat = Matrix<RealScalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealVec = Matrix<RealScalar, Dynamic, 1>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  STATIC_CHECK(
+      (internal::triangular_product_side<TriangularView<RealMat, UpLo>, TriangularView<Mat, UpLo>>::value == 0));
+  STATIC_CHECK(
+      (internal::triangular_product_side<TriangularView<Mat, UpLo>, TriangularView<RealMat, UpLo>>::value == 0));
+
+  const RealMat a = RealMat::Random(n, n);
+  const Mat c = Mat::Random(n, n);
+  const RealVec v = RealVec::Random(n);
+  const Vec w = Vec::Random(n);
+  const auto ta = a.template triangularView<UpLo>();
+  const auto tc = c.template triangularView<UpLo>();
+  const Mat da = dense_triangle<UpLo>(a).template cast<Scalar>(), dc = dense_triangle<UpLo>(c);
+  const Vec dv = dense_triangle<UpLo>(v).template cast<Scalar>(), dw = dense_triangle<UpLo>(w);
+
+  Vec y = tc * v.template triangularView<UpLo>();
+  VERIFY(verifyProduct(y, dc.lazyProduct(dv).eval(), dc, dv));
+  y = ta * w.template triangularView<UpLo>();
+  VERIFY(verifyProduct(y, da.lazyProduct(dw).eval(), da, dw));
+  const Mat daa = da.lazyProduct(da), dcc = dc.lazyProduct(dc);
+  const RealScalar tolerance = RealScalar(10) * RealScalar(n) * NumTraits<RealScalar>::epsilon();
+  const Mat expected = daa.lazyProduct(dcc);
+  // Each of the three products contributes an error of about eps * sqrt(n) * |A| |A| |C| |C|.
+  const RealScalar bound = tolerance * da.squaredNorm() * dc.squaredNorm();
+  VERIFY(((ta * ta) * (tc * tc) - expected).norm() <= bound);
 }
 
 // Operands of small integers, for which every sum is exact.
@@ -446,7 +492,42 @@ void triangular_product_low_precision() {
   dst = (big * small).template triangularView<UpLo>() * ones.template triangularView<UpLo>();
   VERIFY_IS_EQUAL(dst, square);
 
-  // A small product applies the factor of its left operand before the sum too.
+  // Neither the product of the factors of the left operand nor an unscaled sum is formed in a small product or in one
+  // that is assigned to a triangular view.
+  for (Index k : {Index(3), Index(6), Index(7), n}) {
+    const Mat squareBlock = square.topLeftCorner(k, k), expected = (tiny * big) * squareBlock;
+    const auto largeBlock = large.topLeftCorner(k, k), smallBlock = small.topLeftCorner(k, k);
+    const auto view = ones.topLeftCorner(k, k).template triangularView<UpLo>();
+    const auto largeView = largeBlock.template triangularView<UpLo>();
+    const auto nested = (tiny * (big * (big * smallBlock))).template triangularView<UpLo>() * view;
+    const auto single = (inverse * largeBlock).template triangularView<UpLo>() * largeView;
+    dst.setZero(k, k);
+    dst.template triangularView<UpLo>() = nested;
+    VERIFY_IS_EQUAL(dst, expected);
+    dst.template triangularView<UpLo>() = single;
+    VERIFY_IS_EQUAL(dst, Mat(big * squareBlock));
+    if (3 * k < 20) {
+      dst = nested;
+      VERIFY_IS_EQUAL(dst, expected);
+      dst = tiny * ((big * (big * smallBlock)).template triangularView<UpLo>() * view);
+      VERIFY_IS_EQUAL(dst, expected);
+      dst = single;
+      VERIFY_IS_EQUAL(dst, Mat(big * squareBlock));
+    } else {
+      // A factor outside a larger product scales the sums: big * A overflows.
+      const auto unscaled = largeView * smallBlock.template triangularView<UpLo>();
+      dst = big * unscaled;
+      VERIFY_IS_EQUAL(dst, Mat(big * squareBlock));
+      dst.setZero();
+      dst += big * unscaled;
+      VERIFY_IS_EQUAL(dst, Mat(big * squareBlock));
+      dst.setZero();
+      dst.template triangularView<UpLo>() = big * unscaled;
+      VERIFY_IS_EQUAL(dst, Mat(big * squareBlock));
+    }
+  }
+
+  // The same for fixed-size and rectangular small products.
   const Index m = 6;
   dst = (inverse * large.topLeftCorner(m, m)).template triangularView<UpLo>() *
         large.topLeftCorner(m, m).template triangularView<UpLo>();
@@ -505,6 +586,48 @@ void triangular_product_fixed() {
   const Matrix<Scalar, MatrixType::RowsAtCompileTime, 1> x = chain.solve(v);
   const Mat fa = dense_triangle<UpLo>(Mat(a)), fb = dense_triangle<UpLo>(Mat(b));
   VERIFY_IS_APPROX(fa.lazyProduct(fb.lazyProduct(fa.lazyProduct(x).eval()).eval()).eval(), v);
+  auto product = a.template triangularView<UpLo>() * b.template triangularView<UpLo>();
+  const Matrix<Scalar, MatrixType::RowsAtCompileTime, 1> y =
+      (product.template triangularView<UpLo>() * a.template triangularView<UpLo>()).solve(v);
+  VERIFY_IS_APPROX(fa.lazyProduct(fb.lazyProduct(fa.lazyProduct(y).eval()).eval()).eval(), v);
+}
+
+// The destination of an inner product need not have direct access.
+template <typename Scalar>
+void triangular_product_inner() {
+  const Matrix<Scalar, 1, 4> row = Matrix<Scalar, 1, 4>::Random();
+  const Matrix<Scalar, 4, 1> col = Matrix<Scalar, 4, 1>::Random();
+  Matrix<Scalar, 1, 1> dst;
+  dst.reverse().noalias() = row.template triangularView<Lower>() * col.template triangularView<Lower>();
+  VERIFY_IS_APPROX(dst(0), row(0) * col(0));
+  dst.noalias() = row.template triangularView<Upper>() * col.template triangularView<Upper>();
+  VERIFY_IS_APPROX(dst(0), row(0) * col(0));
+}
+
+// An Inf reaches only the coefficients that depend on it, also in a small product with one long dimension.
+template <typename Scalar, unsigned int LhsMode>
+void triangular_product_small_infinity() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Mat square = Mat::Ones(2, 2);
+  Mat wide = Mat::Ones(2, 9), expected = Mat::Ones(2, 9), dst(2, 9), dstTransposed(9, 2);
+  wide(0, 5) = NumTraits<Scalar>::infinity();
+  const Mat tall = wide.transpose();
+  expected.row(0).tail(8).setConstant(Scalar(2));
+  expected(0, 5) = NumTraits<Scalar>::infinity();
+  expected(1, 0) = Scalar(0);
+
+  const auto upper = square.template triangularView<LhsMode>() * wide.template triangularView<Upper>();
+  const auto lower = tall.template triangularView<Lower>() * square.transpose().template triangularView<Lower>();
+  dst.noalias() = upper;
+  VERIFY_IS_EQUAL(dst, expected);
+  dst.setZero();
+  dst.template triangularView<Upper>() = upper;
+  VERIFY_IS_EQUAL(dst, expected);
+  dstTransposed.noalias() = lower;
+  VERIFY_IS_EQUAL(dstTransposed, Mat(expected.transpose()));
+  dstTransposed.setZero();
+  dstTransposed.template triangularView<Lower>() = lower;
+  VERIFY_IS_EQUAL(dstTransposed, Mat(expected.transpose()));
 }
 
 template <typename Scalar>
@@ -533,6 +656,8 @@ EIGEN_DECLARE_TEST(product_triangular_triangular) {
       CALL_SUBTEST_9((triangular_product_chains<double, Lower>(n)));
       CALL_SUBTEST_10((triangular_product_operands<std::complex<float>, Lower>(n)));
       CALL_SUBTEST_10((triangular_product_chains<std::complex<float>, Lower>(n)));
+      CALL_SUBTEST_8((triangular_product_mixed_scalars<double, Upper>(n)));
+      CALL_SUBTEST_10((triangular_product_mixed_scalars<float, Lower>(n)));
     }
     CALL_SUBTEST_7((triangular_product_exact_shapes<float, Upper>()));
     CALL_SUBTEST_8((triangular_product_exact_shapes<std::complex<double>, Upper>()));
@@ -546,6 +671,9 @@ EIGEN_DECLARE_TEST(product_triangular_triangular) {
     CALL_SUBTEST_9((triangular_product_fixed<Matrix<double, 11, 11, RowMajor>, Lower>()));
   }
   CALL_SUBTEST_9(triangular_product_asserts<double>());
+  CALL_SUBTEST_9(triangular_product_inner<double>());
+  CALL_SUBTEST_9((triangular_product_small_infinity<double, Upper>()));
+  CALL_SUBTEST_9((triangular_product_small_infinity<float, UnitUpper>()));
   CALL_SUBTEST_11((triangular_product_low_precision<half, Upper>()));
   CALL_SUBTEST_11((triangular_product_low_precision<half, Lower>()));
   CALL_SUBTEST_11((triangular_product_low_precision<bfloat16, Upper>()));

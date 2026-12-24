@@ -44,20 +44,20 @@ struct triangular_triangular_product {
     const Index rows = IsUpper ? (numext::mini)(lhs.rows(), depth) : lhs.rows();
     const Index cols = IsUpper ? rhs.cols() : (numext::mini)(rhs.cols(), depth);
     if (rows == 0 || cols == 0) return;
-    // Like the other products, a small one scales the coefficients of lhs rather than the sums, also if one of its
-    // dimensions exceeds LeafSize. The factor of a unit triangle is already applied.
-    constexpr bool CanScaleLhs = LhsDiag != UnitDiag;
-    if (CanScaleLhs && rows + depth + cols < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) {
-      leaf<CanScaleLhs>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
-      return;
-    }
-    if ((numext::maxi)(rows, cols) <= LeafSize) {
-      leaf<false>(dst, lhs, rhs, alpha, 0, rows, depth, cols);
+    // The loop also keeps an Inf in a small product away from the zeros of a copied triangle.
+    if ((numext::maxi)(rows, cols) <= LeafSize || rows + depth + cols < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) {
+      leaf(dst, lhs, rhs, alpha, 0, rows, depth, cols);
       return;
     }
     const Index size = IsUpper ? rows : cols;
     square(dst, lhs, rhs, alpha, 0, size);
     if ((numext::maxi)(rows, cols) > size) offDiagonal(dst, lhs, rhs, alpha, 0, size, rows, depth, cols);
+  }
+
+  // The same for small factors, which need not have direct access.
+  template <typename Dst, typename Lhs, typename Rhs>
+  static void runCoeffBased(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+    leaf(dst, lhs, rhs, alpha, 0, lhs.rows(), lhs.cols(), rhs.cols());
   }
 
  private:
@@ -66,7 +66,7 @@ struct triangular_triangular_product {
   static void square(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Index begin, Index size) {
     const Index end = begin + size;
     if (size <= LeafSize) {
-      leaf<false>(dst, lhs, rhs, alpha, begin, end, end, end);
+      leaf(dst, lhs, rhs, alpha, begin, end, end, end);
       return;
     }
     const Index half = numext::div_ceil(size, 2 * LeafSize) * LeafSize;
@@ -130,9 +130,8 @@ struct triangular_triangular_product {
       dst.noalias() += lhs * rhs;
   }
 
-  // dst(i, j) += alpha * sum_k A(i, k) B(k, j) over the k between i and j, or sum_k (alpha * A(i, k)) B(k, j) if
-  // ScaleLhs, which needs LhsDiag != UnitDiag.
-  template <bool ScaleLhs, typename Dst, typename Lhs, typename Rhs>
+  // dst(i, j) += alpha * sum_k A(i, k) B(k, j) over the k between i and j.
+  template <typename Dst, typename Lhs, typename Rhs>
   static void leaf(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Index begin, Index rows, Index depth,
                    Index cols) {
     // Offsets of the first and past-the-end k that drop an implicit diagonal from the sum.
@@ -142,26 +141,23 @@ struct triangular_triangular_product {
     const conj_if<ConjRhs> conjRhs;
     const evaluator<Lhs> a(lhs);
     const evaluator<Rhs> b(rhs);
-    const auto lhsCoeff = [&](Index i, Index k) {
-      return ScaleLhs ? Scalar(alpha * conjLhs(a.coeff(i, k))) : Scalar(conjLhs(a.coeff(i, k)));
-    };
     for (Index j = begin; j < cols; ++j) {
       const Index iEnd = IsUpper ? (numext::mini)(j + 1, rows) : rows;
       for (Index i = IsUpper ? begin : j; i < iEnd; ++i) {
         const Index first = IsUpper ? i : j, last = IsUpper ? j : i;
         const Index kEnd = (numext::mini)(last + 1 - skipLast, depth);
         Scalar sum(0);
-        for (Index k = first + skipFirst; k < kEnd; ++k) sum += lhsCoeff(i, k) * conjRhs(b.coeff(k, j));
+        for (Index k = first + skipFirst; k < kEnd; ++k) sum += conjLhs(a.coeff(i, k)) * conjRhs(b.coeff(k, j));
         EIGEN_IF_CONSTEXPR (LhsDiag == UnitDiag) {
           if (i < depth && (i != j || RhsDiag == 0)) sum += conjRhs(b.coeff(i, j));
         }
         EIGEN_IF_CONSTEXPR (RhsDiag == UnitDiag) {
-          if (j < depth && (i != j || LhsDiag == 0)) sum += lhsCoeff(i, j);
+          if (j < depth && (i != j || LhsDiag == 0)) sum += conjLhs(a.coeff(i, j));
         }
         EIGEN_IF_CONSTEXPR (LhsDiag == UnitDiag && RhsDiag == UnitDiag) {
           if (i < depth && i == j) sum += Scalar(1);
         }
-        dst.coeffRef(i, j) += ScaleLhs ? sum : Scalar(alpha * sum);
+        dst.coeffRef(i, j) += Scalar(alpha * sum);
       }
     }
   }
@@ -244,15 +240,32 @@ struct triangular_triangular_product_impl
   template <typename Dest>
   static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     if (is_identically_zero(alpha) || LhsFactor::isZero(lhs) || RhsFactor::isZero(rhs)) return;
-    typename LhsFactor::MatrixType a = LhsFactor::matrix(lhs);
     typename RhsFactor::MatrixType b = RhsFactor::matrix(rhs);
+    if (runSmallScaled(dst, lhs, b, alpha, bool_constant<LhsFactor::IsScaled>())) return;
+    typename LhsFactor::MatrixType a = LhsFactor::matrix(lhs);
     Kernel::run(dst, a, b, Scalar(alpha * LhsFactor::scale(lhs)));
+  }
+
+ private:
+  // Like the other products, a small one applies the scalar factor of lhs to its coefficients, not to the sums.
+  template <typename Dest, typename RhsMatrix>
+  static bool runSmallScaled(Dest& dst, const Lhs& lhs, const RhsMatrix& b, const Scalar& alpha, std::true_type) {
+    if (lhs.rows() + b.rows() + b.cols() >= EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) return false;
+    triangular_triangular_product<Scalar, UpLo, LhsFactor::Diag, false, RhsFactor::Diag,
+                                  RhsFactor::Conjugate>::runCoeffBased(dst, lhs.nestedExpression(), b, alpha);
+    return true;
+  }
+  template <typename Dest, typename RhsMatrix>
+  static bool runSmallScaled(Dest&, const Lhs&, const RhsMatrix&, const Scalar&, std::false_type) {
+    return false;
   }
 };
 
+// Inner products keep the path that also supports a destination without direct access.
 template <typename Lhs, typename Rhs, int ProductTag>
 struct generic_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag>
-    : std::conditional_t<triangular_product_side<Lhs, Rhs>::value != 0, triangular_triangular_product_impl<Lhs, Rhs>,
+    : std::conditional_t<triangular_product_side<Lhs, Rhs>::value != 0 && ProductTag != InnerProduct,
+                         triangular_triangular_product_impl<Lhs, Rhs>,
                          structured_view_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag, true>> {};
 
 }  // end namespace internal
@@ -262,13 +275,18 @@ struct generic_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductT
 template <typename MatrixType, typename ProductType>
 struct triangular_product_to_triangular_selector {
   static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
-    using Impl = internal::triangular_triangular_product_impl<typename ProductType::Lhs, typename ProductType::Rhs>;
-    using LhsFactor = typename Impl::LhsFactor;
-    using RhsFactor = typename Impl::RhsFactor;
+    using Scalar = typename ProductType::Scalar;
+    // Scalar factors are applied to the operands, as in a general product assigned to a square triangle.
+    using LhsFactor = internal::triangular_product_factor<typename ProductType::Lhs, true>;
+    using RhsFactor = internal::triangular_product_factor<typename ProductType::Rhs, true>;
     using LhsMatrix = typename LhsFactor::MatrixType;
     using RhsMatrix = typename RhsFactor::MatrixType;
+    constexpr unsigned int UpLo =
+        internal::triangular_product_side<typename ProductType::Lhs, typename ProductType::Rhs>::value;
+    using Kernel = internal::triangular_triangular_product<Scalar, UpLo, LhsFactor::Diag, LhsFactor::Conjugate,
+                                                           RhsFactor::Diag, RhsFactor::Conjugate>;
 
-    auto triangle = mat.template triangularView<Impl::UpLo>();
+    auto triangle = mat.template triangularView<UpLo>();
     if (LhsFactor::isZero(prod.lhs()) || RhsFactor::isZero(prod.rhs())) {
       if (!beta) triangle.setZero();
       return;
@@ -276,12 +294,11 @@ struct triangular_product_to_triangular_selector {
     // A factor without direct access is evaluated here, before mat is written.
     LhsMatrix a = LhsFactor::matrix(prod.lhs());
     RhsMatrix b = RhsFactor::matrix(prod.rhs());
-    const typename Impl::Scalar scale = alpha * LhsFactor::scale(prod.lhs());
     if (internal::storage_may_overlap<MatrixType, internal::remove_all_t<LhsMatrix>>::run(mat, a) ||
         internal::storage_may_overlap<MatrixType, internal::remove_all_t<RhsMatrix>>::run(mat, b)) {
       using PlainObject = typename ProductType::PlainObject;
       PlainObject tmp = PlainObject::Zero(mat.rows(), mat.cols());
-      Impl::Kernel::run(tmp, a, b, scale);
+      Kernel::run(tmp, a, b, alpha);
       if (beta)
         triangle += tmp;
       else
@@ -289,7 +306,7 @@ struct triangular_product_to_triangular_selector {
       return;
     }
     if (!beta) triangle.setZero();
-    Impl::Kernel::run(mat, a, b, scale);
+    Kernel::run(mat, a, b, alpha);
   }
 };
 

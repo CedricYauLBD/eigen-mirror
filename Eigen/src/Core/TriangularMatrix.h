@@ -364,14 +364,15 @@ class TriangularBase : public EigenBase<Derived> {
 
   /** \returns the dense matrix product of \c *this by the triangular or self-adjoint view \a rhs.
    *
-   * The product of two triangular views of the same side, upper or lower, is triangular. It is a dense expression whose
-   * other side is zero, computed in \f$ n^3/6 \f$ multiply-adds, and it keeps the triangular interface: \c solve() and
-   * \c solveInPlace() solve with the two factors in turn, and its product with a further view of that side, or with
-   * another such product, is triangular again. Assigning it to a triangular view of that side, as in
-   * <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R. Views of matrices with direct
-   * access and a unit inner stride need no dense temporary, except for a right factor that is scaled, as in
-   * <tt>A.triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>. The triangle of any other expression, such as
-   * \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B.
+   * The product of two triangular views of the same side, upper or lower, and the same scalar type is triangular. It is
+   * a dense expression whose other side is zero, computed in \f$ n^3/6 \f$ multiply-adds, and it keeps the triangular
+   * interface: \c solve() and \c solveInPlace() solve with the two factors in turn, and its product with a further view
+   * of that side, or with another such product, is triangular again. Assigning it to a triangular view of that side, as
+   * in <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R. Views of matrices with
+   * direct access and a unit inner stride need no dense temporary, except for a scaled right factor, as in
+   * <tt>A.triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>, and for a scaled left factor if its diagonal is
+   * unit, its scalars do not commute or the destination is a triangular view. The triangle of any other expression,
+   * such as \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B.
    *
    * For any other pair of views, one factor is evaluated into a dense temporary and the product runs the kernel of the
    * other one times a dense matrix.
@@ -905,7 +906,7 @@ EIGEN_DEVICE_FUNC auto operator*(const internal::triangular_product_base<Lhs, Rh
 }
 
 template <typename Lhs1, typename Rhs1, int Option1, typename Lhs2, typename Rhs2, int Option2, unsigned int UpLo,
-          std::enable_if_t<UpLo != 0, int> = 0>
+          std::enable_if_t<UpLo != 0 && internal::triangular_product_side<Lhs1, Lhs2>::value == UpLo, int> = 0>
 EIGEN_DEVICE_FUNC auto operator*(const internal::triangular_product_base<Lhs1, Rhs1, Option1, UpLo>& lhs,
                                  const internal::triangular_product_base<Lhs2, Rhs2, Option2, UpLo>& rhs) {
   return lhs.derived().template triangularView<UpLo>() * rhs.derived().template triangularView<UpLo>();
