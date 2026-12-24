@@ -405,9 +405,9 @@ void triangular_product_mixed_scalars(Index n) {
   VERIFY(verifyProduct(y, dc.lazyProduct(dv).eval(), dc, dv));
   y = ta * w.template triangularView<UpLo>();
   VERIFY(verifyProduct(y, da.lazyProduct(dw).eval(), da, dw));
-  const Mat daa = da.lazyProduct(da), dcc = dc.lazyProduct(dc);
+  const Mat a_squared = da.lazyProduct(da), c_squared = dc.lazyProduct(dc);
   const RealScalar tolerance = RealScalar(10) * RealScalar(n) * NumTraits<RealScalar>::epsilon();
-  const Mat expected = daa.lazyProduct(dcc);
+  const Mat expected = a_squared.lazyProduct(c_squared);
   // Each of the three products contributes an error of about eps * sqrt(n) * |A| |A| |C| |C|.
   const RealScalar bound = tolerance * da.squaredNorm() * dc.squaredNorm();
   VERIFY(((ta * ta) * (tc * tc) - expected).norm() <= bound);
