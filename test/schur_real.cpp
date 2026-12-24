@@ -49,6 +49,7 @@ void schur(int size = MatrixType::ColsAtCompileTime) {
     const MatrixType& T = schurOfA.matrixT();
     verifyIsQuasiTriangular(T);
     VERIFY_IS_APPROX(A, U * T * U.transpose());
+    VERIFY_RAISES_ASSERT(RealSchur<MatrixType>(A, {}).matrixU());  // {} is computeU = false
   }
 
   // Test asserts when not initialized
@@ -567,14 +568,42 @@ template <typename Scalar>
 EIGEN_DONT_INLINE void verify_wide_schur(const WideMatrix& A, const WideMatrix& U, const WideMatrix& T,
                                          long double bound) {
   const Index size = A.rows();
-  for (Index col = 0; col + 2 < size; ++col) {
-    VERIFY((T.col(col).tail(size - col - 2).array() == 0.0L).all());
-    VERIFY(T(col + 1, col) == 0.0L || T(col + 2, col + 1) == 0.0L);
-  }
+  // The decomposition tests its 2x2 blocks at normal scale and in Scalar, so do the same here.
+  const long double largest = T.cwiseAbs().maxCoeff();
+  const int exponent = largest > 0.0L ? std::ilogb(largest) : 0;
+  verifyIsQuasiTriangular(
+      T.unaryExpr([exponent](const long double& x) { return static_cast<Scalar>(std::ldexp(x, -exponent)); }).eval());
   const long double orthogonalBound = 10 * size * static_cast<long double>(NumTraits<Scalar>::epsilon());
   const WideMatrix gram = U * U.transpose(), residual = A - U * T * U.transpose();
   VERIFY((gram - WideMatrix::Identity(size, size)).cwiseAbs().maxCoeff<PropagateNaN>() <= orthogonalBound);
   VERIFY(residual.cwiseAbs().maxCoeff<PropagateNaN>() <= bound);
+}
+
+// Rounding can leave a pair that reorder() moves as a 2x2 block with two real eigenvalues, which reorder() must split.
+// It does so in about 1 of 75 of these reorderings.
+template <typename Scalar>
+void schur_reorder_nearly_real_pair() {
+  using MatrixType = Matrix<Scalar, 6, 6>;
+  const Scalar unit = NumTraits<Scalar>::epsilon() / 16;
+  const auto quarters = [](int low, int high) { return Scalar(internal::random<int>(low, high)) / 4; };
+  for (int i = 0; i < 1000; ++i) {
+    MatrixType a =
+        MatrixType::NullaryExpr([&](Index row, Index col) { return row < col ? quarters(-8, 8) : Scalar(0); });
+    a.diagonal() << -1, -1, -1, -1, 1, 1;
+    for (Index k = 0; k < 6; k += 2) a(k, k + 1) = quarters(1, 8);
+    a(1, 0) = Scalar(-1.5);
+    a(3, 2) = Scalar(-1.75);
+    a(5, 4) = -Scalar(internal::random<int>(33, 64)) * unit;
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(a, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() > Scalar(0); }), 2);
+    const MatrixType& t = schur.matrixT();
+    VERIFY((t.diagonal().template head<2>().array() > Scalar(0)).all());
+    verify_wide_schur<Scalar>(
+        a.template cast<long double>(), schur.matrixU().template cast<long double>(), t.template cast<long double>(),
+        20 * 6 * static_cast<long double>(NumTraits<Scalar>::epsilon() * a.cwiseAbs().maxCoeff()));
+  }
 }
 
 // A matrix whose coefficients are all subnormal is not the zero matrix.
@@ -613,12 +642,50 @@ void schur_subnormal_scale(Index size) {
   }
 }
 
-// Whether two blocks can be swapped does not depend on the scale of the matrix, down to small multiples of denorm_min.
+// Rounding T to multiples of denorm_min must not leave a 2x2 block with real eigenvalues, also below a larger leading
+// coefficient. It does so for about 1 in 35 of these matrices.
+template <typename Scalar>
+void schur_subnormal_rounded_pair() {
+  using MatrixType = Matrix<Scalar, 5, 5>;
+  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
+  const long double unit = static_cast<long double>(denorm);
+  const Scalar threshold = (std::numeric_limits<Scalar>::min)() / NumTraits<Scalar>::epsilon();
+  for (const Scalar leading : {denorm, threshold, Scalar(2 * threshold)}) {
+    // In units of denorm_min, because long double can be double. T is rounded once before a split and once after it:
+    // |G^T E G| + |E| <= 1.5 per coefficient.
+    const long double bound = 2 + 20 * 5 * static_cast<long double>(NumTraits<Scalar>::epsilon()) *
+                                      (static_cast<long double>(leading) / unit);
+    for (int i = 0; i < 500; ++i) {
+      MatrixType a = MatrixType::Zero();
+      a(0, 0) = leading;
+      for (Index col = 1; col < 5; ++col)
+        for (Index row = 1; row < 5; ++row) a(row, col) = Scalar(Scalar(internal::random<int>(-3, 3)) * denorm);
+      forEachFlushToZeroMode([&](FlushToZeroMode) {
+        const RealSchur<MatrixType> schur(a);
+        const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
+        VERIFY_IS_EQUAL(schur.info(), Success);
+        const WideMatrix wideA = a.template cast<long double>() / unit;
+        const WideMatrix u = schur.matrixU().template cast<long double>();
+        const WideMatrix t = schur.matrixT().template cast<long double>() / unit;
+        verify_wide_schur<Scalar>(wideA, u, t, 5 * bound);
+        VERIFY((u.transpose() * wideA * u - t).cwiseAbs().maxCoeff() <= bound);
+      });
+    }
+  }
+}
+
+// reorder() moves the same blocks at every scale, down to small multiples of denorm_min, and passes the rounded
+// eigenvalues to select.
 template <typename Scalar>
 void schur_reorder_subnormal() {
-  // The rotations of a subnormal T need gradual underflow.
-  if (packet_path_flushes_subnormals<Scalar>()) return;
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  using ComplexScalar = std::complex<Scalar>;
+  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
+  // Scalar products: ARMv7 NEON flushes subnormals in every mode.
+  const auto scaled = [](const MatrixType& m, const Scalar& scale) -> MatrixType {
+    return m.unaryExpr([scale](const Scalar& x) { return Scalar(x * scale); });
+  };
+
   const Index size = 7;
   // Eigenvalues 3, 1 +- 2i, -2, -3 +- 4i, -6: the last four move ahead of the first three.
   MatrixType a = MatrixType::Zero(size, size);
@@ -628,20 +695,45 @@ void schur_reorder_subnormal() {
   a(2, 1) = Scalar(-2);
   a(4, 5) = Scalar(4);
   a(5, 4) = Scalar(-4);
-
-  const Scalar denorm = std::numeric_limits<Scalar>::denorm_min();
   for (const Scalar scale : {denorm * Scalar(16), denorm * Scalar(256), Scalar(1)}) {
-    const MatrixType scaledA = a * scale;
-    RealSchur<MatrixType> schur(scaledA);
-    VERIFY_IS_EQUAL(schur.info(), Success);
-    VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() < Scalar(0); }), 4);
-    const WideMatrix t = schur.matrixT().template cast<long double>();
-    verifyIsQuasiTriangular((t / static_cast<long double>(scale)).eval());
-    // Each of the 6 swaps rounds T to multiples of denorm_min.
-    const Scalar unit = numext::maxi<Scalar>(denorm, NumTraits<Scalar>::epsilon() * scale);
-    verify_wide_schur<Scalar>(scaledA.template cast<long double>(), schur.matrixU().template cast<long double>(), t,
-                              20 * size * static_cast<long double>(unit));
+    const MatrixType scaledA = scaled(a, scale);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      RealSchur<MatrixType> schur(scaledA);
+      const Index count = schur.reorder([](const ComplexScalar& lambda) {
+        return internal::is_negative_preserving_subnormals(numext::real(lambda));
+      });
+      const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
+      VERIFY_IS_EQUAL(schur.info(), Success);
+      VERIFY_IS_EQUAL(count, 4);
+      const WideMatrix t = schur.matrixT().template cast<long double>() / static_cast<long double>(scale);
+      // compute() and reorder() each round T once to multiples of denorm_min.
+      const long double bound = 2 * size * (static_cast<long double>(denorm) / static_cast<long double>(scale)) +
+                                20 * size * static_cast<long double>(NumTraits<Scalar>::epsilon());
+      verify_wide_schur<Scalar>(a.template cast<long double>(), schur.matrixU().template cast<long double>(), t, bound);
+      const EigenSolver<WideMatrix> leading(t.topLeftCorner(count, count), EigenvaluesOnly);
+      VERIFY((leading.eigenvalues().real().array() < 0.0L).all());
+    });
   }
+
+  // Half of a coefficient or of the trace is not a multiple of denorm_min.
+  const auto checkSelected = [&](const MatrixType& block, long double expectedReal, long double expectedImag) {
+    const MatrixType pair = scaled(block, denorm);
+    forEachFlushToZeroMode([&](FlushToZeroMode) {
+      RealSchur<MatrixType> schur(pair);
+      ComplexScalar seen;
+      const Index count = schur.reorder([&seen](const ComplexScalar& lambda) {
+        seen = lambda;
+        return true;
+      });
+      const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
+      VERIFY_IS_EQUAL(count, 2);
+      const long double unit = static_cast<long double>(denorm);
+      VERIFY(std::abs(static_cast<long double>(seen.real()) / unit - expectedReal) <= 0.5L);
+      VERIFY(std::abs(static_cast<long double>(seen.imag()) / unit - expectedImag) <= 0.5L);
+    });
+  };
+  checkSelected((MatrixType(2, 2) << 1, 1, -1, 1).finished(), 1.0L, 1.0L);
+  checkSelected((MatrixType(2, 2) << 1000, 1000, -1000, -999).finished(), 0.5L, std::sqrt(999.75L));
 }
 
 EIGEN_DECLARE_TEST(schur_real) {
@@ -691,12 +783,16 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_19(schur_reorder_rejected<double>());
   CALL_SUBTEST_19(schur_reorder_split_pair<float>());
   CALL_SUBTEST_19(schur_reorder_split_pair<double>());
+  CALL_SUBTEST_19(schur_reorder_nearly_real_pair<float>());
+  CALL_SUBTEST_19(schur_reorder_nearly_real_pair<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
 
   CALL_SUBTEST_21((schur_subnormal_scale<Matrix4d>(4)));
   CALL_SUBTEST_22((schur_subnormal_scale<MatrixXf>(8)));
   CALL_SUBTEST_23((schur_subnormal_scale<Matrix<double, Dynamic, Dynamic, RowMajor>>(17)));
+  CALL_SUBTEST_24(schur_subnormal_rounded_pair<float>());
+  CALL_SUBTEST_24(schur_subnormal_rounded_pair<double>());
   CALL_SUBTEST_24(schur_reorder_subnormal<float>());
   CALL_SUBTEST_24(schur_reorder_subnormal<double>());
 }

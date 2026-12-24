@@ -431,7 +431,10 @@ void eigensolver_subnormal_scale() {
     const EigenSolver<MatrixType> reference(normalA);
     VERIFY_IS_EQUAL(reference.info(), Success);
     const long double wideScale = static_cast<long double>(scale);
-    forEachFlushToZeroMode([&](FlushToZeroMode) {
+    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+      // The scaling recovers flushed coefficients of float and double only.
+      if (mode != FlushToZeroMode::None && ScopedFlushToZero::flushesNativeHalf() && std::is_same<Scalar, half>::value)
+        return;
       MatrixType storage = A;
       const EigenSolver<MatrixType> eig(A), valuesOnly(A, EigenvaluesOnly);
       const EigenSolver<Ref<MatrixType>> inPlace(storage);

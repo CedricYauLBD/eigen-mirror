@@ -175,7 +175,7 @@ class EigenSolver {
       : m_eivalues(matrix.cols()),
         m_isInitialized(false),
         m_eigenvectorsOk(false),
-        m_realSchur(matrix.derived(), typename RealSchur<MatrixType>::StoreOnly()),
+        m_realSchur(typename RealSchur<MatrixType>::StoreOnly(), matrix.derived()),
         m_tmp(matrix.cols()) {
     check_template_parameters();
     computeInStorage(computeEigenvectors);
