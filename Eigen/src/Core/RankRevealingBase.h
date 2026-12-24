@@ -60,7 +60,7 @@ typename NormsType::Scalar pivoted_qr_entry_threshold(const NormsType& norms, In
          numext::sqrt(RealScalar(rows));
 }
 
-/** \internal Scaling by a power of two where the smallest absolute threshold is below min(), where subnormal
+/** \internal Scaling by a power of two where the smallest absolute threshold is subnormal, so that subnormal
  * arithmetic would decide the rank. The Householder vectors do not depend on the scale, so undo() scales back only R
  * and the max pivot. A counted pivot can round to 0 scaled back, so nonzeroPivots() stops at the first stored zero;
  * stored subnormal pivots count even under input flushing.
@@ -78,7 +78,7 @@ class pivoted_qr_scaling {
   }
 
   /** For a computation that makes no pivoting decisions: scales the upper trapezoid of \a x where eps times its largest
-   * entry is below min(), so that its results do not flush. \returns whether \a x was scaled */
+   * entry is subnormal, so that its results do not flush. \returns whether \a x was scaled */
   template <typename Block>
   bool apply_upper(Block&& x) {
     RealScalar reference(0);
@@ -124,7 +124,8 @@ class pivoted_qr_scaling {
  private:
   template <typename Block>
   void undo_upper_impl(Block& x, true_type) const {
-    // A later pivot can be subnormal even when the largest input exceeds the recovery cutoff.
+    // The entry threshold, eps max_j ||a_j|| / sqrt(rows), can be below eps times the largest entry, so that a counted
+    // pivot can be subnormal even where that entry is above the recovery threshold of safe_scaling.
     x.template triangularView<Upper>() = x.unaryExpr(scale_by_power_of_two_op<RealScalar>(m_factors.scale));
   }
 
@@ -175,7 +176,7 @@ Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
 }
 
 /** \internal Whether rank() counts a pivot. Anything that selects those pivots must use it too. Where max pivot *
- * relative threshold is below min(), output flushing would make it zero, so the comparison runs at the max pivot's
+ * relative threshold is subnormal, output flushing would make it zero, so the comparison runs at the max pivot's
  * scale.
  */
 template <typename RealScalar>

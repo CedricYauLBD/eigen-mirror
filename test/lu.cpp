@@ -678,10 +678,11 @@ void lu_rank_pivots_at_subnormal_scale() {
     MatrixType a = MatrixType::Zero(3, 3);
     a(0, 0) = Scalar(big);
     a(1, 1) = Scalar(c.small);
-    FullPivLU<MatrixType> lu(a);
-    if (c.threshold != RealScalar(0)) lu.setThreshold(c.threshold);
-    VERIFY_IS_EQUAL(lu.nonzeroPivots(), 2);
-    forEachFlushToZeroMode([&](FlushToZeroMode) {
+    forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+      FullPivLU<MatrixType> lu(a);
+      if (c.threshold != RealScalar(0)) lu.setThreshold(c.threshold);
+      // Flushing can turn the subnormal entry into a zero pivot.
+      if (mode == FlushToZeroMode::None) VERIFY_IS_EQUAL(lu.nonzeroPivots(), 2);
       const Index rank = lu.rank();
       const DynamicMatrix kernel = lu.kernel();
       const DynamicMatrix image = lu.image(a);
