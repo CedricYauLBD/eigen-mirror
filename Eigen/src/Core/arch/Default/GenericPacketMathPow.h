@@ -1025,7 +1025,8 @@ struct repeated_squaring_ops<Packet, true> {
   // The double words of w or of 1/w = q + e*q with q = conj(w)/|w|^2 and e = 1 - q*w = er - t i. The norm cannot
   // over- or underflow for max(|wr|, |wi|) in [2, 4) or within the unscaled range, and the few ulps of error in q
   // are what the residual corrects: e is of order u and is formed from exact products so that e*q carries the
-  // correction to order u^2. 1 - s_hi is exact as s_hi is within rounding of 1.
+  // correction to order u^2. 1 - s_hi is exact as s_hi is within rounding of 1. e is the residual of the rounded q, so
+  // q must not be fused into the sums that apply the correction.
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void power_base(const R& wr, const R& wi, bool reciprocal, State& b) {
     b.re_lo = b.im_lo = pzero(wr);
     if (!reciprocal) {
@@ -1034,7 +1035,7 @@ struct repeated_squaring_ops<Packet, true> {
       return;
     }
     R inv = pdiv(pset1<R>(typename NumTraits<Scalar>::Real(1)), pmadd(wr, wr, pmul(wi, wi)));
-    R qr = pmul(wr, inv), qi = pnegate(pmul(wi, inv));
+    R qr = unfused_product(wr, inv), qi = pnegate(unfused_product(wi, inv));
     R a_hi, a_lo, c_hi, c_lo, s_hi, s_lo, t_hi, t_lo;
     twoprod(qr, wr, a_hi, a_lo);
     twoprod(qi, wi, c_hi, c_lo);
@@ -1365,6 +1366,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar device_int_pow(const Scalar& x, con
   // 1/x, 1, x and x * x are correctly rounded.
   if (m <= (exponent_is_negative<ScalarExponent>::run(exponent) ? 1u : 2u)) return int_pow_plain(x, exponent);
   if (m < 1024) return int_pow_compensated(x, exponent);
+#if defined(EIGEN_CUDA_ARCH) && EIGEN_COMP_CLANG && !EIGEN_COMP_NVCC
+  // Clang fuses operations inside CUDA's powf, which is then off by up to 65 ulp.
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, float>::value) return int_pow_double_word(x, exponent);
+#endif
   if (m <= kExactLimit) return numext::pow(x, static_cast<Scalar>(exponent));
   return int_pow_double_word(x, exponent);
 }
