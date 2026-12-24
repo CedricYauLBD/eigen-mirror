@@ -248,27 +248,45 @@ void schur_lapacke_rejected_input() {
 template <int Options>
 void schur_lapacke_tiny_input() {
   using RealMatrix = Matrix<double, Dynamic, Dynamic, Options>;
+  using ComplexMatrix = Matrix<std::complex<double>, Dynamic, Dynamic, Options>;
   RealMatrix real(3, 3);
   real << 1, 2, 3, 4, 5, 6, 7, 8, 10;
+  const ComplexMatrix complex = real * std::complex<double>(1, -2);
   const double unit = std::ldexp(std::numeric_limits<double>::denorm_min(), 20);
-  const RealMatrix tiny = real * unit;
+  const RealMatrix tinyReal = real * unit;
+  const ComplexMatrix tinyComplex = complex * unit;
+  // T is rounded to multiples of 2^-20 unit.
+  const double bound = std::ldexp(1.0, -18);
   forEachFlushToZeroMode([&](FlushToZeroMode) {
-    const int callsBefore = real_schur_calls;
-    const RealSchur<RealMatrix> schur(tiny);
+    const int realBefore = real_schur_calls, complexBefore = complex_schur_calls;
+    const RealSchur<RealMatrix> realSchur(tinyReal);
+    const ComplexSchur<ComplexMatrix> complexSchur(tinyComplex);
     const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
-    VERIFY_IS_EQUAL(real_schur_calls, callsBefore);
-    VERIFY_IS_EQUAL(schur.info(), Success);
-    const RealMatrix t = schur.matrixT() / unit;
+    VERIFY_IS_EQUAL(real_schur_calls, realBefore);
+    VERIFY_IS_EQUAL(complex_schur_calls, complexBefore);
+
+    VERIFY_IS_EQUAL(realSchur.info(), Success);
+    const RealMatrix& u = realSchur.matrixU();
+    const RealMatrix t = realSchur.matrixT() / unit;
     VERIFY_IS_EQUAL(t(2, 0), 0.0);
-    // T is rounded to multiples of 2^-20 unit.
-    VERIFY((schur.matrixU() * t * schur.matrixU().transpose() - real).cwiseAbs().maxCoeff() <= std::ldexp(1.0, -18));
+    VERIFY((u * t * u.transpose() - real).cwiseAbs().maxCoeff() <= bound);
+
+    VERIFY_IS_EQUAL(complexSchur.info(), Success);
+    const ComplexMatrix& complexU = complexSchur.matrixU();
+    // 1 / unit overflows.
+    const ComplexMatrix complexT = complexSchur.matrixT().unaryExpr(
+        [unit](const std::complex<double>& z) { return std::complex<double>(z.real() / unit, z.imag() / unit); });
+    VERIFY(complexT.isUpperTriangular(0.0));
+    VERIFY((complexU * complexT * complexU.adjoint() - complex).cwiseAbs().maxCoeff() <= bound);
   });
 
   // At min / eps, LAPACK's own scaling is enough.
   const double threshold = (std::numeric_limits<double>::min)() / NumTraits<double>::epsilon();
-  const int callsBefore = real_schur_calls;
-  const RealSchur<RealMatrix> schur(RealMatrix::Constant(3, 3, threshold));
-  VERIFY_IS_EQUAL(real_schur_calls, callsBefore + 1);
+  const int realBefore = real_schur_calls, complexBefore = complex_schur_calls;
+  const RealSchur<RealMatrix> realSchur(RealMatrix::Constant(3, 3, threshold));
+  const ComplexSchur<ComplexMatrix> complexSchur(ComplexMatrix::Constant(3, 3, threshold));
+  VERIFY_IS_EQUAL(real_schur_calls, realBefore + 1);
+  VERIFY_IS_EQUAL(complex_schur_calls, complexBefore + 1);
 }
 
 // LAPACK rejects the zero leading dimension of an empty input, and given a valid one it returns success with no pivot
