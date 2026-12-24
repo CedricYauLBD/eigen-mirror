@@ -398,25 +398,80 @@ template <typename Kernel, int Traversal = Kernel::AssignmentTraits::Traversal,
 struct dense_assignment_loop_impl;
 
 #if EIGEN_GCC15_FMADDSUB_BUG
-// Whether PR 124802 can break the assignment of a kernel: Eigen does not vectorize it, and it stores complex
-// coefficients, possibly through their real view as in v *= real.
-template <typename Kernel, typename DstXprType = typename Kernel::DstEvaluatorType::XprType>
-struct gcc15_fmaddsub_bug_affects
-    : bool_constant<!Kernel::AssignmentTraits::Vectorized && NumTraits<typename DstXprType::Scalar>::IsComplex> {};
-template <typename Kernel, typename Xpr>
-struct gcc15_fmaddsub_bug_affects<Kernel, RealView<Xpr>> : bool_constant<!Kernel::AssignmentTraits::Vectorized> {};
+template <bool... Values>
+struct gcc15_any_of : bool_constant<!std::is_same<std::integer_sequence<bool, Values...>,
+                                                  std::integer_sequence<bool, (Values && false)...>>::value> {};
 
-// Hides the real part of the coefficient x just stored, so that GCC does not combine x with a store of the same complex
-// product to the next coefficient. A barrier on all of x would force it through memory.
+// Whether an expression accesses the parts of complex coefficients through a RealView, as v *= real does. A destination
+// can also write them through real() and imag().
+template <typename Xpr, bool IsDst>
+struct accesses_complex_parts : std::false_type {};
+template <typename Xpr, bool IsDst>
+struct accesses_complex_parts<RealView<Xpr>, IsDst> : std::true_type {};
+template <typename ViewOp, typename Xpr, typename StrideType>
+struct accesses_complex_parts<CwiseUnaryView<ViewOp, Xpr, StrideType>, true>
+    : bool_constant<NumTraits<typename traits<remove_all_t<Xpr>>::Scalar>::IsComplex> {};
+template <template <typename...> class Xpr, typename... Args, bool IsDst>
+struct accesses_complex_parts<Xpr<Args...>, IsDst>
+    : gcc15_any_of<accesses_complex_parts<remove_all_t<Args>, IsDst>::value...> {};
+template <template <typename, int, int...> class Xpr, typename Arg, int Param, int... Params, bool IsDst>
+struct accesses_complex_parts<Xpr<Arg, Param, Params...>, IsDst> : accesses_complex_parts<remove_all_t<Arg>, IsDst> {};
+template <typename Xpr, int BlockRows, int BlockCols, bool InnerPanel, bool IsDst>
+struct accesses_complex_parts<Block<Xpr, BlockRows, BlockCols, InnerPanel>, IsDst>
+    : accesses_complex_parts<remove_all_t<Xpr>, IsDst> {};
+// TriangularView and SelfAdjointView.
+template <template <typename, unsigned int> class Xpr, typename Arg, unsigned int Mode, bool IsDst>
+struct accesses_complex_parts<Xpr<Arg, Mode>, IsDst> : accesses_complex_parts<remove_all_t<Arg>, IsDst> {};
+// Product and PartialReduxExpr.
+template <template <typename, typename, int> class Xpr, typename Arg1, typename Arg2, int Param, bool IsDst>
+struct accesses_complex_parts<Xpr<Arg1, Arg2, Param>, IsDst>
+    : gcc15_any_of<accesses_complex_parts<remove_all_t<Arg1>, IsDst>::value,
+                   accesses_complex_parts<remove_all_t<Arg2>, IsDst>::value> {};
+template <int Direction, typename Lhs, typename Rhs, bool IsDst>
+struct accesses_complex_parts<Concat<Direction, Lhs, Rhs>, IsDst>
+    : gcc15_any_of<accesses_complex_parts<remove_all_t<Lhs>, IsDst>::value,
+                   accesses_complex_parts<remove_all_t<Rhs>, IsDst>::value> {};
+
+// Whether to call gcc15_isolate_coeff() on each coefficient that an affected assignment stores in scalar code. For an
+// unvectorized assignment of up to 4 coefficients, that is faster than gcc15_run_without_slp(). A vectorized one needs
+// it if packets can leave over two complex coefficients, or their 4 parts: enough to share a product.
+template <typename Traits, typename Scalar>
+struct gcc15_isolates_coeffs {
+  static constexpr int PacketSize = unpacket_traits<typename Traits::PacketType>::size;
+  static constexpr int VectorizedSize =
+      Traits::Traversal == LinearVectorizedTraversal ? Traits::SizeAtCompileTime : Traits::InnerSizeAtCompileTime;
+  // Without unrolling, scalar code can store up to PacketSize - 1 coefficients before the packets and as many after
+  // them. If there are no packets, all of these are adjacent.
+  static constexpr int MaxLeftOver =
+      Traits::Unrolling == NoUnrolling ? 2 * (PacketSize - 1) : VectorizedSize % PacketSize;
+  static constexpr bool value = Traits::Vectorized
+                                    ? MaxLeftOver * (NumTraits<Scalar>::IsComplex ? 2 : 1) >= 4
+                                    : Traits::Unrolling == CompleteUnrolling && Traits::SizeAtCompileTime <= 4;
+};
+
+// Hides the coefficient x just stored, so that GCC does not combine x with a store of the same complex product to the
+// next coefficient. For std::complex, hiding the real part is enough, and a barrier on all of x would force it through
+// memory. Other complex types can have any layout.
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar&, std::false_type) {}
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(Scalar& x, std::true_type) {
   // internal::is_constant_evaluated() is always false before C++20.
   if (__builtin_is_constant_evaluated()) return;
-  typename NumTraits<Scalar>::Real re = numext::real_ref(x);
+  EIGEN_OPTIMIZATION_BARRIER(x)
+}
+template <typename Real>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void gcc15_isolate_coeff(std::complex<Real>& x, std::true_type) {
+  if (__builtin_is_constant_evaluated()) return;
+  Real re = numext::real_ref(x);
   EIGEN_OPTIMIZATION_BARRIER(re)
   numext::real_ref(x) = re;
+}
+
+// Calls Loop::run(args...) out of line and without SLP. flatten inlines its callees, where SLP would stay on.
+template <typename Loop, typename... Args>
+EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP __attribute__((flatten)) constexpr void gcc15_run_without_slp(Args&&... args) {
+  Loop::run(args...);
 }
 #endif
 
@@ -432,19 +487,13 @@ struct dense_assignment_loop {
     else
 #endif
 #if EIGEN_GCC15_FMADDSUB_BUG
-        EIGEN_IF_CONSTEXPR (gcc15_fmaddsub_bug_affects<Kernel>::value && !Kernel::IsolateCoeffs::value)
-      run_without_slp(kernel);
+        EIGEN_IF_CONSTEXPR (Kernel::AffectedByGcc15Bug && !Kernel::AssignmentTraits::Vectorized &&
+                            !Kernel::IsolateCoeffs::value)
+      gcc15_run_without_slp<dense_assignment_loop_impl<Kernel, Traversal, Unrolling>>(kernel);
     else
 #endif
       dense_assignment_loop_impl<Kernel, Traversal, Unrolling>::run(kernel);
   }
-
-#if EIGEN_GCC15_FMADDSUB_BUG
- private:
-  EIGEN_DEVICE_FUNC EIGEN_GCC15_NO_SLP static constexpr void run_without_slp(Kernel& kernel) {
-    dense_assignment_loop_impl<Kernel, Traversal, Unrolling>::run(kernel);
-  }
-#endif
 };
 
 /************************
@@ -879,10 +928,11 @@ class generic_dense_assignment_kernel {
   using AssignmentTraits = copy_using_evaluator_traits<DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor>;
   using PacketType = typename AssignmentTraits::PacketType;
 #if EIGEN_GCC15_FMADDSUB_BUG
-  // For up to 4 coefficients, barriers are faster than a call of run_without_slp.
-  using IsolateCoeffs =
-      bool_constant<AssignmentTraits::Unrolling == CompleteUnrolling && AssignmentTraits::SizeAtCompileTime <= 4 &&
-                    gcc15_fmaddsub_bug_affects<generic_dense_assignment_kernel>::value>;
+  // Whether PR 124802 can break the scalar code of this assignment: it stores complex coefficients, or their parts.
+  static constexpr bool AffectedByGcc15Bug = NumTraits<Scalar>::IsComplex ||
+                                             accesses_complex_parts<DstXprType, true>::value ||
+                                             accesses_complex_parts<SrcXprType, false>::value;
+  using IsolateCoeffs = bool_constant<AffectedByGcc15Bug && gcc15_isolates_coeffs<AssignmentTraits, Scalar>::value>;
 #endif
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr generic_dense_assignment_kernel(DstEvaluatorType& dst,
