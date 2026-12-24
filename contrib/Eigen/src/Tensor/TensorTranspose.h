@@ -395,6 +395,7 @@ template <typename Scalar>
 using has_simd_transpose = bool_constant<(has_packet_transpose<Scalar>::value || has_unpack_transpose<Scalar>::value)>;
 
 // 2D blocked transpose tile kernels. Narrow is the tile for shapes with a dimension below kTile, or the tile itself.
+// kMinRemainder is the fewest leftover rows or columns worth an overlapping tile, as measured; kTile for never.
 //   TileKind == 0: direct 8x8 tile (non-trivial or non-default-constructible scalars).
 //   TileKind == 1: stack-staged 8x8 tile (avoids L1D thrashing for small trivially copyable scalars).
 //   TileKind == 2: in-register SIMD PacketBlock transpose via internal::ptranspose.
@@ -411,6 +412,7 @@ template <typename Scalar, typename Index,
 struct Transpose2DBlockedScalar {
   using Narrow = Transpose2DBlockedScalar;
   static constexpr int kTile = 8;
+  static constexpr int kMinRemainder = kTile;
   static constexpr bool kOuterCols = false;
 
   static void run_tile(const Scalar* EIGEN_RESTRICT src, Index src_row_stride, Scalar* EIGEN_RESTRICT dst,
@@ -428,6 +430,7 @@ template <typename Scalar, typename Index>
 struct Transpose2DBlockedScalar<Scalar, Index, 1> {
   using Narrow = Transpose2DBlockedScalar;
   static constexpr int kTile = 8;
+  static constexpr int kMinRemainder = kTile;
   static constexpr bool kOuterCols = false;
 
   static void run_tile(const Scalar* EIGEN_RESTRICT src, Index src_row_stride, Scalar* EIGEN_RESTRICT dst,
@@ -490,6 +493,7 @@ struct TransposePacketTile {
   using Narrow = TransposePacketTile;
   using IO = TransposePacketIO<Packet>;
   static constexpr int kTile = unpacket_traits<Packet>::size;
+  static constexpr int kMinRemainder = (sizeof(Scalar) <= 4 && kTile >= 8) ? kTile / 2 : kTile;
   static constexpr bool kOuterCols = true;
 
   static EIGEN_STRONG_INLINE void run_tile(const Scalar* EIGEN_RESTRICT src, Index src_row_stride,
@@ -524,6 +528,7 @@ struct Transpose2DBlockedScalar<Scalar, Index, 2> {
   static constexpr int kTile =
       (sizeof(Scalar) >= 8 && kPacketSize < kLine && (kLine % kPacketSize) == 0) ? kLine : kPacketSize;
   static constexpr int kStrips = kTile / kPacketSize;
+  static constexpr int kMinRemainder = kStrips == 1 ? PacketTile::kMinRemainder : kTile;
   static constexpr bool kOuterCols = true;
 #if defined(EIGEN_VECTORIZE_AVX512)
   using Narrow =
@@ -686,6 +691,7 @@ template <typename Scalar, typename Index>
 struct TransposeByteTile8 {
   using Narrow = TransposeByteTile8;
   static constexpr int kTile = 8;
+  static constexpr int kMinRemainder = 1;
   static constexpr bool kOuterCols = true;
 
   static EIGEN_STRONG_INLINE void run_tile(const Scalar* EIGEN_RESTRICT src, Index src_row_stride,
@@ -707,6 +713,7 @@ struct TransposeByteTile8 {
 template <typename Scalar, typename Index>
 struct Transpose2DBlockedScalar<Scalar, Index, 3> {
   static constexpr int kTile = 16 / static_cast<int>(sizeof(Scalar));
+  static constexpr int kMinRemainder = 3;
   static constexpr bool kOuterCols = true;
   using Narrow = std::conditional_t<sizeof(Scalar) == 1, TransposeByteTile8<Scalar, Index>, Transpose2DBlockedScalar>;
 
@@ -912,19 +919,19 @@ void transpose_2d_blocked_scalar(const Scalar* EIGEN_RESTRICT src, Index src_row
       } else {
         run_tiled([&](Index c0, Index r0) { tile_at(r0, c0); });
       }
-      // The remaining rows and columns take tiles that overlap the whole ones: rewriting an element is harmless. With
-      // the few lanes of wider elements, a tile costs more than the scalar loops below.
-      EIGEN_IF_CONSTEXPR (sizeof(Scalar) <= 4) {
-        const Index r_last = dst_cols - kTile;
-        const Index c_last = src_cols - kTile;
-        if (r_full < dst_cols) {
-          for (Index c0 = 0; c0 < c_full; c0 += kTile) tile_at(r_last, c0);
+      // Long remainders take tiles that overlap the whole ones: rewriting an element is harmless.
+      EIGEN_IF_CONSTEXPR (Tile::kMinRemainder < kTile) {
+        const bool r_tiles = dst_cols - r_full >= Tile::kMinRemainder;
+        const bool c_tiles = src_cols - c_full >= Tile::kMinRemainder;
+        if (r_tiles) {
+          for (Index c0 = 0; c0 < c_full; c0 += kTile) tile_at(dst_cols - kTile, c0);
         }
-        if (c_full < src_cols) {
-          for (Index r0 = 0; r0 < r_full; r0 += kTile) tile_at(r0, c_last);
-          if (r_full < dst_cols) tile_at(r_last, c_last);
+        if (c_tiles) {
+          for (Index r0 = 0; r0 < r_full; r0 += kTile) tile_at(r0, src_cols - kTile);
         }
-        return;
+        if (r_tiles && c_tiles) tile_at(dst_cols - kTile, src_cols - kTile);
+        if (r_tiles) r_full = dst_cols;
+        if (c_tiles) c_full = src_cols;
       }
     }
     if (r_full < dst_cols) run_partial_c(r_full, dst_cols, Index(0), c_full);
@@ -1200,7 +1207,8 @@ void execute_transpose_2d_range(const TensorTransposePlan<NumDims, Index>& plan,
   }
   using Tile = Transpose2DBlockedScalar<Scalar, std::ptrdiff_t>;
   constexpr Index kTile = Tile::kTile;
-  constexpr Index kMinTile = Tile::Narrow::kTile;
+  // A single 4x4 tile of 16-byte elements does not pay for the tile driver.
+  constexpr Index kMinTile = sizeof(Scalar) > 8 ? Index(8) : Index(Tile::Narrow::kTile);
   if (r_count < kMinTile && c_count < kMinTile) {
     dispatch_over_slabs(plan, s_base, d_base, a_begin, a_end, b_begin, b_end, [&](const Scalar* s, Scalar* d) {
       for (Index r = 0; r < r_count; ++r) {
