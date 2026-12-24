@@ -6,8 +6,8 @@
 #include "sparse.h"
 #include "sparse_test_helpers.h"
 
-// Position + Displacement, Displacement + Position and Position - Displacement are positions. Displacement - Position
-// and the products have no trait.
+// Position + Displacement, Displacement + Position and Position - Displacement are positions. The sum of two positions,
+// Displacement - Position and the products have no trait, and a displacement does not convert to a position.
 template <int Kind>
 struct AffineScalar {
   AffineScalar() = default;
@@ -33,7 +33,25 @@ template <>
 struct ScalarBinaryOpTraits<Position, Displacement, internal::scalar_difference_op<Position, Displacement>> {
   using ReturnType = Position;
 };
+template <>
+struct ScalarBinaryOpTraits<Position, Displacement, internal::add_assign_op<Position, Displacement>> {
+  using ReturnType = Position;
+};
+template <>
+struct ScalarBinaryOpTraits<Position, Displacement, internal::sub_assign_op<Position, Displacement>> {
+  using ReturnType = Position;
+};
 }  // namespace Eigen
+
+template <typename Lhs, typename Rhs, typename = void>
+struct has_sum : std::false_type {};
+template <typename Lhs, typename Rhs>
+struct has_sum<Lhs, Rhs, internal::void_t<decltype(std::declval<Lhs>() + std::declval<Rhs>())>> : std::true_type {};
+template <typename Lhs, typename Rhs, typename = void>
+struct has_difference : std::false_type {};
+template <typename Lhs, typename Rhs>
+struct has_difference<Lhs, Rhs, internal::void_t<decltype(std::declval<Lhs>() - std::declval<Rhs>())>>
+    : std::true_type {};
 
 template <typename SparseType>
 Matrix<bool, Dynamic, Dynamic> stored_pattern(const SparseType& sparse) {
@@ -236,6 +254,8 @@ void sparse_structured_sums(Index n) {
     check_structured(*sparse, refOperand, permutation, refOperandPermutation, permutationPattern);
     check_structured(*sparse, refOperand, permutation.inverse(), OperandDenseType(refOperandPermutation.transpose()),
                      Pattern(permutationPattern.transpose()));
+    check_structured(*sparse, refOperand, Inverse<const PermutationType>(permutation),
+                     OperandDenseType(refOperandPermutation.transpose()), Pattern(permutationPattern.transpose()));
     check_structured(*sparse, refOperand, permutation.indices().asPermutation(), refOperandPermutation,
                      permutationPattern);
     const Map<PermutationType> mapped(permutation.indices().data(), n);
@@ -299,6 +319,54 @@ void sparse_structured_sums_without_product() {
   check(diagonalPositions + displacements, 9.0, 2.0, 16.0);
   check(positions - diagonalDisplacements, -7.0, 2.0, -16.0);
   check(diagonalPositions - displacements, 7.0, -2.0, 16.0);
+
+  // Columns 0 and 1 of the swap have their coefficient in rows 1 and 0.
+  const auto checkSwap = [](const SparseMatrix<Position, Options>& result, double at00, double at10, double at01) {
+    VERIFY_IS_EQUAL(result.nonZeros(), 3);
+    VERIFY_IS_EQUAL(result.coeff(0, 0).value, at00);
+    VERIFY_IS_EQUAL(result.coeff(1, 0).value, at10);
+    VERIFY_IS_EQUAL(result.coeff(0, 1).value, at01);
+  };
+  const ScaledPermutationMatrix<Position, 2> scaledPositions(Vector2i(1, 0), diagonalPositions.diagonal());
+  const ScaledPermutationMatrix<Displacement, 2> scaledDisplacements(Vector2i(1, 0), diagonalDisplacements.diagonal());
+  checkSwap(positions + scaledDisplacements, 1.0, 10.0, 16.0);
+  checkSwap(scaledDisplacements + positions, 1.0, 10.0, 16.0);
+  checkSwap(scaledPositions + displacements, 1.0, 10.0, 16.0);
+  checkSwap(positions - scaledDisplacements, 1.0, -6.0, -16.0);
+  checkSwap(scaledPositions - displacements, -1.0, 6.0, 16.0);
+  SparseMatrix<Position, Options> compound = positions;
+  compound += scaledDisplacements;
+  checkSwap(compound, 1.0, 10.0, 16.0);
+  compound = positions;
+  compound -= scaledDisplacements;
+  checkSwap(compound, 1.0, -6.0, -16.0);
+
+  // Without a trait there is no operator, rather than one that does not compile.
+  using PositionMatrix = SparseMatrix<Position, Options>;
+  using DisplacementMatrix = SparseMatrix<Displacement, Options>;
+  STATIC_CHECK((has_sum<PositionMatrix, DiagonalMatrix<Displacement, 2>>::value));
+  STATIC_CHECK((has_sum<ScaledPermutationMatrix<Displacement, 2>, PositionMatrix>::value));
+  STATIC_CHECK((has_difference<PositionMatrix, ScaledPermutationMatrix<Displacement, 2>>::value));
+  STATIC_CHECK((!has_difference<DisplacementMatrix, DiagonalMatrix<Position, 2>>::value));
+  STATIC_CHECK((!has_difference<ScaledPermutationMatrix<Displacement, 2>, PositionMatrix>::value));
+  STATIC_CHECK((!has_sum<SparseMatrix<double, Options>, DiagonalMatrix<float, 2>>::value));
+  STATIC_CHECK((!has_sum<ScaledPermutationMatrix<float, 2>, SparseMatrix<double, Options>>::value));
+}
+
+// A zero on the diagonal or among the scales is a stored coefficient of the result.
+template <int Options>
+void sparse_structured_sums_stored_zeros() {
+  using Pattern = Matrix<bool, Dynamic, Dynamic>;
+  SparseMatrix<double, Options> sparse(3, 3);
+  sparse.insert(2, 0) = 5.0;
+  const MatrixXd refSparse(sparse);
+  const Vector3d values(1.0, 0.0, 2.0);
+  const PermutationMatrix<3> permutation(Vector3i(1, 2, 0));
+  const DiagonalMatrix<double, 3> diagonal(values);
+  const ScaledPermutationMatrix<double, 3> scaled(permutation.indices(), values);
+  check_structured(sparse, refSparse, diagonal, MatrixXd(values.asDiagonal()), Pattern(Pattern::Identity(3, 3)));
+  check_structured(sparse, refSparse, scaled, MatrixXd(permutation * MatrixXd(values.asDiagonal())),
+                   Pattern(dense_permutation<MatrixXd>(permutation.indices()).array() != 0.0));
 }
 
 #ifdef EIGEN_EXCEPTIONS
@@ -322,6 +390,29 @@ void sparse_structured_sums_index_overflow() {
     verify_bad_alloc_keeps(dst, [&] { dst = structured - dst; });
   };
 
+  // 127 entries fit, in an empty destination too, and 128 do not.
+  for (const Index n : {Index(127), Index(128)}) {
+    PermutationMatrix<Dynamic> identity(n);
+    identity.setIdentity();
+    const VectorXd ones = VectorXd::Ones(n);
+    const auto checkLimit = [n](const auto& structured) {
+      SparseType dst(n, n);
+      const auto run = [&](const auto& operation) {
+        dst.setZero();
+        VERIFY_IS_EQUAL(throws_bad_alloc(operation), n > 127);
+        VERIFY_IS_EQUAL(dst.nonZeros(), n > 127 ? 0 : n);
+      };
+      run([&] { dst = structured; });
+      run([&] { dst += structured; });
+      run([&] { dst -= structured; });
+      run([&] { dst = dst + structured; });
+      run([&] { dst = structured - dst; });
+    };
+    checkLimit(ones.asDiagonal());
+    checkLimit(identity);
+    checkLimit(ScaledPermutationMatrix<double, Dynamic>(identity.indices(), ones));
+  }
+
   for (const Index n : {Index(100), Index(200)}) {
     // Neither the cyclic shift by one nor its inverse shares a coefficient with `sparse`: 100 + 60 > 127.
     PermutationMatrix<Dynamic> shift(n);
@@ -344,6 +435,7 @@ void structured_shape_traits() {
   STATIC_CHECK((is_sparse_assignable_structured<DiagonalWrapper<const VectorXd>>::value));
   STATIC_CHECK((is_sparse_assignable_structured<PermutationMatrix<Dynamic>>::value));
   STATIC_CHECK((is_sparse_assignable_structured<Inverse<PermutationMatrix<Dynamic>>>::value));
+  STATIC_CHECK((is_sparse_assignable_structured<Inverse<const PermutationMatrix<Dynamic>>>::value));
   STATIC_CHECK((is_sparse_assignable_structured<PermutationWrapper<VectorXi>>::value));
   STATIC_CHECK((is_sparse_assignable_structured<ScaledPermutationMatrix<float, 4>>::value));
   // Dense and sparse expressions keep their own sums, and the other structured types have no sparse kernel.
@@ -381,6 +473,8 @@ EIGEN_DECLARE_TEST(sparse_structured_sums) {
   CALL_SUBTEST_5((structured_shape_traits()));
   CALL_SUBTEST_5((sparse_structured_sums_without_product<ColMajor>()));
   CALL_SUBTEST_5((sparse_structured_sums_without_product<RowMajor>()));
+  CALL_SUBTEST_5((sparse_structured_sums_stored_zeros<ColMajor>()));
+  CALL_SUBTEST_5((sparse_structured_sums_stored_zeros<RowMajor>()));
 #ifdef EIGEN_EXCEPTIONS
   CALL_SUBTEST_5((sparse_structured_sums_index_overflow<ColMajor>()));
   CALL_SUBTEST_5((sparse_structured_sums_index_overflow<RowMajor>()));

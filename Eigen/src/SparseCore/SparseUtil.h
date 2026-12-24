@@ -240,8 +240,7 @@ struct is_sparse_assignable_structured : bool_constant<std::is_base_of<DiagonalB
                                                        std::is_base_of<PermutationBase<Xpr>, Xpr>::value ||
                                                        std::is_base_of<ScaledPermutationBase<Xpr>, Xpr>::value> {};
 template <typename PermutationType>
-struct is_sparse_assignable_structured<Inverse<PermutationType>>
-    : bool_constant<std::is_base_of<PermutationBase<PermutationType>, PermutationType>::value> {};
+struct is_sparse_assignable_structured<Inverse<PermutationType>> : is_permutation_base_xpr<PermutationType> {};
 
 // return type of SparseCompressedBase::lower_bound;
 struct LowerBoundIndex {
