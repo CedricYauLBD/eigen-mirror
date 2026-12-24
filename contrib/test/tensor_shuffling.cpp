@@ -345,18 +345,6 @@ static void test_identity_shuffling_without_impl_packet_access() {
   }
 }
 
-// Three bytes: no packet moves an element of this size.
-struct NonDefaultTrivialScalar {
-  unsigned char v[3];
-  explicit NonDefaultTrivialScalar(int x)
-      : v{static_cast<unsigned char>(x), static_cast<unsigned char>(x >> 3), static_cast<unsigned char>(x >> 6)} {}
-  bool operator==(const NonDefaultTrivialScalar& other) const { return std::equal(v, v + 3, other.v); }
-};
-
-inline std::ostream& operator<<(std::ostream& os, const NonDefaultTrivialScalar& s) {
-  return os << int(s.v[0]) << ':' << int(s.v[1]) << ':' << int(s.v[2]);
-}
-
 // Every byte of the value varies with i, so that moving any byte of an element to a wrong place is visible.
 template <typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
 static T make_test_val(Index i) {
@@ -376,6 +364,51 @@ static T make_test_val(Index i) {
 template <typename T, std::enable_if_t<std::is_same<T, std::string>::value, int> = 0>
 static T make_test_val(Index i) {
   return "v" + std::to_string(i);
+}
+
+// Trivially copyable, but without a default constructor.
+template <int kBytes>
+struct NonDefaultTrivialScalar {
+  unsigned char v[kBytes];
+  explicit NonDefaultTrivialScalar(Index i) {
+    const uint32_t bits = make_test_val<uint32_t>(i);
+    std::memcpy(v, &bits, kBytes);
+  }
+  bool operator==(const NonDefaultTrivialScalar& other) const { return std::equal(v, v + kBytes, other.v); }
+};
+
+template <int kBytes>
+std::ostream& operator<<(std::ostream& os, const NonDefaultTrivialScalar<kBytes>& s) {
+  for (int i = 0; i < kBytes; ++i) os << int(s.v[i]) << ' ';
+  return os;
+}
+
+// Records its own address: a bitwise copy to another address compares unequal to everything.
+template <typename U>
+struct SelfAddressedScalar {
+  U value, self;
+  explicit SelfAddressedScalar(Index i = 0) : value(make_test_val<U>(i)), self(address()) {}
+  SelfAddressedScalar(const SelfAddressedScalar& other) : value(other.value), self(address()) {}
+  SelfAddressedScalar& operator=(const SelfAddressedScalar& other) {
+    value = other.value;
+    return *this;
+  }
+  bool operator==(const SelfAddressedScalar& other) const {
+    return value == other.value && self == address() && other.self == other.address();
+  }
+  U address() const { return static_cast<U>(reinterpret_cast<std::uintptr_t>(this) / sizeof(U)); }
+};
+
+template <typename U>
+std::ostream& operator<<(std::ostream& os, const SelfAddressedScalar<U>& s) {
+  return os << uint64_t(s.value) << " at " << uint64_t(s.address()) << " says " << uint64_t(s.self);
+}
+
+template <typename T, std::enable_if_t<std::is_class<T>::value && std::is_constructible<T, Index>::value &&
+                                           !std::is_convertible<Index, T>::value,
+                                       int> = 0>
+static T make_test_val(Index i) {
+  return T(i);
 }
 
 template <typename T, int N, int DataLayout, typename IndexType>
@@ -438,20 +471,10 @@ static void test_shuffling_raw_fast_path() {
   check_raw_shuffle<std::complex<double>, 2, DataLayout>(DSizes<Index, 2>(9, 11), array<int, 2>{1, 0});
   check_raw_shuffle<std::string, 2, DataLayout>(DSizes<Index, 2>(9, 11), array<int, 2>{1, 0});
 
-  // Trivially copyable scalar without a default constructor must bypass staged stack tiles.
-  {
-    const DSizes<Index, 2> dims(9, 11);
-    const DSizes<Index, 2> out_dims(11, 9);
-    std::vector<NonDefaultTrivialScalar> in_buf;
-    std::vector<NonDefaultTrivialScalar> out_buf(static_cast<size_t>(dims.TotalSize()), NonDefaultTrivialScalar(-1));
-    in_buf.reserve(static_cast<size_t>(dims.TotalSize()));
-    for (int i = 0; i < static_cast<int>(dims.TotalSize()); ++i) in_buf.emplace_back(i * 7 + 3);
-    Eigen::TensorMap<Eigen::Tensor<const NonDefaultTrivialScalar, 2, DataLayout>> in_map(in_buf.data(), dims);
-    Eigen::TensorMap<Eigen::Tensor<NonDefaultTrivialScalar, 2, DataLayout>> out_map(out_buf.data(), out_dims);
-    out_map = in_map.shuffle(array<int, 2>{1, 0});
-    for (Index i = 0; i < 9; ++i)
-      for (Index j = 0; j < 11; ++j) VERIFY_IS_EQUAL(out_map(j, i), in_map(i, j));
-  }
+  // Trivially copyable scalars without a default constructor: no tile may stage them on the stack, but a packet tile
+  // may move the four-byte one.
+  check_raw_shuffle<NonDefaultTrivialScalar<3>, 2, DataLayout>(DSizes<Index, 2>(9, 11), array<int, 2>{1, 0});
+  check_raw_shuffle<NonDefaultTrivialScalar<4>, 2, DataLayout>(DSizes<Index, 2>(19, 23), array<int, 2>{1, 0});
 
   for (int k = 2; k <= 4; ++k) {
     check_raw_shuffle<float, 3, DataLayout>(DSizes<Index, 3>(17, k, k), array<int, 3>{0, 2, 1});
@@ -542,7 +565,7 @@ static void test_shuffling_raw_fast_path() {
 template <typename T, int DataLayout>
 static void check_2d_tile_edges() {
   // Whole 16-, 8- and 4-wide tiles with every kind of remainder, and shapes too narrow for a 16-wide tile.
-  const Index sizes[] = {1, 3, 4, 7, 8, 9, 15, 16, 17, 25, 31, 32, 33};
+  const Index sizes[] = {1, 3, 4, 7, 8, 9, 13, 15, 16, 17, 21, 25, 31, 32, 33};
   for (Index r : sizes) {
     for (Index c : sizes) {
       check_raw_shuffle<T, 2, DataLayout>(DSizes<Index, 2>(r, c), array<int, 2>{1, 0});
@@ -565,6 +588,14 @@ static void check_fused_words() {
   }
 }
 
+// Tiles copy bits, so they must leave alone a scalar of a matching width that is not trivially copyable.
+template <typename T, int DataLayout>
+static void check_not_bitwise_copied() {
+  STATIC_CHECK((!internal::has_simd_transpose<T>::value));
+  check_raw_shuffle<T, 2, DataLayout>(DSizes<Index, 2>(19, 23), array<int, 2>{1, 0});
+  check_raw_shuffle<T, 4, DataLayout>(DSizes<Index, 4>(2, 19, 23, 2), array<int, 4>{0, 2, 1, 3});
+}
+
 template <int DataLayout>
 static void test_shuffling_simd_tiles() {
 #if defined(EIGEN_VECTORIZE_SSE2) || defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME)
@@ -573,6 +604,7 @@ static void test_shuffling_simd_tiles() {
   STATIC_CHECK((internal::has_simd_transpose<numext::int32_t>::value));
 #endif
 #if defined(EIGEN_VECTORIZE_SSE2)
+  STATIC_CHECK((internal::has_simd_transpose<NonDefaultTrivialScalar<4>>::value));
   STATIC_CHECK((internal::has_simd_transpose<uint32_t>::value));
   STATIC_CHECK((internal::has_simd_transpose<uint64_t>::value));
 #endif
@@ -588,6 +620,11 @@ static void test_shuffling_simd_tiles() {
   check_fused_words<uint16_t, DataLayout>();
   check_fused_words<float, DataLayout>();
   check_fused_words<double, DataLayout>();
+
+  check_not_bitwise_copied<SelfAddressedScalar<uint8_t>, DataLayout>();
+  check_not_bitwise_copied<SelfAddressedScalar<uint16_t>, DataLayout>();
+  check_not_bitwise_copied<SelfAddressedScalar<uint32_t>, DataLayout>();
+  check_not_bitwise_copied<SelfAddressedScalar<uint64_t>, DataLayout>();
 
   // A std::complex<float> may be aligned to only 4 bytes.
   {
