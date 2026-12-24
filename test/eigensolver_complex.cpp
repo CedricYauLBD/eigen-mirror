@@ -361,7 +361,8 @@ void complex_eigensolver_check_scale(const MatrixType& normalA, const RealScalar
       if (computeEigenvectors)
         VERIFY((eig.eigenvectors() - reference.eigenvectors()).norm() <=
                RealScalar(10) * NumTraits<RealScalar>::epsilon());
-      const WideMatrix error = eig.eigenvalues().realView().template cast<long double>() - expected;
+      // MSVC does not capture a variable first named after a `.template` call.
+      const WideMatrix error = expected - eig.eigenvalues().realView().template cast<long double>();
       VERIFY(error.cwiseAbs().template maxCoeff<PropagateNaN>() <=
              static_cast<long double>(std::numeric_limits<RealScalar>::denorm_min()));
     });
