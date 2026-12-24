@@ -323,7 +323,7 @@ struct TransposeWord {
 
 // The scalar of the packets that move a Scalar in a tile; void for none. The packets must specialize
 // ptranspose(PacketBlock<Packet, N>&): the generic fallback in GenericPacketMath.h is a no-op. A tile only moves bits,
-// so the element width selects the packets where ploadu and pstoreu may alias any type and take any byte address.
+// so the element width selects the packets where TransposePacketIO may alias any type and take any byte address.
 // Elsewhere a Scalar needs packets of its own.
 template <typename Scalar, size_t kBytes = sizeof(Scalar)>
 struct transpose_packet_scalar {
@@ -448,11 +448,47 @@ struct Transpose2DBlockedScalar<Scalar, Index, 1> {
   }
 };
 
+// Loads and stores of one packet in a row that may be aligned only to a byte.
+template <typename Packet>
+struct TransposePacketIO {
+  using PacketScalar = typename unpacket_traits<Packet>::type;
+
+  static EIGEN_STRONG_INLINE Packet load(const void* row) {
+    return ploadu<Packet>(static_cast<const PacketScalar*>(row));
+  }
+  static EIGEN_STRONG_INLINE void store(void* row, const Packet& v) {
+    pstoreu<PacketScalar>(static_cast<PacketScalar*>(row), v);
+  }
+};
+
+#if EIGEN_ARCH_ARM64 && (defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME))
+// vld1q_u16 and vld1q_f32 require the alignment of their element; a word of narrower scalars may have less.
+template <>
+struct TransposePacketIO<Packet8us> {
+  static EIGEN_STRONG_INLINE Packet8us load(const void* row) {
+    return vreinterpretq_u16_u8(vld1q_u8(static_cast<const uint8_t*>(row)));
+  }
+  static EIGEN_STRONG_INLINE void store(void* row, const Packet8us& v) {
+    vst1q_u8(static_cast<uint8_t*>(row), vreinterpretq_u8_u16(v));
+  }
+};
+
+template <>
+struct TransposePacketIO<Packet4f> {
+  static EIGEN_STRONG_INLINE Packet4f load(const void* row) {
+    return vreinterpretq_f32_u8(vld1q_u8(static_cast<const uint8_t*>(row)));
+  }
+  static EIGEN_STRONG_INLINE void store(void* row, const Packet4f& v) {
+    vst1q_u8(static_cast<uint8_t*>(row), vreinterpretq_u8_f32(v));
+  }
+};
+#endif
+
 // N x N tile of one N-element packet per row.
 template <typename Scalar, typename Index, typename Packet>
 struct TransposePacketTile {
   using Narrow = TransposePacketTile;
-  using PacketScalar = typename unpacket_traits<Packet>::type;
+  using IO = TransposePacketIO<Packet>;
   static constexpr int kTile = unpacket_traits<Packet>::size;
   static constexpr bool kOuterCols = true;
 
@@ -461,12 +497,12 @@ struct TransposePacketTile {
     PacketBlock<Packet, kTile> block;
     EIGEN_UNROLL_LOOP
     for (int r = 0; r < kTile; ++r) {
-      block.packet[r] = ploadu<Packet>(reinterpret_cast<const PacketScalar*>(src + r * src_row_stride));
+      block.packet[r] = IO::load(src + r * src_row_stride);
     }
     ptranspose(block);
     EIGEN_UNROLL_LOOP
     for (int c = 0; c < kTile; ++c) {
-      pstoreu<PacketScalar>(reinterpret_cast<PacketScalar*>(dst + c * dst_row_stride), block.packet[c]);
+      IO::store(dst + c * dst_row_stride, block.packet[c]);
     }
   }
 };
@@ -476,6 +512,7 @@ struct Transpose2DBlockedScalar<Scalar, Index, 2> {
   using PacketScalar = typename has_packet_transpose<Scalar>::PacketScalar;
   using Packet = typename packet_traits<PacketScalar>::type;
   using PacketTile = TransposePacketTile<Scalar, Index, Packet>;
+  using IO = TransposePacketIO<Packet>;
   static constexpr int kPacketSize = packet_traits<PacketScalar>::size;
   // Widen narrow tiles of 8-byte or wider elements (e.g. Packet2d/Packet4d) to a cache line so each
   // 64-byte source cache line is consumed before sweeping across rows, staging
@@ -506,8 +543,7 @@ struct Transpose2DBlockedScalar<Scalar, Index, 2> {
         for (int b = 0; b < kStrips; ++b) {
           PacketBlock<Packet, kPacketSize> block;
           for (int r = 0; r < kPacketSize; ++r) {
-            block.packet[r] =
-                ploadu<Packet>(reinterpret_cast<const PacketScalar*>(src + (b * kPacketSize + r) * src_row_stride + c));
+            block.packet[r] = IO::load(src + (b * kPacketSize + r) * src_row_stride + c);
           }
           ptranspose(block);
           for (int j = 0; j < kPacketSize; ++j) {
@@ -517,7 +553,7 @@ struct Transpose2DBlockedScalar<Scalar, Index, 2> {
         for (int j = 0; j < kPacketSize; ++j) {
           Scalar* drow = dst + (c + j) * dst_row_stride;
           for (int b = 0; b < kStrips; ++b) {
-            pstoreu<PacketScalar>(reinterpret_cast<PacketScalar*>(drow + b * kPacketSize), cols[j][b]);
+            IO::store(drow + b * kPacketSize, cols[j][b]);
           }
         }
       }
