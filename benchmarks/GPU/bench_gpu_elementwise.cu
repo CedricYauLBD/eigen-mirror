@@ -9,9 +9,10 @@
 
 // Elementwise expressions through the Tensor executor: out = a + b, out = a * b + c and out = exp(a) over 2^16 to
 // 2^26 elements, for float and half on aligned maps (the packet path) and unaligned ones (the scalar path), and for
-// bfloat16, which has no device packet and takes the scalar path whatever the map. Baselines: a hand-written
-// grid-stride float4 kernel and cudaMemcpyAsync device to device, which bounds what a memory-bound kernel can reach.
-// Bytes per launch count every operand read once and the result written once.
+// bfloat16, which has no device packet and takes the scalar path whatever the map; and out = a^n for float and double
+// with an integer n, by compensated squaring for n = 3 and 100 and the device library's pow for n = 1024. Baselines: a
+// hand-written grid-stride float4 kernel and cudaMemcpyAsync device to device, which bounds what a memory-bound kernel
+// can reach. Bytes per launch count every operand read once and the result written once.
 
 #include "gpu_bench_common.h"
 
@@ -98,6 +99,18 @@ void BM_Exp(benchmark::State& state) {
       epsilons<T>(8), "exp");
 }
 
+template <typename T, int Exponent>
+void BM_PowInt(benchmark::State& state) {
+  using Map = Map1D<T, Eigen::Aligned>;
+  bench_elementwise<T, Eigen::Aligned, 1>(
+      state,
+      [](const Eigen::GpuDevice& device, Map& out, const std::vector<Map>& in) {
+        out.device(device) = in[0].pow(Exponent);
+      },
+      [](const std::vector<std::vector<T>>& x, int64_t i) { return static_cast<T>(std::pow(x[0][i], Exponent)); },
+      epsilons<T>(8), "pow_int");
+}
+
 // What a kernel written by hand for this one expression reaches: 16-byte loads and stores, a grid sized to keep
 // every multiprocessor busy, no evaluator.
 __global__ void add_float4_kernel(const float4* a, const float4* b, float4* out, int n4) {
@@ -165,6 +178,12 @@ void BM_D2DMemcpy(benchmark::State& state) {
 EIGEN_GPU_ELEMENTWISE_BENCHMARKS(BM_Add)
 EIGEN_GPU_ELEMENTWISE_BENCHMARKS(BM_MulAdd)
 EIGEN_GPU_ELEMENTWISE_BENCHMARKS(BM_Exp)
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, float, 3);
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, float, 100);
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, float, 1024);
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, double, 3);
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, double, 100);
+EIGEN_GPU_BENCHMARK_SIZES(BM_PowInt, double, 1024);
 EIGEN_GPU_BENCHMARK(BM_AddHandWritten)->ArgsProduct({kSizes});
 EIGEN_GPU_BENCHMARK(BM_D2DMemcpy)->ArgsProduct({kSizes});
 
