@@ -400,6 +400,25 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void gemv_prepare_rhs(
   }
 }
 
+// The product kernels write through a destination's data() and strides. Without direct access these do not address its
+// coefficients, as in the RealView of a strided complex expression, or do not exist, as in a column of that view. Run
+// the kernel on a plain copy instead and write the result back.
+template <typename Dest, typename Kernel>
+void run_on_plain_copy(Dest& dst, const Kernel& kernel) {
+  typename Dest::PlainObject plain(dst);
+  kernel(plain);
+  dst = plain;
+}
+
+// The same for a kernel that updates one triangle: dst is read and written only in its UpLo part.
+template <unsigned int UpLo, typename Dest, typename Kernel>
+void run_on_plain_triangle_copy(Dest& dst, const Kernel& kernel) {
+  typename Dest::PlainObject plain(dst.rows(), dst.cols());
+  plain.template triangularView<UpLo>() = dst.template triangularView<UpLo>();
+  kernel(plain);
+  dst.template triangularView<UpLo>() = plain.template triangularView<UpLo>();
+}
+
 // The caller has already established commutative coefficient multiplication.
 template <int StorageOrder, bool BlasCompatible>
 struct gemv_dense_selector<OnTheLeft, StorageOrder, BlasCompatible> {
@@ -451,7 +470,12 @@ struct gemv_single_column<true, ConjugateLhs, ConjugateRhs> {
 
 template <>
 struct gemv_dense_selector<OnTheRight, ColMajor, true> {
-  template <typename Lhs, typename Rhs, typename Dest>
+  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+    run_on_plain_copy(dest, [&](auto& plain) { run(lhs, rhs, plain, alpha); });
+  }
+
+  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
   static inline void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
@@ -527,7 +551,12 @@ struct gemv_dense_selector<OnTheRight, ColMajor, true> {
 
 template <>
 struct gemv_dense_selector<OnTheRight, RowMajor, true> {
-  template <typename Lhs, typename Rhs, typename Dest>
+  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+    run_on_plain_copy(dest, [&](auto& plain) { run(lhs, rhs, plain, alpha); });
+  }
+
+  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
   static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;

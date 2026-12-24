@@ -365,7 +365,12 @@ EIGEN_DONT_INLINE void product_triangular_matrix_matrix<
 namespace internal {
 template <int Mode, bool LhsIsTriangular, typename Lhs, typename Rhs>
 struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
-  template <typename Dest>
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
+    run_on_plain_copy(dst, [&](auto& plain) { run(plain, a_lhs, a_rhs, alpha); });
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
   static void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;

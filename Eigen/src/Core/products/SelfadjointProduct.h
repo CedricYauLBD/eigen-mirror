@@ -184,6 +184,14 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, true> {
 
 template <typename MatrixType, typename OtherType, int UpLo>
 struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, false> {
+  template <typename Dest = MatrixType, std::enable_if_t<!internal::has_direct_access<Dest>::value, bool> = true>
+  static void run(MatrixType& mat, const OtherType& other, const typename MatrixType::Scalar& alpha) {
+    internal::run_on_plain_triangle_copy<UpLo>(mat, [&](auto& plain) {
+      selfadjoint_product_selector<typename MatrixType::PlainObject, OtherType, UpLo>::run(plain, other, alpha);
+    });
+  }
+
+  template <typename Dest = MatrixType, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>
   static void run(MatrixType& mat, const OtherType& other, const typename MatrixType::Scalar& alpha) {
     using Scalar = typename MatrixType::Scalar;
     using OtherBlasTraits = internal::blas_traits<OtherType>;

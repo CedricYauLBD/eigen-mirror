@@ -565,6 +565,135 @@ void test_strided_realview_product_destination(const ComplexScalar&) {
   VERIFY_IS_APPROX(y, RealVector(tLower * x));
 }
 
+// Applies op to the RealView of the strided destination z and to a plain copy of it, then compares the two and checks
+// that the memory between the viewed coefficients is untouched.
+template <typename ComplexMap, typename ComplexVector, typename Op>
+void verify_strided_realview_update(ComplexMap& z, ComplexVector& buffer, const Op& op) {
+  using ComplexScalar = typename ComplexVector::Scalar;
+  STATIC_CHECK(!internal::has_direct_access<decltype(z.realView())>::value);
+  const ComplexScalar sentinel(7, -7);
+  buffer.setConstant(sentinel);
+  z.setRandom();
+  auto view = z.realView();
+  typename decltype(view)::PlainObject expected = view;
+  op(view);
+  op(expected);
+  VERIFY_IS_APPROX(view, expected);
+  z.setConstant(sentinel);
+  VERIFY_IS_CWISE_EQUAL(buffer, ComplexVector::Constant(buffer.size(), sentinel));
+}
+
+// Level-3 products and triangular updates whose destination is an n x n view. The other operands are RealMatrix.
+template <typename RealMatrix, typename ComplexMap, typename ComplexVector>
+void test_strided_realview_matrix_destination(ComplexMap& z, ComplexVector& buffer) {
+  using RealScalar = typename RealMatrix::Scalar;
+  using RealVector = Matrix<RealScalar, RealMatrix::RowsAtCompileTime, 1>;
+  const Index n = z.realView().rows();
+  VERIFY_IS_EQUAL(z.realView().cols(), n);
+  RealMatrix a = RealMatrix::Random(n, n), b = RealMatrix::Random(n, n);
+  const RealVector x = RealVector::Random(n), y = RealVector::Random(n);
+  const RealScalar s(2.5);
+  const auto verify = [&](const auto& op) { verify_strided_realview_update(z, buffer, op); };
+
+  // General products.
+  verify([&](auto& r) { r.noalias() = a * b; });
+  verify([&](auto& r) { r.noalias() += a.transpose() * b; });
+  verify([&](auto& r) { r.noalias() -= a * b.transpose(); });
+  verify([&](auto& r) { r.noalias() += (s * a) * b; });
+  verify([&](auto& r) { r.noalias() += s * (a * b); });
+  verify([&](auto& r) { r.topRows(n - 1).noalias() += a.topRows(n - 1) * b; });
+  verify([&](auto& r) { r.noalias() += x * y.transpose(); });
+
+  // A triangular factor on either side.
+  verify([&](auto& r) { r.noalias() = a.template triangularView<Lower>() * b; });
+  verify([&](auto& r) { r.noalias() += b * a.template triangularView<Upper>(); });
+  verify([&](auto& r) { r.noalias() -= (s * a).template triangularView<UnitLower>() * b; });
+  verify([&](auto& r) { r.noalias() += b * (s * a).template triangularView<UnitUpper>(); });
+  verify([&](auto& r) { r.noalias() = a.template triangularView<Upper>() * b.template triangularView<Lower>(); });
+
+  // A selfadjoint factor on either side.
+  verify([&](auto& r) { r.noalias() = a.template selfadjointView<Lower>() * b; });
+  verify([&](auto& r) { r.noalias() += b * a.template selfadjointView<Upper>(); });
+  verify([&](auto& r) { r.noalias() -= a.template selfadjointView<Upper>() * (s * b); });
+
+  // Updates of one triangle: rank k, then rank 1 and rank 2.
+  verify([&](auto& r) { r.template triangularView<Lower>() = a * b.transpose(); });
+  verify([&](auto& r) { r.template triangularView<Upper>() += s * a * b; });
+  verify([&](auto& r) { r.template triangularView<StrictlyLower>() -= a * b; });
+  verify([&](auto& r) { r.template triangularView<StrictlyUpper>() = a * b; });
+  verify([&](auto& r) { r.template selfadjointView<Lower>().rankUpdate(a, s); });
+  verify([&](auto& r) { r.template selfadjointView<Upper>().rankUpdate(a.transpose(), -s); });
+  verify([&](auto& r) { r.template triangularView<Lower>() += x * y.transpose(); });
+  verify([&](auto& r) { r.template selfadjointView<Upper>().rankUpdate(x, s); });
+  verify([&](auto& r) { r.template selfadjointView<Lower>().rankUpdate(x, y); });
+
+  // Matrix-vector products into a column and a row, for both storage orders of the matrix.
+  const Matrix<RealScalar, RealMatrix::RowsAtCompileTime, RealMatrix::ColsAtCompileTime, RowMajor> aRowMajor = a;
+  verify([&](auto& r) { r.col(1).noalias() = a * x; });
+  verify([&](auto& r) { r.col(1).noalias() += aRowMajor * x; });
+  verify([&](auto& r) { r.row(1).noalias() += x.transpose() * a; });
+  verify([&](auto& r) { r.row(1).noalias() -= x.transpose() * aRowMajor; });
+}
+
+// n is the size of the view: 4 takes the coefficient-based products and 40 the blocked ones.
+template <typename ComplexScalar, int Options, int InnerStrideAtCompileTime>
+void test_strided_realview_matrix_stride(Index n, Index inner) {
+  using RealScalar = typename NumTraits<ComplexScalar>::Real;
+  using ComplexMatrix = Matrix<ComplexScalar, Dynamic, Dynamic, Options>;
+  using ComplexVector = Matrix<ComplexScalar, Dynamic, 1>;
+  using StrideType = Stride<Dynamic, InnerStrideAtCompileTime>;
+  const Index rows = Options == RowMajor ? n : n / 2, cols = Options == RowMajor ? n / 2 : n;
+  // For either storage order, z has n inner vectors of n / 2 coefficients.
+  const Index outer = (n / 2) * inner + 3;
+  ComplexVector buffer(outer * n);
+  Map<ComplexMatrix, 0, StrideType> z(buffer.data(), rows, cols, StrideType(outer, inner));
+  test_strided_realview_matrix_destination<Matrix<RealScalar, Dynamic, Dynamic>>(z, buffer);
+}
+
+// Compile-time sizes and strides.
+template <typename ComplexScalar, int Options, int N>
+void test_strided_realview_fixed_matrix() {
+  using RealScalar = typename NumTraits<ComplexScalar>::Real;
+  constexpr int Rows = Options == RowMajor ? N : N / 2, Cols = Options == RowMajor ? N / 2 : N;
+  constexpr int Outer = (N / 2) * 2 + 1;
+  using ComplexVector = Matrix<ComplexScalar, Dynamic, 1>;
+  ComplexVector buffer(Outer * N);
+  Map<Matrix<ComplexScalar, Rows, Cols, Options>, 0, Stride<Outer, 2>> z(buffer.data());
+  test_strided_realview_matrix_destination<Matrix<RealScalar, N, N>>(z, buffer);
+}
+
+// Column and row vectors with an inner stride.
+template <typename ComplexScalar, int InnerStrideAtCompileTime>
+void test_strided_realview_vector_destination(Index n, Index inner) {
+  using RealScalar = typename NumTraits<ComplexScalar>::Real;
+  using RealMatrix = Matrix<RealScalar, Dynamic, Dynamic>;
+  using RealVector = Matrix<RealScalar, Dynamic, 1>;
+  using ComplexVector = Matrix<ComplexScalar, Dynamic, 1>;
+  using ComplexRowVector = Matrix<ComplexScalar, 1, Dynamic>;
+  using StrideType = InnerStride<InnerStrideAtCompileTime>;
+  const RealMatrix a = RealMatrix::Random(n, n);
+  const Matrix<RealScalar, Dynamic, Dynamic, RowMajor> aRowMajor = a;
+  const RealVector x = RealVector::Random(n);
+  const RealScalar s(2.5);
+  ComplexVector buffer((n / 2) * inner);
+
+  Map<ComplexVector, 0, StrideType> col(buffer.data(), n / 2, StrideType(inner));
+  const auto verifyCol = [&](const auto& op) { verify_strided_realview_update(col, buffer, op); };
+  verifyCol([&](auto& r) { r.noalias() = a * x; });
+  verifyCol([&](auto& r) { r.noalias() += aRowMajor * x; });
+  verifyCol([&](auto& r) { r.noalias() -= a.transpose() * (s * x); });
+  verifyCol([&](auto& r) { r.noalias() += a.template triangularView<Lower>() * x; });
+  verifyCol([&](auto& r) { r.noalias() += aRowMajor.template triangularView<UnitUpper>() * x; });
+  verifyCol([&](auto& r) { r.noalias() += a.template selfadjointView<Lower>() * x; });
+
+  Map<ComplexRowVector, 0, StrideType> row(buffer.data(), n / 2, StrideType(inner));
+  const auto verifyRow = [&](const auto& op) { verify_strided_realview_update(row, buffer, op); };
+  verifyRow([&](auto& r) { r.noalias() = x.transpose() * a; });
+  verifyRow([&](auto& r) { r.noalias() += x.transpose() * aRowMajor; });
+  verifyRow([&](auto& r) { r.noalias() -= x.transpose() * a.template triangularView<Upper>(); });
+  verifyRow([&](auto& r) { r.noalias() += x.transpose() * a.template selfadjointView<Upper>(); });
+}
+
 // A RealView cannot hold half a complex coefficient, so resize() must reject an odd inner size, not round it down.
 template <typename ComplexScalar>
 void test_odd_resize(const ComplexScalar&) {
@@ -670,5 +799,23 @@ EIGEN_DECLARE_TEST(realview) {
     CALL_SUBTEST_12(test_odd_resize(std::complex<double>()));
     CALL_SUBTEST_13((test_realview_long_double<Dynamic, Dynamic, Dynamic, Dynamic>()));
     CALL_SUBTEST_13((test_realview_long_double<17, 19, 17, 19>()));
+    CALL_SUBTEST_14((test_strided_realview_matrix_stride<std::complex<float>, ColMajor, Dynamic>(4, 2)));
+    CALL_SUBTEST_14((test_strided_realview_matrix_stride<std::complex<float>, ColMajor, Dynamic>(40, 2)));
+    CALL_SUBTEST_14((test_strided_realview_matrix_stride<std::complex<float>, RowMajor, 2>(4, 2)));
+    CALL_SUBTEST_14((test_strided_realview_matrix_stride<std::complex<float>, RowMajor, 2>(40, 2)));
+    CALL_SUBTEST_14((test_strided_realview_fixed_matrix<std::complex<float>, ColMajor, 4>()));
+    CALL_SUBTEST_14((test_strided_realview_fixed_matrix<std::complex<float>, RowMajor, 24>()));
+    CALL_SUBTEST_14((test_strided_realview_vector_destination<std::complex<float>, Dynamic>(4, 3)));
+    CALL_SUBTEST_14((test_strided_realview_vector_destination<std::complex<float>, 2>(40, 2)));
+    CALL_SUBTEST_15((test_strided_realview_matrix_stride<std::complex<double>, RowMajor, Dynamic>(4, 3)));
+    CALL_SUBTEST_15((test_strided_realview_matrix_stride<std::complex<double>, RowMajor, Dynamic>(40, 3)));
+    CALL_SUBTEST_15((test_strided_realview_matrix_stride<std::complex<double>, ColMajor, 2>(4, 2)));
+    CALL_SUBTEST_15((test_strided_realview_matrix_stride<std::complex<double>, ColMajor, 2>(40, 2)));
+    // A run-time inner stride of 1 leaves the view contiguous, but still without direct access.
+    CALL_SUBTEST_15((test_strided_realview_matrix_stride<std::complex<double>, ColMajor, Dynamic>(24, 1)));
+    CALL_SUBTEST_15((test_strided_realview_fixed_matrix<std::complex<double>, RowMajor, 4>()));
+    CALL_SUBTEST_15((test_strided_realview_fixed_matrix<std::complex<double>, ColMajor, 24>()));
+    CALL_SUBTEST_15((test_strided_realview_vector_destination<std::complex<double>, 2>(4, 2)));
+    CALL_SUBTEST_15((test_strided_realview_vector_destination<std::complex<double>, Dynamic>(40, 3)));
   }
 }

@@ -296,6 +296,15 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
 
 template <typename MatrixType, typename ProductType, int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, false> {
+  template <typename Dest = MatrixType, std::enable_if_t<!internal::has_direct_access<Dest>::value, bool> = true>
+  static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
+    internal::run_on_plain_triangle_copy<UpLo>(mat, [&](auto& plain) {
+      general_product_to_triangular_selector<typename MatrixType::PlainObject, ProductType, UpLo, false>::run(
+          plain, prod, alpha, beta);
+    });
+  }
+
+  template <typename Dest = MatrixType, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>
   static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
     using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
     using LhsBlasTraits = internal::blas_traits<Lhs>;
