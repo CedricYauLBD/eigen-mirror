@@ -425,8 +425,8 @@ static void BM_ShuffleBatch2D_ThreadPool(benchmark::State& state) {
   ->Args({64, 64})->Args({100, 100})->Args({256, 256})->Args({1000, 1000})->Args({1001, 1003}) \
   ->Args({1024, 1024})->Args({2048, 2048})->Args({256, 4096})->Args({4096, 256})->Args({12, 4096})->Args({4096, 12})
 
-// {batch, K}: K x K matrices with K mod 8 in {1, 2, 5, 7}, so that no 4-, 8- or 16-wide tile divides K.
-#define SHUFFLE_SMALL_REMAINDER_SIZES ->ArgsProduct({{16}, {5, 9, 10, 13, 15, 17, 18, 21, 33}})
+// {batch, K}: K x K matrices of one 8- or 16-wide tile, or with K mod 8 in {1, 2, 5, 7}, so that no tile divides K.
+#define SHUFFLE_SMALL_SIZES ->ArgsProduct({{16}, {5, 8, 9, 10, 13, 15, 16, 17, 18, 21, 33}})
 
 // {batch, height, width, channels}
 #define SHUFFLE_4D_WORD_SIZES ->ArgsProduct({{2}, {256}, {257}, {2, 4}})
@@ -476,9 +476,9 @@ BENCHMARK(BM_ShuffleExprInnerPreserved) SHUFFLE_3D_SIZES;
 BENCHMARK(BM_ShuffleExprInnerShuffled) SHUFFLE_3D_SIZES;
 BENCHMARK(BM_ShuffleWrite) SHUFFLE_3D_SIZES;
 BENCHMARK(BM_Shuffle4D_NCHW_to_NHWC) SHUFFLE_4D_SIZES;
-BENCHMARK(BM_ShuffleSmallMatrixBatch)->ArgsProduct({{65536}, {2, 3, 4}}) SHUFFLE_SMALL_REMAINDER_SIZES;
-BENCHMARK_TEMPLATE(BM_ShuffleSmallMatrixBatch_Typed, uint8_t) SHUFFLE_SMALL_REMAINDER_SIZES;
-BENCHMARK_TEMPLATE(BM_ShuffleSmallMatrixBatch_Typed, uint16_t) SHUFFLE_SMALL_REMAINDER_SIZES;
+BENCHMARK(BM_ShuffleSmallMatrixBatch)->ArgsProduct({{65536}, {2, 3, 4}}) SHUFFLE_SMALL_SIZES;
+BENCHMARK_TEMPLATE(BM_ShuffleSmallMatrixBatch_Typed, uint8_t) SHUFFLE_SMALL_SIZES;
+BENCHMARK_TEMPLATE(BM_ShuffleSmallMatrixBatch_Typed, uint16_t) SHUFFLE_SMALL_SIZES;
 BENCHMARK_TEMPLATE(BM_ShuffleSmallMatrixBatch_Typed, std::complex<double>)->ArgsProduct({{16}, {5, 6, 7, 8, 9}});
 BENCHMARK(BM_Shuffle2D_ThreadPool) SHUFFLE_2D_THREADPOOL_SIZES->UseRealTime();
 BENCHMARK_TEMPLATE(BM_Shuffle2D_ThreadPool_Typed, double) SHUFFLE_2D_THREADPOOL_SIZES->UseRealTime();

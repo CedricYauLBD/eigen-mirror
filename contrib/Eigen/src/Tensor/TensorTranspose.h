@@ -876,13 +876,16 @@ void transpose_2d_blocked_scalar(const Scalar* EIGEN_RESTRICT src, Index src_row
     // strided stores over strided loads. Whenever both axes exceed one strip, group
     // tiles into 64x64 macro-blocks if a strip touches rows a page apart or more
     // rows than fit in L1d: of the lines that are multiples of a power of two p
-    // apart, a 32 KiB cache holds at most 32 KiB / p.
+    // apart, a 32 KiB cache holds at most 32 KiB / p. The latter pays off only for
+    // destination rows less than kBlockedRowLimit bytes apart, as measured.
     if (r_full > 0 && c_full > 0) {
       constexpr Index kBlock = (kTile < 64) ? Index((64 / kTile) * kTile) : Index(kTile);
 #if defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME)
       constexpr bool kStreamSource = sizeof(Scalar) <= 2;
+      constexpr size_t kBlockedRowLimit = EIGEN_OS_MAC ? 16384 : NumTraits<size_t>::highest();
 #else
       constexpr bool kStreamSource = false;
+      constexpr size_t kBlockedRowLimit = sizeof(Scalar) <= 2 ? 2048 * sizeof(Scalar) : 0;
 #endif
       const bool r_outer =
           kStreamSource || ((src_row_bytes >= 4096) &&
@@ -892,8 +895,9 @@ void transpose_2d_blocked_scalar(const Scalar* EIGEN_RESTRICT src, Index src_row
       const size_t strided_row_bytes = r_outer ? dst_row_bytes : src_row_bytes;
       const size_t strided_row_pow2 = strided_row_bytes & (~strided_row_bytes + 1);
       const bool evicts_l1 = static_cast<size_t>(inner_len) * strided_row_pow2 > 32768;
-      const bool block_2d = (numext::maxi(src_row_bytes, strided_row_bytes) >= 4096 || evicts_l1) &&
-                            (outer_len > kTile) && (inner_len > kBlock);
+      const bool block_2d =
+          (numext::maxi(src_row_bytes, strided_row_bytes) >= 4096 || (evicts_l1 && dst_row_bytes < kBlockedRowLimit)) &&
+          (outer_len > kTile) && (inner_len > kBlock);
       const Index step_outer = block_2d ? kBlock : outer_len;
       const Index step_inner = block_2d ? kBlock : inner_len;
       auto run_tiled = [&](auto run_tile_at) {
@@ -989,7 +993,9 @@ struct Transpose2DKernel {
     // ptrdiff_t strides keep the tiles independent of the tensor's index type.
     using Tile = Transpose2DBlockedScalar<Scalar, std::ptrdiff_t>;
     const std::ptrdiff_t src_rs = src_row_stride, dst_rs = dst_row_stride, rows = dst_cols, cols = src_cols;
-    if (numext::mini(rows, cols) >= Tile::kTile) {
+    if (rows == Tile::kTile && cols == Tile::kTile) {
+      Tile::run_tile(src, src_rs, dst, dst_rs);
+    } else if (numext::mini(rows, cols) >= Tile::kTile) {
       transpose_2d_blocked_scalar<Tile>(src, src_rs, dst, dst_rs, rows, cols);
     } else {
       transpose_2d_blocked_scalar<typename Tile::Narrow>(src, src_rs, dst, dst_rs, rows, cols);
