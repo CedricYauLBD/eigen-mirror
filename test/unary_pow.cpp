@@ -147,7 +147,9 @@ void real_pow_test() {
       ArrayX<Scalar> y = ArrayX<Scalar>::Constant(size, base).pow(2);
       for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, 0.0));
       // With a floating-point exponent, coefficients outside packets take std::pow.
-      constexpr bool kVectorized = internal::packet_traits<Scalar>::size > 1;
+      constexpr bool kVectorized =
+          internal::packet_traits<Scalar>::size > 1 &&
+          internal::functor_traits<internal::scalar_unary_pow_op<Scalar, Scalar>>::PacketAccess;
       y = ArrayX<Scalar>::Constant(size, base).pow(Scalar(2));
       for (Index k = 0; k < size; ++k) VERIFY(within_ulps(y(k), base * base, kVectorized && k < size - 1 ? 0.0 : 1.0));
     }

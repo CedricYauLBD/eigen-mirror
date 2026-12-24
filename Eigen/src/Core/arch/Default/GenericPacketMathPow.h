@@ -202,7 +202,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pcbrt_double(const Pa
 // The polynomials are minimax fits by Sollya 8.0 with prec = 200, T = [1b-60; (3 - 2 * sqrt(2))^2], E = [-1/2; 1/2]:
 //   L = fpminimax(2 * atanh(sqrt(x)) / (sqrt(x) * log(2)), n, formats, T, relative, floating);
 
-// Splits a normal double x > 0 into 2^e m with m in [sqrt(1/2), sqrt(2)). Unspecified, but finite, for any other x.
+// Splits a normal double x > 0 into 2^e m with m in [sqrt(1/2), sqrt(2)).
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_split(const Packet& x, Packet& e) {
   constexpr numext::uint64_t kExponentLsb = numext::uint64_t(1) << 52;
@@ -240,12 +240,12 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_float_kernel(const Packet& x, c
   const Packet r = pdiv(psub(m, one), padd(m, one));
   const Packet t = pmul(r, r);
   absolute_split(pmul(y, pmadd(r, pow_polynomial(t, kLog2Even, kLog2Odd), e)), n, f);
-  // |y log2(x)| < 2^39 in the lanes that generic_pow keeps. pldexp_fast saturates only where x^y is far outside float.
+  // |y log2(x)| < 2^39, since generic_pow passes no huge y. pldexp_fast saturates only where x^y is far outside float.
   return pldexp_fast(pow_polynomial(f, kExp2Even, kExp2Odd), n);
 }
 
-// The double kernel keeps a number as hi + lo with hi rounded to 26 significant bits. A product of two such hi is
-// exact, with or without an FMA, and lo carries about 2^-26 of the value, so its rounding errors are near 2^-79.
+// The double kernel keeps a number as hi + lo with hi truncated to 26 significant bits. A product of two such hi is
+// exact, with or without an FMA, and |lo| < 2^-25 |hi|, so the rounding errors of lo are at most about 2^-78 |hi|.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_head(const Packet& x) {
   return pand(x, pset1frombits<Packet>(~numext::uint64_t(0) << 27));
@@ -259,7 +259,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_exact_sub(const Packet& a, cons
   return d;
 }
 
-// lo = (a + b) - hi, up to about 2^-79 |a + b|, for a head hi of a + b.
+// lo = (a + b) - hi, up to about 2^-78 |a + b|, for a head hi of a + b.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_tail(const Packet& hi, const Packet& a, const Packet& b) {
   return pow_exact_sub(b, pow_exact_sub(hi, a));
@@ -367,7 +367,7 @@ struct pow_kernel {
   }
 };
 
-// Evaluates floats in the widest packet of double with no more lanes, or in scalars where there is none.
+// Evaluates floats in the widest packet of double with no more lanes, or with std::pow where there is none.
 template <typename Packet>
 struct pow_kernel<Packet, float> {
   static constexpr int kSize = unpacket_traits<Packet>::size;
@@ -398,13 +398,15 @@ struct pow_kernel<Packet, float> {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x, const Packet& y,
                                                           std::integral_constant<int, 0>) {
     EIGEN_ALIGN_MAX float xf[kSize], yf[kSize];
-    EIGEN_ALIGN_MAX double xd[kSize], yd[kSize];
     pstoreu(xf, x);
     pstoreu(yf, y);
+    EIGEN_IF_CONSTEXPR (kSizeD == 1) {
+      for (int i = 0; i < kSize; ++i) xf[i] = numext::pow(xf[i], yf[i]);
+      return ploadu<Packet>(xf);
+    }
+    EIGEN_ALIGN_MAX double xd[kSize], yd[kSize];
     for (int i = 0; i < kSize; ++i) xd[i] = double(xf[i]);
-    // A scalar PacketD may not cast NaN to an integer. generic_pow replaces the lanes with an infinite or NaN exponent.
-    for (int i = 0; i < kSize; ++i)
-      yd[i] = numext::abs(yf[i]) <= (numext::numeric_limits<float>::max)() ? double(yf[i]) : 0.0;
+    for (int i = 0; i < kSize; ++i) yd[i] = double(yf[i]);
     for (int i = 0; i < kSize; i += kSizeD)
       pstoreu(xd + i, pow_float_kernel(ploadu<PacketD>(xd + i), ploadu<PacketD>(yd + i)));
     for (int i = 0; i < kSize; ++i) xf[i] = float(xd[i]);
@@ -433,10 +435,19 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   const Packet y_abs = pabs(y);
   const Packet y_abs_is_not_huge = pcmp_lt(y_abs, pset1<Packet>(huge_exponent));
 
-  Packet result = pow_kernel<Packet>::run(x_abs, y);
   Packet is_regular = pand(pand(pcmp_lt(cst_zero, x), pcmp_lt(x, cst_inf)), y_abs_is_not_huge);
   EIGEN_FAST_MATH_CONSTANT_BARRIER(is_regular);
-  if (!predux_any(pandnot(ptrue(x), is_regular))) return result;
+  const bool all_regular = !predux_any(pandnot(ptrue(x), is_regular));
+  Packet kernel_x = x_abs, kernel_y = y;
+  if (!all_regular) {
+    // The kernel computes 1^0 in the lanes that are replaced below: it is slow for zeros, and NaN or huge values would
+    // raise spurious exceptions.
+    const Packet in_kernel = pand(pand(pcmp_lt(cst_zero, x_abs), pcmp_lt(x_abs, cst_inf)), y_abs_is_not_huge);
+    kernel_x = pselect(in_kernel, x_abs, cst_one);
+    kernel_y = pand(in_kernel, y);
+  }
+  Packet result = pow_kernel<Packet>::run(kernel_x, kernel_y);
+  if (all_regular) return result;
 
   // In the following we enforce the special case handling prescribed in
   // https://en.cppreference.com/w/cpp/numeric/math/pow.

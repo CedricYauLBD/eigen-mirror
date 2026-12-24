@@ -13,6 +13,7 @@
 
 #include <vector>
 #include "main.h"
+#include "fp_control.h"
 #include "random_for_arithmetic.h"
 #include "random_without_cast_overflow.h"
 
@@ -554,7 +555,7 @@ void pow_magnified_log_test() {
 // Subnormal bases, some beside normal ones in a packet, with powers that are normal.
 template <typename Scalar>
 void pow_subnormal_base_test() {
-  if (internal::unary_pow::flushes_subnormals<typename internal::packet_traits<Scalar>::type>::value) return;
+  if (packet_path_flushes_subnormals<Scalar>()) return;
   const Index n = 1000;
   ArrayX<Scalar> x(n), y(n);
   for (Index i = 0; i < n; ++i) {
