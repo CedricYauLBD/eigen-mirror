@@ -1529,6 +1529,7 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, false, false> {
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet packetOp(const Packet& a) const {
     return unary_pow_impl<Packet, Scalar>::run(a, m_exponent);
   }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const Scalar& exponent() const { return m_exponent; }
 
  private:
   const Scalar m_exponent;
@@ -1568,6 +1569,7 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, BaseIsInteger, true, BaseIsCo
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet packetOp(const Packet& a) const {
     return unary_pow_impl<Packet, ExponentScalar>::run(a, m_exponent);
   }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const ExponentScalar& exponent() const { return m_exponent; }
 
  private:
   const ExponentScalar m_exponent;
@@ -1591,6 +1593,30 @@ struct functor_traits<scalar_unary_pow_op<Scalar, ExponentScalar>> {
     Cost = functor_traits<scalar_pow_op<Scalar, ExponentScalar>>::Cost
   };
 };
+
+// PowOp, a scalar_unary_pow_op of a real base, for an exponent already known to take the given path. It refers to a
+// State that must outlive it: copied by value through the expression and its evaluator, the state costs a short array
+// more than the powers.
+template <typename PowOp, unary_pow::Path Path, typename Base>
+struct scalar_unary_pow_path_op {
+  using ExponentScalar = std::decay_t<decltype(std::declval<const PowOp&>().exponent())>;
+  struct State {
+    EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit State(const PowOp& op) : pow(op), path(op.exponent()) {}
+    const PowOp& pow;
+    const unary_pow::path_impl<Path, Base, ExponentScalar> path;
+  };
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE explicit scalar_unary_pow_path_op(const State& state) : m_state(state) {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Base operator()(const Base& a) const { return m_state.pow(a); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet packetOp(const Packet& a) const {
+    return m_state.path.run(a);
+  }
+
+ private:
+  const State& m_state;
+};
+template <typename PowOp, unary_pow::Path Path, typename Base>
+struct functor_traits<scalar_unary_pow_path_op<PowOp, Path, Base>> : functor_traits<PowOp> {};
 
 }  // end namespace internal
 

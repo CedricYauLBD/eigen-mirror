@@ -264,6 +264,22 @@ BENCH_CWISE_BINARY(Add, a + b, -100, 100)
 BENCH_CWISE_BINARY(Mul, (a * b), -100, 100)
 BENCH_CWISE_BINARY(Div, a / b, 1, 100)
 
+// Binary power with separate positive base and signed exponent arrays.
+template <typename Scalar>
+static void BM_PowArray(benchmark::State& state) {
+  const Index n = state.range(0);
+  using Arr = Array<Scalar, Dynamic, 1>;
+  Arr a = Arr::Random(n) * Scalar(0.75) + Scalar(1.25);
+  Arr b = Arr::Random(n) * Scalar(8);
+  Arr c(n);
+  for (auto _ : state) {
+    c = a.pow(b);
+    benchmark::DoNotOptimize(c.data());
+    benchmark::ClobberMemory();
+  }
+  state.SetBytesProcessed(state.iterations() * n * sizeof(Scalar) * 3);
+}
+
 // Power: array^scalar
 template <typename Scalar>
 static void BM_Pow(benchmark::State& state) {
@@ -387,6 +403,7 @@ BENCHMARK(BM_Rint<float>) CWISE_SIZES ->Name("Rint_float");
 BENCHMARK(BM_Trunc<float>) CWISE_SIZES ->Name("Trunc_float");
 BENCHMARK(BM_Sigmoid<float>) CWISE_SIZES ->Name("Sigmoid_float");
 BENCHMARK(BM_Pow<float>) CWISE_SIZES ->Name("Pow_float");
+BENCHMARK(BM_PowArray<float>) CWISE_SIZES ->Name("PowArray_float");
 BENCHMARK(BM_Min<float>) CWISE_SIZES ->Name("Min_float");
 BENCHMARK(BM_Max<float>) CWISE_SIZES ->Name("Max_float");
 
@@ -431,6 +448,7 @@ BENCHMARK(BM_Rint<double>) CWISE_SIZES ->Name("Rint_double");
 BENCHMARK(BM_Trunc<double>) CWISE_SIZES ->Name("Trunc_double");
 BENCHMARK(BM_Sigmoid<double>) CWISE_SIZES ->Name("Sigmoid_double");
 BENCHMARK(BM_Pow<double>) CWISE_SIZES ->Name("Pow_double");
+BENCHMARK(BM_PowArray<double>) CWISE_SIZES ->Name("PowArray_double");
 BENCHMARK(BM_Min<double>) CWISE_SIZES ->Name("Min_double");
 BENCHMARK(BM_Max<double>) CWISE_SIZES ->Name("Max_double");
 
