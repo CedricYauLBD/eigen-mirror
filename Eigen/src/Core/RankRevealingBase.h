@@ -42,21 +42,16 @@ bool column_norms_with_fallback(const BlockType& block, NormsType& norms) {
   return false;
 }
 
-/** \internal Whether a pivot of the given magnitude is treated as zero for nonzeroPivots(), with t the absolute
- * threshold: magnitude < t, or magnitude == t == 0, so that a zero pivot is zero where t is 0 (a zero matrix,
- * eps * maxnorm underflowing, flush-to-zero). Otherwise this is magnitude < t: an infinite pivot is not zero where t is
- * infinite, and no pivot is zero where t is NaN.
- */
+/** \internal A zero pivot is negligible even where the absolute threshold underflows to zero; a NaN threshold makes no
+ * pivot negligible. */
 template <typename RealScalar>
 inline bool is_negligible_pivot(const RealScalar& magnitude, const RealScalar& absolute_threshold) {
   return magnitude < absolute_threshold ||
          (numext::is_exactly_zero(magnitude) && numext::is_exactly_zero(absolute_threshold));
 }
 
-/** \internal The absolute threshold per entry of a column-pivoting QR, eps * max_j |a_j| / sqrt(rows), from the
- * column norms \a norms: step k treats a residual column of rows - k entries as negligible below it times
- * sqrt(rows - k). A NaN norm makes it NaN, so that no pivot is negligible and the NaN reaches the solution.
- */
+/** \internal eps * max_j ||a_j|| / sqrt(rows): a residual column of r entries is negligible below this times sqrt(r).
+ * A NaN norm propagates, so that no pivot is negligible and the NaN reaches the solution. */
 template <typename NormsType>
 typename NormsType::Scalar pivoted_qr_entry_threshold(const NormsType& norms, Index rows) {
   using RealScalar = typename NormsType::Scalar;
@@ -65,15 +60,10 @@ typename NormsType::Scalar pivoted_qr_entry_threshold(const NormsType& norms, In
          numext::sqrt(RealScalar(rows));
 }
 
-/** \internal 
- * apply() scales where \a absolute_threshold, the smallest magnitude below which the decomposition treats a pivot
- * as negligible, is below numeric_limits<>::min(): the threshold is subnormal or zero, and so are many entries, whose
- * arithmetic loses relative precision.
- *
- * undo() scales back the R factor stored in the upper trapezoid and \a maxpivot; the Householder vectors below the
- * diagonal and their coefficients do not depend on the scale. Scaled back, a pivot that nonzeroPivots() counts can
- * round to 0: the count stops at the first stored zero and retains subnormal pivots even when input flushing is
- * enabled.
+/** \internal Scaling by a power of two where the smallest absolute threshold is below min(), where subnormal
+ * arithmetic would decide the rank. The Householder vectors do not depend on the scale, so undo() scales back only R
+ * and the max pivot. A counted pivot can round to 0 scaled back, so nonzeroPivots() stops at the first stored zero;
+ * stored subnormal pivots count even under input flushing.
  */
 template <typename RealScalar>
 class pivoted_qr_scaling {
@@ -87,10 +77,8 @@ class pivoted_qr_scaling {
     return active();
   }
 
-  /** Scales only the upper trapezoid of \a x, whose strictly lower part is left as is, where eps times its largest
-   * entry is below min(). This is for a computation that makes no pivoting decisions on \a x, so that the scale only
-   * has to keep its results out of the range where flushing them costs more than rounding.
-   * \returns whether \a x was scaled */
+  /** For a computation that makes no pivoting decisions: scales the upper trapezoid of \a x where eps times its largest
+   * entry is below min(), so that its results do not flush. \returns whether \a x was scaled */
   template <typename Block>
   bool apply_upper(Block&& x) {
     RealScalar reference(0);
@@ -109,7 +97,6 @@ class pivoted_qr_scaling {
     return active();
   }
 
-  /** Scales back the upper trapezoid of \a x. */
   template <typename Block>
   void undo_upper(Block&& x) const {
     if (!active()) return;
@@ -157,22 +144,19 @@ template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots, true_type) {
   using RealScalar = typename NumTraits<typename QRMatrix::Scalar>::Real;
   using Binary = binary_floating_point_traits<RealScalar>;
-  // The scan reads the representation, so that it costs no subnormal arithmetic; the probe below, which does, runs
-  // only where a leading pivot is zero or subnormal.
+  // Reads the representation: subnormal arithmetic is slow on x86, so the probe below runs only where needed.
   Index i = 0;
   while (i < nonzero_pivots && !is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) ++i;
   if (EIGEN_PREDICT_TRUE(i == nonzero_pivots)) return nonzero_pivots;
 
-  // The product is normal unless the subnormal operand is flushed on input. Keep the operands volatile so the
-  // probe runs in the current mode, which may differ from the mode used for factorization.
+  // (min / 2) * 2 is zero only if inputs flush. volatile: the current mode can differ from the factorization's.
   const typename Binary::Bits half_min_bits = Binary::kExponentUnit >> 1;
   volatile RealScalar half_min = numext::bit_cast<RealScalar>(half_min_bits);
   volatile RealScalar two = RealScalar(2);
-  // The triangular solve and the Householder sequence must use the same leading pivots.
   return numext::is_exactly_zero(half_min * two) ? i : nonzero_pivots;
 }
 
-/** \internal Size of the leading triangular system with divisors usable in the current floating-point mode. */
+/** \internal The number of leading pivots that are usable divisors in the current floating-point mode. */
 template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
   using Scalar = typename QRMatrix::Scalar;
@@ -180,10 +164,9 @@ Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
   return pivoted_qr_solve_pivots(qr, nonzero_pivots, use_subnormal_preserving_scaling<RealScalar, Scalar>());
 }
 
-/** \internal The test by which rank() counts the pivot of magnitude \a pivot as nonzero.
- * Anything that uses the pivots that rank() counts must use it, so that the two agree in every floating-point mode.
- * When the absolute threshold, max pivot * relative threshold, is below min() but the relative threshold is not, output
- * flushing would turn it into zero, so the test compares at the scale of the max pivot.
+/** \internal Whether rank() counts a pivot. Anything that selects those pivots must use it too. Where max pivot *
+ * relative threshold is below min(), output flushing would make it zero, so the comparison runs at the max pivot's
+ * scale.
  */
 template <typename RealScalar>
 class rank_pivot_test {
@@ -207,7 +190,7 @@ class rank_pivot_test {
 
  private:
   RealScalar m_inv_scale;
-  // max pivot * relative threshold * m_inv_scale, where m_inv_scale is 1 unless m_scaled.
+  // max pivot * relative threshold * m_inv_scale
   RealScalar m_scaled_threshold;
   bool m_scaled;
 };

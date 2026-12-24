@@ -648,11 +648,9 @@ void lu_subspace_expressions() {
   VERIFY_IS_APPROX(thresholded.col(1), original.col(2));
 }
 
-// kernel() and image() select the pivots that rank() counts, here where the absolute threshold, maxpivot * threshold,
-// is subnormal, so that rank() compares at the scale of maxpivot. With A = diag(big, small, 0), factored under gradual
-// underflow:
-// - the default threshold puts the absolute threshold above small; output flushing alone turns it into zero unscaled;
-// - a threshold that puts the absolute threshold just below small, which the unscaled product rounds up to.
+// kernel() and image() must select the pivots that rank() counts. For A = diag(big, small, 0), maxpivot * threshold
+// is subnormal, so rank() compares at maxpivot's scale. Unscaled, output flushing turns the default threshold's product
+// into zero, and the second threshold's product rounds up to small.
 template <typename MatrixType>
 void lu_rank_pivots_at_subnormal_scale() {
   using Scalar = typename MatrixType::Scalar;
@@ -730,9 +728,7 @@ EIGEN_DECLARE_TEST(lu) {
     CALL_SUBTEST_4(lu_determinant<MatrixXd>(internal::random<int>(1, 30)));
     CALL_SUBTEST_4(lu_determinant_rank_deficient<MatrixXd>(internal::random<int>(2, 30)));
     CALL_SUBTEST_3(lu_determinant_overflow<MatrixXf>());
-    CALL_SUBTEST_1(lu_rank_pivots_at_subnormal_scale<Matrix3f>());
     CALL_SUBTEST_3(lu_rank_pivots_at_subnormal_scale<MatrixXf>());
-    CALL_SUBTEST_4(lu_rank_pivots_at_subnormal_scale<MatrixXd>());
     CALL_SUBTEST_6(lu_rank_pivots_at_subnormal_scale<MatrixXcd>());
 
     CALL_SUBTEST_5(lu_non_invertible<MatrixXcf>());

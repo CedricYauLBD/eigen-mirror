@@ -433,7 +433,7 @@ void FullPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
 
     RealScalar biggest_in_corner = find_biggest_in_corner();
     if (k == 0) {
-      // Under flush-to-zero, the search may have read a subnormal matrix as zero, so it is repeated after scaling.
+      // Under flush-to-zero, a subnormal matrix can read as zero, so search again after scaling.
       if (scaling.apply(m_qr, biggest_in_corner * m_precision)) biggest_in_corner = find_biggest_in_corner();
       biggest = biggest_in_corner;
     }

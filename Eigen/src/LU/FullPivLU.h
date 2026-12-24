@@ -568,7 +568,6 @@ auto fullpivlu_nonzero_pivots(const FullPivLU<MatrixType, PermutationIndex>& dec
   constexpr int MaxSmallDimAtCompileTime =
       min_size_prefer_fixed(MatrixType::MaxColsAtCompileTime, MatrixType::MaxRowsAtCompileTime);
   Matrix<Index, Dynamic, 1, 0, MaxSmallDimAtCompileTime, 1> pivots(rank);
-  // The pivots that rank() counts.
   const rank_pivot_test<typename MatrixType::RealScalar> is_nonzero(numext::abs(dec.maxPivot()), dec.threshold());
   Index p = 0;
   for (Index i = 0; i < dec.nonzeroPivots(); ++i)
