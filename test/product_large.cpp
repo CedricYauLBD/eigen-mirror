@@ -615,6 +615,124 @@ void bfloat16_products_above_stack_limit() {
   VERIFY_IS_CWISE_EQUAL(product.cast<float>(), FloatMatrix(C * B));
 }
 
+template <int>
+void gemv_4k_stride_aliasing() {
+  auto check_gemv = [](const auto& A) {
+    VectorXf x = VectorXf::Random(A.cols());
+    VectorXf y = VectorXf::Zero(A.rows());
+    y.noalias() += A * x;
+    VectorXf yref = VectorXf::Zero(A.rows());
+    for (Index i = 0; i < A.rows(); ++i)
+      for (Index j = 0; j < A.cols(); ++j) yref(i) += A(i, j) * x(j);
+    VERIFY_IS_APPROX(y, yref);
+  };
+
+  // Pin a 32 KiB L1D, so that the aliasing paths run whatever the host has.
+  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
+  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
+  setCpuCacheSizes(32 * 1024, l2, l3);
+
+  // ColMajor 4096 B stride with cols >= 128 and non-multiple-of-4/packet tails, forwards and backwards.
+  MatrixXf cm = MatrixXf::Random(1024, 131);
+  check_gemv(cm.topRows(1019));
+  check_gemv(Map<const MatrixXf, Unaligned, OuterStride<>>(&cm(0, 130), 1019, 131, OuterStride<>(-1024)));
+
+  // RowMajor 4096 B and 8192 B strides: main run() and run_small_cols() (2 for NEON, 5 for AVX2/AVX-512),
+  // using rows = 15 (4 + 4 + 4 + 2 + 1 when aliasing disables the 8-row unroll, which takes rows of at least 128 B)
+  // to exercise all row-remainder paths.
+  using RowMajorMatrix = Matrix<float, Dynamic, Dynamic, RowMajor>;
+  for (Index stride : {Index(1024), Index(2048)}) {
+    RowMajorMatrix rm = RowMajorMatrix::Random(15, stride);
+    for (Index cols : {Index(2), Index(5), Index(37), stride}) {
+      check_gemv(rm.leftCols(cols));
+      check_gemv(Map<const RowMajorMatrix, Unaligned, OuterStride<>>(&rm(14, 0), 15, cols, OuterStride<>(-stride)));
+    }
+  }
+
+  // The column batch determines the rounding, so the product must equal the sum over batches of the expected width.
+  // Every backend leaves long double to the generic kernel.
+  auto check_batch = [&](std::ptrdiff_t l1_bytes, Index stride, Index batch) {
+    using LongDoubleMatrix = Matrix<long double, Dynamic, Dynamic>;
+    using LongDoubleVector = Matrix<long double, Dynamic, 1>;
+    setCpuCacheSizes(l1_bytes, l2, l3);
+    const Index cols = 131;
+    const LongDoubleMatrix storage = LongDoubleMatrix::Random(numext::abs(stride), cols);
+    const Map<const LongDoubleMatrix, Unaligned, OuterStride<>> A(&storage(0, stride < 0 ? cols - 1 : 0), 7, cols,
+                                                                  OuterStride<>(stride));
+    const LongDoubleVector x = LongDoubleVector::Random(cols);
+    LongDoubleVector expected = LongDoubleVector::Zero(7);
+    for (Index j = 0; j < cols; j += batch) {
+      const Index n = numext::mini(batch, cols - j);
+      expected.noalias() += A.middleCols(j, n) * x.segment(j, n);
+    }
+    VERIFY_IS_CWISE_EQUAL((A * x).eval(), expected);
+  };
+  check_batch(32768, 7, 16);
+  check_batch(32768, -7, 16);
+  // Aliasing does not shrink the batch, only a column of at least L1 size does.
+  check_batch(32768, 1024, 16);
+  check_batch(32768, -1024, 16);
+  check_batch(36864, Index(36864 / sizeof(long double)), 4);
+  check_batch(36864, -Index(36864 / sizeof(long double)), 4);
+
+  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
+
+  // Zero-inner-dimension maps reach the stride check with extreme unused outer strides without overflow.
+  const Index max_stride = (std::numeric_limits<Index>::max)();
+  const Index min_stride = (std::numeric_limits<Index>::min)();
+  double buf[1] = {0.0};
+  for (Index stride : {max_stride, min_stride}) {
+    Map<const MatrixXd, Unaligned, OuterStride<Dynamic>> empty_cm(buf, 0, 128, OuterStride<Dynamic>(stride));
+    VERIFY_IS_EQUAL((empty_cm * VectorXd::Ones(128)).eval().size(), Index(0));
+    Map<const Matrix<double, Dynamic, Dynamic, RowMajor>, Unaligned, OuterStride<Dynamic>> empty_rm(
+        buf, 8, 0, OuterStride<Dynamic>(stride));
+    VERIFY_IS_CWISE_EQUAL((empty_rm * VectorXd(0)).eval(), VectorXd::Zero(8));
+  }
+
+  // Directly verify the predicate across 4 KiB multiples, boundaries, negative/extreme strides, and L1 <= 0.
+  struct Bytes12 {
+    float v[3];
+  };
+  const std::ptrdiff_t max_l1 = (std::numeric_limits<std::ptrdiff_t>::max)();
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(0), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(1023), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(1024), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(1025), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(2048), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(8193), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<double>(max_stride, 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(0), 0));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(0), -1));
+  VERIFY(internal::gemv_stride_conflicts_l1<Bytes12>(Index(1024), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<Bytes12>(Index(512), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(1024), 49152));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(4096), 49152));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(12289), 49152));
+  VERIFY(!internal::gemv_stride_conflicts_l1<Bytes12>(Index(1024), max_l1));
+  VERIFY(!internal::gemv_stride_conflicts_l1<Bytes12>(Index(512), max_l1));
+  VERIFY(!internal::gemv_stride_conflicts_l1<char>(max_l1, max_l1));
+
+  // Without the aliasing check only the capacity counts.
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(1024), 32768, false));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(-8192), 32768, false));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(8193), 32768, false));
+
+  // Only |stride| matters, also for the most negative stride and for index types narrower than int.
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(-1), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(-1023), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(-1024), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(-1025), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(-8193), 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<float>(Index(-12288), 49152));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(Index(-12289), 49152));
+  VERIFY(internal::gemv_stride_conflicts_l1<float>(min_stride, 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<char>((std::numeric_limits<std::ptrdiff_t>::min)(), max_l1));
+  const short min_short = (std::numeric_limits<short>::min)();
+  VERIFY(!internal::gemv_stride_conflicts_l1<char>(short(-1), 32768));
+  VERIFY(internal::gemv_stride_conflicts_l1<char>(min_short, 32768));
+  VERIFY(!internal::gemv_stride_conflicts_l1<char>(min_short, 49152));
+}
+
 EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_11(gemv_mapper_contiguity<0>());
   CALL_SUBTEST_11(bfloat16_products_above_stack_limit<0>());
@@ -665,6 +783,7 @@ EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_6(gemv_small_cols_systematic<0>());
   CALL_SUBTEST_6(gemv_rowmajor_large_stride_varied_rows<0>());
   CALL_SUBTEST_6(product_extreme_aspect_ratios<0>());
+  CALL_SUBTEST_6(gemv_4k_stride_aliasing<0>());
 #if defined(__unix__) && \
     ((defined(EIGEN_VECTORIZE_AVX512) && EIGEN_USE_AVX512_GEMM_KERNELS) || defined(EIGEN_VECTORIZE_VSX))
   CALL_SUBTEST_6(gebp_guard_page_tail<float>());

@@ -151,6 +151,18 @@ struct gemv_segment_loader<Packet, Order, Mapper, true> {
   }
 };
 
+// Returns true when advancing by `stride` elements of Scalar, in either direction, moves more than `l1` bytes or, with
+// `check_aliasing` on <= 32 KiB L1D caches (at most 8 ways at 4 KiB/way), by a non-zero multiple of 4 KiB, which stays
+// in the same set. An unknown (non-positive) `l1` counts as a conflict.
+template <typename Scalar, typename Index>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool gemv_stride_conflicts_l1(Index stride, std::ptrdiff_t l1,
+                                                                    bool check_aliasing = true) {
+  const std::make_unsigned_t<Index> distance = int_div::unsigned_abs(stride);
+  // Past this test, distance * sizeof(Scalar) <= l1 cannot wrap.
+  if (l1 <= 0 || distance > static_cast<std::size_t>(l1) / sizeof(Scalar)) return true;
+  return check_aliasing && l1 <= 32768 && distance != 0 && distance * sizeof(Scalar) % 4096 == 0;
+}
+
 /* Optimized col-major matrix * vector product:
  * This algorithm processes the matrix per vertical panels,
  * which are then processed horizontally per chunk of 8*PacketSize x 1 vertical segments.
@@ -405,10 +417,11 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
 
   // Choose block_cols so that one column slice of the LHS roughly fits in L1.
   // When it does not, fall back to a smaller batch to keep cache pressure down.
+  // A slice of exactly l1 bytes counts as too long, hence l1 - 1.
   std::ptrdiff_t l1, l2, l3;
   manage_caching_sizes(GetAction, &l1, &l2, &l3);
-  const Index block_cols =
-      cols < 128 ? cols : (lhsStride * Index(sizeof(LhsScalar)) < Index(l1) ? Index(16) : Index(4));
+  const bool stride_conflicts = gemv_stride_conflicts_l1<LhsScalar>(lhsStride, l1 - 1, /*check_aliasing=*/false);
+  const Index block_cols = cols < 128 ? cols : (stride_conflicts ? Index(4) : Index(16));
   ResPacket palpha = pset1<ResPacket>(alpha);
   ResPacketHalf palpha_half = pset1<ResPacketHalf>(alpha);
   ResPacketQuarter palpha_quarter = pset1<ResPacketQuarter>(alpha);
@@ -572,9 +585,12 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, RowMajor, ConjugateLh
 
   // Disable the 8-row inner unroll once a single column slice no longer fits in L1; with very
   // large LHS strides each unrolled iteration evicts the previously-loaded rows from cache.
+  // So does a stride that aliases the rows on <= 32 KiB L1D caches, unless there are at most 8 rows, which fit the
+  // 8 ways. Rows shorter than two cache lines keep the unroll too.
   std::ptrdiff_t l1, l2, l3;
   manage_caching_sizes(GetAction, &l1, &l2, &l3);
-  const Index n8 = lhs.stride() * Index(sizeof(LhsScalar)) > Index(l1) ? 0 : rows - 7;
+  const bool check_aliasing = rows > 8 && static_cast<std::size_t>(cols) * sizeof(LhsScalar) >= 128;
+  const Index n8 = gemv_stride_conflicts_l1<LhsScalar>(lhs.stride(), l1, check_aliasing) ? 0 : rows - 7;
   const Index n4 = rows - 3;
   const Index n2 = rows - 1;
 
@@ -909,7 +925,7 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, RowMajor, ConjugateLh
   // large LHS strides each unrolled iteration evicts the previously-loaded rows from cache.
   std::ptrdiff_t l1, l2, l3;
   manage_caching_sizes(GetAction, &l1, &l2, &l3);
-  const Index n8 = lhs.stride() * Index(sizeof(LhsScalar)) > Index(l1) ? 0 : rows - 7;
+  const Index n8 = gemv_stride_conflicts_l1<LhsScalar>(lhs.stride(), l1, /*check_aliasing=*/false) ? 0 : rows - 7;
   const Index n4 = rows - 3;
   const Index n2 = rows - 1;
 
