@@ -429,7 +429,11 @@ void eigensolver_subnormal_scale() {
     // Scalar products: ARMv7 NEON flushes subnormals in every mode.
     const MatrixType A = normalA.unaryExpr([scale](const Scalar& x) { return Scalar(x * scale); });
     const EigenSolver<MatrixType> reference(normalA);
+    // The solver of a Ref is a separate instantiation, which the compiler may contract, and so round, differently.
+    MatrixType normalStorage = normalA;
+    const EigenSolver<Ref<MatrixType>> inPlaceReference(normalStorage);
     VERIFY_IS_EQUAL(reference.info(), Success);
+    VERIFY_IS_EQUAL(inPlaceReference.info(), Success);
     const long double wideScale = static_cast<long double>(scale);
     forEachFlushToZeroMode([&](FlushToZeroMode mode) {
       // The scaling recovers flushed coefficients of float and double only.
@@ -441,20 +445,26 @@ void eigensolver_subnormal_scale() {
       const auto V = eig.eigenvectors(), expectedV = reference.eigenvectors();
       const MatrixType D = eig.pseudoEigenvalueMatrix(), expectedD = reference.pseudoEigenvalueMatrix();
       const ScopedFlushToZero gradualChecks(FlushToZeroMode::None);
+      // Named before any `.template` call, or MSVC does not capture denorm.
+      const long double wideDenorm = static_cast<long double>(denorm);
       VERIFY_IS_EQUAL(eig.info(), Success);
       VERIFY_IS_EQUAL(valuesOnly.info(), Success);
       VERIFY_IS_EQUAL(inPlace.info(), Success);
       VERIFY_IS_APPROX(eig.pseudoEigenvectors(), reference.pseudoEigenvectors());
-      VERIFY_IS_APPROX(inPlace.pseudoEigenvectors(), reference.pseudoEigenvectors());
+      VERIFY_IS_APPROX(inPlace.pseudoEigenvectors(), inPlaceReference.pseudoEigenvectors());
       // The real view, because std::complex<half> does not convert to std::complex<float>.
       VERIFY_IS_APPROX(V.realView(), expectedV.realView());
       const WideMatrix errorD = D.template cast<long double>() - expectedD.template cast<long double>() * wideScale;
-      VERIFY(errorD.cwiseAbs().template maxCoeff<PropagateNaN>() <= static_cast<long double>(denorm));
+      VERIFY(errorD.cwiseAbs().template maxCoeff<PropagateNaN>() <= wideDenorm);
       const WideMatrix expected = reference.eigenvalues().realView().template cast<long double>() * wideScale;
-      for (const auto& lambda : {eig.eigenvalues(), valuesOnly.eigenvalues(), inPlace.eigenvalues()}) {
+      for (const auto& lambda : {eig.eigenvalues(), valuesOnly.eigenvalues()}) {
         const WideMatrix error = lambda.realView().template cast<long double>() - expected;
-        VERIFY(error.cwiseAbs().template maxCoeff<PropagateNaN>() <= static_cast<long double>(denorm));
+        VERIFY(error.cwiseAbs().template maxCoeff<PropagateNaN>() <= wideDenorm);
       }
+      const WideMatrix errorInPlace =
+          inPlace.eigenvalues().realView().template cast<long double>() -
+          inPlaceReference.eigenvalues().realView().template cast<long double>() * wideScale;
+      VERIFY(errorInPlace.cwiseAbs().template maxCoeff<PropagateNaN>() <= wideDenorm);
     });
   };
 
