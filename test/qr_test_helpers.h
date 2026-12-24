@@ -562,6 +562,32 @@ void qr_solve_after_restoring_gradual_underflow() {
   VERIFY_IS_EQUAL(x(0, 0), typename MatrixType::Scalar(1));
 }
 
+// The last pivot has magnitude min()/sqrt(2). Keep the cutoff below it: min()/sqrt(3) for column pivoting
+// and 3 min()/8 for full pivoting, which uses 3 eps times the largest entry.
+template <typename QRType>
+void qr_subnormal_pivot_after_restoring_gradual_underflow() {
+  using MatrixType = typename QRType::MatrixType;
+  using RealScalar = typename MatrixType::RealScalar;
+  using VectorType = Matrix<RealScalar, Dynamic, 1>;
+  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
+  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
+  const RealScalar m = (std::numeric_limits<RealScalar>::min)();
+  MatrixType a(3, 3);
+  const RealScalar first = m / NumTraits<RealScalar>::epsilon();
+  a << (std::is_same<QRType, FullPivHouseholderQR<MatrixType>>::value ? first / 8 : first), 0, 0, 0, 4 * m, 4 * m, 0,
+      4 * m, 3 * m;
+  QRType qr;
+  {
+    ScopedFlushToZero flush(FlushToZeroMode::Results);
+    if (!flush.isSupported()) return;
+    qr.compute(a);
+  }
+  qr.setThreshold(RealScalar(0));
+  VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(3));
+  VERIFY_IS_EQUAL(qr.rank(), Index(3));
+  VERIFY_IS_APPROX(VectorType(qr.solve(a.col(2))), VectorType::Unit(3, 2));
+}
+
 // A = denorm_min [3 2^m, 2; 4 2^m, 3] with m = digits / 2 - 2: the first column has norm 5 2^m denorm_min and
 // det(A) = 2^m denorm_min^2, so that r_11 = denorm_min / 5. Scaled, r_11 is above the absolute threshold for negligible
 // pivots and counts as a pivot, but scaled back it rounds to 0, and must leave nonzeroPivots() before any division.
@@ -603,6 +629,7 @@ void qr_subnormal_qr_tests(/*is_cod=*/std::false_type, /*is_complex=*/std::false
   qr_log_abs_determinant_of_scaled_matrices<QRType>();
   qr_solve_in_flush_to_zero_modes<QRType>();
   qr_solve_after_restoring_gradual_underflow<QRType>();
+  qr_subnormal_pivot_after_restoring_gradual_underflow<QRType>();
 }
 template <typename QRType>
 void qr_subnormal_qr_tests(/*is_cod=*/std::false_type, /*is_complex=*/std::true_type) {

@@ -72,8 +72,8 @@ class pivoted_qr_scaling {
   template <typename QRMatrix>
   bool apply(QRMatrix& qr, const RealScalar& absolute_threshold) {
     if (!(absolute_threshold < (std::numeric_limits<RealScalar>::min)())) return false;
-    m_reference = safe_scaling<RealScalar>::max_abs_component(qr);
-    m_factors = safe_scaling<RealScalar>::scale_in_place(qr, m_reference);
+    const RealScalar reference = safe_scaling<RealScalar>::max_abs_component(qr);
+    m_factors = safe_scaling<RealScalar>::scale_in_place(qr, reference);
     return active();
   }
 
@@ -91,16 +91,16 @@ class pivoted_qr_scaling {
     if (!(reference > RealScalar(0) &&
           NumTraits<RealScalar>::epsilon() * reference < (std::numeric_limits<RealScalar>::min)()))
       return false;
-    m_reference = reference;
     auto upper = x.template triangularView<Upper>();
-    m_factors = safe_scaling<RealScalar>::scale_to(upper, x, m_reference);
+    m_factors = safe_scaling<RealScalar>::scale_to(upper, x, reference);
     return active();
   }
 
   template <typename Block>
   void undo_upper(Block&& x) const {
     if (!active()) return;
-    safe_scaling<RealScalar>::unscale_to(x.template triangularView<Upper>(), x, m_reference, m_factors);
+    using Scalar = typename std::decay<Block>::type::Scalar;
+    undo_upper_impl(x, use_subnormal_preserving_scaling<RealScalar, Scalar>());
   }
 
   template <typename QRMatrix>
@@ -108,7 +108,7 @@ class pivoted_qr_scaling {
     if (!active()) return;
     undo_upper(qr.topRows(qr.diagonalSize()));
     Matrix<RealScalar, 1, 1> pivot(maxpivot);
-    safe_scaling<RealScalar>::unscale_in_place(pivot, m_reference, m_factors);
+    undo_upper(pivot);
     maxpivot = pivot(0);
     for (Index i = 0; i < nonzero_pivots; ++i) {
       const auto& diagonal = qr.coeff(i, i);
@@ -122,9 +122,19 @@ class pivoted_qr_scaling {
   }
 
  private:
+  template <typename Block>
+  void undo_upper_impl(Block& x, true_type) const {
+    // A later pivot can be subnormal even when the largest input exceeds the recovery cutoff.
+    x.template triangularView<Upper>() = x.unaryExpr(scale_by_power_of_two_op<RealScalar>(m_factors.scale));
+  }
+
+  template <typename Block>
+  void undo_upper_impl(Block& x, false_type) const {
+    safe_scaling<RealScalar>::unscale_to(x.template triangularView<Upper>(), x, m_factors);
+  }
+
   bool active() const { return m_factors.scale != RealScalar(1) || m_factors.invScale != RealScalar(1); }
 
-  RealScalar m_reference = RealScalar(0);
   safe_scaling_factors<RealScalar> m_factors;
 };
 
