@@ -54,6 +54,14 @@ static_assert(has_nothrow_move<Hyperplane<double, Dynamic>>(), "Hyperplane shoul
 static_assert(has_nothrow_move<ParametrizedLine<double, Dynamic>>(), "ParametrizedLine should be nothrow movable");
 static_assert(has_nothrow_move<LLT<MatrixXd>>(), "LLT should be nothrow movable");
 
+// The user-provided copy constructor of Stride keeps what a defaulted one gives.
+static_assert(std::is_nothrow_copy_constructible<Stride<Dynamic, Dynamic>>::value, "Stride should be nothrow copyable");
+static_assert(std::is_nothrow_copy_constructible<Map<Matrix3d>>::value, "Map should be nothrow copyable");
+static_assert(std::is_nothrow_copy_constructible<Ref<VectorXd>>::value, "Ref should be nothrow copyable");
+constexpr Stride<Dynamic, Dynamic> stride_source(2, 3);
+constexpr Stride<Dynamic, Dynamic> stride_copy(stride_source);
+static_assert(stride_copy.outer() == 2 && stride_copy.inner() == 3, "Stride should be constexpr copyable");
+
 static_assert(std::is_move_constructible<SimplicialLLT<SparseMatrix<double>>>::value,
               "SimplicialLLT should be move constructible");
 static_assert(std::is_move_constructible<ConjugateGradient<SparseMatrix<double>, Lower | Upper>>::value,
