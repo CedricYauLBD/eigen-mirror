@@ -558,13 +558,11 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   auto x_neg_inf_value = pselect(y_is_odd_int, pnegate(x_pos_inf_value), x_pos_inf_value);
   result = pselect(x_abs_is_inf, pselect(x_is_negative, x_neg_inf_value, x_pos_inf_value), result);
 
-  // All cases of NaN inputs return NaN, except the two below. -ffast-math would drop pisnan, and merge these tests into
-  // max(|x|, |y|) <= inf, where the maximum may drop a NaN.
-  Packet x_is_not_nan = pcmp_le(x_abs, cst_inf);
-  Packet y_is_not_nan = pcmp_le(y_abs, cst_inf);
-  pbarrier(x_is_not_nan);
-  pbarrier(y_is_not_nan);
-  result = pselect(pand(x_is_not_nan, y_is_not_nan), result, padd(x, y));
+  // All cases of NaN inputs return NaN, except the two below. Only for NaN do the bits of |x| exceed those of infinity;
+  // with -ffast-math, floating-point comparisons may take any value for NaN.
+  const Packet any_is_nan =
+      psignbit(por(unary_pow::exponent_bits_sub(cst_inf, x_abs), unary_pow::exponent_bits_sub(cst_inf, y_abs)));
+  result = pselect(any_is_nan, padd(x, y), result);
 
   // * pow(base, 1) returns base.
   // * pow(base, +/-0) returns 1, regardless of base, even NaN.
