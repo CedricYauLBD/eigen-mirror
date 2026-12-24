@@ -321,15 +321,19 @@ class dense_product_base<Lhs, Rhs, Option, InnerProduct>
   }
 };
 
-// The part, Upper or Lower, that holds the product of two dense triangular views of that part; 0 for other products.
+// The part, Upper or Lower, that holds the product of two dense triangular views of that part with the same scalar
+// type; 0 for other products.
 template <typename Lhs, typename Rhs>
 struct triangular_product_side : std::integral_constant<unsigned int, 0> {};
 template <typename LhsMatrix, unsigned int LhsMode, typename RhsMatrix, unsigned int RhsMode>
 struct triangular_product_side<TriangularView<LhsMatrix, LhsMode>, TriangularView<RhsMatrix, RhsMode>>
-    : std::integral_constant<unsigned int, std::is_same<typename traits<LhsMatrix>::StorageKind, Dense>::value &&
-                                                   std::is_same<typename traits<RhsMatrix>::StorageKind, Dense>::value
-                                               ? (LhsMode& RhsMode&(Upper | Lower))
-                                               : 0> {};
+    : std::integral_constant<
+          unsigned int,
+          std::is_same<typename traits<LhsMatrix>::StorageKind, Dense>::value &&
+                  std::is_same<typename traits<RhsMatrix>::StorageKind, Dense>::value &&
+                  std::is_same<typename traits<LhsMatrix>::Scalar, typename traits<RhsMatrix>::Scalar>::value
+              ? (LhsMode& RhsMode&(Upper | Lower))
+              : 0> {};
 
 /** \internal
  * Adds the solves of a triangular matrix to the product of two triangular views of the same part. The operators that
@@ -383,10 +387,16 @@ class triangular_product_base : public dense_product_base<Lhs, Rhs, Option> {
   EIGEN_DEVICE_FUNC static void solveFactorInPlace(const Factor& factor, const MatrixBase<Other>& b) {
     factor.template solveInPlace<Side>(b);
   }
-  // A factor that is itself such a product, as the operators for chains of views build it.
+  // A factor that is itself such a product. The operators for chains of views build it with a const product, and
+  // triangularView() of a non-const product without.
   template <int Side, typename Lhs2, typename Rhs2, int Option2, typename Other>
   EIGEN_DEVICE_FUNC static std::enable_if_t<triangular_product_side<Lhs2, Rhs2>::value == UpLo> solveFactorInPlace(
       const TriangularView<const Product<Lhs2, Rhs2, Option2>, UpLo>& factor, const MatrixBase<Other>& b) {
+    factor.nestedExpression().template solveInPlace<Side>(b);
+  }
+  template <int Side, typename Lhs2, typename Rhs2, int Option2, typename Other>
+  EIGEN_DEVICE_FUNC static std::enable_if_t<triangular_product_side<Lhs2, Rhs2>::value == UpLo> solveFactorInPlace(
+      const TriangularView<Product<Lhs2, Rhs2, Option2>, UpLo>& factor, const MatrixBase<Other>& b) {
     factor.nestedExpression().template solveInPlace<Side>(b);
   }
 };
