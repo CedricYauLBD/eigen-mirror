@@ -254,6 +254,35 @@ void selfadjoint_direct_operands_no_malloc() {
   y.noalias() += a.template selfadjointView<Upper>() * v;
 }
 
+// Triangular and selfadjoint products with an operand that has one column (row, on the left) only at run time read
+// unit-stride operands in place, like those with a vector operand. The blocked kernels would allocate their panels.
+template <typename Scalar>
+void one_column_view_products_no_malloc() {
+  // Column-major whatever the default, so that the columns are contiguous and need no temporary.
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RowMat = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
+  Eigen::internal::set_is_malloc_allowed(true);
+  Mat a = Mat::Random(32, 32), x = Mat::Random(32, 1), y = Mat::Zero(32, 1);
+  RowMat ra = a, w = RowMat::Random(1, 32), z = RowMat::Zero(1, 32);
+  // Other factors need a temporary, which is on the heap with the stack limit of 0 used here.
+  const Scalar s(-1);
+  Eigen::internal::set_is_malloc_allowed(false);
+  y.noalias() = a.template triangularView<Lower>() * x;
+  y.noalias() += ra.template triangularView<UnitUpper>() * x;
+  y.noalias() += (s * a).adjoint().template triangularView<UnitLower>() * x;
+  // A factor of -1 outside the product and on the vector.
+  y.noalias() -= a.template triangularView<Lower>() * x;
+  y.noalias() -= a.template triangularView<UnitLower>() * x;
+  y.noalias() += a.template triangularView<Lower>() * (-x);
+  y.noalias() += a.template selfadjointView<Lower>() * x;
+  y.noalias() += ra.template selfadjointView<Upper>() * x;
+  y.noalias() -= a.template selfadjointView<Lower>() * x;
+  z.noalias() = w * a.template triangularView<Upper>();
+  z.noalias() += w * ra.template triangularView<UnitLower>();
+  z.noalias() += w * a.template selfadjointView<Lower>();
+  z.noalias() += w * ra.template selfadjointView<Upper>();
+}
+
 // x = lu.solve(b) permutes b straight into x, with no temporary for P * b.
 template <typename Scalar>
 void partial_piv_lu_solve_no_malloc() {
@@ -418,6 +447,9 @@ EIGEN_DECLARE_TEST(nomalloc) {
   CALL_SUBTEST_12(selfadjoint_direct_operands_no_malloc<double>());
   CALL_SUBTEST_12(selfadjoint_direct_operands_no_malloc<std::complex<float>>());
   CALL_SUBTEST_12(selfadjoint_direct_operands_no_malloc<std::complex<double>>());
+  CALL_SUBTEST_17(one_column_view_products_no_malloc<float>());
+  CALL_SUBTEST_17(one_column_view_products_no_malloc<double>());
+  CALL_SUBTEST_17(one_column_view_products_no_malloc<std::complex<double>>());
   CALL_SUBTEST_11(is_orthogonal_no_malloc<float>());
   CALL_SUBTEST_11(is_orthogonal_no_malloc<double>());
   CALL_SUBTEST_11(is_orthogonal_no_malloc<std::complex<float>>());
