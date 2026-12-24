@@ -327,7 +327,8 @@ class LDLT : public SolverBase<LDLT<MatrixType_, UpLo_> > {
    * \returns \c Success if computation was successful,
    *          \c NumericalIssue if the factorization failed: a pivot is not finite, or is zero above a
    *          non-zero column. In exact arithmetic only an indefinite matrix has the latter, but rounding
-   *          errors can give it to a singular semidefinite matrix too.
+   *          errors can give it to a singular semidefinite matrix too. Also \c NumericalIssue after a failed
+   *          rankUpdate(), which lists its own cases.
    */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "LDLT is not initialized.");
@@ -573,6 +574,7 @@ struct ldlt_inplace<Lower> {
   // original matrix is not of full rank.
   // Here only rank-1 updates are implemented, to reduce the
   // requirement for intermediate storage and improve accuracy
+  // Returns false on breakdown, which leaves the columns after the failing one as they were.
   template <typename MatrixType, typename WDerived>
   static bool updateInPlace(MatrixType& mat, MatrixBase<WDerived>& w,
                             const typename MatrixType::RealScalar& sigma = 1) {
@@ -596,20 +598,33 @@ struct ldlt_inplace<Lower> {
       RealScalar swj2 = sigma * numext::abs2(wj);
       RealScalar gamma = dj * alpha + swj2;
 
+      // w is scratch, so this can precede the breakdown test. The test must read the stored residue: a second
+      // evaluation of w - wj l can round differently, for example when one of the two is contracted into an FMA.
+      Index rs = size - j - 1;
+      w.tail(rs) -= wj * mat.col(j).tail(rs);
+
       // A zero contribution leaves both quantities unchanged, but spelling that out as an addition of swj2/alpha and
       // swj2/dj evaluates 0/0 when alpha or the pivot is zero. The resulting NaN reaches the termination test above
       // on the next iteration, which reads it as a low-rank signal and abandons the remainder of the update. Skip the
       // no-op instead. A zero pivot with a nonzero contribution still yields an infinite alpha, so genuine low-rank
       // termination is unaffected.
       if (!numext::is_exactly_zero(swj2)) {
+        // With l the old column and w' the updated w, the column below the new pivot d' = dj + swj2/alpha is
+        // d' l + (sigma conj(wj)/alpha) w' (Gill, Golub, Murray and Saunders, 1974, method C1). If the update cancels
+        // a pivot and w' != 0, this pivot order has no factorization. -ffinite-math-only may drop isfinite tests.
+        const RealScalar pivot = dj + swj2 / alpha;
+        if (!(numext::isfinite)(pivot)) return false;
+        const bool cancelled =
+            !numext::is_exactly_zero(dj) && (numext::is_exactly_zero(pivot) || numext::is_exactly_zero(gamma));
+        if (cancelled && (w.tail(rs).array() != Scalar(0)).any()) return false;
         mat.coeffRef(j, j) += swj2 / alpha;
         alpha += swj2 / dj;
       }
 
       // Update the terms of L
-      Index rs = size - j - 1;
-      w.tail(rs) -= wj * mat.col(j).tail(rs);
       if (!numext::is_exactly_zero(gamma)) mat.col(j).tail(rs) += (sigma * numext::conj(wj) / gamma) * w.tail(rs);
+      // An infinite alpha ends the loop with the rest of w unread; a NaN or Inf in it has reached this column.
+      if (!(numext::isfinite)(alpha) && !mat.col(j).tail(rs).allFinite()) return false;
     }
     return true;
   }
@@ -695,11 +710,25 @@ LDLT<MatrixType, UpLo_>& LDLT<MatrixType, UpLo_>::compute(const EigenBase<InputT
 /** Update the LDLT decomposition: given a decomposition of \f$ A = P^TLDL^*P \f$, efficiently compute the
  * decomposition of \f$ A + \sigma w w^* \f$.
  *
- * If \c *this holds no factorization yet, A is taken to be zero and the decomposition is built from scratch; info()
- * then reports \c Success. An update applied to an existing factorization leaves info() unchanged, so a
+ * If \c *this holds no factorization yet, A is taken to be zero and the decomposition is built from scratch, with
+ * info() starting at \c Success. A successful update of an existing factorization leaves info() unchanged, so a
  * \c NumericalIssue already reported for that factorization stands until compute() replaces it or setZero() discards
  * it. LLT::rankUpdate() differs on both counts: it requires an existing factorization and re-reports the status on
  * every call.
+ *
+ * The update fails, and info() returns \c NumericalIssue, if a new pivot is not finite, if the update cancels a
+ * non-zero pivot to zero above a non-zero column, or if a NaN or infinity reaches L after a zero pivot. A failed update
+ * stops early, and \c *this then represents neither \f$ A \f$ nor \f$ A + \sigma w w^* \f$: call compute(), or
+ * setZero() to build from scratch.
+ *
+ * \warning An update keeps the pivot order of \c *this and tests for exact cancellation only, which limits downdates
+ * (\f$ \sigma < 0 \f$):
+ * - A downdate that lowers the rank often reports \c NumericalIssue because rounding leaves a non-zero residue in
+ *   the column, although \f$ A + \sigma w w^* \f$ has a factorization, which compute() usually finds.
+ * - \c Success does not bound the error: a pivot that nearly cancels is not detected, and can make the error
+ *   arbitrarily large.
+ * - A zero pivot above a non-zero column is not reported if the pivot was zero before the update and the new one
+ *   underflows to zero.
  *
  * \note rcond(), isPositive() and isNegative() are not maintained across rank updates. rcond() keeps using the L1
  * norm recorded by the last compute(), which is zero when there was none, and the definiteness flags are assigned
@@ -727,11 +756,11 @@ LDLT<MatrixType, UpLo_>& LDLT<MatrixType, UpLo_>::rankUpdate(
     m_temporary.resize(size);
     m_sign = sigma >= 0 ? internal::PositiveSemiDef : internal::NegativeSemiDef;
     m_isInitialized = true;
-    // Assigned here rather than after the branch: updating an existing factorization keeps the status it already has.
+    // Assigned here rather than after the branch: a successful update keeps the status of an existing factorization.
     m_info = Success;
   }
 
-  internal::ldlt_inplace<UpLo>::update(m_matrix, m_transpositions, m_temporary, w, sigma);
+  if (!internal::ldlt_inplace<UpLo>::update(m_matrix, m_transpositions, m_temporary, w, sigma)) m_info = NumericalIssue;
 
   return *this;
 }

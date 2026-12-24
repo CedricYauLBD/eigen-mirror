@@ -1033,6 +1033,187 @@ void cholesky_ldlt_rankupdate_zero_components(const MatrixType& m) {
   }
 }
 
+// i for complex scalars, so that the conjugations matter, and 1 for real ones.
+template <typename Scalar, std::enable_if_t<!NumTraits<Scalar>::IsComplex, int> = 0>
+Scalar ldlt_test_phase() {
+  return Scalar(1);
+}
+template <typename Scalar, std::enable_if_t<NumTraits<Scalar>::IsComplex, int> = 0>
+Scalar ldlt_test_phase() {
+  return Scalar(0, 1);
+}
+
+// A = A^* has an LDL^* factorization without pivoting, and A - w w^* has none: the update cancels pivot j above a
+// non-zero column. All arithmetic is exact.
+template <typename MatrixType, int UpLo, typename VectorType>
+void check_ldlt_rankupdate_breakdown(const MatrixType& A, const VectorType& w, Index j) {
+  using RealScalar = typename MatrixType::RealScalar;
+  const Index n = A.rows();
+
+  LDLT<MatrixType, UpLo> ldlt(A);
+  VERIFY(ldlt.info() == Success);
+  const MatrixType before = ldlt.matrixLDLT();
+  ldlt.rankUpdate(w, RealScalar(-1));
+  VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+  VERIFY(ldlt.matrixLDLT().allFinite());
+  VERIFY_IS_CWISE_EQUAL(ldlt.matrixLDLT().bottomRightCorner(n - j, n - j), before.bottomRightCorner(n - j, n - j));
+
+  // A later update keeps the failure; compute() and setZero() discard it.
+  const VectorType e = VectorType::Unit(n, n - 1);
+  ldlt.rankUpdate(e, RealScalar(1));
+  VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+  ldlt.compute(A);
+  check_ldlt_rankupdate(ldlt, e, RealScalar(1), MatrixType(A + e * e.adjoint()));
+  ldlt.compute(A);
+  ldlt.rankUpdate(w, RealScalar(-1));
+  VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+  ldlt.setZero();
+  check_ldlt_rankupdate(ldlt, e, RealScalar(1), MatrixType(e * e.adjoint()));
+  VERIFY_IS_CWISE_EQUAL(ldlt.reconstructedMatrix(), MatrixType(e * e.adjoint()));
+}
+
+// A - w w^* cancels a pivot whose column vanishes with it, so the semidefinite result has a factorization.
+template <typename MatrixType, int UpLo, typename VectorType>
+void check_ldlt_rankupdate_semidefinite(const MatrixType& A, const VectorType& w) {
+  using RealScalar = typename MatrixType::RealScalar;
+  LDLT<MatrixType, UpLo> ldlt(A);
+  check_ldlt_rankupdate(ldlt, w, RealScalar(-1), MatrixType(A - w * w.adjoint()));
+}
+
+template <typename MatrixType, int UpLo>
+void cholesky_ldlt_rankupdate_breakdown(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  const Scalar i = ldlt_test_phase<Scalar>();
+  const MatrixType identity = MatrixType::Identity(n, n);
+
+  // The first pivot cancels.
+  VectorType w = VectorType::Zero(n);
+  w(0) = i;
+  w(n - 1) = Scalar(1);
+  check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(identity, w, 0);
+
+  // A dense L: the column below the cancelled pivot vanishes for w = (2i, i^2), and not for w = (2i, 2 i^2).
+  MatrixType A = identity;
+  A(0, 0) = Scalar(4);
+  A(1, 1) = Scalar(2);
+  A(1, 0) = Scalar(2) * i;
+  A(0, 1) = numext::conj(A(1, 0));
+  w.setZero();
+  w(0) = Scalar(2) * i;
+  w(1) = i * i;
+  check_ldlt_rankupdate_semidefinite<MatrixType, UpLo>(A, w);
+  {
+    LDLT<MatrixType, UpLo> ldlt(A);
+    ldlt.rankUpdate(w, RealScalar(-1));
+    VERIFY_IS_CWISE_EQUAL(ldlt.reconstructedMatrix(), MatrixType(A - w * w.adjoint()));
+  }
+  w(1) = Scalar(2) * i * i;
+  check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 0);
+
+  // Four entries of modulus 1/2 give alpha = 3/4, 1/2, 1/4, 0, so the fourth of their pivots cancels, after three
+  // ordinary steps. Without a later entry, A - w w^* is semidefinite.
+  if (n >= 5) {
+    const Index p = (n - 5) / 2;
+    w.setZero();
+    w.template segment<4>(p) << Scalar(0.5), Scalar(0.5) * i, -Scalar(0.5), -Scalar(0.5) * i;
+    check_ldlt_rankupdate_semidefinite<MatrixType, UpLo>(identity, w);
+    w(n - 1) = Scalar(1);
+    check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(identity, w, p + 3);
+  }
+
+  // A zero pivot of a low-rank matrix that the update makes non-zero is not a breakdown.
+  {
+    MatrixType B = MatrixType::Zero(n, n);
+    B(0, 0) = Scalar(1);
+    const VectorType ones = VectorType::Ones(n);
+    LDLT<MatrixType, UpLo> ldlt(B);
+    check_ldlt_rankupdate(ldlt, ones, RealScalar(1), MatrixType(B + ones * ones.adjoint()));
+  }
+
+  // A zero pivot ends the update before the rest of w is read; a NaN or Inf there must still be reported.
+  for (RealScalar bad : {std::numeric_limits<RealScalar>::infinity(), std::numeric_limits<RealScalar>::quiet_NaN()}) {
+    w.setZero();
+    w(0) = Scalar(1);
+    w(n - 1) = Scalar(bad);
+    LDLT<MatrixType, UpLo> from_scratch(n);
+    from_scratch.rankUpdate(w, RealScalar(1));
+    VERIFY_IS_EQUAL(from_scratch.info(), NumericalIssue);
+
+    if (n >= 3) {
+      MatrixType B = MatrixType::Zero(n, n);
+      B(0, 0) = Scalar(1);
+      w(0) = Scalar(0);
+      w(1) = Scalar(1);
+      LDLT<MatrixType, UpLo> ldlt(B);
+      ldlt.rankUpdate(w, RealScalar(1));
+      VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+    }
+  }
+
+  // |w_0|^2 overflows, or w is NaN: D would not be finite.
+  for (RealScalar bad : {(std::numeric_limits<RealScalar>::max)(), std::numeric_limits<RealScalar>::quiet_NaN()}) {
+    w = Scalar(bad) * VectorType::Unit(n, 0);
+    LDLT<MatrixType, UpLo> ldlt(identity);
+    ldlt.rankUpdate(w, RealScalar(1));
+    VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+    VERIFY(ldlt.vectorD().allFinite());
+
+    LDLT<MatrixType, UpLo> from_scratch(n);
+    from_scratch.rankUpdate(w, RealScalar(1));
+    VERIFY_IS_EQUAL(from_scratch.info(), NumericalIssue);
+    VERIFY(from_scratch.vectorD().allFinite());
+  }
+}
+
+// Cancellations that only one of the two tests sees, and an underflowing zero pivot that neither reports.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_rounded_cancellation() {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  MatrixType A = MatrixType::Identity(3, 3);
+  VectorType w = VectorType::Zero(3);
+
+  // alpha = 3/4 after the first step. With u the smallest subnormal, d = 2u and |w_1|^2 = 2u give
+  // gamma = fl(3u/2) - 2u = 0, fused or not, and a new pivot 2u - fl(8u/3) = -u != 0. The diagonal is kept
+  // decreasing, so that compute() does not pivot.
+  const RealScalar u = std::numeric_limits<RealScalar>::denorm_min();
+  A(1, 1) = Scalar(RealScalar(2) * u);
+  A(2, 2) = Scalar(0);
+  w << Scalar(RealScalar(0.5)), Scalar(numext::sqrt(RealScalar(2) * u)), Scalar(1);
+  check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+
+  // The new pivot d - s / alpha rounds to zero while d alpha - s does not (values for double).
+  EIGEN_IF_CONSTEXPR ((internal::is_same<RealScalar, double>::value)) {
+    A(1, 1) = Scalar(RealScalar(0.75));
+    A(2, 2) = Scalar(RealScalar(0.5));
+    w << Scalar(RealScalar(0.61)), Scalar(RealScalar(0.68623975402187243)), Scalar(1);
+    check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+  }
+
+  // A pivot that was zero and whose update underflows is not a cancellation; this pins the documented limit.
+  A.setZero();
+  A(0, 0) = Scalar(1);
+  w << Scalar(2), Scalar(numext::sqrt(u)), Scalar(1);
+  LDLT<MatrixType, UpLo> ldlt(A);
+  ldlt.rankUpdate(w, RealScalar(1));
+  VERIFY_IS_EQUAL(ldlt.info(), Success);
+}
+
+template <typename MatrixType>
+void cholesky_ldlt_rankupdate_rounded_cancellation() {
+  check_ldlt_rankupdate_rounded_cancellation<MatrixType, Lower>();
+  check_ldlt_rankupdate_rounded_cancellation<MatrixType, Upper>();
+}
+
+template <typename MatrixType>
+void cholesky_ldlt_rankupdate_breakdown(const MatrixType& m) {
+  cholesky_ldlt_rankupdate_breakdown<MatrixType, Lower>(m.rows());
+  cholesky_ldlt_rankupdate_breakdown<MatrixType, Upper>(m.rows());
+}
+
 // A = Q D Q^*, with Q unitary and D real, is Hermitian with det(A) = prod(D_ii).
 // Drawing the |D_ii| from an annulus keeps A well conditioned and log|det(A)| away from zero.
 template <typename MatrixType>
@@ -1310,6 +1491,16 @@ EIGEN_DECLARE_TEST(cholesky) {
     CALL_SUBTEST_4(cholesky_ldlt_rankupdate_zero_components(Matrix3f()));
     CALL_SUBTEST_5(cholesky_ldlt_rankupdate_zero_components(Matrix4d()));
 
+    CALL_SUBTEST_3(cholesky_ldlt_rankupdate_breakdown(Matrix2d()));
+    CALL_SUBTEST_3(cholesky_ldlt_rankupdate_breakdown(Matrix2cd()));
+    CALL_SUBTEST_4(cholesky_ldlt_rankupdate_breakdown(Matrix<float, 6, 6>()));
+    CALL_SUBTEST_5(cholesky_ldlt_rankupdate_breakdown(Matrix<double, 6, 6>()));
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_breakdown(Matrix<std::complex<double>, 5, 5>()));
+    CALL_SUBTEST_3(cholesky_ldlt_rankupdate_rounded_cancellation<Matrix3d>());
+    CALL_SUBTEST_4(cholesky_ldlt_rankupdate_rounded_cancellation<Matrix3f>());
+    CALL_SUBTEST_2(cholesky_ldlt_rankupdate_rounded_cancellation<MatrixXd>());
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_rounded_cancellation<Matrix3cd>());
+
     s = internal::random<int>(1, EIGEN_TEST_MAX_SIZE);
     CALL_SUBTEST_2(cholesky(MatrixXd(s, s)));
     TEST_SET_BUT_UNUSED_VARIABLE(s);
@@ -1332,6 +1523,16 @@ EIGEN_DECLARE_TEST(cholesky) {
     CALL_SUBTEST_2(cholesky_ldlt_rankupdate_zero_components(MatrixXd(s, s)));
     CALL_SUBTEST_6(cholesky_ldlt_rankupdate_zero_components(MatrixXcd(s, s)));
     TEST_SET_BUT_UNUSED_VARIABLE(s);
+
+    s = internal::random<int>(2, EIGEN_TEST_MAX_SIZE / 8);
+    CALL_SUBTEST_2(cholesky_ldlt_rankupdate_breakdown(MatrixXd(s, s)));
+    CALL_SUBTEST_4(cholesky_ldlt_rankupdate_breakdown(MatrixXf(s, s)));
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_breakdown(MatrixXcd(s, s)));
+    TEST_SET_BUT_UNUSED_VARIABLE(s);
+    CALL_SUBTEST_2(cholesky_ldlt_rankupdate_breakdown(MatrixXd(17, 17)));
+    CALL_SUBTEST_2(cholesky_ldlt_rankupdate_breakdown(Matrix<double, Dynamic, Dynamic, RowMajor>(7, 7)));
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_breakdown(Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>(7, 7)));
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_breakdown(MatrixXcd(17, 17)));
 
     // Bounded so that the determinant itself, not just its logarithm, stays in range.
     s = internal::random<int>(1, 30);
