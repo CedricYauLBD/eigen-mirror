@@ -566,8 +566,9 @@ void pow_subnormal_base_test() {
   pow_accuracy_test(x, y);
 }
 
-// In the first three cases 2^y rounds to an odd multiple of denorm_min. Rounding the significand to
-// double before scaling instead gives an even multiple. References computed with 192-bit MPFR.
+// In the first four cases 2^y rounds to an odd multiple of denorm_min. Rounding the significand to
+// double before scaling instead gives an even multiple, and so does dropping the error of the kernel's
+// first rounded sum in the fourth case. References computed with 192-bit MPFR.
 template <typename = void>
 void pow_subnormal_result_test() {
   if (!internal::packet_traits<double>::HasPow || packet_path_flushes_subnormals<double>()) return;
@@ -576,6 +577,7 @@ void pow_subnormal_result_test() {
   const double cases[][2] = {{-1022.0000000000034, 4503599627359849.0 * tiny},
                              {-1022.029296875, 4413067155839763.0 * tiny},
                              {-1022.1279296875, 4121441134003555.0 * tiny},
+                             {-1023.0119236409664, 2233265748775599.0 * tiny},
                              {-1022, (std::numeric_limits<double>::min)()},
                              {-1074, tiny},
                              {-1075, 0}};

@@ -603,6 +603,24 @@ void verify_pow_fastmath() {
   }
 }
 
+// A subnormal result is rounded once: 2^y = 2233265748775598.56 denorm_min, and reassociating the last sums of the
+// kernel gives ...598. The aligned arrays keep every lane in a packet, since std::pow may flush the result to zero.
+void verify_pow_subnormal_result_fastmath() {
+  if (!Eigen::internal::packet_traits<double>::HasPow) return;
+  using Bits = Eigen::numext::uint64_t;
+  constexpr Index n = 4 * Eigen::internal::packet_traits<double>::size;
+  EIGEN_ALIGN_MAX double x[n], y[n], output[n];
+  Bits expected_bits[n];
+  for (Index i = 0; i < n; ++i) {
+    const bool is_subnormal = i % 3 == 0;
+    x[i] = 2;
+    y[i] = is_subnormal ? -1023.0119236409664 : 3;
+    expected_bits[i] = is_subnormal ? Bits(2233265748775599) : Eigen::numext::bit_cast<Bits>(8.0);
+  }
+  array_pow(x, y, output, n);
+  for (Index i = 0; i < n; ++i) VERIFY_IS_EQUAL(Eigen::numext::bit_cast<Bits>(output[i]), expected_bits[i]);
+}
+
 EIGEN_DECLARE_TEST(packetmath_fastmath) {
   CALL_SUBTEST(verify_binary_sign_fastmath<float>());
   CALL_SUBTEST(verify_binary_sign_fastmath<double>());
@@ -618,6 +636,7 @@ EIGEN_DECLARE_TEST(packetmath_fastmath) {
   CALL_SUBTEST(verify_sqrt_rsqrt_finite_array());
   CALL_SUBTEST(verify_pow_fastmath<float>());
   CALL_SUBTEST(verify_pow_fastmath<double>());
+  CALL_SUBTEST(verify_pow_subnormal_result_fastmath());
 
 #if defined(EIGEN_VECTORIZE_AVX512)
   CALL_SUBTEST((verify_sqrt_special_lanes<float, Eigen::internal::Packet16f>()));

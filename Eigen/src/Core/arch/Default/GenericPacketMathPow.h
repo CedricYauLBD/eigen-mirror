@@ -228,10 +228,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_polynomial(const Packet& x, con
 template <bool Clamp, typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_scale(const Packet& x, const Packet& n, Packet shifted) {
 #ifdef EIGEN_VECTORIZE_AVX512
-  // Use the dedicated scale instruction.
-  EIGEN_UNUSED_VARIABLE(shifted);
-  return pldexp_fast(x, n);
-#else
+  // For Packet8d alone, pldexp_fast is a single vscalef.
+  EIGEN_IF_CONSTEXPR (std::is_same<Packet, Packet8d>::value) return pldexp_fast(x, n);
+#endif
   EIGEN_UNUSED_VARIABLE(n);
   EIGEN_IF_CONSTEXPR (Clamp) {
     const Packet lower = pset1<Packet>(6755399441055744.0);
@@ -239,7 +238,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_scale(const Packet& x, const Pa
     shifted = pmin(pmax(shifted, lower), upper);
   }
   return pmul(x, unary_pow::exponent_bits_shift_left(shifted));
-#endif
 }
 
 // x^y for normal x > 0, both floats held in double. The logarithm error is amplified by at most
@@ -390,7 +388,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   const Packet bias = pand(under, unary_pow::exponent_bits_shift_left(bits));
   Packet sum = padd(bias, g_hi);
   pbarrier(sum);
-  Packet rounded = padd(sum, padd(g_lo, pow_tail(sum, bias, g_hi)));
+  Packet tail = padd(g_lo, pow_tail(sum, bias, g_hi));
+  pbarrier(tail);  // -ffast-math would add g_lo to sum first and round twice.
+  Packet rounded = padd(sum, tail);
   pbarrier(rounded);
   // The scaled bias is the smallest normal. Subtract its bits to avoid subnormal arithmetic.
   return unary_pow::exponent_bits_sub(pldexp(rounded, n),
