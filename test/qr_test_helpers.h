@@ -14,8 +14,9 @@ void qr_configure_blocking(RandColPivHouseholderQR<MatrixType>& qr) {
   qr.setBlockSize(4).setSeed(0x5ca1e);
 }
 
-// The randomized QR takes its blocked path, with at least two panels, for 0 < b <= min(rows, cols) / 2, and its
-// unblocked path otherwise, so that a block size drawn from [0, min(rows, cols)] takes each about half of the time.
+// The randomized QR takes its blocked path, with at least two panels, for 0 < b <= m / 2, m = min(rows, cols), and its
+// unblocked path otherwise: a block size drawn from [0, m] is blocked with probability floor(m / 2) / (m + 1), about
+// 40% for the sizes of these tests.
 template <typename QRType>
 void qr_randomize_block_size(QRType&, Index, Index) {}
 template <typename MatrixType>
@@ -584,8 +585,8 @@ void qr_pivot_unscaled_to_zero() {
   VERIFY(MatrixType(qr.solve(a.col(0))).allFinite());
 }
 
-// The complete orthogonal decompositions forward rank() and logAbsDeterminant() to their QR, and their matrixQR() is
-// not R. Complex scalars change only the component magnitudes in the scaling and the conjugation in the solves.
+// The complete orthogonal decompositions take rank() and logAbsDeterminant() from their QR, and have no matrixQR().
+// Complex scalars change only the component magnitudes in the scaling and the conjugation in the solves.
 template <typename QRType>
 void qr_subnormal_real_tests(/*is_complex=*/std::false_type) {
   qr_zero_matrix<QRType>();
