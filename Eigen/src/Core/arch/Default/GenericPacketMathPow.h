@@ -199,7 +199,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pcbrt_double(const Pa
 
 // pow(x, y) = 2^(y log2(x)) for x = 2^e m with m in [sqrt(1/2), sqrt(2)). With r = (m - 1) / (m + 1) and t = r^2,
 //   log2(m) = 2 atanh(r) / ln(2) = r L(t),  0 <= t <= (3 - 2 sqrt(2))^2.
-// The polynomials are minimax fits by Sollya 8.0 with prec = 200, T = [1b-60; (3 - 2 * sqrt(2))^2], E = [-1/2; 1/2]:
+// Except for 2^f in float, the polynomials are minimax fits by Sollya 8.0 with prec = 200,
+// T = [1b-60; (3 - 2 * sqrt(2))^2] and E = [-1/2; 1/2]:
 //   L = fpminimax(2 * atanh(sqrt(x)) / (sqrt(x) * log(2)), n, formats, T, relative, floating);
 
 // Splits a normal double x > 0 into 2^e m with m in [sqrt(1/2), sqrt(2)).
@@ -247,10 +248,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_float_kernel(const Packet& x, c
   // n = 5, relative error 2.7e-14.
   constexpr double kLog2Even[] = {0.3199057328843109, 0.5770779423684187, 2.88539008177785};
   constexpr double kLog2Odd[] = {0.28289955656264054, 0.4122092517060287, 0.9617966941133506};
-  // fpminimax(2^x, [|1,...,8|], [|D...|], E, relative, floating, 1), relative error 8.2e-13.
-  constexpr double kExp2Even[] = {1.317893344193581e-6, 0.00015403825462497904, 0.009618128616124516,
-                                  0.2402265069811059, 1.0};
-  constexpr double kExp2Odd[] = {1.53091561617658e-5, 0.0013333454860636734, 0.055504109352660945, 0.6931471805482124};
+  // 2^f = 1 + u P(u) with u = f + f^2 Q(f), P and Q fitted together. dirtyinfnorm(p / 2^x - 1, E) = 7.9e-14 for the
+  // expanded polynomial p.
+  constexpr double kExp2Q[] = {5.1971413618947606e-05, 0.0011945806286267919, 0.016845027932244884,
+                               0.17004029492975822};
+  constexpr double kExp2P[] = {0.0022145547669965705, 0.12236355594155907, 0.6931471805599453, 1.0};
   const Packet one = pset1<Packet>(1.0);
   Packet e, n, f;
   const Packet m = pow_split(x, e);
@@ -258,7 +260,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_float_kernel(const Packet& x, c
   const Packet t = pmul(r, r);
   const Packet p = pmul(y, pmadd(r, pow_polynomial(t, kLog2Even, kLog2Odd), e));
   const Packet shifted = absolute_split(p, n, f);
-  return pow_scale<true>(pow_polynomial(f, kExp2Even, kExp2Odd), n, shifted);
+  const Packet f2 = pmul(f, f);
+  const Packet q_hi = pmadd(f, pset1<Packet>(kExp2Q[0]), pset1<Packet>(kExp2Q[1]));
+  const Packet q_lo = pmadd(f, pset1<Packet>(kExp2Q[2]), pset1<Packet>(kExp2Q[3]));
+  const Packet u = pmadd(f2, pmadd(f2, q_hi, q_lo), f);
+  return pow_scale<true>(ppolevl<Packet, 3>::run(u, kExp2P), n, shifted);
 }
 
 // The double kernel keeps a number as hi + lo with hi truncated to 26 significant bits. A product of two such hi is
