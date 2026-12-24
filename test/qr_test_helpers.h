@@ -161,12 +161,12 @@ void qr_subnormal_matrix() {
   }
 }
 
-// A matrix whose cutoff for negligible pivots is below min() is scaled by a power of two before it is factored, and R
-// is scaled back. For A = B C with small integer B and C, of rank at most r, and 2^-k A exact both at a normal and at a
-// subnormal scale, the first rank() steps of the factorization of 2^-k A are those of A scaled: the same pivots and
-// Householder reflectors, and rows of R agreeing up to roundoff and subnormal rounding. The later steps pivot on
-// rounding residuals, which a scaling by a power of two can change in single precision. Scaled back, the residual
-// pivots of a rank-deficient A round to 0 at the subnormal scale, and must leave nonzeroPivots(). For the QR
+// A matrix whose absolute threshold for negligible pivots is below min() is scaled by a power of two before it is
+// factored, and R is scaled back. For A = B C with small integer B and C, of rank at most r, and 2^-k A exact both at a
+// normal and at a subnormal scale, the first rank() steps of the factorization of 2^-k A are those of A scaled: the
+// same pivots and Householder reflectors, and rows of R agreeing up to roundoff and subnormal rounding. The later steps
+// pivot on rounding residuals, which a scaling by a power of two can change in single precision. Scaled back, the
+// residual pivots of a rank-deficient A round to 0 at the subnormal scale, and must leave nonzeroPivots(). For the QR
 // factorizations, whose matrixQR() holds R and the reflectors.
 template <typename QRType, bool Blocked>
 void qr_underflow_scaling() {
@@ -343,7 +343,7 @@ void qr_rank_of_scaled_rank_deficient_matrices(bool blocked = false) {
     VERIFY_IS_EQUAL(qr.rank(), rank);
 
     // The first two exponents are -115 and -122 for float, and -982 and -989 for double. They position
-    // the cutoff relative to the normal range by accounting for the precision in each type's epsilon.
+    // the absolute threshold relative to the normal range by accounting for the precision in each type's epsilon.
     for (const int e :
          {min_exponent + digits - 13, min_exponent + digits - 20, min_exponent, min_exponent - 8, denorm_exponent}) {
       const MatrixType scaled = a * std::ldexp(RealScalar(1), e);
@@ -580,8 +580,8 @@ void qr_solve_after_restoring_gradual_underflow() {
 }
 
 // A = denorm_min [3 2^m, 2; 4 2^m, 3] with m = digits / 2 - 2: the first column has norm 5 2^m denorm_min and
-// det(A) = 2^m denorm_min^2, so that r_11 = denorm_min / 5. Scaled, r_11 is above the cutoff for negligible pivots and
-// counts as a pivot, but scaled back it rounds to 0, and must leave nonzeroPivots() rather than be divided by.
+// det(A) = 2^m denorm_min^2, so that r_11 = denorm_min / 5. Scaled, r_11 is above the absolute threshold for negligible
+// pivots and counts as a pivot, but scaled back it rounds to 0, and must leave nonzeroPivots() before any division.
 template <typename QRType>
 void qr_pivot_unscaled_to_zero() {
   using MatrixType = typename QRType::MatrixType;

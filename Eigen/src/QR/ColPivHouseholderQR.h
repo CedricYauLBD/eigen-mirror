@@ -407,11 +407,11 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 
   // A column is negligible when its norm is below eps * maxnorm * sqrt((rows - k) / rows). The test is written without
   // squaring the norms, which overflow or underflow for entries beyond sqrt(max) or below sqrt(min).
-  RealScalar threshold_helper = internal::pivoted_qr_cutoff_scale(m_colNormsDirect, rows);
+  RealScalar entry_threshold = internal::pivoted_qr_entry_threshold(m_colNormsDirect, rows);
   internal::pivoted_qr_scaling<RealScalar> scaling;
-  if (scaling.apply(m_qr, threshold_helper)) {
+  if (scaling.apply(m_qr, entry_threshold)) {
     stable_norms = internal::column_norms_with_fallback(m_qr, m_colNormsDirect);
-    threshold_helper = internal::pivoted_qr_cutoff_scale(m_colNormsDirect, rows);
+    entry_threshold = internal::pivoted_qr_entry_threshold(m_colNormsDirect, rows);
   }
   m_colNormsUpdated = m_colNormsDirect;
   RealScalar norm_downdate_threshold = numext::sqrt(NumTraits<RealScalar>::epsilon());
@@ -428,7 +428,7 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
     // Track the number of meaningful pivots but do not stop the decomposition to make
     // sure that the initial matrix is properly reproduced. See bug 941.
     if (this->m_nonzero_pivots == size && internal::is_negligible_pivot<RealScalar>(
-                                              biggest_col_norm, threshold_helper * numext::sqrt(RealScalar(rows - k))))
+                                              biggest_col_norm, entry_threshold * numext::sqrt(RealScalar(rows - k))))
       this->m_nonzero_pivots = k;
 
     // apply the transposition to the columns
