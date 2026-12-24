@@ -595,7 +595,19 @@ EIGEN_DEVICE_FUNC void inline apply_rotation_in_the_plane(DenseBase<VectorX>& xp
 #else
   constexpr bool AffectedByGcc15Bug = NumTraits<Scalar>::IsComplex && !NumTraits<OtherScalar>::IsComplex;
 #endif
-  EIGEN_IF_CONSTEXPR (AffectedByGcc15Bug)
+  // For up to 8 strided coefficients, barriers are faster than gcc15_run_without_slp().
+  constexpr bool IsolateCoeffs = AffectedByGcc15Bug && VectorX::InnerStrideAtCompileTime != 1 &&
+                                 VectorX::SizeAtCompileTime != Dynamic && VectorX::SizeAtCompileTime <= 8;
+  EIGEN_IF_CONSTEXPR (IsolateCoeffs) {
+    for (Index i = 0; i < size; ++i) {
+      const Scalar xi = x[i * incrx];
+      const Scalar yi = y[i * incry];
+      x[i * incrx] = c * xi + numext::conj(s) * yi;
+      EIGEN_GCC15_ISOLATE_COEFF(x[i * incrx]);
+      y[i * incry] = -s * xi + numext::conj(c) * yi;
+      EIGEN_GCC15_ISOLATE_COEFF(y[i * incry]);
+    }
+  } else EIGEN_IF_CONSTEXPR (AffectedByGcc15Bug)
     gcc15_run_without_slp<Selector>(x, incrx, y, incry, size, c, s);
   else
 #endif

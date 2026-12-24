@@ -726,6 +726,29 @@ EIGEN_DONT_INLINE void rotate_products(const Matrix<std::complex<Real>, 3, 1>& u
   res.applyOnTheLeft(1, 2, rot);
 }
 
+// Rotating short strided vectors, here column-major rows and row-major columns, relies on EIGEN_GCC15_ISOLATE_COEFF.
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 2> rotate_rows(const Matrix<std::complex<Real>, 2, 1>& u,
+                                                               const Matrix<std::complex<Real>, 2, 1>& b,
+                                                               const JacobiRotation<Real>& rot) {
+  Matrix<std::complex<Real>, 4, 2> v = Matrix<std::complex<Real>, 4, 2>::Zero();
+  for (Index j = 0; j < 2; ++j)
+    for (Index i = 0; i < 2; ++i) v(i + 1, j) = u(i) * b(j);
+  v.applyOnTheLeft(1, 2, rot);
+  return v.template middleRows<2>(1);
+}
+
+template <typename Real>
+EIGEN_DONT_INLINE Matrix<std::complex<Real>, 2, 2> rotate_row_major_columns(const Matrix<std::complex<Real>, 2, 1>& u,
+                                                                            const Matrix<std::complex<Real>, 2, 1>& b,
+                                                                            const JacobiRotation<Real>& rot) {
+  Matrix<std::complex<Real>, 2, 2, RowMajor> v;
+  for (Index j = 0; j < 2; ++j)
+    for (Index i = 0; i < 2; ++i) v(j, i) = u(i) * b(j);
+  v.applyOnTheRight(0, 1, rot.transpose());
+  return v.transpose();
+}
+
 // GCC 15.1 and 15.2 with FMA miscompiled a real rotation of complex products computed in the same function; see
 // EIGEN_GCC15_NO_SLP. Small integers, also in place of the cosine and the sine, keep every result exact.
 template <typename Real>
@@ -744,6 +767,18 @@ void rotated_stored_products() {
   rot << 1, 0, 0, 0, c, s, 0, -s, c;
   VERIFY_IS_CWISE_EQUAL(res.real().eval(), (rot * (u_re * b_re - u_im * b_im)).eval());
   VERIFY_IS_CWISE_EQUAL(res.imag().eval(), (rot * (u_re * b_im + u_im * b_re)).eval());
+
+  const Matrix<Complex, 2, 1> p = u.template head<2>();
+  Matrix<Complex, 2, 1> q;
+  q << Complex(b_re, b_im), Complex(small_integer(), small_integer());
+  const Matrix<Real, 2, 2> rot_2 = rot.template bottomRightCorner<2, 2>();
+  const Matrix<Real, 2, 2> re = p.real() * q.real().transpose() - p.imag() * q.imag().transpose();
+  const Matrix<Real, 2, 2> im = p.real() * q.imag().transpose() + p.imag() * q.real().transpose();
+  for (const auto& rotate : {rotate_rows<Real>, rotate_row_major_columns<Real>}) {
+    const Matrix<Complex, 2, 2> strided = rotate(p, q, JacobiRotation<Real>(c, s));
+    VERIFY_IS_CWISE_EQUAL(strided.real().eval(), (rot_2 * re).eval());
+    VERIFY_IS_CWISE_EQUAL(strided.imag().eval(), (rot_2 * im).eval());
+  }
 }
 
 template <typename Real>
