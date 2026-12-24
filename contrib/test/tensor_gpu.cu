@@ -160,12 +160,14 @@ void test_gpu_pow_integer_exponent() {
     const double rounded = double(exponent);
     const double remainder = double(exponent - decltype(exponent)(rounded));
 
-    // Bases of either sign: special values, ones whose power overflows, is subnormal or underflows, and random ones
-    // with |x|^n in 2^[-100, 100].
+    // Bases of either sign: special values, ones whose power overflows, is subnormal or underflows to zero, and random
+    // ones with |x|^n in 2^[-100, 100].
     const double n = numext::maxi(1.0, numext::abs(rounded));
     const double limit = Limits::max_exponent / n;
     std::vector<T> bases = {T(0), T(1), T(3), T(10), Limits::infinity(), Limits::quiet_NaN(), Limits::denorm_min()};
-    for (double e : {1.05 * limit, -1.05 * limit, -1.2 * limit}) bases.push_back(T(std::exp2(e)));
+    const double subnormal = (Limits::min_exponent - 1 - Limits::digits / 2) / n;
+    const double sign = rounded < 0 ? -1.0 : 1.0;
+    for (double e : {1.05 * limit, subnormal, -1.2 * limit}) bases.push_back(T(std::exp2(sign * e)));
     const double range = numext::mini(1.0, 100.0 / n);
     while (bases.size() < size / 2) bases.push_back(T(std::exp2(internal::random<double>(-range, range))));
     for (int i = 0; i < size; ++i) in(i) = i % 2 == 0 ? bases[i / 2] : T(-bases[i / 2]);
@@ -178,7 +180,9 @@ void test_gpu_pow_integer_exponent() {
       const double base = double(bases[i / 2]);
       const T power = T(std::pow(base, rounded) * std::pow(base, remainder));
       const bool negative = i % 2 != 0 && exponent % 2 != 0;
-      VERIFY(test::ulp_distance(out(i), negative ? T(-power) : power) <= max_ulps);
+      // Below twice the smallest normal value the residuals of the products are rounded too.
+      const bool rounded_residuals = power > T(0) && power < T(2) * (Limits::min)();
+      VERIFY(test::ulp_distance(out(i), negative ? T(-power) : power) <= max_ulps + (rounded_residuals ? 1 : 0));
     }
   };
 
@@ -192,9 +196,12 @@ void test_gpu_pow_integer_exponent() {
   check(numext::int8_t(-128), max_ulps);
   check(numext::uint8_t(255), max_ulps);
   // The device library's pow, and exponents that do not convert exactly to T.
-  for (int exponent : {-5001, -1024, 1024, 4097, (1 << 24) - 1, 1 << 24, (1 << 24) + 1}) check(exponent, 4);
+  for (int exponent : {-(1 << 24) - 1, -5001, -1024, 1024, 4097, (1 << 24) - 1, 1 << 24, (1 << 24) + 1}) {
+    check(exponent, 4);
+  }
   check((std::numeric_limits<int>::min)(), 4);
-  check((numext::int64_t(1) << 53) + 1, 4);
+  const numext::int64_t exact_limit = numext::int64_t(1) << 53;
+  for (numext::int64_t exponent : {-exact_limit - 1, exact_limit, exact_limit + 1}) check(exponent, 4);
 
   gpuFree(d_in);
   gpuFree(d_out);
