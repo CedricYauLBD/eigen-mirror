@@ -3,6 +3,7 @@
 
 #define EIGEN_USE_LAPACKE
 #include "main.h"
+#include "fp_control.h"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
@@ -243,6 +244,33 @@ void schur_lapacke_rejected_input() {
   VERIFY_IS_EQUAL(complex_schur_calls, complexBefore + 2);
 }
 
+// xGEES loses a tiny matrix where the hardware flushes subnormals, so Eigen's own algorithm decomposes it.
+template <int Options>
+void schur_lapacke_tiny_input() {
+  using RealMatrix = Matrix<double, Dynamic, Dynamic, Options>;
+  RealMatrix real(3, 3);
+  real << 1, 2, 3, 4, 5, 6, 7, 8, 10;
+  const double unit = std::ldexp(std::numeric_limits<double>::denorm_min(), 20);
+  const RealMatrix tiny = real * unit;
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
+    const int callsBefore = real_schur_calls;
+    const RealSchur<RealMatrix> schur(tiny);
+    const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
+    VERIFY_IS_EQUAL(real_schur_calls, callsBefore);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    const RealMatrix t = schur.matrixT() / unit;
+    VERIFY_IS_EQUAL(t(2, 0), 0.0);
+    // T is rounded to multiples of 2^-20 unit.
+    VERIFY((schur.matrixU() * t * schur.matrixU().transpose() - real).cwiseAbs().maxCoeff() <= std::ldexp(1.0, -18));
+  });
+
+  // At min / eps, LAPACK's own scaling is enough.
+  const double threshold = (std::numeric_limits<double>::min)() / NumTraits<double>::epsilon();
+  const int callsBefore = real_schur_calls;
+  const RealSchur<RealMatrix> schur(RealMatrix::Constant(3, 3, threshold));
+  VERIFY_IS_EQUAL(real_schur_calls, callsBefore + 1);
+}
+
 // LAPACK rejects the zero leading dimension of an empty input, and given a valid one it returns success with no pivot
 // written. The QR bindings must not call it, and must return the native path's rank-0 decomposition.
 template <typename MatrixType>
@@ -285,6 +313,8 @@ EIGEN_DECLARE_TEST(inplace_decomposition_lapacke) {
   colpiv_qr_lapacke_rejected_input();
   schur_lapacke_rejected_input<ColMajor>();
   schur_lapacke_rejected_input<RowMajor>();
+  schur_lapacke_tiny_input<ColMajor>();
+  schur_lapacke_tiny_input<RowMajor>();
   qr_lapacke_empty<float>();
   qr_lapacke_empty<double>();
   qr_lapacke_empty<std::complex<float>>();
