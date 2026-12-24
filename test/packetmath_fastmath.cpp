@@ -538,6 +538,12 @@ EIGEN_DONT_INLINE void array_pow(const Scalar* x, const Scalar* y, Scalar* outpu
   Eigen::Map<Array>(output, n) = Eigen::Map<const Array>(x, n).pow(Eigen::Map<const Array>(y, n));
 }
 
+template <typename Scalar>
+EIGEN_DONT_INLINE void array_pow_scalar(const Scalar* x, const Scalar& exponent, Scalar* output, Index n) {
+  using Array = Eigen::Array<Scalar, Eigen::Dynamic, 1>;
+  Eigen::Map<Array>(output, n) = Eigen::Map<const Array>(x, n).pow(exponent);
+}
+
 // pow keeps its special cases, tested on the bits, and stays within 2 ulps of std::pow, which libm evaluates without
 // -ffast-math. Reassociating the double-word sums costs from 40 ulps to all digits.
 template <typename Scalar>
@@ -576,6 +582,11 @@ void verify_pow_fastmath() {
       }
     }
   }
+#if EIGEN_COMP_GNUC_STRICT  // Clang assumes that a scalar exponent is not NaN.
+  for (Index i = 0; i < n; ++i) x[i] = Scalar(i + 2);
+  array_pow_scalar(x, nan, output, n);
+  for (Index i = 0; i < n; ++i) VERIFY(is_nan(Eigen::numext::bit_cast<Bits>(output[i])));
+#endif
   for (int k = 0; k < 1000; ++k) {
     for (Index i = 0; i < n; ++i) {
       x[i] = std::exp2(Eigen::internal::random<Scalar>(Scalar(-1), Scalar(1)));

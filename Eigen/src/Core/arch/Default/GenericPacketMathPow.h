@@ -1395,12 +1395,24 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar device_int_pow(const Scalar& x, con
 }
 #endif
 
+template <typename ScalarExponent, std::enable_if_t<NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_two(const ScalarExponent& exponent) {
+  // ScalarExponent(2) is 1 for bool.
+  return ScalarExponent(2) != ScalarExponent(1) && exponent == ScalarExponent(2);
+}
+
+// Compares the bits: with -ffast-math, NaN == 2 can hold.
+template <typename ScalarExponent, std::enable_if_t<!NumTraits<ScalarExponent>::IsInteger, bool> = true>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_two(const ScalarExponent& exponent) {
+  using Bits = typename numext::get_integer_by_size<sizeof(ScalarExponent)>::unsigned_type;
+  return numext::bit_cast<Bits>(exponent) == numext::bit_cast<Bits>(ScalarExponent(2));
+}
+
 // Whether x^exponent is x * x correctly rounded. A complex product is not, and a flushing packet loses subnormals.
 template <typename Packet, typename ScalarExponent>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool squares_directly(const ScalarExponent& exponent) {
-  // ScalarExponent(2) is 1 for bool.
   return !NumTraits<typename unpacket_traits<Packet>::type>::IsComplex && !flushes_subnormals<Packet>::value &&
-         exponent == ScalarExponent(2) && exponent != ScalarExponent(1);
+         is_two(exponent);
 }
 
 template <typename Packet, typename ScalarExponent,
