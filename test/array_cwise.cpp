@@ -643,6 +643,51 @@ void pow_exponent_one_test() {
 template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
 void pow_exponent_one_test() {}
 
+// A packet of equal coefficients pow(x, y) raises FE_OVERFLOW, and in float FE_UNDERFLOW, where the result does, and
+// nothing for infinite operands. The double kernel does not raise FE_UNDERFLOW.
+template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exceptions_test() {
+  using Packet = typename internal::packet_traits<Scalar>::type;
+  constexpr int kSize = internal::packet_traits<Scalar>::size;
+  const auto raised = [](Scalar x, Scalar y, Scalar expected, int flags) {
+    Scalar in[2 * kSize], out[kSize];
+    std::fill_n(in, kSize, x);
+    std::fill_n(in + kSize, kSize, y);
+    const int result = fp_exceptions_raised_by_staged<2 * kSize, kSize>(flags, in, out, [](const Scalar* a, Scalar* b) {
+      const internal::scalar_pow_op<Scalar, Scalar> pow_op;
+      internal::pstoreu(b, pow_op.packetOp(internal::ploadu<Packet>(a), internal::ploadu<Packet>(a + kSize)));
+    });
+    for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL(out[i], expected);
+    return result;
+  };
+  if (raised(Scalar(1), Scalar(1), Scalar(1), FE_OVERFLOW) < 0) return;
+  const Scalar inf = NumTraits<Scalar>::infinity();
+  const Scalar highest = NumTraits<Scalar>::highest();
+  const Scalar decades = Scalar(std::numeric_limits<Scalar>::max_exponent10 + 2);
+  VERIFY(raised(Scalar(10), decades, inf, FE_OVERFLOW) != 0);
+  VERIFY(raised(Scalar(10), Scalar(8) * decades, inf, FE_OVERFLOW) != 0);
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, float>::value) {
+    VERIFY(raised(Scalar(10), Scalar(-2) * decades, Scalar(0), FE_UNDERFLOW) != 0);
+    VERIFY(raised(Scalar(10), Scalar(-8) * decades, Scalar(0), FE_UNDERFLOW) != 0);
+  }
+#ifdef EIGEN_VECTORIZE_RVV10
+  // pfloor converts to an integer type, which raises FE_INVALID out of its range.
+  constexpr int kInvalid = 0;
+#else
+  constexpr int kInvalid = FE_INVALID;
+#endif
+  constexpr int kFlags = FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO | kInvalid;
+  VERIFY_IS_EQUAL(raised(inf, -inf, Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-inf, inf, inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-inf, Scalar(3), -inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(inf, Scalar(-2.5), Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(Scalar(-2), inf, inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(Scalar(2), -inf, Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-highest, -highest, Scalar(0), FE_OVERFLOW | FE_DIVBYZERO | kInvalid), 0);
+}
+template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exceptions_test() {}
+
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
 // max_exponent) and x^-y = 2^(0.75 max_exponent) are normal, although (1 + eps)^y overflows. Both the array and the
 // scalar exponent take the vectorized generic pow (y is an integer far above the repeated squaring limit).
@@ -746,6 +791,8 @@ void float_pow_test() {
   pow_subnormal_result_test<>();
   pow_exponent_one_test<float>();
   pow_exponent_one_test<double>();
+  pow_exceptions_test<float>();
+  pow_exceptions_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }

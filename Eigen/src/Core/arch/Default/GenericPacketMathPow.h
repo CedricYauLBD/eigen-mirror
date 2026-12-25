@@ -234,8 +234,10 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_scale(const Packet& x, const Pa
 #endif
   EIGEN_UNUSED_VARIABLE(n);
   EIGEN_IF_CONSTEXPR (Clamp) {
-    const Packet lower = pset1<Packet>(6755399441055744.0);
-    const Packet upper = pset1<Packet>(6755399441055744.0 + 2047.0);
+    // Clamp n to [-1000, 1000]: the factor stays finite and nonzero, and the conversion to float raises FE_OVERFLOW or
+    // FE_UNDERFLOW.
+    const Packet lower = pset1<Packet>(6755399441055744.0 + 23.0);
+    const Packet upper = pset1<Packet>(6755399441055744.0 + 2023.0);
     shifted = pmin(pmax(shifted, lower), upper);
   }
   return pmul(x, unary_pow::exponent_bits_shift_left(shifted));
@@ -512,7 +514,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   // Predicates for whether y is integer and odd/even.
   const Packet y_is_int = pandnot(pcmp_eq(pfloor(y), y), y_abs_is_inf);
   const Packet y_div_2 = pmul(y, pset1<Packet>(Scalar(0.5)));
-  const Packet y_is_even = pcmp_eq(pround(y_div_2), y_div_2);
+  const Packet y_is_even = pcmp_eq(pfloor(y_div_2), y_div_2);
   const Packet y_is_odd_int = pandnot(y_is_int, y_is_even);
 
   // *  pow(base, exp) returns NaN if base is finite and negative
@@ -562,7 +564,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS std::enable_if_t<!is_scalar<
   // with -ffast-math, floating-point comparisons may take any value for NaN.
   const Packet any_is_nan =
       psignbit(por(unary_pow::exponent_bits_sub(cst_inf, x_abs), unary_pow::exponent_bits_sub(cst_inf, y_abs)));
-  result = pselect(any_is_nan, padd(x, y), result);
+  result = por(any_is_nan, result);
 
   // * pow(base, 1) returns base.
   // * pow(base, +/-0) returns 1, regardless of base, even NaN.
