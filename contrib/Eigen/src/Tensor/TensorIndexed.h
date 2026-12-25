@@ -427,20 +427,12 @@ template <typename Expr1, typename Expr2, int... IndexIds1, DimensionIndex... Bo
           DimensionIndex... BoundDims2>
 auto indexed_contract(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> const& a,
                       IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
-  // contract() takes a real and a complex operand in one order only: the real one first if ColMajor, last if RowMajor.
-  constexpr bool complex1 = NumTraits<std::remove_const_t<typename Expr1::Scalar>>::IsComplex;
-  constexpr bool complex2 = NumTraits<std::remove_const_t<typename Expr2::Scalar>>::IsComplex;
-  if constexpr (complex1 != complex2 && complex1 == (int(traits<Expr1>::Layout) == int(ColMajor))) {
-    return indexed_contract(b, a);
-  } else {
-    // make_contraction_indices() computes which dimension goes where,
-    // so that we can call TensorBase::contract()
-    auto [contracted_indices, remaining_indices] =
-        internal::make_contraction_indices(internal::sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
-                                           internal::sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>{});
-    return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices),
-                                         remaining_indices);
-  }
+  // make_contraction_indices() computes which dimension goes where,
+  // so that we can call TensorBase::contract()
+  auto [contracted_indices, remaining_indices] =
+      internal::make_contraction_indices(internal::sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
+                                         internal::sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>{});
+  return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
 }
 
 template <typename T>
