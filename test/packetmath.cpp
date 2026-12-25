@@ -1580,10 +1580,6 @@ void packetmath_rcbrt_exhaustive() {
         VERIFY((numext::isnan)(output[i]));
         continue;
       }
-      // 32-bit ARM flushes subnormals.
-      if (EIGEN_ARCH_ARM && input[i] != Scalar(0) && numext::abs(input[i]) < (std::numeric_limits<Scalar>::min)()) {
-        continue;
-      }
       const double root = 1.0 / std::cbrt(static_cast<double>(static_cast<float>(input[i])));
       const Scalar expected = static_cast<Scalar>(static_cast<float>(root));
       VERIFY_IS_EQUAL(numext::bit_cast<numext::uint16_t>(output[i]), numext::bit_cast<numext::uint16_t>(expected));
@@ -1622,7 +1618,6 @@ void packetmath_cbrt_mixed_lanes() {
 
   const Scalar inf = std::numeric_limits<Scalar>::infinity();
   std::vector<Case> special{Case(Scalar(0), Reciprocal ? inf : Scalar(0))};
-#if !EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
   EIGEN_IF_CONSTEXPR (std::numeric_limits<Scalar>::has_denorm == std::denorm_present) {
     // The smallest subnormal 2^(3k), and the largest subnormal m^3 * 2^(3k) for that k, which fills the significand.
     constexpr int kDigits = std::numeric_limits<Scalar>::digits;
@@ -1634,7 +1629,6 @@ void packetmath_cbrt_mixed_lanes() {
     special.push_back(cube(1, kMinK));
     special.push_back(cube(m, kMinK));
   }
-#endif
   special.emplace_back(inf, Reciprocal ? Scalar(0) : inf);
   special.emplace_back(std::numeric_limits<Scalar>::quiet_NaN(), std::numeric_limits<Scalar>::quiet_NaN());
   for (size_t i = 0, count = special.size(); i < count; ++i) {

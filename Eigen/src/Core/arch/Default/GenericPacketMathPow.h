@@ -72,26 +72,28 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet cbrt_decompose(const 
 
   // |x| = s * 2^e with s in [0.5, 1). For a normal x with biased exponent E, s has the significand bits of x and
   // e = E - (kExponentBias - 1).
-  Packet normalized = abs_x;
+  const Packet half = pset1<Packet>(Scalar(0.5));
+  const Packet mantissa_mask = pset1frombits<Packet>((ScalarUI(1) << kMantissaBits) - 1);
+  Packet s = por(pand(abs_x, mantissa_mask), half);
   Packet biased_exponent = pfrexp_generic_get_biased_exponent(abs_x);
   Packet exponent_offset = pset1<Packet>(Scalar(1 - kExponentBias));
-  const Packet is_zero = pcmp_eq(abs_x, pzero(abs_x));
   const Packet is_not_finite = pcmp_eq(biased_exponent, pset1<Packet>(Scalar(kMaxBiasedExponent)));
+
+  // If the exponent bits of |x| are zero, |x| = (s - 0.5) * 2^(2 - kExponentBias). Use s for these x: hardware can treat
+  // a subnormal operand as zero, as ARMv7 NEON always does.
+  const Packet has_zero_exponent = pcmp_eq(biased_exponent, pzero(abs_x));
+  const Packet is_zero = pand(has_zero_exponent, pcmp_eq(s, half));
   is_special = por(is_zero, is_not_finite);
 
-  // Subnormals are rare, so only a packet that holds one pays for scaling it. A subnormal
-  // |x| = m * 2^(1 - kExponentBias) has the significand bits of 1 + m, so (|x| bitor 1) - 1 = m. Multiplying |x|
-  // instead fails if the hardware treats subnormal operands as zero.
-  const Packet is_subnormal = pandnot(pcmp_eq(biased_exponent, pzero(abs_x)), is_zero);
+  // Subnormals are rare, so only a packet that holds one pays for normalizing it.
+  const Packet is_subnormal = pandnot(has_zero_exponent, is_zero);
   if (predux_any(is_subnormal)) {
-    const Packet one = pset1<Packet>(Scalar(1));
-    normalized = pselect(is_subnormal, psub(por(abs_x, one), one), abs_x);
+    const Packet normalized = pselect(is_subnormal, psub(s, half), abs_x);
+    s = por(pand(normalized, mantissa_mask), half);
     biased_exponent = pfrexp_generic_get_biased_exponent(normalized);
-    exponent_offset = pselect(is_subnormal, pset1<Packet>(Scalar(2 * (1 - kExponentBias))), exponent_offset);
+    exponent_offset = pselect(is_subnormal, pset1<Packet>(Scalar(3 - 2 * kExponentBias)), exponent_offset);
   }
   const Packet e = padd(biased_exponent, exponent_offset);
-  const Packet mantissa_mask = pset1frombits<Packet>((ScalarUI(1) << kMantissaBits) - 1);
-  const Packet s = por(pand(normalized, mantissa_mask), pset1<Packet>(Scalar(0.5)));
 
   constexpr Scalar kOneThird = Scalar(1) / 3;
   e_div3 = pceil(pmul(e, pset1<Packet>(kOneThird)));

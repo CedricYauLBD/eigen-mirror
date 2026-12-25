@@ -62,8 +62,7 @@ EIGEN_DONT_INLINE void eval_packet_roots(const Values& x, Values& root, Values& 
   reciprocal_root = x.rcbrt();
 }
 
-// If the hardware treats subnormal operands as zero, the packet cube roots of a subnormal may be those of a zero, but
-// not another value.
+// The cube roots of a subnormal are normal, and accurate also where the hardware treats subnormal operands as zero.
 template <typename Scalar>
 void packet_roots_of_subnormals() {
   using PacketTraits = internal::packet_traits<Scalar>;
@@ -72,22 +71,46 @@ void packet_roots_of_subnormals() {
   // The smallest subnormal is 2^(1 - 3 * 50) for float and 2^(-3 * 358) for double.
   constexpr bool kIsFloat = std::is_same<Scalar, float>::value;
   const double unit_root = kIsFloat ? std::ldexp(std::cbrt(2.0), -50) : std::ldexp(1.0, -358);
+  // Leaves room for std::cbrt in the reference.
+  const double tolerance = 8 * static_cast<double>(NumTraits<Scalar>::epsilon());
   const Bits multiples[] = {1, 8, 5, static_cast<Bits>(Bits(1) << (NumTraits<Scalar>::digits() - 2))};
   Eigen::Array<Scalar, 64, 1> x, root, reciprocal_root;
   for (int i = 0; i < x.size(); ++i) x[i] = numext::bit_cast<Scalar>(multiples[i % 4]);
-  forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
     eval_packet_roots(x, root, reciprocal_root);
     ScopedFlushToZero gradual(FlushToZeroMode::None);
     for (int i = 0; i < x.size(); ++i) {
       const double expected = unit_root * std::cbrt(static_cast<double>(multiples[i % 4]));
-      const bool may_be_zero = mode != FlushToZeroMode::None || EIGEN_ARCH_ARM;
-      const bool root_of_zero = root[i] == Scalar(0) || root[i] == x[i];
-      const bool reciprocal_root_of_zero = reciprocal_root[i] == NumTraits<Scalar>::infinity();
-      VERIFY((may_be_zero && root_of_zero) || test_isApprox(root[i], static_cast<Scalar>(expected)));
-      VERIFY((may_be_zero && reciprocal_root_of_zero) ||
-             test_isApprox(reciprocal_root[i], static_cast<Scalar>(1.0 / expected)));
+      VERIFY(std::abs(static_cast<double>(root[i]) / expected - 1.0) <= tolerance);
+      VERIFY(std::abs(static_cast<double>(reciprocal_root[i]) * expected - 1.0) <= tolerance);
     }
   });
+}
+
+// The cube roots of finite nonzero values raise no exception other than FE_INEXACT.
+template <typename Scalar>
+void packet_roots_raise_no_exceptions() {
+  using PacketTraits = internal::packet_traits<Scalar>;
+  EIGEN_IF_CONSTEXPR (!PacketTraits::HasCbrt || !PacketTraits::HasRcbrt) return;
+  static constexpr int kSize = 64;
+  using Values = Eigen::Array<Scalar, kSize, 1>;
+  const Scalar cases[] = {Scalar(2.5), Scalar(-5), Scalar(0.3), Scalar(1), (std::numeric_limits<Scalar>::min)(),
+                          (std::numeric_limits<Scalar>::max)()};
+  for (const Scalar& value : cases) {
+    const Values x = Values::Constant(value);
+    Eigen::Array<Scalar, 2 * kSize, 1> roots;
+    const int raised = fp_exceptions_raised_by_staged<kSize, 2 * kSize>(
+        FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW, x.data(), roots.data(),
+        [](const Scalar* in, Scalar* out) {
+          const Eigen::Map<const Values> values(in);
+          Eigen::Map<Values> root(out), reciprocal_root(out + kSize);
+          root = values.cbrt();
+          reciprocal_root = values.rcbrt();
+        });
+    if (raised < 0) return;
+    VERIFY_IS_EQUAL(raised, 0);
+    VERIFY_IS_APPROX((roots.template head<kSize>() * roots.template tail<kSize>()).eval(), Values::Ones());
+  }
 }
 
 // The coefficients that do not fill a packet, and those of an expression that is not vectorized, get the result that a
@@ -131,6 +154,8 @@ EIGEN_DECLARE_TEST(packet_cbrt) {
   VERIFY_IS_APPROX(cubes.cbrt().eval(), roots);
   packet_roots_of_subnormals<float>();
   packet_roots_of_subnormals<double>();
+  packet_roots_raise_no_exceptions<float>();
+  packet_roots_raise_no_exceptions<double>();
   roots_are_independent_of_position<float>();
   roots_are_independent_of_position<double>();
   roots_are_independent_of_position<Eigen::half>();
