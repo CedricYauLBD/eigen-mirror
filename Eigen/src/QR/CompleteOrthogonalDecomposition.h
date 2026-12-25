@@ -340,7 +340,7 @@ template <typename MatrixType, typename PermutationIndex, template <typename, ty
 template <typename RhsType, typename DstType>
 void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevealingQR_>::_solve_impl(
     const RhsType& rhs, DstType& dst) const {
-  const Index rank = this->rank();
+  const Index rank = pivoted_qr_solve_pivots(matrixT(), this->rank());
   if (rank == 0) {
     dst.setZero();
     return;
@@ -369,7 +369,7 @@ template <typename MatrixType, typename PermutationIndex, template <typename, ty
 template <bool Conjugate, typename RhsType, typename DstType>
 void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevealingQR_>::_solve_impl_transposed(
     const RhsType& rhs, DstType& dst) const {
-  const Index rank = this->rank();
+  const Index rank = pivoted_qr_solve_pivots(matrixT(), this->rank());
 
   if (rank == 0) {
     dst.setZero();
@@ -422,6 +422,9 @@ CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevealingQ
  * by using Householder transformations. Here, \b P is a permutation matrix,
  * \b Q and \b Z are unitary matrices and \b T an upper triangular matrix of
  * size rank-by-rank. \b A may be rank deficient.
+ *
+ * solve() stops at the first diagonal entry of \b T that is zero in the active arithmetic mode, including subnormal
+ * entries when subnormal inputs are flushed to zero.
  *
  * Internally backed by ColPivHouseholderQR. For large matrices, see
  * RandCompleteOrthogonalDecomposition, which uses a randomized blocked
@@ -492,7 +495,7 @@ class CompleteOrthogonalDecomposition
  * \brief Complete orthogonal decomposition (COD) of a matrix, backed by
  * RandColPivHouseholderQR.
  *
- * Same factorization as CompleteOrthogonalDecomposition, but the rank-revealing
+ * Same factorization and solve as CompleteOrthogonalDecomposition, but the rank-revealing
  * QR step uses the randomized blocked column-pivoted Householder QR
  * (BQRRP framework). On large matrices this is faster than the classical
  * Businger-Golub pivoting in CompleteOrthogonalDecomposition because almost
