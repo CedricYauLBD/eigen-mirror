@@ -652,6 +652,17 @@ template <typename A, typename B>
 typename IndexedProduct<A, B>::Factors indexed_factors(IndexedProduct<A, B> const& p) {
   return p.factors();
 }
+
+// t with its coefficients cast to Scalar.
+template <typename Scalar, typename Expr, int... IndexIds, DimensionIndex... BoundDims>
+auto indexed_cast(IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...> const& t) {
+  return make_indexed_tensor(t.expression().template cast<Scalar>(),
+                             sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{});
+}
+template <typename Scalar, typename A, typename B>
+auto indexed_cast(IndexedProduct<A, B> const& p) {
+  return p.template cast<Scalar>();
+}
 }  // namespace internal
 
 /** \brief The product a * b of indexed tensors or products, such as A(i,j)*B(j,k)*C(k,l).
@@ -694,13 +705,22 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
     return result;
   }
 
+  // The product with its first factor cast to NewScalar.
+  template <typename NewScalar>
+  auto cast() const {
+    return internal::indexed_cast<NewScalar>(m_a) * m_b;
+  }
+
   // s scales the first factor that has the scalar of the product, which keeps its bracketing.
   // A product that converts to an arithmetic type is left to the built-in operator*.
   template <typename S = typename internal::indexed_scalar<Base>::type,
             std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
   friend auto operator*(const Scalar& s, const IndexedProduct& p) {
     using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
-    if constexpr (std::is_same_v<ScalarA, Scalar>) {
+    if constexpr (std::is_same_v<S, Scalar>) {
+      const Scalar number = p;
+      return Scalar(s * number);
+    } else if constexpr (std::is_same_v<ScalarA, Scalar>) {
       return (s * p.m_a) * p.m_b;
     } else {
       return p.m_a * (s * p.m_b);
@@ -726,10 +746,23 @@ struct indexed_is_number<IndexedProduct<A, B>>
     : std::is_convertible<IndexedProduct<A, B>, typename IndexedProduct<A, B>::Scalar> {};
 // The scalar of t if it is a number, else t.
 template <typename T>
-std::conditional_t<indexed_is_number<T>::value,
-                   std::remove_const_t<typename remove_all_t<typename T::ExpressionType>::Scalar>, const T&>
-indexed_operand(const T& t) {
-  return t;
+decltype(auto) indexed_operand(const T& t) {
+  if constexpr (indexed_is_number<T>::value) {
+    typename T::Scalar number = t;
+    return number;
+  } else {
+    return (t);
+  }
+}
+// number * t, in the scalar of the number if that of t cannot hold it, as for a complex number and a real t.
+template <typename Number, typename T>
+auto indexed_scale(const Number& number, const T& t) {
+  using Scalar = std::remove_const_t<typename remove_all_t<typename T::ExpressionType>::Scalar>;
+  if constexpr (std::is_convertible_v<Number, Scalar>) {
+    return number * t;
+  } else {
+    return number * indexed_cast<Number>(t);
+  }
 }
 }  // namespace internal
 
@@ -744,7 +777,13 @@ auto operator*(const A& a, const B& b) {
   if constexpr (internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value) {
     EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
                         AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
-    return internal::indexed_operand(a) * internal::indexed_operand(b);
+    if constexpr (!internal::indexed_is_number<B>::value) {
+      return internal::indexed_scale(internal::indexed_operand(a), b);
+    } else if constexpr (!internal::indexed_is_number<A>::value) {
+      return internal::indexed_scale(internal::indexed_operand(b), a);
+    } else {
+      return internal::indexed_operand(a) * internal::indexed_operand(b);
+    }
   } else {
     return IndexedProduct<A, B>(a, b);
   }
@@ -806,20 +845,33 @@ auto operator-(IndexedTensor<Expr1, internal::BoundTensorIndex<IndexIds, BoundDi
       -a.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
 }
 
-/** Sums of products whose indices are all summed, which are numbers. */
+/** Arithmetic on products whose indices are all summed, which are numbers. */
 template <typename A, std::enable_if_t<internal::indexed_is_number<A>::value, int> = 0>
 auto operator-(const A& a) {
   return -internal::indexed_operand(a);
 }
 template <typename A, typename B,
-          std::enable_if_t<internal::indexed_is_number<A>::value && internal::indexed_is_number<B>::value, int> = 0>
-auto operator+(const A& a, const B& b) {
+          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+auto operator+(const A& a, const B& b) -> decltype(internal::indexed_operand(a) + internal::indexed_operand(b)) {
   return internal::indexed_operand(a) + internal::indexed_operand(b);
 }
 template <typename A, typename B,
-          std::enable_if_t<internal::indexed_is_number<A>::value && internal::indexed_is_number<B>::value, int> = 0>
-auto operator-(const A& a, const B& b) {
+          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+auto operator-(const A& a, const B& b) -> decltype(internal::indexed_operand(a) - internal::indexed_operand(b)) {
   return internal::indexed_operand(a) - internal::indexed_operand(b);
+}
+template <typename A, typename B,
+          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+auto operator/(const A& a, const B& b) -> decltype(internal::indexed_operand(a) / internal::indexed_operand(b)) {
+  return internal::indexed_operand(a) / internal::indexed_operand(b);
+}
+template <typename A, typename B, std::enable_if_t<internal::indexed_is_number<B>::value, int> = 0>
+auto operator+=(A& a, const B& b) -> decltype(a += internal::indexed_operand(b)) {
+  return a += internal::indexed_operand(b);
+}
+template <typename A, typename B, std::enable_if_t<internal::indexed_is_number<B>::value, int> = 0>
+auto operator-=(A& a, const B& b) -> decltype(a -= internal::indexed_operand(b)) {
+  return a -= internal::indexed_operand(b);
 }
 
 /** This is the binary operator- for indexed tensor notation. */
