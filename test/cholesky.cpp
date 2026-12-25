@@ -1291,6 +1291,15 @@ void check_ldlt_rankupdate_zero_pivot(Index n) {
   c.template topRows<3>() << Scalar(3), Scalar(3), Scalar(2), Scalar(1), Scalar(1), Scalar(-2), Scalar(0), Scalar(3),
       Scalar(-2);
   check(c, RealVector::Ones(n));
+  // The leading 4x4 block is singular. In float without FMA, the fourth update leaves a residue of 7.4 eps sqrt(a_33)
+  // at the zero pivot 3.
+  if (n >= 6) {
+    Matrix<RealScalar, 6, 5> top;
+    top << -1, 3, 3, 1, -3, -2, -2, 1, 2, -1, -1, -2, 0, 1, -1, -2, 1, -1, 2, 1, -2, -2, 1, -2, -2, -2, 0, 0, -1, 1;
+    c.setZero(n, 5);
+    c.template topRows<6>() = top.template cast<Scalar>();
+    check(c, RealVector::Ones(n));
+  }
   const int digits = std::numeric_limits<RealScalar>::digits;
   const auto random_integer = [] { return Scalar(RealScalar(internal::random<int>(-3, 3))); };
   for (int k = 0; k < 500; ++k) {
@@ -1303,8 +1312,54 @@ void check_ldlt_rankupdate_zero_pivot(Index n) {
   }
 }
 
+// A = diag(s / 4, 0, 0) with s = sigma 4^p and w = 2^p v give alpha = 5 and a second pivot of s / 5, which is normal
+// although sigma / alpha underflows to zero.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_subnormal_sigma(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  const ScopedFlushToZero gradual(FlushToZeroMode::None);
+  if (subnormalInputProbe<RealScalar>() == RealScalar(0) || underflowProbe<RealScalar>() == RealScalar(0)) return;
+  const RealScalar sigma = std::numeric_limits<RealScalar>::denorm_min();
+  const int p = std::numeric_limits<RealScalar>::max_exponent / 2 - 1;
+  const RealScalar s = std::ldexp(sigma, 2 * p);
+  VectorType v = VectorType::Ones(n);
+  v(1) = ldlt_test_phase<Scalar>();
+  v(2) = Scalar(2);
+  const MatrixType e00 = VectorType::Unit(n, 0) * VectorType::Unit(n, 0).adjoint();
+  LDLT<MatrixType, UpLo> ldlt(s / RealScalar(4) * e00);
+  ldlt.rankUpdate(std::ldexp(RealScalar(1), p) * v, sigma);
+  VERIFY_IS_EQUAL(ldlt.info(), Success);
+  VERIFY_IS_APPROX(MatrixType(ldlt.reconstructedMatrix() / s), MatrixType(e00 / RealScalar(4) + v * v.adjoint()));
+}
+
+// Adding and removing u u^* with u = (2^-p, 0, ..., i) gives L(n - 1, 0) = 2^p i and then cancels its pivot exactly.
+// The next update starts a new pivot there, whose column must not lose digits to the old one.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_after_cancellation(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  VectorType u = VectorType::Zero(n);
+  u(0) = Scalar(std::ldexp(RealScalar(1), 2 - std::numeric_limits<RealScalar>::digits));
+  u(n - 1) = ldlt_test_phase<Scalar>();
+  LDLT<MatrixType, UpLo> ldlt(n);
+  ldlt.rankUpdate(u, RealScalar(1));
+  ldlt.rankUpdate(u, RealScalar(-1));
+  VERIFY_IS_EQUAL(ldlt.info(), Success);
+  VERIFY_IS_CWISE_EQUAL(ldlt.matrixLDLT(), MatrixType::Zero(n, n));
+  u(0) = Scalar(1);
+  u(n - 1) /= RealScalar(3);
+  check_ldlt_rankupdate(ldlt, u, RealScalar(1), MatrixType(u * u.adjoint()));
+}
+
 template <typename MatrixType>
 void cholesky_ldlt_rankupdate_tolerance(const MatrixType& m) {
+  check_ldlt_rankupdate_subnormal_sigma<MatrixType, Lower>(m.rows());
+  check_ldlt_rankupdate_subnormal_sigma<MatrixType, Upper>(m.rows());
+  check_ldlt_rankupdate_after_cancellation<MatrixType, Lower>(m.rows());
+  check_ldlt_rankupdate_after_cancellation<MatrixType, Upper>(m.rows());
   check_ldlt_rankupdate_zero_pivot<MatrixType, Lower>(m.rows());
   check_ldlt_rankupdate_zero_pivot<MatrixType, Upper>(m.rows());
   check_ldlt_rankupdate_tolerance<MatrixType, Lower>(m.rows());
@@ -1361,6 +1416,13 @@ void check_ldlt_rankupdate_rounded_cancellation() {
     check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
     w(2) = Scalar(NumTraits<RealScalar>::epsilon() / RealScalar(8));
     check_ldlt_rankupdate_semidefinite<MatrixType, UpLo>(A, w);
+    LDLT<MatrixType, UpLo> singular(A);
+    singular.rankUpdate(w, RealScalar(-1));
+    VERIFY_IS_EQUAL(numext::real(singular.vectorD()(1)), RealScalar(0));
+    VERIFY_IS_EQUAL(singular.determinant(), Scalar(0));
+    const MatrixType downdated = A - w * w.adjoint();
+    const VectorType b = downdated * VectorType::Ones(3);
+    VERIFY_IS_APPROX(downdated * singular.solve(b), b);
   }
 #endif
 
