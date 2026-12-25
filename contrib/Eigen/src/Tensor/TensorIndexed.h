@@ -33,7 +33,7 @@ namespace Eigen {
  * Output:
  * \verbinclude TensorIndexed.out
  *
- * This feature requires C++14.
+ * This feature requires C++17.
  *
  */
 
@@ -89,6 +89,10 @@ struct sorted_indices_t {
     return sorted_indices_insert(sorted_indices_t<>{}, *this, index);
   }
 };
+}  // namespace internal
+
+#if (EIGEN_MAX_CPP_VER >= 17 && EIGEN_COMP_CXXVER >= 17) || defined(EIGEN_PARSED_BY_DOXYGEN)
+namespace internal {
 
 // Linear insert a new BoundTensorIndex.
 template <int... SmallerIndexIds, int IndexId, int... IndexIds, DimensionIndex... PrevBoundDims,
@@ -891,6 +895,15 @@ void IndexedTensor<TensorExpr, BoundIndices...>::operator-=(
   internal::indexed_without_alias(*this, other,
                                   [this](const auto& o) { internal::indexed_tensor_assign(this, *this - o); });
 }
+
+#else
+namespace internal {
+template <typename TensorExpr, typename... Indices>
+void make_indexed_tensor(TensorExpr&&, sorted_indices_t<>, Indices...) {
+  EIGEN_STATIC_ASSERT(sizeof...(Indices) == 0, INDEXED_NOTATION_REQUIRES_CXX17)
+}
+}  // namespace internal
+#endif
 
 }  // namespace Eigen
 

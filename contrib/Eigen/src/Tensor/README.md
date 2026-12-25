@@ -315,6 +315,7 @@ Sometimes, conventional tensor expressions can be difficult to read. To write
 clearer expressions, one can use an
 [indexed expression](https://en.wikipedia.org/wiki/Index_notation), which is
 an extension of the [Einstein notation](https://en.wikipedia.org/wiki/Einstein_notation).
+Indexed notation requires C++17.
 
 Without indexed notation, one would write something like this
 
@@ -3221,4 +3222,4 @@ tensors computed through contraction, must still be evaluated into a rank-0
 
 *   The number of tensor dimensions is currently limited to 250.
 *   On GPUs only floating point values are properly tested and optimized for.
-*   C++14 or later is required to use the Tensor module.
+*   C++14 or later is required to use the Tensor module, and C++17 for indexed notation.
