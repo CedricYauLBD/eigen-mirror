@@ -5894,14 +5894,6 @@ template <>
 EIGEN_ALWAYS_INLINE half pmax<half>(const half& a, const half& b) {
   return pfirst(pmax(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
 }
-template <>
-EIGEN_ALWAYS_INLINE half pmin<PropagateNumbers, half>(const half& a, const half& b) {
-  return pfirst(pmin<PropagateNumbers>(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
-}
-template <>
-EIGEN_ALWAYS_INLINE half pmax<PropagateNumbers, half>(const half& a, const half& b) {
-  return pfirst(pmax<PropagateNumbers>(pset1<Packet4hf>(a), pset1<Packet4hf>(b)));
-}
 
 #else
 

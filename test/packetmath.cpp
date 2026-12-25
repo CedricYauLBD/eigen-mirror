@@ -4342,6 +4342,8 @@ void packetmath_float16_minmax_bits() {
   int min_normal = numext::bit_cast<uint16_t>((std::numeric_limits<Scalar>::min)());
   const int magnitudes[] = {0, 1, 2, min_normal - 1, min_normal, one, infinity - 1, infinity, infinity + 1, 0x7fff};
   auto is_nan = [infinity](int bits) { return (bits & 0x7fff) > infinity; };
+  int quiet = numext::bit_cast<uint16_t>(NumTraits<Scalar>::quiet_NaN()) & 0x7fff & ~infinity;
+  auto is_signaling = [is_nan, quiet](int bits) { return is_nan(bits) && (bits & quiet) == 0; };
   auto order = [](int bits) { return bits & 0x8000 ? -(bits & 0x7fff) : bits; };
   EIGEN_ALIGN_MAX Scalar input[packet_size], output[packet_size];
   for (int magnitude : magnitudes) {
@@ -4370,12 +4372,17 @@ void packetmath_float16_minmax_bits() {
           }
         };
         // The packet lanes and the scalar tail of an expression agree, up to the payload of a NaN.
-        auto check_scalar = [&](const Packet& result, auto scalar_op) {
+        // With PropagateNumbers, a packet operation that CheckPropagation excludes may return NaN for a signaling NaN,
+        // but the scalar one returns the number.
+        auto check_scalar = [&](const Packet& result, auto scalar_op, bool propagate_numbers = false) {
           internal::pstore(output, result);
           for (int i = 0; i < packet_size; ++i) {
             int lane = numext::bit_cast<uint16_t>(output[i]);
             int scalar = numext::bit_cast<uint16_t>(scalar_op(input[i], other));
-            VERIFY(lane == scalar || (is_nan(lane) && is_nan(scalar)));
+            int a = first + i;
+            if (propagate_numbers) VERIFY_IS_EQUAL(is_nan(scalar), is_nan(a) && is_nan(b));
+            bool lane_may_be_nan = propagate_numbers && !CheckPropagation && (is_signaling(a) || is_signaling(b));
+            VERIFY(lane == scalar || (is_nan(lane) && (is_nan(scalar) || lane_may_be_nan)));
           }
         };
         check_scalar(internal::pmin(lhs, rhs), [](const Scalar& x, const Scalar& y) { return internal::pmin(x, y); });
@@ -4387,8 +4394,8 @@ void packetmath_float16_minmax_bits() {
           auto scalar_max_num = [](const Scalar& x, const Scalar& y) { return internal::pmax<PropagateNumbers>(x, y); };
           check_scalar(internal::pmin<PropagateNaN>(lhs, rhs), scalar_min_nan);
           check_scalar(internal::pmax<PropagateNaN>(lhs, rhs), scalar_max_nan);
-          check_scalar(internal::pmin<PropagateNumbers>(lhs, rhs), scalar_min_num);
-          check_scalar(internal::pmax<PropagateNumbers>(lhs, rhs), scalar_max_num);
+          check_scalar(internal::pmin<PropagateNumbers>(lhs, rhs), scalar_min_num, true);
+          check_scalar(internal::pmax<PropagateNumbers>(lhs, rhs), scalar_max_num, true);
         }
         check(internal::pmin(lhs, rhs), false, PropagateFast);
         check(internal::pmax(lhs, rhs), true, PropagateFast);
