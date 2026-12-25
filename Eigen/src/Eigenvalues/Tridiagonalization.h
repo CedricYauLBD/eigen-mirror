@@ -388,6 +388,9 @@ EIGEN_DEVICE_FUNC void tridiagonalization_inplace_unblocked(MatrixType& matA, Co
 }
 
 #if !defined(EIGEN_GPU_COMPILE_PHASE)
+// Least number of rows for which the reduction and the formation of Q work on blocks.
+constexpr Index kTridiagonalizationMinBlockedSize = 96;
+
 /** \internal
  * Blocked tridiagonal decomposition (analogous to LAPACK's dsytrd/dlatrd).
  * Processes columns in panels of BlockSize, accumulating Householder reflectors
@@ -519,6 +522,46 @@ void tridiagonalization_inplace_blocked(MatrixType& matA, CoeffVectorType& hCoef
     tridiagonalization_inplace_unblocked(trailing, hCoeffs_tail);
   }
 }
+
+/** \internal
+ * Overwrites \a mat, the output of tridiagonalization_inplace(), with Q. Column k of Q is final once the reflectors
+ * from k on have been applied, and only then the storage of reflector k is needed for it. Hence blocks of reflectors
+ * go from the last to the first, and each one is copied before the columns it is stored in are set to the identity:
+ * the workspace is one block, not a second matrix.
+ */
+template <typename MatrixType, typename CoeffVectorType, typename WorkSpaceType>
+void tridiagonalization_form_q_blocked(MatrixType& mat, const CoeffVectorType& hCoeffs, WorkSpaceType& workspace) {
+  using Scalar = typename MatrixType::Scalar;
+  using HouseholderSequenceType =
+      HouseholderSequence<Block<MatrixType, Dynamic, Dynamic>, Block<const CoeffVectorType, Dynamic, 1>>;
+  // Reflectors shorter than this are applied one at a time.
+  constexpr Index kMinSize = 64;
+  const Index n = mat.rows();
+  const Index blockSize = block_householder_width_on_the_left<Scalar>(n);
+  Index k = numext::maxi<Index>(0, n - kMinSize);
+  {
+    const Index size = n - k;
+    auto corner = mat.block(k, k, size, size);
+    HouseholderSequenceType(corner, hCoeffs.template block<Dynamic, 1>(k, 0, size - 1, 1))
+        .setLength(size - 1)
+        .setShift(1)
+        .evalTo(corner, workspace);
+  }
+  Matrix<Scalar, Dynamic, Dynamic> vectors(n - 1, numext::mini(blockSize, k));
+  while (k > 0) {
+    const Index bs = numext::mini(blockSize, k);
+    k -= bs;
+    // Reflector j starts at row j + 1.
+    const Index size = n - k - 1;
+    auto v = vectors.block(0, 0, size, bs);
+    v = mat.block(k + 1, k, size, bs);
+    mat.block(k, k, bs, n - k).setZero();
+    mat.block(k, k, n - k, bs).setZero();
+    mat.diagonal().segment(k, bs).setOnes();
+    auto corner = mat.bottomRightCorner(size, size);
+    apply_block_householder_on_the_left(corner, v, hCoeffs.segment(k, bs), true);
+  }
+}
 #endif  // !EIGEN_GPU_COMPILE_PHASE
 
 /** \internal
@@ -533,7 +576,7 @@ EIGEN_DEVICE_FUNC void tridiagonalization_inplace(MatrixType& matA, CoeffVectorT
 #if !defined(EIGEN_GPU_COMPILE_PHASE)
   EIGEN_IF_CONSTEXPR (MatrixType::RowsAtCompileTime == Dynamic || MatrixType::ColsAtCompileTime == Dynamic) {
     // The blocked algorithm hands the storage of matA to a kernel that addresses it with a unit inner stride.
-    if (matA.rows() >= 96 && matA.innerStride() == 1) {
+    if (matA.rows() >= kTridiagonalizationMinBlockedSize && matA.innerStride() == 1) {
       tridiagonalization_inplace_blocked(matA, hCoeffs);
       return;
     }
@@ -612,6 +655,14 @@ struct tridiagonalization_inplace_selector {
     diag = mat.diagonal().real();
     subdiag = mat.template diagonal<-1>().real();
     if (extractQ) {
+#if !defined(EIGEN_GPU_COMPILE_PHASE)
+      EIGEN_IF_CONSTEXPR (MatrixType::RowsAtCompileTime == Dynamic || MatrixType::ColsAtCompileTime == Dynamic) {
+        if (mat.rows() >= kTridiagonalizationMinBlockedSize) {
+          tridiagonalization_form_q_blocked(mat, hCoeffs.conjugate().eval(), workspace);
+          return;
+        }
+      }
+#endif
       HouseholderSequenceType(mat, hCoeffs.conjugate()).setLength(mat.rows() - 1).setShift(1).evalTo(mat, workspace);
     }
   }

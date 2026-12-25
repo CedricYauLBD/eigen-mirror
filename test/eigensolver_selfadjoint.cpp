@@ -1896,6 +1896,104 @@ void tridiagonalization_1x1() {
   VERIFY_IS_EQUAL(fixed.diagonal()(0), 3.0);
 }
 
+// The batched sweeps act as their rotations applied one by one, for sweeps of any columns.
+template <typename MatrixType>
+void rotation_sweeps() {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  for (Index n : {2, 3, 7, 50, 101}) {
+    // The last size has several blocks of rows.
+    Index rows = n > 100 ? 130 : internal::random<Index>(1, 130);
+    MatrixType q = MatrixType::Random(rows, n), expected = q;
+    internal::rotation_sweeps<MatrixType> sweeps(q);
+    // More than fit in one batch.
+    for (int sweep = 0; sweep < 200; ++sweep) {
+      // Mostly similar columns, as in a QR iteration, but also disjoint, contiguous and single ones.
+      Index begin = 0, end = n - 1;
+      if (sweep % 5 != 0) begin = internal::random<Index>(0, numext::mini<Index>(3, n - 2));
+      if (sweep % 7 == 0) begin = internal::random<Index>(0, n - 2);
+      if (sweep % 3 == 0) end = internal::random<Index>(begin + 1, n - 1);
+      for (Index k = begin; k < end; ++k) {
+        JacobiRotation<RealScalar> rot;
+        rot.makeGivens(internal::random<RealScalar>(), internal::random<RealScalar>());
+        sweeps.push(k, rot);
+        for (Index i = 0; i < rows; ++i) {
+          Scalar x = expected(i, k), y = expected(i, k + 1);
+          expected(i, k) = rot.c() * x - rot.s() * y;
+          expected(i, k + 1) = rot.s() * x + rot.c() * y;
+        }
+      }
+    }
+    sweeps.flush();
+    // Each of the at most 200 rotations of a coefficient adds a few rounding errors relative to the norm of its row,
+    // which the rotations keep.
+    RealScalar tol = RealScalar(200 * 8) * NumTraits<RealScalar>::epsilon();
+    for (Index i = 0; i < rows; ++i) VERIFY((q.row(i) - expected.row(i)).norm() <= tol * expected.row(i).norm());
+  }
+}
+
+// The solver batches the rotations when the eigenvectors exceed the L2 cache, so a small one tests that at small sizes.
+template <typename MatrixType>
+void selfadjointeigensolver_batched() {
+  using RealScalar = typename MatrixType::RealScalar;
+  using RealVector = Matrix<RealScalar, Dynamic, 1>;
+  std::ptrdiff_t l1 = l1CacheSize(), l2 = l2CacheSize(), l3 = l3CacheSize();
+  for (Index n : {2, 3, 40, 95, 96, 97, 129, 161}) {
+    MatrixType a = MatrixType::Random(n, n);
+    MatrixType m = a + a.adjoint();
+    SelfAdjointEigenSolver<MatrixType> expected(m);
+    RealVector diag = RealVector::Random(n), subdiag = RealVector::Random(n - 1);
+    // Several unreduced blocks.
+    for (Index i = 10; i < n - 1; i += internal::random<Index>(1, 60)) subdiag(i) = RealScalar(0);
+    SelfAdjointEigenSolver<MatrixType> expectedTridiagonal(n);
+    expectedTridiagonal.computeFromTridiagonal(diag, subdiag);
+
+    setCpuCacheSizes(1, 1, 1);
+    VERIFY(internal::rotation_sweeps<MatrixType>::worthwhile(m));
+    selfadjointeigensolver_essential_check(m);
+    // The rotations do not depend on how they are applied, so the eigenvalues are the same.
+    SelfAdjointEigenSolver<MatrixType> tridiagonal(n);
+    tridiagonal.computeFromTridiagonal(diag, subdiag);
+    VERIFY_IS_EQUAL(tridiagonal.info(), Success);
+    VERIFY_IS_CWISE_EQUAL(tridiagonal.eigenvalues(), expectedTridiagonal.eigenvalues());
+    RealScalar tol = RealScalar(8 * n) * NumTraits<RealScalar>::epsilon();
+    VERIFY((tridiagonal.eigenvectors() - expectedTridiagonal.eigenvectors()).cwiseAbs().maxCoeff() <= tol);
+    VERIFY(tridiagonal.eigenvectors().isUnitary(tol));
+    // Storage in place, with an outer stride.
+    MatrixType storage = MatrixType::Random(n + 3, n + 3);
+    storage.topLeftCorner(n, n) = m;
+    MatrixType outside = storage;
+    Ref<MatrixType, 0, OuterStride<>> ref(storage.topLeftCorner(n, n));
+    SelfAdjointEigenSolver<Ref<MatrixType, 0, OuterStride<>>> inPlace(ref);
+    VERIFY_IS_EQUAL(inPlace.info(), Success);
+    VERIFY_IS_APPROX(inPlace.eigenvalues(), expected.eigenvalues());
+    VERIFY_IS_APPROX(MatrixType(m * inPlace.eigenvectors()),
+                     MatrixType(inPlace.eigenvectors() * inPlace.eigenvalues().asDiagonal()));
+    VERIFY_IS_CWISE_EQUAL(storage.rightCols(3), outside.rightCols(3));
+    VERIFY_IS_CWISE_EQUAL(storage.bottomRows(3), outside.bottomRows(3));
+    setCpuCacheSizes(l1, l2, l3);
+  }
+}
+
+// A matrix of bounded size does not allocate, so its rotations are not batched.
+template <int>
+void selfadjointeigensolver_bounded_no_malloc() {
+  using MatrixType = Matrix<double, Dynamic, Dynamic, 0, 40, 40>;
+  std::ptrdiff_t l1 = l1CacheSize(), l2 = l2CacheSize(), l3 = l3CacheSize();
+  setCpuCacheSizes(1, 1, 1);
+  Matrix<double, Dynamic, 1, 0, 40, 1> diag(40);
+  Matrix<double, Dynamic, 1, 0, 39, 1> subdiag(39);
+  diag.setRandom();
+  subdiag.setRandom();
+  SelfAdjointEigenSolver<MatrixType> solver(40);
+  internal::set_is_malloc_allowed(false);
+  solver.computeFromTridiagonal(diag, subdiag);
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY(solver.eigenvectors().isUnitary());
+  setCpuCacheSizes(l1, l2, l3);
+}
+
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());
   CALL_SUBTEST_20((selfadjoint_overflowing_modulus<MatrixXcf>(6)));
@@ -2044,6 +2142,16 @@ EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
     CALL_SUBTEST_4(selfadjointeigensolver_extreme_eigenvalues(MatrixXd(128, 128)));
     CALL_SUBTEST_3(selfadjointeigensolver_repeated_eigenvalues(MatrixXf(128, 128)));
     CALL_SUBTEST_5(selfadjointeigensolver_repeated_eigenvalues(MatrixXcd(128, 128)));
+  }
+
+  for (int i = 0; i < g_repeat; ++i) {
+    CALL_SUBTEST_24(rotation_sweeps<MatrixXf>());
+    CALL_SUBTEST_24(rotation_sweeps<MatrixXcd>());
+    CALL_SUBTEST_24(selfadjointeigensolver_batched<MatrixXd>());
+    CALL_SUBTEST_24(selfadjointeigensolver_bounded_no_malloc<0>());
+    CALL_SUBTEST_25(rotation_sweeps<MatrixXcf>());
+    CALL_SUBTEST_25(selfadjointeigensolver_batched<MatrixXf>());
+    CALL_SUBTEST_25((selfadjointeigensolver_batched<Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>>()));
   }
 
   CALL_SUBTEST_17(bug_854<0>());

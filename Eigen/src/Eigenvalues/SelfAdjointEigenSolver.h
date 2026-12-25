@@ -467,7 +467,7 @@ namespace internal {
  * \param subdiag the sub-diagonal part of the input selfadjoint tridiagonal matrix
  * \param start starting index of the submatrix to work on
  * \param end last+1 index of the submatrix to work on
- * \param matrixQ pointer to the matrix accumulating the eigenvectors, can be null
+ * \param matrixQ pointer to the matrix or the rotation_sweeps accumulating the eigenvectors, can be null
  *
  * For compilation efficiency reasons, the tridiagonal matrix is passed as raw pointers.
  *
@@ -589,28 +589,11 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
 }
 
 namespace internal {
-/**
- * \internal
- * \brief Compute the eigendecomposition from a tridiagonal matrix
- *
- * \tparam PerBlockScaling If true, each deflation block is independently scaled to O(1) before
- *         QR iteration, as LAPACK's DSTERF scales its blocks (the deflation test differs: it is the normwise
- *         |e_i| <= eps max(|d_i|, |d_{i+1}|), not DSTERF's e_i^2 <= eps^2 |d_i| |d_{i+1}|). This prevents
- *         precision loss when entries span a wide range of magnitudes. When false, the caller is responsible for
- * ensuring the entries are in a safe range (e.g. by pre-scaling the dense matrix before tridiagonalization).
- * \param[in,out] diag : On input, the diagonal of the matrix, on output the eigenvalues
- * \param[in,out] subdiag : The subdiagonal part of the matrix (entries are modified during the decomposition)
- * \param[in] maxIterations : the maximum number of iterations
- * \param[in] computeEigenvectors : whether the eigenvectors have to be computed or not
- * \param[out] eivec : The matrix to store the eigenvectors if computeEigenvectors==true. Must be allocated on input.
- * \returns \c Success or \c NoConvergence
- */
-template <bool PerBlockScaling, typename MatrixType, typename DiagType, typename SubDiagType>
-EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, SubDiagType& subdiag,
-                                                              const Index maxIterations, bool computeEigenvectors,
-                                                              MatrixType& eivec) {
-  ComputationInfo info;
-
+// The iteration of computeFromTridiagonal_impl(). It multiplies *matrixQ, if that is not null, by its rotations, and
+// leaves the eigenvalues in no order. \a matrixQ is a matrix or a rotation_sweeps.
+template <bool PerBlockScaling, typename DiagType, typename SubDiagType, typename MatrixQType>
+EIGEN_DEVICE_FUNC ComputationInfo tridiagonal_qr_iteration(DiagType& diag, SubDiagType& subdiag,
+                                                           const Index maxIterations, MatrixQType* matrixQ) {
   Index n = diag.size();
   Index end = n - 1;
   Index start = 0;
@@ -694,20 +677,57 @@ EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, Su
       }
     }
 
-    internal::tridiagonal_qr_step(diag.data(), subdiag.data(), start, end,
-                                  computeEigenvectors ? &eivec : static_cast<MatrixType*>(nullptr));
+    internal::tridiagonal_qr_step(diag.data(), subdiag.data(), start, end, matrixQ);
   }
 
   // Unscale any remaining scaled block.
   EIGEN_IF_CONSTEXPR (PerBlockScaling) restore_block();
-  if (iter <= maxIterations * n)
-    info = Success;
-  else
-    info = NoConvergence;
+  return iter <= maxIterations * n ? Success : NoConvergence;
+}
+
+/**
+ * \internal
+ * \brief Compute the eigendecomposition from a tridiagonal matrix
+ *
+ * \tparam PerBlockScaling If true, each deflation block is independently scaled to O(1) before
+ *         QR iteration, as LAPACK's DSTERF scales its blocks (the deflation test differs: it is the normwise
+ *         |e_i| <= eps max(|d_i|, |d_{i+1}|), not DSTERF's e_i^2 <= eps^2 |d_i| |d_{i+1}|). This prevents
+ *         precision loss when entries span a wide range of magnitudes. When false, the caller is responsible for
+ * ensuring the entries are in a safe range (e.g. by pre-scaling the dense matrix before tridiagonalization).
+ * \param[in,out] diag : On input, the diagonal of the matrix, on output the eigenvalues
+ * \param[in,out] subdiag : The subdiagonal part of the matrix (entries are modified during the decomposition)
+ * \param[in] maxIterations : the maximum number of iterations
+ * \param[in] computeEigenvectors : whether the eigenvectors have to be computed or not
+ * \param[out] eivec : The matrix to store the eigenvectors if computeEigenvectors==true. Must be allocated on input.
+ * \returns \c Success or \c NoConvergence
+ */
+template <bool PerBlockScaling, typename MatrixType, typename DiagType, typename SubDiagType>
+EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, SubDiagType& subdiag,
+                                                              const Index maxIterations, bool computeEigenvectors,
+                                                              MatrixType& eivec) {
+  Index n = diag.size();
+  ComputationInfo info = NoConvergence;
+  bool batch = false;
+#if !defined(EIGEN_GPU_COMPILE_PHASE)
+  // Bounded matrices must not allocate the workspace.
+  EIGEN_IF_CONSTEXPR (MatrixType::MaxColsAtCompileTime == Dynamic && rotation_sweeps<MatrixType>::Supported) {
+    batch = computeEigenvectors && rotation_sweeps<MatrixType>::worthwhile(eivec);
+    if (batch) {
+      rotation_sweeps<MatrixType> sweeps(eivec);
+      info = tridiagonal_qr_iteration<PerBlockScaling>(diag, subdiag, maxIterations, &sweeps);
+      sweeps.flush();
+    }
+  }
+#endif
+  if (!batch) {
+    info =
+        tridiagonal_qr_iteration<PerBlockScaling>(diag, subdiag, maxIterations, computeEigenvectors ? &eivec : nullptr);
+  }
 
   // Sort eigenvalues and corresponding vectors.
   // TODO: make the sort optional and use a more efficient sorting algorithm.
   if (info == Success) {
+    using RealScalar = typename DiagType::RealScalar;
     for (Index i = 0; i < n - 1; ++i) {
       // Scalar argmin: the vectorized minCoeff path can return the wrong
       // index on targets whose SIMD reduction flushes subnormals (32-bit ARM
@@ -1035,6 +1055,27 @@ EIGEN_DEVICE_FUNC SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<Mat
 
 namespace internal {
 
+// Q <- Q G, with G the rotation of the columns k and k + 1.
+template <typename MatrixQType, typename RealScalar>
+EIGEN_DEVICE_FUNC void rotate_adjacent_columns(MatrixQType& matrixQ, Index k, const JacobiRotation<RealScalar>& rot) {
+  // Contiguous column-major storage is rotated through a dynamic-size map: the rotation kernel then dispatches
+  // on the runtime alignment for fixed-size matrices too, and rounds as it always did. Other storage (a
+  // row-major Ref<>) is rotated through the matrix type itself.
+  EIGEN_IF_CONSTEXPR (!MatrixQType::IsRowMajor && int(MatrixQType::InnerStrideAtCompileTime) == 1) {
+    using Scalar = typename MatrixQType::Scalar;
+    Map<Matrix<Scalar, Dynamic, Dynamic, ColMajor>, Unaligned, OuterStride<>> q(
+        matrixQ.data(), matrixQ.rows(), matrixQ.cols(), OuterStride<>(matrixQ.outerStride()));
+    q.applyOnTheRight(k, k + 1, rot);
+  } else {
+    matrixQ.applyOnTheRight(k, k + 1, rot);
+  }
+}
+
+template <typename MatrixType, typename RealScalar>
+void rotate_adjacent_columns(rotation_sweeps<MatrixType>& sweeps, Index k, const JacobiRotation<RealScalar>& rot) {
+  sweeps.push(k, rot);
+}
+
 // Francis implicit QR step; the rotations accumulate into *matrixQ when it is non-null.
 template <typename RealScalar, typename Index, typename MatrixQType>
 EIGEN_DEVICE_FUNC static void tridiagonal_qr_step(RealScalar* diag, RealScalar* subdiag, Index start, Index end,
@@ -1098,19 +1139,7 @@ EIGEN_DEVICE_FUNC static void tridiagonal_qr_step(RealScalar* diag, RealScalar* 
     }
 
     // apply the givens rotation to the unit matrix Q = Q * G
-    if (matrixQ) {
-      // Contiguous column-major storage is rotated through a dynamic-size map: the rotation kernel then dispatches
-      // on the runtime alignment for fixed-size matrices too, and rounds as it always did. Other storage (a
-      // row-major Ref<>) is rotated through the matrix type itself.
-      EIGEN_IF_CONSTEXPR (!MatrixQType::IsRowMajor && int(MatrixQType::InnerStrideAtCompileTime) == 1) {
-        using Scalar = typename MatrixQType::Scalar;
-        Map<Matrix<Scalar, Dynamic, Dynamic, ColMajor>, Unaligned, OuterStride<>> q(
-            matrixQ->data(), matrixQ->rows(), matrixQ->cols(), OuterStride<>(matrixQ->outerStride()));
-        q.applyOnTheRight(k, k + 1, rot);
-      } else {
-        matrixQ->applyOnTheRight(k, k + 1, rot);
-      }
-    }
+    if (matrixQ) rotate_adjacent_columns(*matrixQ, k, rot);
   }
 }
 
