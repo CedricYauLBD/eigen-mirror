@@ -30,8 +30,8 @@ using selfadjoint_rank1_alpha_t = std::conditional_t<std::is_trivially_copyable<
 
 template <typename Scalar, typename Index, int UpLo, bool ConjLhs, bool ConjRhs>
 struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs> {
-  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
-                  internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
+  EIGEN_GCC15_NO_SLP static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
+                                     internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
     using Packet = typename internal::packet_traits<Scalar>::type;
     const Index PacketSize = internal::unpacket_traits<Packet>::size;
 
