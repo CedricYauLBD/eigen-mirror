@@ -57,23 +57,28 @@ class helped_tasks : public std::enable_shared_from_this<helped_tasks> {
 
   // Runs tasks until finish() has been called and no thread uses the pool on behalf of this object.
   void work_and_wait() {
-    EIGEN_MUTEX_LOCK lock(mutex_);
     int num_yields = 0;
     while (true) {
-      if (!ready_.empty()) {
-        run_ready(lock);
-        num_yields = 0;
+      std::function<void()> task;
+      {
+        EIGEN_MUTEX_LOCK lock(mutex_);
+        if (!ready_.empty()) {
+          task = take_newest();
+        } else if (finished_ && scheduling_.empty()) {
+          return;
+        } else if (num_yields == kMaxYields) {
+          sleeping_ = true;
+          wake_.wait(lock);
+          sleeping_ = false;
+          continue;
+        }
       }
-      if (finished_ && scheduling_.empty()) return;
-      if (num_yields < kMaxYields) {
-        ++num_yields;
-        lock.unlock();
-        EIGEN_THREAD_YIELD();
-        lock.lock();
+      if (task) {
+        task();
+        num_yields = 0;
       } else {
-        sleeping_ = true;
-        wake_.wait(lock);
-        sleeping_ = false;
+        ++num_yields;
+        EIGEN_THREAD_YIELD();
       }
     }
   }
@@ -84,24 +89,28 @@ class helped_tasks : public std::enable_shared_from_this<helped_tasks> {
 
   // Can start long after the evaluation has returned, and then finds no task.
   void help() {
-    EIGEN_MUTEX_LOCK lock(mutex_);
-    // A pool runs what it cannot queue inside Schedule(). The waiting thread will run the tasks in that case.
-    if (std::find(scheduling_.begin(), scheduling_.end(), std::this_thread::get_id()) == scheduling_.end()) {
-      run_ready(lock);
+    while (true) {
+      std::function<void()> task;
+      {
+        EIGEN_MUTEX_LOCK lock(mutex_);
+        // A pool runs what it cannot queue inside Schedule(). The waiting thread will run the tasks in that case.
+        bool in_place =
+            std::find(scheduling_.begin(), scheduling_.end(), std::this_thread::get_id()) != scheduling_.end();
+        if (in_place || ready_.empty()) {
+          --num_helpers_;
+          return;
+        }
+        task = take_newest();
+      }
+      task();
     }
-    --num_helpers_;
   }
 
   // Newest first, as a thread of the pool does with its own tasks: their operands are the most likely to be in cache.
-  void run_ready(EIGEN_MUTEX_LOCK& lock) {
-    while (!ready_.empty()) {
-      std::function<void()> task = std::move(ready_.back());
-      ready_.pop_back();
-      lock.unlock();
-      task();
-      task = nullptr;
-      lock.lock();
-    }
+  std::function<void()> take_newest() {
+    std::function<void()> task = std::move(ready_.back());
+    ready_.pop_back();
+    return task;
   }
 
   ThreadPoolInterface* const pool_;
