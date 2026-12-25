@@ -150,7 +150,8 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, true> {
     // The rank-1 kernel below addresses mat with a unit inner stride.
     if (MatrixType::InnerStrideAtCompileTime != 1 && mat.innerStride() != 1) {
       const Matrix<Scalar, Dynamic, 1> u = other.reshaped();
-      mat.template triangularView<UpLo>() += typename MatrixType::PlainObject(alpha * u * u.adjoint());
+      mat.template triangularView<UpLo>() +=
+          typename internal::gemm_product_workspace<MatrixType>::type(alpha * u * u.adjoint());
       return;
     }
     Scalar actualAlpha = alpha * otherFactor * numext::conj(otherFactor);

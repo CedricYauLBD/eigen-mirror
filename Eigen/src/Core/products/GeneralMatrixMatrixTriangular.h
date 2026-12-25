@@ -252,7 +252,8 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
 
     // The rank-1 kernel below addresses mat with a unit inner stride.
     if (MatrixType::InnerStrideAtCompileTime != 1 && mat.innerStride() != 1) {
-      mat.template triangularView<UpLo>() += typename ProductType::PlainObject(alpha * prod);
+      mat.template triangularView<UpLo>() +=
+          typename internal::gemm_product_workspace<typename ProductType::PlainObject>::type(alpha * prod);
       return;
     }
 
@@ -371,7 +372,7 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
 
   // The rank-k and rank-1 kernels below update a square triangle.
   if (derived().rows() != derived().cols()) {
-    typename ProductType::PlainObject tmp(alpha * prod);
+    typename internal::gemm_product_workspace<typename ProductType::PlainObject>::type tmp(alpha * prod);
     if (beta)
       derived() += tmp;
     else
