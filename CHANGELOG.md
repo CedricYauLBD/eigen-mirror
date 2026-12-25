@@ -89,6 +89,7 @@ Bug fixes:
 - `lpNorm<p>()` for `p >= 3` returned `inf` or 0 for finite input when the sum of the `p`-th powers overflowed or underflowed, as `Vector2f(1e4, 1e4).lpNorm<10>()` did; it now rescales such input [#3428, !3857]
 - With AVX but not AVX2, clang 19 and later under `-ffast-math` turned ordinary values into NaN in packet conversions from `float` to `bfloat16`, and so in the vectorized `bfloat16` operations that round their result back, such as `+`, `*`, `/` and the math functions [!3872]
 - `JacobiSVD`, `BDCSVD` and `SelfAdjointEigenSolver` reported `Success` when a singular value or eigenvalue of a finite matrix overflowed to infinity; they now report `NumericalIssue`, with the singular vectors, eigenvectors and finite values as before. `computeFromTridiagonal()` reports the same instead of `NoConvergence`, and `BartelsStewart` passes the status on and returns NaN [#3232, !3859]
+- With the sparse direct solvers built on `SparseSolverBase` and with the iterative solvers, `solve()` into a row-major sparse matrix, and into any sparse matrix from a row-major sparse right-hand side, such as `B.sparseView()` of a row-major `B`, used to fail to compile
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds
 
 Breaking changes:
