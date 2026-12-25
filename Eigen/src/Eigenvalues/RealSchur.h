@@ -493,6 +493,12 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   // that flushes subnormals does not zero them.
   const Scalar maxCoeff = internal::safe_scaling<Scalar>::max_abs_component(m_matT);
   const auto factors = scaleIfTiny(m_matT, maxCoeff);
+  // The swaps keep |t_ij| <= ||T||_F <= n max|t_ij|, and their intermediate results are below 8 ||T||_F. Scale a huge T
+  // by no more than that needs: the small eigenvalues of a graded T can be near the underflow threshold.
+  Scalar headroom(0.125);
+  for (Index i = 1; i < n; i *= 2) headroom *= Scalar(0.5);
+  const bool isHuge = maxCoeff > Scalar(NumTraits<Scalar>::highest() * headroom);
+  if (isHuge) m_matT *= headroom;
   // Invariant at the top of each iteration: the blocks below position k are untouched, so the block at k is still the
   // one the decomposition gave, and the first `leading` rows hold the selected blocks already moved up.
   Index leading = 0;
@@ -501,6 +507,7 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
     size = diagonalBlockSize(k);
     if (selected.coeff(k)) moveBlockUp(k, leading);
   }
+  if (isHuge) m_matT /= headroom;
   internal::safe_scaling<Scalar>::unscale_in_place(m_matT, maxCoeff, factors);
   splitRoundedPairs(maxCoeff);
   return leading;
@@ -706,8 +713,9 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
 
   Matrix<Scalar, 4, 4> block = Matrix<Scalar, 4, 4>::Zero();
   block.topLeftCorner(m, m) = m_matT.block(k, k, m, m);
-  // The tests below are relative to the block, and sqrt(eps) * scale must not underflow.
-  scaleIfTiny(block, internal::safe_scaling<Scalar>::max_abs_component(block));
+  // The swap depends only on the ratios of the coefficients. At normal scale, neither the tests below underflow nor the
+  // solution of the Sylvester equation, which can exceed the block by 1 / eps, overflows.
+  internal::safe_scaling<Scalar>::scale_in_place(block, internal::safe_scaling<Scalar>::max_abs_component(block));
   const Scalar scale = block.cwiseAbs().maxCoeff();
 
   // Two 1x1 blocks need no Sylvester solve: a Givens rotation built from the coupling and the eigenvalue difference
@@ -724,7 +732,12 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
     block.applyOnTheLeft(0, 1, rotation.adjoint());
     block.applyOnTheRight(0, 1, rotation);
     if (!(numext::abs(block(1, 0)) <= numext::sqrt(NumTraits<Scalar>::epsilon()) * scale)) return false;
+    // Store the eigenvalues as they were, like LAPACK's xLAEXC: the rotation gives them an error of eps |block|.
+    const Scalar previous = m_matT.coeff(k, k);
+    const Scalar moved = m_matT.coeff(k + 1, k + 1);
     applyRotation(k, rotation);
+    m_matT.coeffRef(k, k) = moved;
+    m_matT.coeffRef(k + 1, k + 1) = previous;
     return true;
   }
 
@@ -741,14 +754,16 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   if (!(largest <= NumTraits<Scalar>::highest())) return false;
   if (largest > Scalar(1)) spanning /= largest;
 
-  // Two reflectors turn the spanning vectors into the leading columns of an orthogonal matrix.
+  // Two reflectors turn the spanning vectors into the leading columns of an orthogonal matrix. Their vectors are
+  // u +- e_1 with |u| = 1: applied to T, a short vector v would overflow in 2 (v^T t) / (v^T v).
   Matrix<Scalar, 4, 1> firstReflector = Matrix<Scalar, 4, 1>::Zero();
   Matrix<Scalar, 4, 1> secondReflector = Matrix<Scalar, 4, 1>::Zero();
   firstReflector.head(m) = spanning.col(0).head(m);
   {
     const Scalar norm = numext::sqrt(firstReflector.head(m).squaredNorm());
     if (numext::is_exactly_zero(norm)) return false;
-    firstReflector(0) -= firstReflector(0) < Scalar(0) ? norm : -norm;
+    firstReflector /= norm;
+    firstReflector(0) += firstReflector(0) < Scalar(0) ? Scalar(-1) : Scalar(1);
   }
   if (q == 2) {
     Matrix<Scalar, 4, 1> second = spanning.col(1);
@@ -758,8 +773,8 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
     // vector and thus keeps the leading column of Q in the subspace spanned by the first spanning vector.
     const Scalar tailNorm = numext::sqrt(second.segment(1, m - 1).squaredNorm());
     if (!numext::is_exactly_zero(tailNorm)) {
-      secondReflector.segment(1, m - 1) = second.segment(1, m - 1);
-      secondReflector(1) -= second(1) < Scalar(0) ? tailNorm : -tailNorm;
+      secondReflector.segment(1, m - 1) = second.segment(1, m - 1) / tailNorm;
+      secondReflector(1) += secondReflector(1) < Scalar(0) ? Scalar(-1) : Scalar(1);
     }
   }
 
