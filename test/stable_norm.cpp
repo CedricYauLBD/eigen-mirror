@@ -1075,6 +1075,7 @@ VectorType lp_norm_input(typename VectorType::RealScalar scale, Index n) {
 template <typename Scalar>
 void lp_norm_scales() {
   using RealScalar = typename NumTraits<Scalar>::Real;
+  using Accumulator = typename internal::scalar_accumulator<RealScalar>::type;
   using VectorX = Matrix<Scalar, Dynamic, 1>;
   const RealScalar denorm = std::numeric_limits<RealScalar>::denorm_min();
   const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
@@ -1122,8 +1123,8 @@ void lp_norm_scales() {
   // underflow bound.
   const VectorX unit = VectorX::Constant(16, Scalar(RealScalar(0.25f)));
   for (const VectorX& x : {lp_norm_input<VectorX>(RealScalar(1.5f), 7), unit}) {
-    const RealScalar sum = x.cwiseAbs().array().pow(3).sum();
-    VERIFY_IS_EQUAL(x.template lpNorm<3>(), internal::lp_norm_root(sum, 3, std::false_type()));
+    const auto sum = internal::lp_norm_widen<Accumulator>(x).cwiseAbs().array().pow(3).sum();
+    VERIFY_IS_EQUAL(x.template lpNorm<3>(), RealScalar(internal::lp_norm_root(sum, 3, std::false_type())));
   }
 }
 
