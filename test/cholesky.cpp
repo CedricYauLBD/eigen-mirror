@@ -11,6 +11,8 @@
 #define TEST_ENABLE_TEMPORARY_TRACKING
 #define EIGEN_RUNTIME_NO_MALLOC
 
+#include <cfloat>
+
 #include "main.h"
 #include "fp_control.h"
 #include <Eigen/Cholesky>
@@ -1378,8 +1380,8 @@ void check_ldlt_rankupdate_rounded_cancellation() {
   MatrixType A = MatrixType::Identity(3, 3);
   VectorType w = VectorType::Zero(3);
 
-  // These cancellations need every operation to round to RealScalar, which x87 arithmetic (FLT_EVAL_METHOD 2) does not.
-#if FLT_EVAL_METHOD != 2
+  // These cancellations need every operation to round to RealScalar.
+#if FLT_EVAL_METHOD == 0
   // alpha = 3/4 after the first step. With u the smallest subnormal, d = 2u and |w_1|^2 = 2u give
   // gamma = fl(3u/2) - 2u = 0, fused or not, and a new pivot 2u - fl(8u/3) = -u != 0. The diagonal is kept
   // decreasing, so that compute() does not pivot.
