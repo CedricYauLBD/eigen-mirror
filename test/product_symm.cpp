@@ -503,6 +503,15 @@ void symm_noncommutative(Index size, Index cols) {
   verify_assignments(onRight, right * (a * s).template selfadjointView<UpLo>(), product(right, scale_right(h, s)));
   verify_assignments(onLeft, (s * a).conjugate().template selfadjointView<UpLo>() * left,
                      product(scale_left(s, h).conjugate(), left));
+  // The factor is also taken out of an opposite, a transpose and an owned expression.
+  const DenseQ ht = selfadjoint<UpLo>(a.transpose());
+  verify_assignments(onLeft, (-(s * a)).template selfadjointView<UpLo>() * left, product(scale_left(-s, h), left));
+  verify_assignments(onLeft, (s * a).transpose().template selfadjointView<UpLo>() * left,
+                     product(scale_left(s, ht), left));
+  verify_assignments(onRight, right * (a * s).adjoint().template selfadjointView<UpLo>(),
+                     product(right, scale_right(ht, s).conjugate()));
+  verify_assignments(onLeft, (s * a).nestByValue().template selfadjointView<UpLo>() * left,
+                     product(scale_left(s, h), left));
 
   Dst square(size, size);
   const DenseQ other = random_matrix<DenseQ>(size, size);
