@@ -69,17 +69,9 @@ using DimensionIndex = unsigned;
 template <int id, DimensionIndex dim>
 struct BoundTensorIndex {};
 
-template <typename... Ts>
-constexpr int indexed_sum(Ts... values) {
-  const int terms[] = {0, int(values)...};
-  int sum = 0;
-  for (int term : terms) sum += term;
-  return sum;
-}
-
 // True when any of the arguments is a TensorIndex.
 template <typename... Types>
-struct has_tensor_index : bool_constant<(indexed_sum(int(std::is_base_of<TensorIndexBase, Types>::value)...) > 0)> {};
+struct has_tensor_index : bool_constant<!all(!std::is_base_of<TensorIndexBase, Types>::value...)> {};
 
 // A tool to keep a list of indices sorted at compile time
 template <typename... Indices>
@@ -96,27 +88,21 @@ namespace internal {
 
 // Linear insert a new BoundTensorIndex.
 template <int... SmallerIndexIds, int IndexId, int... IndexIds, DimensionIndex... PrevBoundDims,
-          DimensionIndex BoundDim, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim,
-          typename EnableIf = typename std::enable_if_t<(NewIndexId <= IndexId), bool>>
+          DimensionIndex BoundDim, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim>
 constexpr auto sorted_indices_insert(
     sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...>,
     sorted_indices_t<BoundTensorIndex<IndexId, BoundDim>, BoundTensorIndex<IndexIds, BoundDims>...>,
     BoundTensorIndex<NewIndexId, NewBoundDim>) {
-  EIGEN_STATIC_ASSERT(NewIndexId != IndexId, "sorted_indices_t cannot have duplicates");
-  return sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...,
-                          BoundTensorIndex<NewIndexId, NewBoundDim>, BoundTensorIndex<IndexId, BoundDim>,
-                          BoundTensorIndex<IndexIds, BoundDims>...>{};
-}
-template <int... SmallerIndexIds, int IndexId, int... IndexIds, DimensionIndex... PrevBoundDims,
-          DimensionIndex BoundDim, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim,
-          typename std::enable_if_t<(NewIndexId > IndexId), bool> = true>
-constexpr auto sorted_indices_insert(
-    sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...>,
-    sorted_indices_t<BoundTensorIndex<IndexId, BoundDim>, BoundTensorIndex<IndexIds, BoundDims>...>,
-    BoundTensorIndex<NewIndexId, NewBoundDim>) {
-  return sorted_indices_insert(
-      sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>..., BoundTensorIndex<IndexId, BoundDim>>{},
-      sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{}, BoundTensorIndex<NewIndexId, NewBoundDim>{});
+  if constexpr (NewIndexId <= IndexId) {
+    EIGEN_STATIC_ASSERT(NewIndexId != IndexId, "sorted_indices_t cannot have duplicates");
+    return sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...,
+                            BoundTensorIndex<NewIndexId, NewBoundDim>, BoundTensorIndex<IndexId, BoundDim>,
+                            BoundTensorIndex<IndexIds, BoundDims>...>{};
+  } else {
+    return sorted_indices_insert(
+        sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>..., BoundTensorIndex<IndexId, BoundDim>>{},
+        sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{}, BoundTensorIndex<NewIndexId, NewBoundDim>{});
+  }
 }
 template <int... SmallerIndexIds, DimensionIndex... PrevBoundDims, int NewIndexId, DimensionIndex NewBoundDim>
 constexpr auto sorted_indices_insert(sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...>,
@@ -389,12 +375,12 @@ namespace internal {
 /** Whether id is one of the ids of the list. */
 template <int... IndexIds, DimensionIndex... BoundDims>
 constexpr bool indexed_has(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int id) {
-  return indexed_sum(int(IndexIds == id)...) > 0;
+  return ((IndexIds == id) || ...);
 }
 /** The dimension bound to id, which must be one of the ids of the list. */
 template <int... IndexIds, DimensionIndex... BoundDims>
 constexpr DimensionIndex indexed_dim(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int id) {
-  return DimensionIndex(indexed_sum((IndexIds == id ? BoundDims : 0u)...));
+  return (0u + ... + (IndexIds == id ? BoundDims : 0u));
 }
 
 /** \brief Calculates new dimension indices after a contraction.
@@ -406,7 +392,7 @@ constexpr DimensionIndex indexed_dim(sorted_indices_t<BoundTensorIndex<IndexIds,
 template <int... IndexIds, DimensionIndex... BoundDims, typename Other>
 constexpr DimensionIndex update_dim_index(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, Other,
                                           DimensionIndex dim) {
-  return dim - DimensionIndex(indexed_sum(int(indexed_has(Other{}, IndexIds) && BoundDims < dim)...));
+  return dim - (0u + ... + DimensionIndex(indexed_has(Other{}, IndexIds) && BoundDims < dim));
 }
 
 /** std::tuple<T> if Keep, else std::tuple<>: std::tuple_cat of these over a pack keeps the T for which Keep holds. */
@@ -431,7 +417,7 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
                               sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>) {
   using List1 = sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>;
   using List2 = sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>;
-  constexpr DimensionIndex num_uncontracted1 = DimensionIndex(indexed_sum(int(!indexed_has(List2{}, IndexIds1))...));
+  constexpr DimensionIndex num_uncontracted1 = (0u + ... + DimensionIndex(!indexed_has(List2{}, IndexIds1)));
   using Contracted = decltype(indexed_as_pairs(
       std::tuple_cat(indexed_keep_if<indexed_has(List2{}, IndexIds1),
                                      type2indexpair<BoundDims1, indexed_dim(List2{}, IndexIds1)>>{}...)));
@@ -445,48 +431,28 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
   return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
 }
 
-// contract() takes a real and a complex operand in one order only: the real one first if ColMajor, last if RowMajor.
-template <typename Expr1, typename Expr2>
-struct indexed_swap_operands {
-  static constexpr bool complex1 = NumTraits<std::remove_const_t<typename Expr1::Scalar>>::IsComplex;
-  static constexpr bool complex2 = NumTraits<std::remove_const_t<typename Expr2::Scalar>>::IsComplex;
-  static constexpr bool value = complex1 != complex2 && complex1 == (int(traits<Expr1>::Layout) == int(ColMajor));
-};
-
 /** \brief This is the operator* between two indexed tensors.
  *
  * It can be any combination of tensor contractions and tensor products.
  */
 template <typename Expr1, typename Expr2, int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2,
-          DimensionIndex... BoundDims2, std::enable_if_t<!indexed_swap_operands<Expr1, Expr2>::value, int> = 0>
+          DimensionIndex... BoundDims2>
 auto indexed_contract(IndexedTensor<Expr1, BoundTensorIndex<IndexIds1, BoundDims1>...> const& a,
                       IndexedTensor<Expr2, BoundTensorIndex<IndexIds2, BoundDims2>...> const& b) {
-  // make_contraction_indices() computes which dimension goes where,
-  // so that we can call TensorBase::contract()
-  auto contraction_indices =
-      internal::make_contraction_indices(internal::sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
-                                         internal::sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>{});
-  auto contracted_indices = contraction_indices.first;
-  auto remaining_indices = contraction_indices.second;
-  return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices), remaining_indices);
-}
-template <typename Expr1, typename Expr2, typename... Indices1, typename... Indices2,
-          std::enable_if_t<indexed_swap_operands<Expr1, Expr2>::value, int> = 0>
-auto indexed_contract(IndexedTensor<Expr1, Indices1...> const& a, IndexedTensor<Expr2, Indices2...> const& b) {
-  return indexed_contract(b, a);
-}
-
-// f(std::integral_constant<size_t, I>{}) for each I of the sequence, in order.
-template <size_t... Is, typename F>
-void indexed_for_each(std::index_sequence<Is...>, F&& f) {
-  const int unused[] = {0, (f(std::integral_constant<size_t, Is>{}), 0)...};
-  EIGEN_UNUSED_VARIABLE(unused);
-}
-
-// then(args...) if the condition holds, else otherwise(args...): only the generic lambda called is instantiated.
-template <bool B, typename Then, typename Else, typename... Args>
-void indexed_if(bool_constant<B>, const Then& then, const Else& otherwise, const Args&... args) {
-  std::get<B ? 0 : 1>(std::tie(then, otherwise))(args...);
+  // contract() takes a real and a complex operand in one order only: the real one first if ColMajor, last if RowMajor.
+  constexpr bool complex1 = NumTraits<std::remove_const_t<typename Expr1::Scalar>>::IsComplex;
+  constexpr bool complex2 = NumTraits<std::remove_const_t<typename Expr2::Scalar>>::IsComplex;
+  if constexpr (complex1 != complex2 && complex1 == (int(traits<Expr1>::Layout) == int(ColMajor))) {
+    return indexed_contract(b, a);
+  } else {
+    // make_contraction_indices() computes which dimension goes where,
+    // so that we can call TensorBase::contract()
+    auto [contracted_indices, remaining_indices] =
+        internal::make_contraction_indices(internal::sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
+                                           internal::sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...>{});
+    return internal::make_indexed_tensor(a.expression().contract(b.expression(), contracted_indices),
+                                         remaining_indices);
+  }
 }
 
 template <typename T>
@@ -546,9 +512,11 @@ template <typename Out, typename Expr, int... IndexIds, DimensionIndex... BoundD
 void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...>& r) {
   using InOrder = std::is_same<std::integer_sequence<DimensionIndex, BoundDims...>,
                                std::make_integer_sequence<DimensionIndex, sizeof...(BoundDims)>>;
-  indexed_if(
-      bool_constant<InOrder::value>{}, [&out](const auto& e) { out = e; },
-      [&out](const auto& e) { out = e.shuffle(IndexList<type2index<BoundDims>...>{}); }, r.expression());
+  if constexpr (InOrder::value) {
+    out = r.expression();
+  } else {
+    out = r.expression().shuffle(IndexList<type2index<BoundDims>...>{});
+  }
 }
 
 /** \brief The cheapest bracketing of N operands: [l,r) splits into [l,s) and [s,r) at s = split[l][r].
@@ -593,28 +561,26 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
 
   // The factors in [l,r) that have id.
   static constexpr int factors_with(int id, int l, int r) {
-    return indexed_sum(
-        int(int(Fs) >= l && int(Fs) < r && indexed_has(typename indexed_list<Factors>::Indices{}, id))...);
+    return (0 + ... + int(int(Fs) >= l && int(Fs) < r && indexed_has(typename indexed_list<Factors>::Indices{}, id)));
   }
   template <int... IndexIds, DimensionIndex... BoundDims>
-  static constexpr int num_uncontracted(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int l, int r) {
-    return indexed_sum(int(factors_with(IndexIds, l, r) == 1)...);
+  static constexpr bool has_uncontracted(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>, int l, int r) {
+    return ((factors_with(IndexIds, l, r) == 1) || ...);
   }
   // Whether [l,r), once contracted, keeps an index.
   static constexpr bool has_uncontracted(int l, int r) {
-    return indexed_sum((int(Fs) >= l && int(Fs) < r ? num_uncontracted(typename indexed_list<Factors>::Indices{}, l, r)
-                                                    : 0)...) > 0;
+    return ((int(Fs) >= l && int(Fs) < r && has_uncontracted(typename indexed_list<Factors>::Indices{}, l, r)) || ...);
   }
   static constexpr bool allowed(int l, int s, int r) { return has_uncontracted(l, s) && has_uncontracted(s, r); }
   template <int... IndexIds, DimensionIndex... BoundDims>
   static constexpr bool in_at_most_two(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>) {
-    return all((factors_with(IndexIds, 0, n) <= 2)...);
+    return ((factors_with(IndexIds, 0, n) <= 2) && ...);
   }
-  static constexpr bool in_at_most_two() { return all(in_at_most_two(typename indexed_list<Factors>::Indices{})...); }
+  static constexpr bool in_at_most_two() { return (in_at_most_two(typename indexed_list<Factors>::Indices{}) && ...); }
 
   static Split plan(const std::tuple<Factors...>& factors) {
     // (id, extent), the extent 1 at the second factor of id, so that each index counts once.
-    std::array<std::pair<int, Index>, indexed_sum(int(indexed_list<Factors>::ids().size())...)> extents;
+    std::array<std::pair<int, Index>, (size_t(0) + ... + indexed_list<Factors>::ids().size())> extents;
     auto next = extents.begin();
     const auto add_factor = [&](auto f) {
       const auto& t = std::get<decltype(f)::value>(factors);
@@ -626,7 +592,7 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
         ++next;
       }
     };
-    indexed_for_each(std::index_sequence_for<Factors...>{}, add_factor);
+    (add_factor(std::integral_constant<size_t, Fs>{}), ...);
 
     const auto cost_of_split = [&extents](int l, int s, int r) {
       const auto times_extent = [&](double v, const std::pair<int, Index>& e) {
@@ -656,29 +622,24 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
 
   // [L,R) as an operand: the factor, or the contraction held in tmp.
   template <int L, int R>
-  static auto operand(std::true_type, const std::tuple<Factors...>& factors, const Split&,
-                      typename Interval<L, R>::Owned&) {
-    return std::get<L>(factors);
-  }
-  template <int L, int R>
-  static typename Interval<L, R>::View operand(std::false_type, const std::tuple<Factors...>& factors,
-                                               const Split& split, typename Interval<L, R>::Owned& tmp) {
-    const auto own = [&tmp](const auto& r) { indexed_own(tmp, r); };
-    contract_into<L, R>(factors, split, own, std::make_index_sequence<R - L - 1>{});
-    return typename Interval<L, R>::View(tmp);
+  static auto operand(const std::tuple<Factors...>& factors, const Split& split, typename Interval<L, R>::Owned& tmp) {
+    if constexpr (R == L + 1) {
+      return std::get<L>(factors);
+    } else {
+      const auto own = [&tmp](const auto& r) { indexed_own(tmp, r); };
+      contract_into<L, R>(factors, split, own, std::make_index_sequence<R - L - 1>{});
+      return typename Interval<L, R>::View(tmp);
+    }
   }
 
   // sink([L,S) * [S,R)); a no-op if S is not an allowed split.
   template <int L, int S, int R, typename Sink>
   static void contract_at(const std::tuple<Factors...>& factors, const Split& split, const Sink& sink) {
-    const auto halves = [&](const auto& fs) {
+    if constexpr (allowed(L, S, R)) {
       typename Interval<L, S>::Owned tmp1;
       typename Interval<S, R>::Owned tmp2;
-      sink(indexed_contract(operand<L, S>(bool_constant<S == L + 1>{}, fs, split, tmp1),
-                            operand<S, R>(bool_constant<R == S + 1>{}, fs, split, tmp2)));
-    };
-    const auto skip = [](const auto&) {};
-    indexed_if(bool_constant<allowed(L, S, R)>{}, halves, skip, factors);
+      sink(indexed_contract(operand<L, S>(factors, split, tmp1), operand<S, R>(factors, split, tmp2)));
+    }
   }
   // sink([L,R)), R > L + 1, contracted at the split the plan chose.
   template <int L, int R, typename Sink, size_t... Is>
@@ -728,12 +689,12 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   void evaluate_into(Dest& dest) const {
     using Chain = internal::indexed_chain<Factors>;
     const auto sink = [&dest](const auto& r) { dest = r; };
-    const auto planned = [&sink](const auto& factors) {
-      Chain::template contract_into<0, Chain::n>(factors, Chain::plan(factors), sink,
-                                                 std::make_index_sequence<Chain::n - 1>{});
-    };
-    const auto as_written = [&sink, this](const auto&) { sink(static_cast<const Base&>(*this)); };
-    internal::indexed_if(internal::bool_constant<(Chain::n >= 3)>{}, planned, as_written, factors());
+    if constexpr (Chain::n >= 3) {
+      const Factors fs = factors();
+      Chain::template contract_into<0, Chain::n>(fs, Chain::plan(fs), sink, std::make_index_sequence<Chain::n - 1>{});
+    } else {
+      sink(static_cast<const Base&>(*this));
+    }
   }
 
   operator typename internal::indexed_scalar<Base>::type() const {
@@ -748,7 +709,11 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
             std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
   friend auto operator*(const Scalar& s, const IndexedProduct& p) {
     using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
-    return p.scaled(s, std::is_same<ScalarA, Scalar>{});
+    if constexpr (std::is_same<ScalarA, Scalar>::value) {
+      return (s * p.m_a) * p.m_b;
+    } else {
+      return p.m_a * (s * p.m_b);
+    }
   }
   template <typename S = typename internal::indexed_scalar<Base>::type,
             std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
@@ -757,9 +722,6 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   }
 
  private:
-  auto scaled(const Scalar& s, std::true_type) const { return (s * m_a) * m_b; }
-  auto scaled(const Scalar& s, std::false_type) const { return m_a * (s * m_b); }
-
   A m_a;
   B m_b;
 };
@@ -785,20 +747,16 @@ indexed_operand(const T& t) {
  * It can be any combination of tensor contractions and tensor products, evaluated as an IndexedProduct.
  */
 template <typename A, typename B,
-          typename = decltype(internal::indexed_factors(std::declval<const A&>()),
-                              internal::indexed_factors(std::declval<const B&>())),
-          std::enable_if_t<!internal::indexed_is_number<A>::value && !internal::indexed_is_number<B>::value, int> = 0>
-IndexedProduct<A, B> operator*(const A& a, const B& b) {
-  return IndexedProduct<A, B>(a, b);
-}
-template <typename A, typename B,
           typename Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
-                                                     internal::indexed_factors(std::declval<const B&>()))),
-          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+                                                     internal::indexed_factors(std::declval<const B&>())))>
 auto operator*(const A& a, const B& b) {
-  EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
-                      AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
-  return internal::indexed_operand(a) * internal::indexed_operand(b);
+  if constexpr (internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value) {
+    EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
+                        AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
+    return internal::indexed_operand(a) * internal::indexed_operand(b);
+  } else {
+    return IndexedProduct<A, B>(a, b);
+  }
 }
 
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.
