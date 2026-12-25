@@ -94,19 +94,18 @@ void packet_roots_raise_no_exceptions() {
   EIGEN_IF_CONSTEXPR (!PacketTraits::HasCbrt || !PacketTraits::HasRcbrt) return;
   static constexpr int kSize = 64;
   using Values = Eigen::Array<Scalar, kSize, 1>;
-  const Scalar cases[] = {Scalar(2.5), Scalar(-5), Scalar(0.3), Scalar(1), (std::numeric_limits<Scalar>::min)(),
-                          (std::numeric_limits<Scalar>::max)()};
-  for (const Scalar& value : cases) {
+  constexpr int kFlags = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW;
+  const Scalar min = (std::numeric_limits<Scalar>::min)(), max = (std::numeric_limits<Scalar>::max)();
+  const auto evaluate = [](const Scalar* in, Scalar* out) {
+    const Eigen::Map<const Values> values(in);
+    Eigen::Map<Values> root(out), reciprocal_root(out + kSize);
+    root = values.cbrt();
+    reciprocal_root = values.rcbrt();
+  };
+  for (const Scalar& value : {Scalar(2.5), Scalar(-5), Scalar(0.3), Scalar(1), min, max}) {
     const Values x = Values::Constant(value);
     Eigen::Array<Scalar, 2 * kSize, 1> roots;
-    const int raised = fp_exceptions_raised_by_staged<kSize, 2 * kSize>(
-        FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW, x.data(), roots.data(),
-        [](const Scalar* in, Scalar* out) {
-          const Eigen::Map<const Values> values(in);
-          Eigen::Map<Values> root(out), reciprocal_root(out + kSize);
-          root = values.cbrt();
-          reciprocal_root = values.rcbrt();
-        });
+    const int raised = fp_exceptions_raised_by_staged<kSize, 2 * kSize>(kFlags, x.data(), roots.data(), evaluate);
     if (raised < 0) return;
     VERIFY_IS_EQUAL(raised, 0);
     VERIFY_IS_APPROX((roots.template head<kSize>() * roots.template tail<kSize>()).eval(), Values::Ones());

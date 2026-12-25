@@ -97,7 +97,6 @@ Bug fixes:
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds [!3888]
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `solve()` of the CHOLMOD-based decompositions returned wrong solutions for a dense right-hand side with several columns [!3888]
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `SPQR::matrixQ()` and its transpose, applied to a dense matrix with several columns, returned wrong values [!3888]
-- `ArrayBase::cbrt()` and `MatrixBase::cwiseCbrt()` computed the coefficients that do not fill a packet with `std::cbrt`, which is off by up to 3.5 ULP in `double` with glibc 2.43, against less than 1 ULP for the packets. They now use the packet kernel for every coefficient, which makes `cbrt` of `float` arrays with only a few coefficients slower, by up to 2.8x with SSE2 [!3862]
 - `ArrayBase::cbrt()` and `MatrixBase::cwiseCbrt()` computed the coefficients that do not fill a packet with `std::cbrt`, which is off by up to 3.5 ULP in `double` with glibc 2.43, against less than 1 ULP for the packets. They now use the packet kernel for every coefficient, which makes `cbrt` of `float` arrays with only a few coefficients slower, by up to 2.8x with SSE2. A subnormal input gave itself or a wrong finite value where the hardware treats subnormal operands as zero, as 32-bit ARM NEON always does; it now gives its cube root [!3862]
 
 Breaking changes:

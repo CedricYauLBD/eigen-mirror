@@ -79,8 +79,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet cbrt_decompose(const 
   Packet exponent_offset = pset1<Packet>(Scalar(1 - kExponentBias));
   const Packet is_not_finite = pcmp_eq(biased_exponent, pset1<Packet>(Scalar(kMaxBiasedExponent)));
 
-  // If the exponent bits of |x| are zero, |x| = (s - 0.5) * 2^(2 - kExponentBias). Use s for these x: hardware can treat
-  // a subnormal operand as zero, as ARMv7 NEON always does.
+  // If the exponent bits of |x| are zero, |x| = (s - 0.5) * 2^(2 - kExponentBias). Use s for these x: hardware can
+  // treat a subnormal operand as zero, as ARMv7 NEON always does.
   const Packet has_zero_exponent = pcmp_eq(biased_exponent, pzero(abs_x));
   const Packet is_zero = pand(has_zero_exponent, pcmp_eq(s, half));
   is_special = por(is_zero, is_not_finite);
