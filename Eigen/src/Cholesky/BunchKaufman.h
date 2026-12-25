@@ -957,7 +957,7 @@ void BunchKaufman<MatrixType, UpLo_>::solveInPlaceD(MatrixBase<Derived>& x) cons
   const Index n = m_matrix.rows();
   // Use the pseudo-inverse of singular 1x1 blocks (see Eigen bug 241 for LDLT). The 2x2 blocks
   // produced by Bunch-Kaufman pivoting are non-singular by construction.
-  const RealScalar tol = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar tol = internal::min_or_zero<RealScalar>();
   Index k = 0;
   while (k < n) {
     if (k + 1 < n && !numext::is_exactly_zero(m_subdiag.coeff(k))) {
@@ -982,10 +982,10 @@ void BunchKaufman<MatrixType, UpLo_>::solveInPlaceD(MatrixBase<Derived>& x) cons
       k += 2;
     } else {
       const RealScalar dk = numext::real(m_matrix.coeff(k, k));
-      if (numext::abs(dk) > tol)
+      if ((numext::isnan)(dk) || numext::abs(dk) > tol)
         x.row(k) /= dk;
       else
-        x.row(k).setZero();
+        x.row(k) -= x.row(k);  // Keeps a NaN or Inf already in the row instead of zeroing it.
       k += 1;
     }
   }

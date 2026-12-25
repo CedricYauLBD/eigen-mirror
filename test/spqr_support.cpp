@@ -8,7 +8,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define EIGEN_NO_DEBUG_SMALL_PRODUCT_BLOCKS
-#include "sparse.h"
+#include "failing_allocation.h"
 #include <Eigen/SPQRSupport>
 
 template <typename MatrixType, typename DenseMat>
@@ -209,18 +209,7 @@ void test_spqr_solve_bounded_destination() {
   VERIFY_IS_EQUAL(solver.info(), Success);
   VERIFY_IS_EQUAL(solver.rank(), A.cols());
 
-  const Matrix<double, Dynamic, 1, ColMajor, 4, 1> boundedVector = solver.solve(b);
-  VERIFY_IS_EQUAL(solver.info(), Success);
-  VERIFY_IS_APPROX(boundedVector, refX);
-
-  const Matrix<double, 4, 1> fixedVector = solver.solve(b);
-  VERIFY_IS_APPROX(fixedVector, refX);
-
-  // A block of a fixed-size vector inherits the vector's bound.
-  Matrix<double, 5, 1> padded = Matrix<double, 5, 1>::Ones();
-  padded.head(A.cols()) = solver.solve(b);
-  VERIFY_IS_APPROX(padded.head(A.cols()), refX);
-  VERIFY_IS_EQUAL(padded(4), 1.0);
+  check_solve_bounded_destination<4>(solver, b, refX);
 }
 
 // A matrix that never stored an entry has no index and value arrays. It is a valid matrix of rank 0.
@@ -274,6 +263,44 @@ void test_spqr_fixed_ordering_missing_pivot() {
   VERIFY_IS_APPROX(a * x, b);
 }
 
+// compute() frees the factors before it copies the matrix. If the copy threw, info() still reported Success and solve()
+// dereferenced null factors. SuiteSparse's own allocations do not throw.
+template <typename Scalar>
+void test_spqr_failed_allocation() {
+#ifdef EIGEN_EXCEPTIONS
+  using SpMat = SparseMatrix<Scalar>;
+  using Solver = SPQR<SpMat>;
+  using DenseVector = Matrix<Scalar, Dynamic, 1>;
+  const SpMat a = banded_spd_matrix<SpMat>(40);
+  const DenseVector b = DenseVector::Ones(a.rows());
+  const DenseVector x = Solver(a).solve(b);
+  const auto verify_failure = [&](const Solver& solver) {
+    VERIFY_IS_EQUAL(solver.info(), NumericalIssue);
+    VERIFY_IS_EQUAL(solver.cols(), a.cols());
+    VERIFY_RAISES_ASSERT(solver.rank());
+    VERIFY_RAISES_ASSERT(solver.matrixR());
+    VERIFY_RAISES_ASSERT(solver.colsPermutation());
+    VERIFY_RAISES_ASSERT(solver.matrixQ());
+    VERIFY_RAISES_ASSERT(solver.solve(b).eval());
+  };
+  bool anyThrew = true;
+  for (Index k = 0; anyThrew; ++k) {
+    Solver fresh, reused(banded_spd_matrix<SpMat>(25));
+    anyThrew = false;
+    for (Solver* solver : {&reused, &fresh}) {
+      if (throws_at_allocation(k, [&] { solver->compute(a); })) {
+        anyThrew = true;
+        verify_failure(*solver);
+        solver->compute(a);
+      }
+      VERIFY_IS_EQUAL(solver->info(), Success);
+      VERIFY_IS_APPROX(DenseVector(solver->solve(b)), x);
+    }
+    VERIFY(k > 0 || anyThrew);
+  }
+#endif
+}
+
 EIGEN_DECLARE_TEST(spqr_support) {
   CALL_SUBTEST_1(test_spqr_fixed_ordering_missing_pivot<double>());
   CALL_SUBTEST_1(test_spqr_scalar<double>());
@@ -286,4 +313,6 @@ EIGEN_DECLARE_TEST(spqr_support) {
   CALL_SUBTEST_4(test_spqr_q_product_strided_rhs<double>());
   CALL_SUBTEST_4(test_spqr_q_product_strided_rhs<std::complex<double> >());
   CALL_SUBTEST_3(test_spqr_solve_bounded_destination<>());
+  CALL_SUBTEST_1(test_spqr_failed_allocation<double>());
+  CALL_SUBTEST_2(test_spqr_failed_allocation<std::complex<double>>());
 }

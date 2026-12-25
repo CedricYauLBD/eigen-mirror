@@ -16,6 +16,7 @@
 #define EIGEN_RUNTIME_NO_MALLOC
 
 #include "main.h"
+#include "exception_test_helpers.h"
 #include "fp_control.h"
 #include "tridiag_test_matrices.h"
 #include <Eigen/SVD>
@@ -240,7 +241,7 @@ void bdcsvd_switch_size() {
 }
 #endif
 
-#if defined(EIGEN_TEST_PART_90) || defined(EIGEN_TEST_PART_91) || defined(EIGEN_TEST_PART_92) || \
+#if defined(EIGEN_TEST_PART_58) || defined(EIGEN_TEST_PART_65) || defined(EIGEN_TEST_PART_81) || \
     defined(EIGEN_TEST_PART_ALL)
 // An input below the switch size goes to JacobiSVD, which computes a full unitary of the longer dimension in the
 // storage of the BDCSVD object. The input of the second compute() is an expression of that unitary.
@@ -253,20 +254,15 @@ void bdcsvd_small_input_full_unitary(Index rows, Index cols) {
   const RealScalar bound = RealScalar(16 * (std::max)(rows, cols)) * NumTraits<RealScalar>::epsilon();
   const auto verify = [&](const BDCSVD<MatrixType, Options>& svd, const MatrixType& a) {
     VERIFY_IS_EQUAL(svd.info(), Success);
-    const auto& u = svd.matrixU();
-    const auto& v = svd.matrixV();
-    VERIFY_IS_EQUAL(u.cols(), rows > cols ? rows : n);
-    VERIFY_IS_EQUAL(v.cols(), cols > rows ? cols : n);
-    VERIFY((a - u.leftCols(n) * svd.singularValues().asDiagonal() * v.leftCols(n).adjoint()).norm() <=
-           bound * a.norm());
-    VERIFY((u.adjoint() * u - Mat::Identity(u.cols(), u.cols())).norm() <= bound);
-    VERIFY((v.adjoint() * v - Mat::Identity(v.cols(), v.cols())).norm() <= bound);
+    VERIFY_IS_EQUAL(svd.matrixU().cols(), rows > cols ? rows : n);
+    VERIFY_IS_EQUAL(svd.matrixV().cols(), cols > rows ? cols : n);
+    svd_check_backward_error(a, svd.matrixU(), svd.singularValues(), svd.matrixV(), bound);
   };
   const MatrixType a = MatrixType::Random(rows, cols);
   BDCSVD<MatrixType, Options> svd(rows, cols);
   // Preallocated, compute() does not allocate. JacobiSVD does for an input with a fixed number of rows.
   const bool preallocates = MatrixType::RowsAtCompileTime == Dynamic;
-  if (preallocates) internal::set_is_malloc_allowed(false);
+  EIGEN_IF_CONSTEXPR (preallocates) internal::set_is_malloc_allowed(false);
   svd.compute(a);
   internal::set_is_malloc_allowed(true);
   verify(svd, a);
@@ -300,8 +296,8 @@ void bdcsvd_small_input_full_unitary(Index rows, Index cols) {
 }
 #endif
 
-#if defined(EIGEN_TEST_PART_86) || defined(EIGEN_TEST_PART_87) || defined(EIGEN_TEST_PART_88) || \
-    defined(EIGEN_TEST_PART_89) || defined(EIGEN_TEST_PART_ALL)
+#if defined(EIGEN_TEST_PART_57) || defined(EIGEN_TEST_PART_59) || defined(EIGEN_TEST_PART_65) || \
+    defined(EIGEN_TEST_PART_81) || defined(EIGEN_TEST_PART_ALL)
 // With the default switch sizes an input of smaller dimension n goes to JacobiSVD directly (n < 9, n < 5 for a
 // complex scalar and n < 4 for std::complex<double>, or n < 13 for float with wide packets and n < 11 without U and
 // V), to JacobiSVD once it is bidiagonal (n < 9), or through at least one division. Each of them must decompose the
@@ -319,12 +315,7 @@ void bdcsvd_default_switch_sizes() {
         VERIFY_IS_EQUAL(svd.info(), Success);
         // Backward error and loss of orthogonality stay within 16 m eps.
         const RealScalar bound = RealScalar(16 * m) * NumTraits<RealScalar>::epsilon();
-        const RealScalar residual =
-            (a - svd.matrixU() * svd.singularValues().asDiagonal() * svd.matrixV().adjoint()).norm();
-        VERIFY(residual <= bound * a.norm());
-        const Mat identity = Mat::Identity(n, n);
-        VERIFY((svd.matrixU().adjoint() * svd.matrixU() - identity).norm() <= bound);
-        VERIFY((svd.matrixV().adjoint() * svd.matrixV() - identity).norm() <= bound);
+        svd_check_backward_error(a, svd.matrixU(), svd.singularValues(), svd.matrixV(), bound);
         // Both are backward stable, and ||sigma(A + E) - sigma(A)||_2 <= ||E||_F (Mirsky).
         const JacobiSVD<Mat> reference(a);
         VERIFY((svd.singularValues() - reference.singularValues()).norm() <= bound * a.norm());
@@ -346,11 +337,7 @@ void bdcsvd_default_switch_sizes() {
     svd.compute(diagonal, superdiagonal);
     VERIFY_IS_EQUAL(svd.info(), Success);
     const RealScalar bound = RealScalar(16 * n) * NumTraits<RealScalar>::epsilon();
-    VERIFY((b - svd.matrixU() * svd.singularValues().asDiagonal() * svd.matrixV().adjoint()).norm() <=
-           bound * b.norm());
-    const Mat identity = Mat::Identity(n, n);
-    VERIFY((svd.matrixU().adjoint() * svd.matrixU() - identity).norm() <= bound);
-    VERIFY((svd.matrixV().adjoint() * svd.matrixV() - identity).norm() <= bound);
+    svd_check_backward_error(b, svd.matrixU(), svd.singularValues(), svd.matrixV(), bound);
     BDCSVD<Mat> valuesOnly;
     valuesOnly.compute(diagonal, superdiagonal);
     VERIFY_IS_EQUAL(valuesOnly.info(), Success);
@@ -409,6 +396,17 @@ void bdcsvd_rank_at_default_switch_sizes() {
 #endif
 
 #if defined(EIGEN_TEST_PART_65) || defined(EIGEN_TEST_PART_ALL)
+#ifdef EIGEN_EXCEPTIONS
+// Whether f() throws std::bad_alloc while allocation is forbidden, so that the refusal precedes every allocation.
+template <typename F>
+bool throws_bad_alloc_without_malloc(F&& f) {
+  internal::set_is_malloc_allowed(false);
+  const bool threw = throws_bad_alloc(f);
+  internal::set_is_malloc_allowed(true);
+  return threw;
+}
+#endif
+
 // The divide-and-conquer buffers have sizes that are products of diagSize. The largest, the 3 * (diagSize + 1)^2
 // workspace, outgrows Index while every matrix of the decomposition still fits, and a wrapped product must not become
 // its size: such a diagSize is refused before anything is allocated. half keeps the byte size of the matrices
@@ -418,15 +416,7 @@ void bdcsvd_allocation_size_overflow() {
 #ifdef EIGEN_EXCEPTIONS
   const auto refuses = [](Index diagSize, bool compU, bool compV) {
     internal::bdcsvd_impl<half> impl;
-    bool threw = false;
-    internal::set_is_malloc_allowed(false);
-    try {
-      impl.allocate(diagSize, compU, compV);
-    } catch (const std::bad_alloc&) {
-      threw = true;
-    }
-    internal::set_is_malloc_allowed(true);
-    return threw;
+    return throws_bad_alloc_without_malloc([&] { impl.allocate(diagSize, compU, compV); });
   };
   const Index maxSize = NumTraits<Index>::highest();
   // The smallest n = diagSize + 1 whose workspace does not fit, and the largest n such that an n x n matrix fits.
@@ -455,20 +445,9 @@ void bdcsvd_output_size_overflow() {
   const Index n = Index(std::sqrt(static_cast<double>(maxSize))) + 1;
   VERIFY(n > maxSize / n && n - 1 <= maxSize / (n - 1));
   // Only the dimension that is n has a square output that does not fit.
-  const auto refuses = [](auto construct) {
-    // The check precedes every allocation, so it throws here whatever the memory of this machine.
-    bool threw = false;
-    internal::set_is_malloc_allowed(false);
-    try {
-      construct();
-    } catch (const std::bad_alloc&) {
-      threw = true;
-    }
-    internal::set_is_malloc_allowed(true);
-    return threw;
-  };
-  VERIFY(refuses([&] { BDCSVD<MatrixXd, ComputeFullU> svd(n, 1); }));
-  VERIFY(refuses([&] { BDCSVD<MatrixXd, ComputeFullV> svd(1, n); }));
+  // The check precedes every allocation, so it throws here whatever the memory of this machine.
+  VERIFY(throws_bad_alloc_without_malloc([&] { BDCSVD<MatrixXd, ComputeFullU> svd(n, 1); }));
+  VERIFY(throws_bad_alloc_without_malloc([&] { BDCSVD<MatrixXd, ComputeFullV> svd(1, n); }));
 #endif
 }
 #endif
@@ -1043,6 +1022,38 @@ void bdcsvd_deflated_values_stay_as_computed() {
   }
 }
 
+// The bidiagonal entry point of a solver that has been moved from, on both sides of its switch size.
+template <int Options>
+void bdcsvd_moved_from_bidiagonal(Index n) {
+  using Vec = Matrix<double, Dynamic, 1>;
+  using SvdType = BDCSVD<MatrixXd, Options>;
+  const Vec diagonal = Vec::Random(n);
+  const Vec superdiagonal = Vec::Random(n - 1);
+  SvdType expected;
+  expected.compute(diagonal, superdiagonal);
+
+  auto verify = [&](const SvdType& svd) {
+    VERIFY_IS_EQUAL(svd.info(), Success);
+    VERIFY_IS_APPROX(svd.singularValues(), expected.singularValues());
+    if (svd.computeU()) VERIFY_IS_APPROX(svd.matrixU(), expected.matrixU());
+    if (svd.computeV()) VERIFY_IS_APPROX(svd.matrixV(), expected.matrixV());
+  };
+
+  // NOLINTBEGIN(bugprone-use-after-move): the checks compute on the moved-from solvers on purpose.
+  SvdType source;
+  source.compute(diagonal, superdiagonal);
+  SvdType constructed(std::move(source));
+  verify(constructed);
+  verify(source.compute(diagonal, superdiagonal));
+
+  SvdType destination;
+  destination.compute(Vec::Random(n + 5).eval(), Vec::Random(n + 4).eval());
+  destination = std::move(constructed);
+  verify(destination);
+  verify(constructed.compute(diagonal, superdiagonal));
+  // NOLINTEND(bugprone-use-after-move)
+}
+
 EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_60((svd_normal_equation_roundoff<float, ColMajor>()));
   CALL_SUBTEST_72((svd_normal_equation_roundoff<double, RowMajor>()));
@@ -1171,14 +1182,14 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_60((bdcsvd_flushed_subnormal_bidiagonal<double>(16, 8)));
   CALL_SUBTEST_60((bdcsvd_flushed_subnormal_bidiagonal<double>(6, 8)));
   CALL_SUBTEST_65((bdcsvd_switch_size<>()));
-  CALL_SUBTEST_86((bdcsvd_default_switch_sizes<float>()));
-  CALL_SUBTEST_87((bdcsvd_default_switch_sizes<double>()));
-  CALL_SUBTEST_88((bdcsvd_default_switch_sizes<std::complex<float>>()));
-  CALL_SUBTEST_89((bdcsvd_default_switch_sizes<std::complex<double>>()));
-  CALL_SUBTEST_86((bdcsvd_rank_at_default_switch_sizes<float>()));
-  CALL_SUBTEST_87((bdcsvd_rank_at_default_switch_sizes<double>()));
-  CALL_SUBTEST_88((bdcsvd_rank_at_default_switch_sizes<std::complex<float>>()));
-  CALL_SUBTEST_89((bdcsvd_rank_at_default_switch_sizes<std::complex<double>>()));
+  CALL_SUBTEST_57((bdcsvd_default_switch_sizes<float>()));
+  CALL_SUBTEST_65((bdcsvd_default_switch_sizes<double>()));
+  CALL_SUBTEST_81((bdcsvd_default_switch_sizes<std::complex<float>>()));
+  CALL_SUBTEST_59((bdcsvd_default_switch_sizes<std::complex<double>>()));
+  CALL_SUBTEST_57((bdcsvd_rank_at_default_switch_sizes<float>()));
+  CALL_SUBTEST_65((bdcsvd_rank_at_default_switch_sizes<double>()));
+  CALL_SUBTEST_81((bdcsvd_rank_at_default_switch_sizes<std::complex<float>>()));
+  CALL_SUBTEST_59((bdcsvd_rank_at_default_switch_sizes<std::complex<double>>()));
   CALL_SUBTEST_83(bdcsvd_nonzero_count_after_unscaling<float>());
   CALL_SUBTEST_83(bdcsvd_nonzero_count_after_unscaling<double>());
   CALL_SUBTEST_84(bdcsvd_invalid_input_resets<float>());
@@ -1193,14 +1204,32 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_65((svd_allocation_failure<MatrixXd, ComputeFullU>(20, 20, 20, 40)));
   // 30 x 4 -> 40 x 4 fails where SVDBase::allocate() resizes the U that the next compute() lends to JacobiSVD.
   CALL_SUBTEST_65((svd_allocation_failure<MatrixXd, ComputeFullU>(30, 4, 40, 4)));
-  CALL_SUBTEST_90((bdcsvd_small_input_full_unitary<MatrixXd, ComputeFullU | ComputeThinV>(40, 4)));
-  CALL_SUBTEST_90((bdcsvd_small_input_full_unitary<MatrixXd, ComputeThinU | ComputeFullV>(4, 40)));
-  CALL_SUBTEST_91((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(40, 4)));
-  CALL_SUBTEST_91((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(4, 40)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXd, ComputeFullU | ComputeThinV>(40, 4)));
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<MatrixXd, ComputeThinU | ComputeFullV>(4, 40)));
+  CALL_SUBTEST_81((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(40, 4)));
+  CALL_SUBTEST_81((bdcsvd_small_input_full_unitary<MatrixXcf, ComputeFullU | ComputeFullV>(4, 40)));
   // A fixed number of rows below 3, which has its own allocate(), and a row-major U, which is not lent.
-  CALL_SUBTEST_92((bdcsvd_small_input_full_unitary<Matrix<double, 2, Dynamic>, ComputeThinU | ComputeFullV>(2, 40)));
-  CALL_SUBTEST_92((
+  CALL_SUBTEST_65((bdcsvd_small_input_full_unitary<Matrix<double, 2, Dynamic>, ComputeThinU | ComputeFullV>(2, 40)));
+  CALL_SUBTEST_58((
       bdcsvd_small_input_full_unitary<Matrix<double, Dynamic, Dynamic, RowMajor>, ComputeFullU | ComputeThinV>(40, 4)));
+  // Above the switch size, so that the divide-and-conquer workspaces are used; 100 x 20 and 20 x 100 also take the QR
+  // step.
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeFullU | ComputeFullV>(40, 20)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeThinU | ComputeThinV>(30, 30)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeThinU | ComputeThinV>(100, 20)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeFullU | ComputeFullV>(20, 100)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, 0>(40, 30)));
+  // Below the switch size, where JacobiSVD takes the input; the 4 x 40 and 40 x 4 inputs lend it the full unitary.
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeFullU | ComputeFullV>(8, 5)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeFullV>(5, 8)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeThinU | ComputeThinV>(8, 5)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeFullU | ComputeThinV>(40, 4)));
+  CALL_SUBTEST_65((svd_moved_from_recompute<MatrixXd, ComputeThinU | ComputeFullV>(4, 40)));
+  CALL_SUBTEST_81((svd_moved_from_recompute<MatrixXcf, ComputeThinU | ComputeThinV>(40, 25)));
+  CALL_SUBTEST_81((svd_moved_from_recompute<Matrix<double, Dynamic, 20>, ComputeThinU | ComputeThinV>(50, 20)));
+  CALL_SUBTEST_81((svd_moved_from_recompute<Matrix4d, ComputeFullU | ComputeFullV>(4, 4)));
+  CALL_SUBTEST_65((bdcsvd_moved_from_bidiagonal<ComputeFullU | ComputeFullV>(40)));
+  CALL_SUBTEST_65((bdcsvd_moved_from_bidiagonal<ComputeThinU | ComputeThinV>(8)));
   CALL_SUBTEST_65((bdcsvd_allocation_size_overflow<>()));
   CALL_SUBTEST_65((bdcsvd_output_size_overflow<>()));
 }

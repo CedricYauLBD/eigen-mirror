@@ -13,6 +13,7 @@
 #define EIGEN_STACK_ALLOCATION_LIMIT 0
 #define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
+#include "exception_test_helpers.h"
 #include <Eigen/SVD>
 #include <cfenv>
 #include <random>
@@ -238,13 +239,13 @@ void jacobisvd_subnormal_diagonal(const Matrix<RealScalar, Dynamic, 1>& diagonal
   using MatrixType = Matrix<RealScalar, Dynamic, Dynamic>;
   const Index n = diagonal.size();
   const MatrixType m = diagonal.asDiagonal();
-  std::vector<Bits> magnitudes;
-  std::vector<Index> order;
+  Array<Bits, Dynamic, 1> magnitudes(n);
+  Array<Index, Dynamic, 1> order(n);
   Index nonzero = 0;
   for (Index i = 0; i < n; ++i) {
-    magnitudes.push_back(Binary::magnitude(diagonal(i)));
-    order.push_back(i);
-    if (magnitudes.back() != 0) ++nonzero;
+    magnitudes[i] = Binary::magnitude(diagonal(i));
+    order[i] = i;
+    if (magnitudes[i] != 0) ++nonzero;
   }
   std::stable_sort(order.begin(), order.end(), [&](Index a, Index b) { return magnitudes[a] > magnitudes[b]; });
   for (Index j = 1; j < nonzero; ++j) VERIFY(magnitudes[order[j - 1]] != magnitudes[order[j]]);
@@ -527,32 +528,21 @@ template <typename MatrixType, int QRPreconditioner>
 void jacobisvd_failed_reallocation() {
 #ifdef EIGEN_EXCEPTIONS
   // The allocation of huge x 4 coefficients must fail in any environment: their byte size overflows std::size_t.
-  if (sizeof(Index) < sizeof(std::size_t)) return;
-  const Index huge = NumTraits<Index>::highest() / 4;
-  using SVDType = JacobiSVD<MatrixType, QRPreconditioner>;
-  const MatrixType tall = MatrixType::Random(6, 4), wide = MatrixType::Random(4, 6);
-  const typename SVDType::SingularValuesType tallValues = SVDType(tall).singularValues();
-  const typename SVDType::SingularValuesType wideValues = SVDType(wide).singularValues();
+  EIGEN_IF_CONSTEXPR (sizeof(Index) >= sizeof(std::size_t)) {
+    const Index huge = NumTraits<Index>::highest() / 4;
+    using SVDType = JacobiSVD<MatrixType, QRPreconditioner>;
+    const MatrixType tall = MatrixType::Random(6, 4), wide = MatrixType::Random(4, 6);
+    const typename SVDType::SingularValuesType tallValues = SVDType(tall).singularValues();
+    const typename SVDType::SingularValuesType wideValues = SVDType(wide).singularValues();
 
-  SVDType svd(tall);
-  bool threw = false;
-  try {
-    svd.compute(MatrixType::Zero(huge, 4));
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
-  VERIFY_IS_APPROX(svd.compute(tall).singularValues(), tallValues);
+    SVDType svd(tall);
+    VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(huge, 4)); }));
+    VERIFY_IS_APPROX(svd.compute(tall).singularValues(), tallValues);
 
-  svd.compute(wide);
-  threw = false;
-  try {
-    svd.compute(MatrixType::Zero(4, huge));
-  } catch (const std::bad_alloc&) {
-    threw = true;
+    svd.compute(wide);
+    VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(4, huge)); }));
+    VERIFY_IS_APPROX(svd.compute(wide).singularValues(), wideValues);
   }
-  VERIFY(threw);
-  VERIFY_IS_APPROX(svd.compute(wide).singularValues(), wideValues);
 #endif
 }
 
@@ -637,14 +627,18 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_48((jacobisvd_thin_full_options<MatrixXd>(
       MatrixXd(internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 2),
                internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 2)))));
-  // Three parts, because under QEMU's SVE and SME emulation the six preconditioners together reach CI's 3000 s
-  // per-test timeout.
+  // Five parts: one per PreconditionSquareMatrix setting of the column-pivoting and Householder preconditioners and
+  // one for full pivoting, because under QEMU's SVE and SME emulation they together reach CI's 3000 s per-test
+  // timeout.
   const int cd_rows = internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 3);
   const int cd_cols = internal::random<int>(EIGEN_TEST_MAX_SIZE / 4, EIGEN_TEST_MAX_SIZE / 3);
   TEST_SET_BUT_UNUSED_VARIABLE(cd_rows);
   TEST_SET_BUT_UNUSED_VARIABLE(cd_cols);
-  CALL_SUBTEST_49((jacobisvd_thin_full_options_colpiv<MatrixXcd>(MatrixXcd(cd_rows, cd_cols))));
-  CALL_SUBTEST_50((jacobisvd_thin_full_options_householder<MatrixXcd>(MatrixXcd(cd_rows, cd_cols))));
+  CALL_SUBTEST_49((svd_thin_full_option_checks<MatrixXcd, 0>(MatrixXcd(cd_rows, cd_cols))));
+  CALL_SUBTEST_74((svd_thin_full_option_checks<MatrixXcd, PreconditionSquareMatrix>(MatrixXcd(cd_rows, cd_cols))));
+  CALL_SUBTEST_50((svd_thin_full_option_checks<MatrixXcd, HouseholderQRPreconditioner>(MatrixXcd(cd_rows, cd_cols))));
+  CALL_SUBTEST_75((svd_thin_full_option_checks<MatrixXcd, HouseholderQRPreconditioner | PreconditionSquareMatrix>(
+      MatrixXcd(cd_rows, cd_cols))));
   CALL_SUBTEST_51((jacobisvd_thin_full_options_fullpiv<MatrixXcd>(MatrixXcd(cd_rows, cd_cols))));
 
   // test matrixbase method
@@ -658,6 +652,25 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_55(svd_preallocate<void>());
   CALL_SUBTEST_55((svd_allocation_failure<MatrixXf, ComputeThinU | ComputeThinV>(4, 3, 6, 5)));
 
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXd, ColPivHouseholderQRPreconditioner | ComputeThinU | ComputeThinV>(12, 5)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXd, ColPivHouseholderQRPreconditioner | ComputeFullU | ComputeFullV>(5, 12)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXf, HouseholderQRPreconditioner | ComputeThinU | ComputeThinV>(12, 5)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXf, HouseholderQRPreconditioner | ComputeFullU | ComputeFullV>(5, 12)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXcd, FullPivHouseholderQRPreconditioner | ComputeFullU | ComputeFullV>(12, 5)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXcd, FullPivHouseholderQRPreconditioner | ComputeFullU | ComputeFullV>(5, 12)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXd, ColPivHouseholderQRPreconditioner | ComputeThinU | ComputeThinV>(5, 12)));
+  CALL_SUBTEST_55(
+      (svd_moved_from_recompute<MatrixXd, HouseholderQRPreconditioner | ComputeThinU | ComputeThinV>(5, 12)));
+  CALL_SUBTEST_55((svd_moved_from_recompute<MatrixXd, NoQRPreconditioner | ComputeFullU | ComputeFullV>(6, 6)));
+  CALL_SUBTEST_55((svd_moved_from_recompute<MatrixXd, ComputeThinU | ComputeThinV>(7, 7)));
+  CALL_SUBTEST_55((svd_moved_from_recompute<Matrix3d, ComputeFullU | ComputeFullV>(3, 3)));
   CALL_SUBTEST_55((jacobisvd_failed_reallocation<MatrixXd, ColPivHouseholderQRPreconditioner>()));
   CALL_SUBTEST_55((jacobisvd_failed_reallocation<MatrixXf, HouseholderQRPreconditioner>()));
   CALL_SUBTEST_55((jacobisvd_failed_reallocation<MatrixXcd, FullPivHouseholderQRPreconditioner>()));

@@ -224,7 +224,7 @@ void check_inner_panel_assignment_from_uncompressed() {
       return IsRowMajor ? MatrixXd(D.middleRows(start, n)) : MatrixXd(D.middleCols(start, n));
     };
     auto set_panel = [&](MatrixXd& D, Index start, const MatrixXd& P) {
-      if (IsRowMajor)
+      EIGEN_IF_CONSTEXPR (IsRowMajor)
         D.middleRows(start, n) = P;
       else
         D.middleCols(start, n) = P;
@@ -252,7 +252,7 @@ void check_inner_panel_assignment_from_uncompressed() {
     MatrixXd Dc;
     const Index c_start = internal::random<Index>(0, n);
     init_gapped_sparse(C, Dc, IsRowMajor ? rows + n : rows, IsRowMajor ? cols : cols + n, dest_compressed);
-    if (IsRowMajor)
+    EIGEN_IF_CONSTEXPR (IsRowMajor)
       Dc.middleRows(c_start, rows) = Da;
     else
       Dc.middleCols(c_start, cols) = Da;
@@ -346,28 +346,25 @@ void check_storage_order_change_from_storage() {
 // be computed from size(). Below, n is the number of bits of Index.
 void check_block_nonzeros_estimate() {
   using MatrixType = SparseMatrix<double, ColMajor, Index>;
-  auto estimate = [](const auto& xpr) {
-    return internal::evaluator<std::decay_t<decltype(xpr)>>(xpr).nonZerosEstimate();
-  };
   const Index quarter = Index(1) << (8 * sizeof(Index) - 2);
 
   // A.size() == 2^n wraps to 0.
   MatrixType A(quarter / 2, 8);
   for (Index j = 0; j < 8; ++j) A.insert(A.rows() - 1 - j, j) = double(j + 1);
   A.makeCompressed();
-  VERIFY_IS_EQUAL(estimate(A.block(0, 2, A.rows(), 4)), Index(4));
-  VERIFY_IS_EQUAL(estimate(A.block(0, 0, A.rows(), 8)), Index(8));
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.block(0, 2, A.rows(), 4)), Index(4));
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.block(0, 0, A.rows(), 8)), Index(8));
   const auto At = A.transpose();
-  VERIFY_IS_EQUAL(estimate(At.block(2, 0, 4, A.rows())), Index(4));
+  VERIFY_IS_EQUAL(nonzeros_estimate(At.block(2, 0, 4, A.rows())), Index(4));
 
   // B.size() == 2^n - 1 wraps to -1 and the block's size() == 2^(n-1) to the lowest Index: their quotient traps.
   MatrixType B(NumTraits<Index>::highest() / 3 * 2 + 1, 3);
   for (Index j = 0; j < 3; ++j) B.insert(j, j) = 1;
-  VERIFY_IS_EQUAL(estimate(B.topLeftCorner(quarter, 2)), Index(1));  // 3 * 2^(n-1) / (2^n - 1)
+  VERIFY_IS_EQUAL(nonzeros_estimate(B.topLeftCorner(quarter, 2)), Index(1));  // 3 * 2^(n-1) / (2^n - 1)
 
   // A block of an empty expression has no non-zeros.
   SparseMatrix<double> E(0, 3);
-  VERIFY_IS_EQUAL(estimate(E.block(0, 1, 0, 2)), Index(0));
+  VERIFY_IS_EQUAL(nonzeros_estimate(E.block(0, 1, 0, 2)), Index(0));
 }
 
 // The vector across the inner vectors: a row of a column-major matrix, a column of a row-major one.
@@ -433,7 +430,7 @@ void check_blocks_past_narrow_index_range() {
     VERIFY_IS_APPROX(outervec(m, 0).cwiseProduct(outervec(m, 3)), outervec(ref, 0).cwiseProduct(outervec(ref, 3)));
     VERIFY_IS_EQUAL(outervec(m, 0).cwiseProduct(outervec(m, 3)).dot(weights),
                     outervec(ref, 0).cwiseProduct(outervec(ref, 3)).dot(weights));
-    if (SpMat::IsRowMajor) {
+    EIGEN_IF_CONSTEXPR (SpMat::IsRowMajor) {
       VERIFY_IS_APPROX(weights.asDiagonal() * m.col(2), weights.asDiagonal() * ref.col(2));
     } else {
       VERIFY_IS_APPROX(m.row(2) * weights.asDiagonal(), ref.row(2) * weights.asDiagonal());
@@ -482,7 +479,7 @@ void sparse_block(const SparseMatrixType& ref) {
   using RealScalar = typename SparseMatrixType::RealScalar;
   using StorageIndex = typename SparseMatrixType::StorageIndex;
 
-  double density = (std::max)(8. / (rows * cols), 0.01);
+  double density = (std::max)(8. / static_cast<double>(rows * cols), 0.01);
   using DenseMatrix = Matrix<Scalar, Dynamic, Dynamic, SparseMatrixType::IsRowMajor ? RowMajor : ColMajor>;
   using DenseVector = Matrix<Scalar, Dynamic, 1>;
   using RowDenseVector = Matrix<Scalar, 1, Dynamic>;
@@ -591,8 +588,7 @@ void sparse_block(const SparseMatrixType& ref) {
     SparseMatrixType m3(rows, cols);
     m3.reserve(VectorXi::Constant(outer, int(inner / 2)));
     for (Index j = 0; j < outer; ++j)
-      for (Index k = 0; k < (std::min)(j, inner); ++k)
-        m3.insertByOuterInner(j, k) = internal::convert_index<StorageIndex>(k + 1);
+      for (Index k = 0; k < (std::min)(j, inner); ++k) m3.insertByOuterInner(j, k) = RealScalar(k + 1);
     for (Index j = 0; j < (std::min)(outer, inner); ++j) {
       VERIFY(j == numext::real(m3.innerVector(j).nonZeros()));
       if (j > 0) VERIFY_IS_EQUAL(RealScalar(j), numext::real(m3.innerVector(j).lastCoeff()));
@@ -619,11 +615,11 @@ void sparse_block(const SparseMatrixType& ref) {
     Index j0 = internal::random<Index>(0, outer - 2);
     Index j1 = internal::random<Index>(0, outer - 2);
     Index n0 = internal::random<Index>(1, outer - (std::max)(j0, j1));
-    if (SparseMatrixType::IsRowMajor)
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor)
       VERIFY_IS_APPROX(m2.innerVectors(j0, n0), refMat2.block(j0, 0, n0, cols));
     else
       VERIFY_IS_APPROX(m2.innerVectors(j0, n0), refMat2.block(0, j0, rows, n0));
-    if (SparseMatrixType::IsRowMajor)
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor)
       VERIFY_IS_APPROX(m2.innerVectors(j0, n0) + m2.innerVectors(j1, n0),
                        refMat2.middleRows(j0, n0) + refMat2.middleRows(j1, n0));
     else
@@ -635,7 +631,7 @@ void sparse_block(const SparseMatrixType& ref) {
     VERIFY(m2.innerVectors(j0, n0).nonZeros() == m2.transpose().innerVectors(j0, n0).nonZeros());
 
     m2.innerVectors(j0, n0) = m2.innerVectors(j0, n0) + m2.innerVectors(j1, n0);
-    if (SparseMatrixType::IsRowMajor)
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor)
       refMat2.middleRows(j0, n0) = (refMat2.middleRows(j0, n0) + refMat2.middleRows(j1, n0)).eval();
     else
       refMat2.middleCols(j0, n0) = (refMat2.middleCols(j0, n0) + refMat2.middleCols(j1, n0)).eval();
@@ -651,12 +647,12 @@ void sparse_block(const SparseMatrixType& ref) {
     Index j0 = internal::random<Index>(0, outer - 2);
     Index j1 = internal::random<Index>(0, outer - 2);
     Index n0 = internal::random<Index>(1, outer - (std::max)(j0, j1));
-    if (SparseMatrixType::IsRowMajor)
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor)
       VERIFY_IS_APPROX(m2.block(j0, 0, n0, cols), refMat2.block(j0, 0, n0, cols));
     else
       VERIFY_IS_APPROX(m2.block(0, j0, rows, n0), refMat2.block(0, j0, rows, n0));
 
-    if (SparseMatrixType::IsRowMajor)
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor)
       VERIFY_IS_APPROX(m2.block(j0, 0, n0, cols) + m2.block(j1, 0, n0, cols),
                        refMat2.block(j0, 0, n0, cols) + refMat2.block(j1, 0, n0, cols));
     else
@@ -664,7 +660,7 @@ void sparse_block(const SparseMatrixType& ref) {
                        refMat2.block(0, j0, rows, n0) + refMat2.block(0, j1, rows, n0));
 
     Index i = internal::random<Index>(0, m2.outerSize() - 1);
-    if (SparseMatrixType::IsRowMajor) {
+    EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor) {
       m2.innerVector(i) = m2.innerVector(i) * s1;
       refMat2.row(i) = refMat2.row(i) * s1;
       VERIFY_IS_APPROX(m2, refMat2);
@@ -697,7 +693,7 @@ void sparse_block(const SparseMatrixType& ref) {
       for (Index k = 0; k < n; ++k) {
         Index o1 = internal::random<Index>(0, outer - 1);
         Index o2 = internal::random<Index>(0, outer - 1);
-        if (SparseMatrixType::IsRowMajor) {
+        EIGEN_IF_CONSTEXPR (SparseMatrixType::IsRowMajor) {
           m3.innerVector(o1) = m2.row(o2);
           refMat3.row(o1) = refMat2.row(o2);
         } else {

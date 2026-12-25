@@ -254,6 +254,20 @@ void evaluateProductBlockingSizesHeuristicForSme(Index& k, Index& m, Index& n) {
 }
 #endif
 
+// After reserving the result tile, both panels share the same depth. Budget per depth step
+// so neither panel's full byte count has to fit in Index, even for overlapping input columns.
+template <typename FixedScalar, typename PanelScalar, typename Index>
+EIGEN_STRONG_INLINE Index gemm_panel_capacity(std::ptrdiff_t cache_bytes, std::size_t result_bytes, Index depth,
+                                              Index fixed_width) {
+  if (cache_bytes <= 0 || depth <= 0 || static_cast<std::size_t>(cache_bytes) <= result_bytes) return 0;
+  using Size = std::common_type_t<std::size_t, Index>;
+  const Size budget = (static_cast<Size>(cache_bytes) - result_bytes) / static_cast<Size>(depth);
+  const Size width = static_cast<Size>(fixed_width);
+  if (width > budget / sizeof(FixedScalar)) return 0;
+  const Size capacity = (budget - width * sizeof(FixedScalar)) / sizeof(PanelScalar);
+  return static_cast<Index>((std::min)(capacity, static_cast<Size>(NumTraits<Index>::highest())));
+}
+
 template <typename LhsScalar, typename RhsScalar, int KcFactor, typename Index>
 void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index num_threads = 1) {
   using Traits = gebp_traits<LhsScalar, RhsScalar>;
@@ -297,7 +311,9 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
       eigen_internal_assert(k > 0);
     }
 
-    const Index n_cache = static_cast<Index>((l2 - l1) / (nr * sizeof(RhsScalar) * k));
+    // If the adjusted L1 exceeds L2, use the per-thread block without a cache cap.
+    const Index n_cache =
+        l2 < l1 ? NumTraits<Index>::highest() : static_cast<Index>((l2 - l1) / (nr * Index(sizeof(RhsScalar)) * k));
     const Index nr_index = static_cast<Index>(nr);
     // If the cache model says that even one kernel-width RHS panel does not fit,
     // fall back to the minimum useful panel width instead of producing a zero block.
@@ -314,7 +330,7 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
 
     if (l3 > l2) {
       // l3 is shared between all cores, so we'll give each thread its own chunk of l3.
-      const Index m_cache = static_cast<Index>((l3 - l2) / (sizeof(LhsScalar) * k * num_threads));
+      const Index m_cache = static_cast<Index>((l3 - l2) / (Index(sizeof(LhsScalar)) * k * num_threads));
       const Index m_per_thread = numext::div_ceil(m, num_threads);
       if (m_cache < m_per_thread && m_cache >= static_cast<Index>(mr)) {
         m = m_cache - (m_cache % mr);
@@ -418,19 +434,16 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
     // However, if the entire lhs block fit within L1, then we are not going to block on the rows at all,
     // and it becomes fruitful to keep the packed rhs blocks in L1 if there is enough remaining space.
     Index max_nc;
-    // m * k need not fit Index (see computeProductBlockingSizes); only an lhs block within L1 matters below.
-    const Index lhs_bytes = m <= l1 / k ? static_cast<Index>(m * k * sizeof(LhsScalar)) : static_cast<Index>(l1);
-    const Index remaining_l1 = static_cast<Index>(l1 - k_sub - lhs_bytes);
-    if (remaining_l1 >= Index(Traits::nr * sizeof(RhsScalar)) * k) {
-      // L1 blocking
-      max_nc = remaining_l1 / (k * sizeof(RhsScalar));
+    const Index l1_cols = gemm_panel_capacity<LhsScalar, RhsScalar>(l1, k_sub, k, m);
+    if (l1_cols >= Traits::nr) {
+      max_nc = l1_cols;
     } else {
       // L2 blocking: use actual kc (k) rather than max_kc so that nc is not
       // unnecessarily squeezed when k < max_kc (e.g. on CPUs with large L1).
-      max_nc = (3 * rhs_panel_budget) / (2 * 2 * k * sizeof(RhsScalar));
+      max_nc = (3 * rhs_panel_budget) / (2 * 2 * k * Index(sizeof(RhsScalar)));
     }
     // WARNING Below, we assume that Traits::nr is a power of two.
-    Index nc = numext::mini<Index>(rhs_panel_budget / (2 * k * sizeof(RhsScalar)), max_nc) & (~(Traits::nr - 1));
+    Index nc = numext::mini<Index>(rhs_panel_budget / (2 * k * Index(sizeof(RhsScalar))), max_nc) & (~(Traits::nr - 1));
     // As in the threaded branch, a budget below one kernel-width panel still takes nr columns: a zero
     // width would divide by zero below.
     nc = numext::maxi<Index>(nc, Traits::nr);
@@ -450,14 +463,14 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
       // `rows * depth * sizeof(LhsScalar)`. A budget-based alternative
       // (e.g. cap blockA at ~L3/4) is no faster in benchmarks and increases
       // heap use, so the original L1/L2-residency tuning is kept.
-      Index problem_size = k * n * sizeof(LhsScalar);
+      const std::size_t problem_size = static_cast<std::size_t>(k) * static_cast<std::size_t>(n) * sizeof(LhsScalar);
       Index actual_lm = actual_l2;
       Index max_mc = m;
       if (problem_size <= 1024) {
         // problem is small enough to keep in L1
         // Let's choose m such that lhs's block fit in 1/3 of L1
         actual_lm = static_cast<Index>(l1);
-      } else if (l3 != 0 && problem_size <= l1) {
+      } else if (l3 != 0 && problem_size <= static_cast<std::size_t>(l1)) {
         // We have both L2 and L3, and the rhs panel still fits in L1. Choose mc so the
         // lhs block fits in 1/3 of L2 and avoid spilling into the L2+50% fallback band.
         // The 32768 byte threshold previously used here was a stand-in for typical x86
@@ -465,7 +478,7 @@ void evaluateProductBlockingSizesHeuristic(Index& k, Index& m, Index& n, Index n
         actual_lm = static_cast<Index>(l2);
         max_mc = (numext::mini<Index>)(576, max_mc);
       }
-      Index mc = (numext::mini<Index>)(actual_lm / (3 * k * sizeof(LhsScalar)), max_mc);
+      Index mc = (numext::mini<Index>)(actual_lm / (3 * k * Index(sizeof(LhsScalar))), max_mc);
       if (mc > Traits::mr)
         mc -= mc % Traits::mr;
       else if (mc == 0)
@@ -1156,6 +1169,10 @@ struct gebp_overwritable_scalar<std::complex<Real>> : bool_constant<std::is_arit
 template <typename LhsScalar, typename RhsScalar, typename Index, typename DataMapper, int mr, int nr,
           bool ConjugateLhs, bool ConjugateRhs>
 struct gebp_kernel {
+  // Callers need no padding: the x86 kernels read nothing past the packed data of blockA and blockB, and access res
+  // only inside rows x cols, which gebp_guard_page_tail in test/product_large.cpp checks. Both blocks must be aligned
+  // like the packed-block allocations: the kernels read blockA with pload, and SSE without AVX also reads blockB with
+  // it, in pbroadcast4.
   using Traits = gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target>;
   using HalfTraits =
       gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target, GEBPPacketHalf>;
@@ -1294,9 +1311,8 @@ struct last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, 
     using SRhsPacketQuarter = typename unpacket_traits<typename unpacket_traits<SRhsPacket>::half>::half;
     using SAccPacketQuarter = typename unpacket_traits<typename unpacket_traits<SAccPacket>::half>::half;
 
-    SResPacketQuarter R =
-        overwrite ? pset1<SResPacketQuarter>(ResScalar(0)) : res.template gatherPacket<SResPacketQuarter>(i, j2);
     SResPacketQuarter alphav = pset1<SResPacketQuarter>(alpha);
+    SResPacketQuarter R = overwrite ? pzero(alphav) : res.template gatherPacket<SResPacketQuarter>(i, j2);
 
     if (depth - endk > 0) {
       // We have to handle the last row(s) of the rhs, which
@@ -1716,11 +1732,238 @@ EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& traits, const DataMap
     LinearMapper_ r = res.getLinearMapper(i, j2 + j);
     EIGEN_GEBP_UNROLL_ACCUMULATORS
     for (int p = 0; p < MrPackets; ++p) {
+      // pzero, not pset1(ResScalar_(0)): GCC 15 on x86-64 writes a complex<double> zero to the stack as two 8-byte
+      // stores and broadcasts it with one 16-byte load, which the stores cannot forward to.
       alignas(ResPacketLocal) ResPacketLocal R =
-          overwrite ? pset1<ResPacketLocal>(ResScalar_(0)) : r.template loadPacket<ResPacketLocal>(p * ResPacketSz);
+          overwrite ? pzero(alphav) : r.template loadPacket<ResPacketLocal>(p * ResPacketSz);
       traits.acc(C[j + p * NrCols], alphav, R);
       r.storePacket(p * ResPacketSz, R);
     }
+  }
+}
+// One depth step of gebp_unpacked_micro_panel for column J and the columns after it.
+template <int J, int MrPackets, int NrCols, bool Continue = (J < NrCols)>
+struct gebp_unpacked_rhs_cols;
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, false> {
+  template <typename GEBPTraits, typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const Scalar*, const Scalar*, Index_, LhsArray&, AccArray&) {}
+};
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_cols<J, MrPackets, NrCols, true> {
+  template <typename GEBPTraits, typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const Scalar* rhs, const Scalar* rhsHigh, Index_ rhsColStride,
+                                      LhsArray& A, AccArray& C) {
+    typename GEBPTraits::RhsPacket B;
+    traits.loadRhs(J < 4 ? rhs + J * rhsColStride : rhsHigh + (J - 4) * rhsColStride, B);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], B, C[J + 0 * NrCols], fix<0>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], B, C[J + 1 * NrCols], fix<0>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], B, C[J + 2 * NrCols], fix<0>);
+    gebp_unpacked_rhs_cols<J + 1, MrPackets, NrCols>::run(traits, rhs, rhsHigh, rhsColStride, A, C);
+  }
+};
+
+// Two consecutive depth entries of one rhs column in one register, and the product of an lhs packet with either lane.
+// Specialized for the full packets of targets where it replaces two loads and their broadcasts by one load. A
+// specialization also selects gebp_unpacked_rhs_quad_cols, so lane i of the traits' RhsPacketx4 must be entry i of the
+// four it loads.
+template <typename LhsPacket>
+struct gebp_unpacked_rhs_pair : std::false_type {};
+
+// Two depth steps of gebp_unpacked_micro_panel for column J and the columns after it, on a rhs with unit depth stride.
+template <int J, int MrPackets, int NrCols, bool Continue = (J < NrCols)>
+struct gebp_unpacked_rhs_pair_cols;
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_pair_cols<J, MrPackets, NrCols, false> {
+  template <typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(const Scalar*, const Scalar*, Index_, LhsArray&, LhsArray&, AccArray&) {}
+};
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_pair_cols<J, MrPackets, NrCols, true> {
+  template <typename Scalar, typename Index_, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(const Scalar* rhs, const Scalar* rhsHigh, Index_ rhsColStride, LhsArray& A0,
+                                      LhsArray& A1, AccArray& C) {
+    using Pair = gebp_unpacked_rhs_pair<std::remove_all_extents_t<LhsArray>>;
+    const typename Pair::type B = Pair::load(J < 4 ? rhs + J * rhsColStride : rhsHigh + (J - 4) * rhsColStride);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) Pair::template madd<0>(A0[0], B, C[J + 0 * NrCols]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) Pair::template madd<0>(A0[1], B, C[J + 1 * NrCols]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) Pair::template madd<1>(A1[0], B, C[J + 0 * NrCols]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) Pair::template madd<1>(A1[1], B, C[J + 1 * NrCols]);
+    gebp_unpacked_rhs_pair_cols<J + 1, MrPackets, NrCols>::run(rhs, rhsHigh, rhsColStride, A0, A1, C);
+  }
+};
+
+// One depth step of gebp_unpacked_micro_panel for columns J to J + 3 and the columns after them, on a rhs with unit
+// column stride: the lanes of one RhsPacketx4 are four consecutive columns.
+template <int J, int MrPackets, int NrCols, bool Continue = (J < NrCols)>
+struct gebp_unpacked_rhs_quad_cols;
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_quad_cols<J, MrPackets, NrCols, false> {
+  template <typename GEBPTraits, typename Scalar, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits&, const Scalar*, LhsArray&, AccArray&) {}
+};
+
+template <int J, int MrPackets, int NrCols>
+struct gebp_unpacked_rhs_quad_cols<J, MrPackets, NrCols, true> {
+  template <int Lane, typename GEBPTraits, typename RhsQuad, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void column(GEBPTraits& traits, const RhsQuad& B, LhsArray& A, AccArray& C) {
+    EIGEN_IF_CONSTEXPR (MrPackets >= 1) traits.madd(A[0], B, C[J + Lane + 0 * NrCols], fix<Lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.madd(A[1], B, C[J + Lane + 1 * NrCols], fix<Lane>);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.madd(A[2], B, C[J + Lane + 2 * NrCols], fix<Lane>);
+  }
+  template <typename GEBPTraits, typename Scalar, typename LhsArray, typename AccArray>
+  static EIGEN_ALWAYS_INLINE void run(GEBPTraits& traits, const Scalar* rhs, LhsArray& A, AccArray& C) {
+    static_assert(NrCols % 4 == 0, "the columns are taken four at a time");
+    typename GEBPTraits::RhsPacketx4 B;
+    traits.loadRhs(rhs + J, B);
+    column<0>(traits, B, A, C);
+    column<1>(traits, B, A, C);
+    column<2>(traits, B, A, C);
+    column<3>(traits, B, A, C);
+    gebp_unpacked_rhs_quad_cols<J + 4, MrPackets, NrCols>::run(traits, rhs, A, C);
+  }
+};
+
+// The depth steps of gebp_unpacked_micro_panel taken two at a time on a rhs with unit depth stride, and how many that
+// was. The second step's lhs takes MrPackets more registers, which the 24 accumulators of three packets of eight
+// columns do not leave. Three packets of four columns are not measured.
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename AccArray>
+EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_paired_steps(std::true_type, GEBPTraits& traits, const Scalar* lhsBase,
+                                                      Index_ lhsStride, Index_ last, const Scalar* rhsBase,
+                                                      Index_ rhsColStride, Index_ rhsHighOffset, Index_ depth,
+                                                      AccArray& C) {
+  using LhsPacketLocal = typename GEBPTraits::LhsPacket;
+#ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
+  alignas(LhsPacketLocal) LhsPacketLocal A0[MrPackets], A1[MrPackets];
+#else
+  alignas(LhsPacketLocal) LhsPacketLocal A0[2], A1[2];
+#endif
+  Index_ k = 0;
+  for (; k + 2 <= depth; k += 2) {
+    const Scalar* lhs0 = lhsBase + k * lhsStride;
+    const Scalar* lhs1 = lhs0 + lhsStride;
+    const Scalar* rhs = rhsBase + k;
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs0, A0[0]);
+    traits.loadLhsUnaligned(lhs0 + last, A0[MrPackets - 1]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs1, A1[0]);
+    traits.loadLhsUnaligned(lhs1 + last, A1[MrPackets - 1]);
+    gebp_unpacked_rhs_pair_cols<0, MrPackets, NrCols>::run(rhs, rhs + rhsHighOffset, rhsColStride, A0, A1, C);
+  }
+  return k;
+}
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename AccArray>
+EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_paired_steps(std::false_type, GEBPTraits&, const Scalar*, Index_, Index_,
+                                                      const Scalar*, Index_, Index_, Index_, AccArray&) {
+  return 0;
+}
+
+// The leading depth steps of gebp_unpacked_micro_panel that a unit rhs stride lets it take with fewer rhs loads, and
+// how many it took. With a unit depth stride (column-major rhs), one load per column brings the entries of two steps.
+// With a unit column stride (row-major rhs), one load brings a step's entries for four columns. Each accumulator still
+// receives its terms in depth order, so the sums have the bits of the one-step loop.
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename AccArray>
+EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_unit_stride_steps(std::true_type, GEBPTraits& traits, const Scalar* lhsBase,
+                                                           Index_ lhsStride, Index_ last, const Scalar* rhsBase,
+                                                           Index_ rhsDepthStride, Index_ rhsColStride,
+                                                           Index_ rhsHighOffset, Index_ depth, AccArray& C) {
+  using LhsPacketLocal = typename GEBPTraits::LhsPacket;
+  constexpr int LhsProg = GEBPTraits::LhsProgress;
+#ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
+  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+#else
+  alignas(LhsPacketLocal) LhsPacketLocal A[3];
+#endif
+  Index_ k = 0;
+  if (rhsDepthStride == 1) {
+    k = gebp_unpacked_paired_steps<MrPackets, NrCols>(bool_constant<(MrPackets <= 2)>(), traits, lhsBase, lhsStride,
+                                                      last, rhsBase, rhsColStride, rhsHighOffset, depth, C);
+  } else if (rhsColStride == 1) {
+    for (; k < depth; ++k) {
+      const Scalar* lhs = lhsBase + k * lhsStride;
+      EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs, A[0]);
+      EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned(lhs + LhsProg, A[1]);
+      traits.loadLhsUnaligned(lhs + last, A[MrPackets - 1]);
+      gebp_unpacked_rhs_quad_cols<0, MrPackets, NrCols>::run(traits, rhsBase + k * rhsDepthStride, A, C);
+    }
+  }
+  return k;
+}
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename AccArray>
+EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_unit_stride_steps(std::false_type, GEBPTraits&, const Scalar*, Index_, Index_,
+                                                           const Scalar*, Index_, Index_, Index_, Index_, AccArray&) {
+  return 0;
+}
+
+// The register block of gebp_micro_panel_impl on operands read in place, with accumulators C[c + p * NrCols]:
+//   res[r + c * resStride] (+)= alpha * sum_k lhs[r + k * lhsStride] * rhs[k * rhsDepthStride + c * rhsColStride].
+// Packet p holds rows p * LhsProgress, the last one rows last <= (MrPackets - 1) * LhsProgress. Where that overlaps
+// its predecessor both compute the same value, and every packet of a result column is loaded before any is stored,
+// so a shared row is updated once. Columns c < firstCol are computed and not stored.
+// Every accumulator is one sum over the depth, in order, so a coefficient has the same bits whatever the rows and
+// columns of the product around it. The second accumulator of gebp_micro_panel_impl's 1-packet block would end that.
+template <int MrPackets, int NrCols, typename GEBPTraits, typename Scalar, typename Index_, typename FullLhsPacket>
+EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Scalar* lhsBase, Index_ lhsStride,
+                                                   Index_ last, const Scalar* rhsBase, Index_ rhsDepthStride,
+                                                   Index_ rhsColStride, Scalar* res, Index_ resStride, Index_ depth,
+                                                   int firstCol, Scalar alpha, bool overwrite) {
+  using LhsPacketLocal = typename GEBPTraits::LhsPacket;
+  using ResPacketLocal = typename GEBPTraits::ResPacket;
+  using AccPacketLocal = typename GEBPTraits::AccPacket;
+  constexpr int LhsProg = GEBPTraits::LhsProgress;
+
+  // Sized as in gebp_micro_panel_impl, so that the dead branches of gebp_unpacked_rhs_cols index in bounds in C++14.
+#ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
+  constexpr int CSize = MrPackets * NrCols;
+  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+#else
+  constexpr int CSize = 3 * NrCols;
+  alignas(LhsPacketLocal) LhsPacketLocal A[3];
+#endif
+  alignas(AccPacketLocal) AccPacketLocal C[CSize];
+  EIGEN_GEBP_UNROLL_ACCUMULATORS
+  for (int n = 0; n < MrPackets * NrCols; ++n) traits.initAcc(C[n]);
+
+  Index_ rhsHighOffset = NrCols > 4 ? 4 * rhsColStride : 0;
+#if EIGEN_COMP_CLANG && (EIGEN_ARCH_x86_64 || EIGEN_ARCH_ARM64)
+  // Break clang's chain of dependent address updates into two groups of four columns.
+  EIGEN_IF_CONSTEXPR (NrCols == 8) __asm__("" : "+r"(rhsHighOffset));
+#endif
+  // Complex products use real lhs packets too, but one rhs pair represents a single complex coefficient.
+  constexpr bool kPairDepth = !NumTraits<Scalar>::IsComplex && gebp_unpacked_rhs_pair<LhsPacketLocal>::value;
+  const Index_ taken = gebp_unpacked_unit_stride_steps<MrPackets, NrCols>(bool_constant<kPairDepth>(), traits, lhsBase,
+                                                                          lhsStride, last, rhsBase, rhsDepthStride,
+                                                                          rhsColStride, rhsHighOffset, depth, C);
+  for (Index_ k = taken; k < depth; ++k) {
+    const Scalar* lhs = lhsBase + k * lhsStride;
+    const Scalar* rhs = rhsBase + k * rhsDepthStride;
+    EIGEN_IF_CONSTEXPR (MrPackets >= 2) traits.loadLhsUnaligned(lhs, A[0]);
+    EIGEN_IF_CONSTEXPR (MrPackets >= 3) traits.loadLhsUnaligned(lhs + LhsProg, A[1]);
+    traits.loadLhsUnaligned(lhs + last, A[MrPackets - 1]);
+    gebp_unpacked_rhs_cols<0, MrPackets, NrCols>::run(traits, rhs, rhs + rhsHighOffset, rhsColStride, A, C);
+    gebp_neon_3p_workaround<MrPackets, GEBPTraits, FullLhsPacket>(A);
+    gebp_sse_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(A, C);
+    gebp_avx_clang_spilling_workaround<MrPackets, NrCols, GEBPTraits, FullLhsPacket>(C);
+  }
+
+  const ResPacketLocal alphav = pset1<ResPacketLocal>(alpha);
+  EIGEN_GEBP_UNROLL_ACCUMULATORS
+  for (int j = 0; j < NrCols; ++j) {
+    if (j < firstCol) continue;
+    Scalar* r = res + j * resStride;
+    const Index_ row[3] = {MrPackets > 1 ? Index_(0) : last, MrPackets > 2 ? Index_(LhsProg) : last, last};
+    alignas(ResPacketLocal) ResPacketLocal R[3];
+    EIGEN_GEBP_UNROLL_ACCUMULATORS
+    for (int p = 0; p < MrPackets; ++p) {
+      R[p] = overwrite ? pzero(alphav) : ploadu<ResPacketLocal>(r + row[p]);
+      traits.acc(C[p * NrCols + j], alphav, R[p]);
+    }
+    EIGEN_GEBP_UNROLL_ACCUMULATORS
+    for (int p = 0; p < MrPackets; ++p) pstoreu(r + row[p], R[p]);
   }
 }
 #undef EIGEN_GEBP_UNROLL_ACCUMULATORS
@@ -1794,25 +2037,27 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
   // (~5 cycles) and hardware prefetchers absorb the LHS misses, so we use a
   // fraction of L2 instead — effectively disabling sub-blocking when the LHS
   // panel already fits in L2.
-  Index lhs_budget;
+  Index lhs_capacity;
   {
     std::ptrdiff_t l1, l2, l3;
     manage_caching_sizes(GetAction, &l1, &l2, &l3);
 #if EIGEN_ARCH_i386_OR_x86_64
-    lhs_budget = static_cast<Index>(l2 / 2);
+    const std::ptrdiff_t cache_bytes = l2 / 2;
 #else
-    lhs_budget = static_cast<Index>(l1);
+    const std::ptrdiff_t cache_bytes = l1;
 #endif
+    lhs_capacity =
+        gemm_panel_capacity<RhsScalar, LhsScalar>(cache_bytes, sizeof(ResScalar) * mr * nr, depth, Index(nr));
   }
+
+  const auto panel_rows = [lhs_capacity](Index rows_in_range, Index strip) {
+    if (lhs_capacity >= rows_in_range) return rows_in_range;
+    return (std::max)(strip, numext::round_down(lhs_capacity, strip));
+  };
 
   //---------- Process 3 * LhsProgress rows at once ----------
   EIGEN_IF_CONSTEXPR (mr >= 3 * Traits::LhsProgress) {
-    const Index rhs_block = sizeof(ResScalar) * mr * nr + depth * nr * sizeof(RhsScalar);
-    const Index lhs_strip = depth * sizeof(LhsScalar) * 3 * LhsProgress;
-    const Index lhs_avail = (lhs_budget > rhs_block) ? (lhs_budget - rhs_block) : 0;
-    const Index actual_panel_rows = (lhs_avail >= peeled_mc3 * depth * static_cast<Index>(sizeof(LhsScalar)))
-                                        ? peeled_mc3
-                                        : (3 * LhsProgress) * std::max<Index>(1, lhs_avail / lhs_strip);
+    const Index actual_panel_rows = panel_rows(peeled_mc3, 3 * LhsProgress);
     for (Index i1 = 0; i1 < peeled_mc3; i1 += actual_panel_rows) {
       const Index actual_panel_end = (std::min)(i1 + actual_panel_rows, peeled_mc3);
       EIGEN_IF_CONSTEXPR (nr >= 8) {
@@ -1837,13 +2082,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
 
   //---------- Process 2 * LhsProgress rows at once ----------
   EIGEN_IF_CONSTEXPR (mr >= 2 * Traits::LhsProgress) {
-    const Index rhs_block2 = sizeof(ResScalar) * mr * nr + depth * nr * sizeof(RhsScalar);
-    const Index lhs_strip2 = depth * sizeof(LhsScalar) * 2 * LhsProgress;
-    const Index lhs_avail2 = (lhs_budget > rhs_block2) ? (lhs_budget - rhs_block2) : 0;
-    const Index mc2_range = peeled_mc2 - peeled_mc3;
-    Index actual_panel_rows = (lhs_avail2 >= mc2_range * depth * static_cast<Index>(sizeof(LhsScalar)))
-                                  ? mc2_range
-                                  : (2 * LhsProgress) * std::max<Index>(1, lhs_avail2 / lhs_strip2);
+    const Index actual_panel_rows = panel_rows(peeled_mc2 - peeled_mc3, 2 * LhsProgress);
     for (Index i1 = peeled_mc3; i1 < peeled_mc2; i1 += actual_panel_rows) {
       Index actual_panel_end = (std::min)(i1 + actual_panel_rows, peeled_mc2);
       EIGEN_IF_CONSTEXPR (nr >= 8) {
@@ -1885,13 +2124,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
   } else EIGEN_IF_CONSTEXPR (mr == 1 * Traits::LhsProgress) {
     // Every row comes here, blocked like the wider panels above: rows inside columns keep the rhs panel in cache
     // and walk C down its columns.
-    const Index rhs_block1 = sizeof(ResScalar) * mr * nr + depth * nr * sizeof(RhsScalar);
-    const Index lhs_strip1 = depth * sizeof(LhsScalar) * LhsProgress;
-    const Index lhs_avail1 = (lhs_budget > rhs_block1) ? (lhs_budget - rhs_block1) : 0;
-    const Index mc1_range = peeled_mc1 - peeled_mc2;
-    const Index actual_panel_rows = (lhs_avail1 >= mc1_range * depth * static_cast<Index>(sizeof(LhsScalar)))
-                                        ? mc1_range
-                                        : LhsProgress * std::max<Index>(1, lhs_avail1 / lhs_strip1);
+    const Index actual_panel_rows = panel_rows(peeled_mc1 - peeled_mc2, 1 * LhsProgress);
     for (Index i1 = peeled_mc2; i1 < peeled_mc1; i1 += actual_panel_rows) {
       const Index actual_panel_end = (std::min)(i1 + actual_panel_rows, peeled_mc1);
       EIGEN_IF_CONSTEXPR (nr >= 8) {
@@ -2085,7 +2318,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
             blB += SwappedTraits::LhsProgress;
             blA += spk;
           }
-          if (SwappedTraits::LhsProgress == 8) {
+          EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 8) {
             // Special case where we have to first reduce the accumulation register C0
             using SResPacketHalf = std::conditional_t<SwappedTraits::LhsProgress >= 8,
                                                       typename unpacket_traits<SResPacket>::half, SResPacket>;
@@ -2096,9 +2329,8 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
             using SAccPacketHalf = std::conditional_t<SwappedTraits::LhsProgress >= 8,
                                                       typename unpacket_traits<SAccPacket>::half, SAccPacket>;
 
-            SResPacketHalf R =
-                overwrite ? pset1<SResPacketHalf>(ResScalar(0)) : res.template gatherPacket<SResPacketHalf>(i, j2);
             SResPacketHalf alphav = pset1<SResPacketHalf>(alpha);
+            SResPacketHalf R = overwrite ? pzero(alphav) : res.template gatherPacket<SResPacketHalf>(i, j2);
 
             if (depth - endk > 0) {
               // We have to handle the last row of the rhs which corresponds to a half-packet
@@ -2113,7 +2345,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.acc(predux_half(C0), alphav, R);
             }
             res.scatterPacket(i, j2, R);
-          } else if (SwappedTraits::LhsProgress == 16) {
+          } else EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 16) {
             // Special case where we have to first reduce the
             // accumulation register C0. We specialize the block in
             // template form, so that LhsProgress < 16 paths don't
@@ -2121,8 +2353,8 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
             last_row_process_16_packets<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, ConjugateRhs> p;
             p(res, straits, blA, blB, depth, endk, i, j2, alpha, C0, overwrite);
           } else {
-            SResPacket R = overwrite ? pset1<SResPacket>(ResScalar(0)) : res.template gatherPacket<SResPacket>(i, j2);
             SResPacket alphav = pset1<SResPacket>(alpha);
+            SResPacket R = overwrite ? pzero(alphav) : res.template gatherPacket<SResPacket>(i, j2);
             straits.acc(C0, alphav, R);
             res.scatterPacket(i, j2, R);
           }
@@ -2175,6 +2407,235 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
     }
   }
 }
+
+template <typename Scalar, typename Index>
+struct gemm_unpacked_operands {
+  bool overwrite;
+  Index rows, cols, depth;
+  const Scalar* lhs;
+  Index lhsStride;
+  const Scalar* rhs;
+  Index rhsDepthStride, rhsColStride;
+  Scalar* res;
+  Index resStride;
+  Scalar alpha;
+};
+
+// C (+)= alpha * A * B on operands read in place, for products too small to repay packing them (gemm_unpacked_wins).
+// A is column-major; B has a depth stride and a column stride, so it can be either order. Rows are covered by groups
+// of at most mr / LhsProgress packets. Column blocks normally span nr columns. A single packet can span eight
+// columns even when nr is four. One or two four-column blocks cover the tail of an eight-column loop, and a
+// product of four to seven columns.
+// The last packet and block move back to end at the last row and column. Narrow packets cover rows < LhsProgress.
+template <typename Scalar, typename Index, bool ConjugateLhs = false, bool ConjugateRhs = false>
+struct gemm_unpacked_kernel {
+  using Operands = gemm_unpacked_operands<Scalar, Index>;
+#if EIGEN_ARCH_ARM && EIGEN_COMP_CLANG && defined(EIGEN_VECTORIZE_NEON) && defined(EIGEN_VECTORIZE_FMA)
+  // The ARM32 Clang specialization uses non-fused vmla.f32. Use pmadd at both widths so that short rows round alike.
+  using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Generic, GEBPPacketFull>;
+#else
+  using Traits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketFull>;
+#endif
+  using HalfTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketHalf>;
+  using QuarterTraits = gebp_traits<Scalar, Scalar, false, false, Architecture::Target, GEBPPacketQuarter>;
+
+  static constexpr int kCols = Traits::nr;
+  static constexpr int kFull = Traits::LhsProgress;
+  static constexpr int kHalf = HalfTraits::LhsProgress;
+  static constexpr int kQuarter = QuarterTraits::LhsProgress;
+  static constexpr int kMaxPackets = plain_enum_min(3, int(Traits::mr) / int(Traits::LhsProgress));
+  // A lone packet cannot move up over a predecessor, so the row cover needs groups of two. The block's accumulators,
+  // its lhs packets and one rhs packet have to fit the registers, which rules out traits whose mr and nr describe
+  // something other than a register block (SME).
+  static constexpr bool kAvailable = Traits::Vectorizable && kMaxPackets >= 2 &&
+                                     kMaxPackets * kCols + kMaxPackets + 1 <= int(Traits::NumberOfRegisters);
+  static constexpr int kMinRows = kQuarter;
+  // Tail blocks alone cover a product of kTailCols to kCols - 1 columns.
+  static constexpr int kTailCols = kCols == 8 ? 4 : kCols;
+  static constexpr int kMinCols = kTailCols;
+  static_assert(kHalf < kFull || kQuarter == kFull, "rows below a full packet need the half tier to reach the quarter");
+
+  // Requires rows >= kMinRows, cols >= kMinCols and depth >= 1.
+  static EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(const Operands& op) {
+    eigen_internal_assert(op.rows >= kMinRows && op.cols >= kMinCols && op.depth >= 1);
+    if (op.rows >= kFull)
+      coverRows<Traits>(std::integral_constant<int, kMaxPackets>(), op);
+    else
+      runNarrow(bool_constant<(kHalf < kFull)>(), op);
+  }
+
+ private:
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::true_type, const Operands& op) {
+    if (op.rows >= kHalf)
+      coverRows<HalfTraits>(std::integral_constant<int, 2>(), op);
+    else
+      runQuarter(bool_constant<(kQuarter < kHalf)>(), op);
+  }
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::false_type, const Operands&) {}
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::true_type, const Operands& op) {
+    coverRows<QuarterTraits>(std::integral_constant<int, 2>(), op);
+  }
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::false_type, const Operands&) {}
+
+  // Every column block for the MrPackets packets of rows that start at row packet `first`.
+  template <typename GEBPTraits, int MrPackets>
+  static EIGEN_ALWAYS_INLINE void rowGroup(const Operands& op, Index first) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    GEBPTraits traits;
+    const Index row = first * size;
+    const Index last = numext::mini<Index>(op.rows - size - row, Index((MrPackets - 1) * size));
+    // The block of NrCols columns that starts at column `start`, stored from column `from` on.
+#define EIGEN_GEMM_UNPACKED_BLOCK(NrCols, start, from)                                                                 \
+  gebp_unpacked_micro_panel<MrPackets, NrCols, GEBPTraits, Scalar, Index, typename Traits::LhsPacket>(                 \
+      traits, op.lhs + row, op.lhsStride, last, op.rhs + (start) * op.rhsColStride, op.rhsDepthStride,                 \
+      op.rhsColStride, op.res + row + (start) * op.resStride, op.resStride, op.depth, int((from) - (start)), op.alpha, \
+      op.overwrite)
+#ifdef EIGEN_HAS_SINGLE_INSTRUCTION_MADD
+    // Eight independent sums cover FMA latency with a single packet of rows.
+    constexpr int width = MrPackets == 1 && kCols == 4 && Traits::NumberOfRegisters >= 10 ? 8 : kCols;
+#else
+    constexpr int width = kCols;
+#endif
+    constexpr int tail = kTailCols;
+    Index j = 0;
+    for (; j + width <= op.cols; j += width) EIGEN_GEMM_UNPACKED_BLOCK(width, j, j);
+    for (; j < op.cols; j += tail) {
+      const Index start = numext::mini<Index>(j, op.cols - tail);
+      EIGEN_GEMM_UNPACKED_BLOCK(tail, start, j);
+    }
+#undef EIGEN_GEMM_UNPACKED_BLOCK
+  }
+
+  // ceil(rows / LhsProgress) packets in groups of three, ending in two groups of two rather than a group of one. A
+  // group of one remains only for rows == LhsProgress, so its `last` is 0.
+  template <typename GEBPTraits>
+  static EIGEN_ALWAYS_INLINE void coverRows(std::integral_constant<int, 3>, const Operands& op) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    const Index packets = (op.rows + size - 1) / size;
+    Index first = 0;
+    for (; packets - first > 4 || packets - first == 3; first += 3) rowGroup<GEBPTraits, 3>(op, first);
+    for (; packets - first >= 2; first += 2) rowGroup<GEBPTraits, 2>(op, first);
+    if (first < packets) rowGroup<GEBPTraits, 1>(op, first);
+  }
+  // In groups of two, after a leading group of one for an odd count.
+  template <typename GEBPTraits>
+  static EIGEN_ALWAYS_INLINE void coverRows(std::integral_constant<int, 2>, const Operands& op) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    const Index packets = (op.rows + size - 1) / size;
+    Index first = 0;
+    if (packets % 2 == 1) rowGroup<GEBPTraits, 1>(op, first++);
+    for (; first < packets; first += 2) rowGroup<GEBPTraits, 2>(op, first);
+  }
+};
+
+// Where the rhs pair load is available, its two lanes are the real and imaginary parts of one
+// coefficient. Both FMAs use the same lhs packet and update different halves of the accumulator.
+template <typename Traits, bool UsePair = gebp_unpacked_rhs_pair<typename Traits::LhsPacket>::value>
+struct gebp_unpacked_complex_traits : Traits {};
+
+template <typename Traits>
+struct gebp_unpacked_complex_traits<Traits, true> : Traits {
+  using Pair = gebp_unpacked_rhs_pair<typename Traits::LhsPacket>;
+  using RhsPacket = typename Pair::type;
+  using Real = typename NumTraits<typename Traits::Scalar>::Real;
+
+  EIGEN_ALWAYS_INLINE void loadRhs(const typename Traits::Scalar* rhs, RhsPacket& b) const {
+    b = Pair::load(reinterpret_cast<const Real*>(rhs));
+  }
+  template <typename Lane>
+  EIGEN_ALWAYS_INLINE void madd(const typename Traits::LhsPacket& a, const RhsPacket& b, typename Traits::AccPacket& c,
+                                Lane) const {
+    Pair::template madd<0>(a, b, c.first);
+    Pair::template madd<1>(a, b, c.second);
+  }
+};
+
+// Each complex accumulator holds two real packets, so a block of four columns takes eight registers per packet of
+// rows. Rows are covered as in the real kernel: by pairs of packets after a leading single one for an odd count, the
+// last packet moved back to end at the last row, and by narrower packets for rows < LhsProgress. With 16 registers a
+// pair takes two columns at a time. The last column block moves back to end at the last column.
+template <typename Real, typename Index, bool ConjugateLhs, bool ConjugateRhs>
+struct gemm_unpacked_kernel<std::complex<Real>, Index, ConjugateLhs, ConjugateRhs> {
+  using Scalar = std::complex<Real>;
+  using Operands = gemm_unpacked_operands<Scalar, Index>;
+  template <int PacketSize>
+  using TraitsOf = gebp_unpacked_complex_traits<
+      gebp_traits<Scalar, Scalar, ConjugateLhs, ConjugateRhs, Architecture::Target, PacketSize>>;
+  using Traits = TraitsOf<GEBPPacketFull>;
+  using HalfTraits = TraitsOf<GEBPPacketHalf>;
+  using QuarterTraits = TraitsOf<GEBPPacketQuarter>;
+  static constexpr int kFull = Traits::LhsProgress;
+  static constexpr int kHalf = HalfTraits::LhsProgress;
+  static constexpr int kQuarter = QuarterTraits::LhsProgress;
+  static constexpr int kCols = 4;
+  static constexpr int kRegisters = int(Traits::NumberOfRegisters);
+  static constexpr int kPairCols = kRegisters >= 32 ? 4 : 2;
+  static constexpr int kMinRows = kQuarter;
+  static constexpr int kMinCols = kCols;
+#if (EIGEN_ARCH_x86_64 && defined(EIGEN_VECTORIZE_SSE2)) || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))
+  // Two registers per accumulator of a pair, its lhs packets, one rhs coefficient, and a product where madd is not
+  // one instruction. Every tier is vectorized, so that none takes the scalar acc(), which rounds differently.
+  static constexpr bool kAvailable = Traits::Vectorizable && HalfTraits::Vectorizable && QuarterTraits::Vectorizable &&
+                                     is_double_packet<typename Traits::AccPacket>::value &&
+                                     2 * 2 * kPairCols + 2 + 2 + 1 <= kRegisters;
+#else
+  static constexpr bool kAvailable = false;
+#endif
+  static_assert(kHalf < kFull || kQuarter == kFull, "rows below a full packet need the half tier to reach the quarter");
+
+  // Requires rows >= kMinRows, cols >= kMinCols and depth >= 1.
+  static EIGEN_DONT_INLINE EIGEN_GEMM_NO_CLONE void run(const Operands& op) {
+    eigen_internal_assert(op.rows >= kMinRows && op.cols >= kMinCols && op.depth >= 1);
+    if (op.rows >= kFull)
+      coverRows<Traits>(op);
+    else
+      runNarrow(bool_constant<(kHalf < kFull)>(), op);
+  }
+
+ private:
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::true_type, const Operands& op) {
+    if (op.rows >= kHalf)
+      coverRows<HalfTraits>(op);
+    else
+      runQuarter(bool_constant<(kQuarter < kHalf)>(), op);
+  }
+  static EIGEN_ALWAYS_INLINE void runNarrow(std::false_type, const Operands&) {}
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::true_type, const Operands& op) { coverRows<QuarterTraits>(op); }
+  static EIGEN_ALWAYS_INLINE void runQuarter(std::false_type, const Operands&) {}
+
+  template <typename GEBPTraits>
+  static EIGEN_ALWAYS_INLINE void coverRows(const Operands& op) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    const Index packets = (op.rows + size - 1) / size;
+    Index first = 0;
+    if (packets % 2 == 1) rowGroup<GEBPTraits, 1, kCols>(op, first++ * size);
+    for (; first < packets; first += 2) rowGroup<GEBPTraits, 2, kPairCols>(op, first * size);
+  }
+
+  // Every block of NrCols columns for the MrPackets packets of rows that start at `row`. A whole block stores every
+  // column, with firstCol a constant 0, so that only the moved-back block tests which columns to store.
+  template <typename GEBPTraits, int MrPackets, int NrCols>
+  static EIGEN_ALWAYS_INLINE void rowGroup(const Operands& op, Index row) {
+    Index j = 0;
+    for (; j + NrCols <= op.cols; j += NrCols) block<GEBPTraits, MrPackets, NrCols>(op, row, j, 0);
+    if (j < op.cols) {
+      const Index start = op.cols - NrCols;
+      block<GEBPTraits, MrPackets, NrCols>(op, row, start, int(j - start));
+    }
+  }
+
+  // Columns [start + firstCol, start + NrCols) of the MrPackets packets of rows that start at `row`.
+  template <typename GEBPTraits, int MrPackets, int NrCols>
+  static EIGEN_ALWAYS_INLINE void block(const Operands& op, Index row, Index start, int firstCol) {
+    constexpr int size = GEBPTraits::LhsProgress;
+    GEBPTraits traits;
+    const Index last = numext::mini<Index>(op.rows - size - row, Index((MrPackets - 1) * size));
+    gebp_unpacked_micro_panel<MrPackets, NrCols, GEBPTraits, Scalar, Index, typename Traits::LhsPacket>(
+        traits, op.lhs + row, op.lhsStride, last, op.rhs + start * op.rhsColStride, op.rhsDepthStride, op.rhsColStride,
+        op.res + row + start * op.resStride, op.resStride, op.depth, firstCol, op.alpha, op.overwrite);
+  }
+};
+
 #ifdef EIGEN_GEBP_DISABLED_INSN_SCHEDULING
 #pragma GCC pop_options
 #undef EIGEN_GEBP_DISABLED_INSN_SCHEDULING

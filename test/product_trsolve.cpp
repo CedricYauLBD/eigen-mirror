@@ -17,6 +17,19 @@
 
 #include <cfenv>
 
+// Solves in place with the upper or lower triangle of tri, from the left (tri x = b) or from the right (x tri = b).
+template <typename Tri, typename Rhs>
+void trsolve_in_place(const Tri& tri, bool upper, bool right, Rhs&& x) {
+  if (upper && right)
+    tri.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
+  else if (upper)
+    tri.template triangularView<Upper>().solveInPlace(x);
+  else if (right)
+    tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+  else
+    tri.template triangularView<Lower>().solveInPlace(x);
+}
+
 // Coefficients of a Mode triangle that flag every read outside the stored triangle, including the diagonal of a
 // unit triangle.
 template <typename Scalar, int Mode>
@@ -25,7 +38,7 @@ struct triangle_only_functor {
   Scalar operator()(Index i, Index j) const {
     const bool outside = ((Mode & Upper) ? i > j : i < j) || (i == j && (Mode & UnitDiag));
     if (outside) *touched = true;
-    return i == j ? Scalar(2) : Scalar(1) / Scalar(Index(2) + i + j);
+    return i == j ? Scalar(2) : Scalar(1) / Scalar(typename NumTraits<Scalar>::Real(Index(2) + i + j));
   }
 };
 
@@ -167,7 +180,7 @@ void trsolve(int size = Size, int cols = Cols) {
     VERIFY_TRSM_ONTHERIGHT(cmLhs.template triangularView<Upper>(), map4);
   }
 
-  if (Size == Dynamic) {
+  EIGEN_IF_CONSTEXPR (Size == Dynamic) {
     cmLhs.resize(0, 0);
     cmRhs.resize(0, cmRhs.cols());
     Matrix<Scalar, Size, Cols, colmajor> res = cmLhs.template triangularView<Lower>().solve(cmRhs);
@@ -548,8 +561,9 @@ void trsolve_ignores_scratch_padding() {
       const MatrixX rhs = MatrixX::Random(rows, cols);
       MatrixX x = rhs;
       {
-        const Index psize = internal::packet_traits<Scalar>::size;
-        const Index size = ((numext::mini<Index>(15 * psize, cols) + psize - 1) / psize + 4) * psize * 64;
+        constexpr std::size_t psize = internal::packet_traits<Scalar>::size;
+        const std::size_t panel_cols = (std::min)(15 * psize, static_cast<std::size_t>(cols));
+        const std::size_t size = ((panel_cols + psize - 1) / psize + 4) * psize * 64;
         Scalar* block = static_cast<Scalar*>(internal::handmade_aligned_malloc(sizeof(Scalar) * size, 64));
         std::fill(block, block + size, NumTraits<Scalar>::highest());
         internal::handmade_aligned_free(block);
@@ -597,16 +611,7 @@ void trsolve_extreme_diagonal(Index n, const Scalar& phase) {
   // -ftrapping-math keeps a division behind the check that guards it, while Clang by default assumes that
   // floating-point operations do not trap and may hoist it (Apple clang 21 does, on an Apple M4).
   const auto solve = [](const Tri& tri, bool upper, bool right, auto& x) {
-    const auto run = [&]() {
-      if (upper && right)
-        tri.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
-      else if (upper)
-        tri.template triangularView<Upper>().solveInPlace(x);
-      else if (right)
-        tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
-      else
-        tri.template triangularView<Lower>().solveInPlace(x);
-    };
+    const auto run = [&]() { trsolve_in_place(tri, upper, right, x); };
 #if defined(FE_OVERFLOW)
     const int raised = fp_exceptions_raised_by(FE_OVERFLOW, run);
     if (EIGEN_COMP_GNUC_STRICT && !NumTraits<Scalar>::IsComplex && raised >= 0) VERIFY_IS_EQUAL(raised, 0);
@@ -676,14 +681,7 @@ void trsolve_check_diagonal_quotient(const Scalar& d, const Scalar& b, const Sca
       x.col(k).setConstant(b);
     else
       x.row(k).setConstant(b);
-    if (upper && right)
-      tri.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
-    else if (upper)
-      tri.template triangularView<Upper>().solveInPlace(x);
-    else if (right)
-      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
-    else
-      tri.template triangularView<Lower>().solveInPlace(x);
+    trsolve_in_place(tri, upper, right, x);
     VERIFY(x.allFinite());
     for (Index i = 0; i < x.rows(); ++i) {
       for (Index j = 0; j < x.cols(); ++j) {
@@ -742,10 +740,7 @@ void trsolve_complex_infinite_rhs() {
     const Mat tri = Mat::Constant(1, 1, d);
     for (bool right : {false, true}) {
       Mat x = right ? Mat::Constant(17, 1, Scalar(inf, 0)) : Mat::Constant(1, 17, Scalar(inf, 0));
-      if (right)
-        tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
-      else
-        tri.template triangularView<Lower>().solveInPlace(x);
+      trsolve_in_place(tri, /*upper=*/false, right, x);
       for (Index j = 0; j < x.cols(); ++j) {
         for (Index i = 0; i < x.rows(); ++i) VERIFY_IS_EQUAL(x(i, j), Scalar(inf, -inf));
       }
@@ -770,10 +765,7 @@ void trsolve_lazy_triangle_evaluated_once() {
     int calls = 0;
     const auto tri = MatrixXd::NullaryExpr(n, n, trsolve_counting_diagonal{&calls});
     MatrixXd x = right ? MatrixXd::Ones(1, n) : MatrixXd::Ones(n, 1);
-    if (right)
-      tri.triangularView<Lower>().solveInPlace<OnTheRight>(x);
-    else
-      tri.triangularView<Lower>().solveInPlace(x);
+    trsolve_in_place(tri, /*upper=*/false, right, x);
     VERIFY(calls <= n * n);
     VERIFY_IS_APPROX(x, MatrixXd::Constant(x.rows(), x.cols(), 0.5));
   }
@@ -803,12 +795,7 @@ Matrix<typename Tri::Scalar, Dynamic, Dynamic> trsolve_single_row_rhs(const Tri&
   using Scalar = typename Tri::Scalar;
   using Rhs = Matrix<Scalar, Dynamic, Dynamic>;
   const Index n = tri.rows();
-  const auto solve = [&](auto& x) {
-    if (upper)
-      tri.template triangularView<Upper>().solveInPlace(x);
-    else
-      tri.template triangularView<Lower>().solveInPlace(x);
-  };
+  const auto solve = [&](auto& x) { trsolve_in_place(tri, upper, /*right=*/false, x); };
   Matrix<Scalar, Dynamic, 1> vector = Matrix<Scalar, Dynamic, 1>::Zero(n);
   vector(k) = value;
   Rhs column = vector;
@@ -962,7 +949,7 @@ void trsolve_is_finite_values() {
     VERIFY(internal::trsv_is_finite(Complex(Real(1), v)));
   }
 #if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
-  if (std::numeric_limits<Real>::has_infinity) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Real>::has_infinity) {
     const Real inf = (std::numeric_limits<Real>::infinity)();
     VERIFY(!internal::trsv_is_finite(inf));
     VERIFY(!internal::trsv_is_finite(-inf));
@@ -970,7 +957,7 @@ void trsolve_is_finite_values() {
     VERIFY(!internal::trsv_is_finite(Complex(Real(0), inf)));
     VERIFY(!internal::trsv_is_finite(Complex(inf, -inf)));
   }
-  if (std::numeric_limits<Real>::has_quiet_NaN) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Real>::has_quiet_NaN) {
     const Real nan = (std::numeric_limits<Real>::quiet_NaN)();
     VERIFY(!internal::trsv_is_finite(nan));
     VERIFY(!internal::trsv_is_finite(Complex(nan, Real(1))));
@@ -990,14 +977,14 @@ void trsolve_safe_reciprocal_scalars() {
   VERIFY(internal::has_safe_reciprocal(Real(1) / smallest));
   VERIFY(!internal::has_safe_reciprocal(Real(0)));
   VERIFY(!internal::has_safe_reciprocal(largest));
-  if (std::numeric_limits<Real>::has_denorm != std::denorm_absent) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Real>::has_denorm != std::denorm_absent) {
     VERIFY(!internal::has_safe_reciprocal((std::numeric_limits<Real>::denorm_min)()));
   }
 #if !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
-  if (std::numeric_limits<Real>::has_infinity) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Real>::has_infinity) {
     VERIFY(!internal::has_safe_reciprocal((std::numeric_limits<Real>::infinity)()));
   }
-  if (std::numeric_limits<Real>::has_quiet_NaN) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<Real>::has_quiet_NaN) {
     VERIFY(!internal::has_safe_reciprocal((std::numeric_limits<Real>::quiet_NaN)()));
   }
 #endif

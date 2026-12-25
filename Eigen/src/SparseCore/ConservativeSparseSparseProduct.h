@@ -213,7 +213,10 @@ class sparse_product_terms : private Scale {
       return *this;
     }
     EIGEN_ALWAYS_INLINE StorageIndex index() const { return StorageIndex(m_it.index()); }
-    EIGEN_ALWAYS_INLINE void assignTo(ResScalar& value) const { value = Product()(m_it.value(), m_y); }
+    EIGEN_ALWAYS_INLINE void assignTo(ResScalar& value) const {
+      using Result = integer_result_t<ResScalar, decltype(Product()(m_it.value(), m_y))>;
+      value = static_cast<Result>(Product()(m_it.value(), m_y));
+    }
     EIGEN_ALWAYS_INLINE void addTo(ResScalar& value) const { Product().accumulate(value, m_it.value(), m_y); }
 
    private:
@@ -380,13 +383,16 @@ bool sparse_may_read_values(const Xpr&, const Scalar*, const Scalar*, std::false
 }
 template <typename Xpr, typename Scalar>
 bool sparse_may_read_values(const Xpr& xpr, const Scalar* begin, const Scalar* end, std::true_type) {
-  if (!std::is_same<typename Xpr::Scalar, Scalar>::value) return false;
-  const typename Xpr::StorageIndex* outer = xpr.outerIndexPtr();
-  // The values of a Block start at those of its matrix, and its outer index reaches its last stored entry.
-  Index size = outer != nullptr ? Index(outer[xpr.outerSize()]) : xpr.nonZeros();
-  const Scalar* values = reinterpret_cast<const Scalar*>(xpr.valuePtr());
-  std::less<const Scalar*> less;
-  return size > 0 && less(values, end) && less(begin, values + size);
+  EIGEN_IF_CONSTEXPR (!std::is_same<typename Xpr::Scalar, Scalar>::value) {
+    return false;
+  } else {
+    const typename Xpr::StorageIndex* outer = xpr.outerIndexPtr();
+    // The values of a Block start at those of its matrix, and its outer index reaches its last stored entry.
+    Index size = outer != nullptr ? Index(outer[xpr.outerSize()]) : xpr.nonZeros();
+    const Scalar* values = reinterpret_cast<const Scalar*>(xpr.valuePtr());
+    std::less<const Scalar*> less;
+    return size > 0 && less(values, end) && less(begin, values + size);
+  }
 }
 
 // The inner vectors of dst as the addend of res = dst + s(lhs * rhs), fused or merged as Merge says, which the kernel
@@ -423,7 +429,7 @@ class sparse_product_addend {
       }
       template <typename Scalar>
       EIGEN_ALWAYS_INLINE void addTo(Scalar& value) const {
-        value += m_it.value();
+        sparse_add_assign(value, m_it.value());
       }
       EIGEN_ALWAYS_INLINE typename Dst::Scalar value() const { return m_it.value(); }
 
@@ -522,17 +528,19 @@ class sparse_product_addend {
     if (sparse_may_read_values(lhs, values, values + outer[outerSize]) ||
         sparse_may_read_values(rhs, values, values + outer[outerSize]))
       return -1;
-    Index widest = 0;
-    for (Index j = 0; j < outerSize; ++j) widest = numext::maxi(widest, Index(outer[j + 1]) - Index(outer[j]));
+    std::size_t widest = 0;
+    for (Index j = 0; j < outerSize; ++j)
+      widest = numext::maxi(widest, static_cast<std::size_t>(outer[j + 1] - outer[j]));
     // position[i] is the entry of inner index i in the current vector, or -1; each vector clears its own marks.
-    ei_declare_aligned_stack_constructed_variable(StorageIndex, position, m_dst.innerSize(), 0);
-    std::fill_n(position, m_dst.innerSize(), StorageIndex(-1));
+    const auto innerSize = static_cast<std::size_t>(m_dst.innerSize());
+    ei_declare_aligned_stack_constructed_variable(StorageIndex, position, innerSize, 0);
+    std::fill_n(position, innerSize, StorageIndex(-1));
     using Sums = sparse_in_place_sums<Scalar, sparse_sum_has_identity<Scalar>::value && !Merge::kMerged>;
     ei_declare_aligned_stack_constructed_variable(Scalar, sumBuffer, widest, 0);
     ei_declare_aligned_stack_constructed_variable(bool, added, Sums::kFlags ? widest : 0, 0);
     Sums sums(sumBuffer, added);
     for (Index j = 0; j < outerSize; ++j) {
-      Index begin = outer[j], end = outer[j + 1];
+      const Index begin = convert_index<Index>(outer[j]), end = convert_index<Index>(outer[j + 1]);
       for (Index p = begin; p < end; ++p) {
         if (p > begin && inner[p - 1] >= inner[p]) return j;
         position[inner[p]] = StorageIndex(p - begin);
@@ -540,8 +548,8 @@ class sparse_product_addend {
       sums.start(end - begin);
       for (RhsIterator rhsIt(rhsEval, j); rhsIt; ++rhsIt) {
         RhsScalar y = m_scale(rhsIt.value());
-        for (LhsIterator lhsIt(lhsEval, rhsIt.index()); lhsIt; ++lhsIt) {
-          Index q = position[lhsIt.index()];
+        for (LhsIterator lhsIt(lhsEval, convert_index<Index>(rhsIt.index())); lhsIt; ++lhsIt) {
+          const Index q = convert_index<Index>(position[lhsIt.index()]);
           if (q < 0) return j;
           sums.template add<Product>(q, lhsIt.value(), y);
         }
@@ -583,7 +591,7 @@ void check_sparse_product_inner_indices(const Lhs& lhs, const evaluator<Lhs>& lh
   if (lhs.innerSize() - 1 <= maxStored) return;
   Matrix<uint8_t, Dynamic, 1> read = Matrix<uint8_t, Dynamic, 1>::Zero(lhs.outerSize());
   for (Index j = 0; j < cols; ++j)
-    for (typename evaluator<Rhs>::InnerIterator it(rhsEval, j); it; ++it) read[it.index()] = 1;
+    for (typename evaluator<Rhs>::InnerIterator it(rhsEval, j); it; ++it) read[convert_index<Index>(it.index())] = 1;
   for (Index k = 0; k < lhs.outerSize(); ++k) {
     if (!read[k]) continue;
     for (typename evaluator<Lhs>::InnerIterator it(lhsEval, k); it; ++it)

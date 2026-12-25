@@ -376,7 +376,9 @@ namespace internal {
  * Can be overridden (mainly for testing the panel logic at small sizes) by defining EIGEN_LDLT_BLOCKSIZE. */
 template <typename MatrixType>
 inline Index ldlt_blocksize(Index size) {
-  if (int(MatrixType::MaxRowsAtCompileTime) != Dynamic || int(MatrixType::MaxColsAtCompileTime) != Dynamic) return 0;
+  EIGEN_IF_CONSTEXPR (int(MatrixType::MaxRowsAtCompileTime) != Dynamic ||
+                      int(MatrixType::MaxColsAtCompileTime) != Dynamic)
+    return 0;
 #ifdef EIGEN_LDLT_BLOCKSIZE
   const Index nb = Index(EIGEN_LDLT_BLOCKSIZE);
 #else
@@ -791,12 +793,13 @@ void LDLT<MatrixType_, UpLo_>::_solve_impl_transposed(const RhsType& rhs, DstTyp
   // / NumTraits<RealScalar>::highest()); However, LDLT is not rank revealing, and so adjusting the tolerance wrt to the
   // highest diagonal element is not well justified and leads to numerical issues in some cases. Moreover, Lapack's
   // xSYTRS routines use 0 for the tolerance. Using numeric_limits::min() gives us more robustness to denormals.
-  RealScalar tolerance = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar tolerance = internal::min_or_zero<RealScalar>();
   for (Index i = 0; i < vecD.size(); ++i) {
-    if (numext::abs(vecD(i)) > tolerance)
-      dst.row(i) /= vecD(i);
+    const RealScalar d = vecD(i);
+    if ((numext::isnan)(d) || numext::abs(d) > tolerance)
+      dst.row(i) /= d;
     else
-      dst.row(i).setZero();
+      dst.row(i) -= dst.row(i);  // Keeps a NaN or Inf already in the row instead of zeroing it.
   }
 
   // dst = L^-* (D^-* L^-1 P b)

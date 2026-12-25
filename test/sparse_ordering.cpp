@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "sparse.h"
+#include "exception_test_helpers.h"
 #include <Eigen/OrderingMethods>
 
 template <typename Idx>
@@ -192,7 +193,7 @@ void test_amd_hash_overflow() {
 template <typename Idx>
 SparseMatrix<double, ColMajor, Idx> banded_pattern(Index n, Index pairs) {
   std::vector<Triplet<double, Idx> > triplets;
-  triplets.reserve(n + 2 * pairs);
+  triplets.reserve(static_cast<std::size_t>(n) + 2 * static_cast<std::size_t>(pairs));
   for (Index j = 0; j < n; ++j) triplets.emplace_back(Idx(j), Idx(j), 1.0);
   for (Index band = 1; pairs > 0; ++band) {
     for (Index j = 0; j + band < n && pairs > 0; ++j, --pairs) {
@@ -217,25 +218,16 @@ bool colamd_throws_bad_alloc(Index rows) {
   A.makeCompressed();
   PermutationMatrix<Dynamic, Dynamic, OrdIdx> perm;
   COLAMDOrdering<OrdIdx> ord;
-  try {
-    ord(A, perm);
-  } catch (const std::bad_alloc&) {
-    return true;
-  }
-  verify_is_permutation(perm);
-  return false;
+  const bool threw = throws_bad_alloc([&] { ord(A, perm); });
+  if (!threw) verify_is_permutation(perm);
+  return threw;
 }
 
 template <typename Idx>
 bool amd_throws_bad_alloc(const SparseMatrix<double, ColMajor, Idx>& A) {
   PermutationMatrix<Dynamic, Dynamic, Idx> perm;
   AMDOrdering<Idx> ord;
-  try {
-    ord(A, perm);
-  } catch (const std::bad_alloc&) {
-    return true;
-  }
-  return false;
+  return throws_bad_alloc([&] { ord(A, perm); });
 }
 #endif
 
@@ -245,18 +237,19 @@ bool amd_throws_bad_alloc(const SparseMatrix<double, ColMajor, Idx>& A) {
 template <typename MatIdx, typename OrdIdx>
 void test_colamd_size_overflow() {
 #ifdef EIGEN_EXCEPTIONS
-  if (sizeof(OrdIdx) > sizeof(Index)) return;
-  const Index highest = static_cast<Index>(NumTraits<OrdIdx>::highest());
-  VERIFY(!(colamd_throws_bad_alloc<MatIdx, OrdIdx>(8)));
-  // The row count fits, the workspace does not: 4*rows + 46 wraps to a negative, to a small positive (4*2^30 + 46
-  // to 46 for int) and to an overflowing rows + 1.
-  VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>((highest - 46) / 4 + 1)));
-  VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(highest / 2 + 1)));
-  VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(highest)));
-  // The row count does not fit: 2^32 + 2 narrows to 2 for int, below the stored row indices.
-  if (sizeof(OrdIdx) < sizeof(Index)) {
-    const numext::uint64_t rows = 2 * (static_cast<numext::uint64_t>(highest) + 1) + 2;
-    VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(static_cast<Index>(rows))));
+  EIGEN_IF_CONSTEXPR (sizeof(OrdIdx) <= sizeof(Index)) {
+    const Index highest = static_cast<Index>(NumTraits<OrdIdx>::highest());
+    VERIFY(!(colamd_throws_bad_alloc<MatIdx, OrdIdx>(8)));
+    // The row count fits, the workspace does not: 4*rows + 46 wraps to a negative, to a small positive (4*2^30 + 46
+    // to 46 for int) and to an overflowing rows + 1.
+    VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>((highest - 46) / 4 + 1)));
+    VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(highest / 2 + 1)));
+    VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(highest)));
+    // The row count does not fit: 2^32 + 2 narrows to 2 for int, below the stored row indices.
+    EIGEN_IF_CONSTEXPR (sizeof(OrdIdx) < sizeof(Index)) {
+      const numext::uint64_t rows = 2 * (static_cast<numext::uint64_t>(highest) + 1) + 2;
+      VERIFY((colamd_throws_bad_alloc<MatIdx, OrdIdx>(static_cast<Index>(rows))));
+    }
   }
 #endif
 }
@@ -277,13 +270,7 @@ void test_pattern_offsets_overflow() {
     for (Index j = 0; j < cols; ++j) A.insert(i, j) = 1.0;
   PermutationMatrix<Dynamic, Dynamic, Narrow> perm;
   AMDOrdering<Narrow> amd;
-  bool thrown = false;
-  try {
-    amd(A, perm);
-  } catch (const std::bad_alloc&) {
-    thrown = true;
-  }
-  VERIFY(thrown);
+  VERIFY(throws_bad_alloc([&] { amd(A, perm); }));
 
   const Index n = 250;
   SparseMatrix<double, ColMajor, Narrow> L(n, n);
@@ -292,22 +279,10 @@ void test_pattern_offsets_overflow() {
     for (Index i = j; i < n; ++i) L.insert(i, j) = 1.0;
   VERIFY(L.nonZeros() <= Index(NumTraits<Narrow>::highest()));
   VERIFY(n * n > Index(NumTraits<Narrow>::highest()));
-  thrown = false;
-  try {
-    amd(L.template selfadjointView<Lower>(), perm);
-  } catch (const std::bad_alloc&) {
-    thrown = true;
-  }
-  VERIFY(thrown);
+  VERIFY(throws_bad_alloc([&] { amd(L.template selfadjointView<Lower>(), perm); }));
 
   // A + A^T of the same matrix, through the zero-copy path.
-  thrown = false;
-  try {
-    amd(L, perm);
-  } catch (const std::bad_alloc&) {
-    thrown = true;
-  }
-  VERIFY(thrown);
+  VERIFY(throws_bad_alloc([&] { amd(L, perm); }));
 #endif
 }
 
@@ -315,7 +290,7 @@ void test_pattern_offsets_overflow() {
 // narrowed by the Index length of the allocation. The matrix has few entries, so it is cheap to build.
 void test_colamd_workspace_exceeds_index() {
 #ifdef EIGEN_EXCEPTIONS
-  if (sizeof(std::int64_t) <= sizeof(Index)) return;
+  EIGEN_IF_CONSTEXPR (sizeof(std::int64_t) <= sizeof(Index)) return;
   const Index rows = NumTraits<Index>::highest() / 2;  // 4 * rows + 46 exceeds the range of Index.
   VERIFY((colamd_throws_bad_alloc<int, std::int64_t>(rows)));
 #endif

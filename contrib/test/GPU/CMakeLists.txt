@@ -25,16 +25,25 @@ endif()
 # ei_add_test so CALL_SUBTEST_N splitting and EIGEN_TEST_MAX_SIZE handling
 # work the same way as the rest of the test suite, then layers on the
 # GPU-specific properties (EXTRA_{LIBS,INCLUDES,DEFINES,FLAGS}, the
-# "Official;gpu" labels, SKIP_RETURN_CODE=77, buildtests_gpu dependency).
+# "Official;gpu" labels, buildtests_gpu dependency).
 #
 # GPU module tests are plain .cpp (host-compiled) by design: they
 # orchestrate NVIDIA library calls and never launch kernels themselves,
 # which avoids NVCC instantiating Eigen CPU packet ops for CUDA vector
 # types. That keeps them outside ei_add_test's "is_gpu_test" path (which
-# triggers on EIGEN_ADD_TEST_FILENAME_EXTENSION=cu), so we set the
-# SKIP_RETURN_CODE and labels ourselves.
+# triggers on EIGEN_ADD_TEST_FILENAME_EXTENSION=cu), so we set the labels
+# ourselves.
 function(ei_add_gpu_test test_name)
   cmake_parse_arguments(ARG "" "" "EXTRA_LIBS;EXTRA_INCLUDES;EXTRA_DEFINES;EXTRA_FLAGS" ${ARGN})
+
+  # The GPU headers call cuBLASLt directly (GpuContext::cublasLtHandle), so a
+  # test that links cuBLAS needs cuBLASLt too. CMake 3.23 and later make
+  # CUDA::cublas depend on CUDA::cublasLt; with 3.18 to 3.22 (Ubuntu 22.04 ships
+  # 3.22.1) nothing names it, and the link fails with "DSO missing from command
+  # line".
+  if("CUDA::cublas" IN_LIST ARG_EXTRA_LIBS AND TARGET CUDA::cublasLt)
+    list(APPEND ARG_EXTRA_LIBS CUDA::cublasLt)
+  endif()
 
   # Delegate to ei_add_test. The third arg is a semicolon-separated library
   # list; CUDA::cudart_static is always needed for any host test that
@@ -72,7 +81,6 @@ function(ei_add_gpu_test test_name)
     endif()
     add_dependencies(buildtests_gpu ${t})
     set_property(TEST ${t} APPEND PROPERTY LABELS "Official;gpu")
-    set_property(TEST ${t} PROPERTY SKIP_RETURN_CODE 77)
   endforeach()
 endfunction()
 
@@ -111,8 +119,8 @@ if(TARGET CUDA::cufft)
   ei_add_gpu_test(cufft EXTRA_LIBS CUDA::cufft CUDA::cublas)
 endif()
 
-# cuSPARSE SpMV (part of the CUDA toolkit), its BSR counterpart (skips itself
-# below cuSPARSE 12.6.3), and the end-to-end CG test that exercises
+# cuSPARSE SpMV (part of the CUDA toolkit), its BSR counterpart (empty below
+# cuSPARSE 12.6.3), and the end-to-end CG test that exercises
 # Eigen::ConjugateGradient with DeviceMatrix + device-resident SpMV.
 if(TARGET CUDA::cusparse)
   ei_add_gpu_test(cusparse_spmv

@@ -214,7 +214,7 @@ void test_bsr_pattern_rewrite(Index n) {
   // RowMajor: inner index = block column, shift it. ColMajor: inner index =
   // block row; shifting the *outer* boundaries instead moves block i to
   // column i + 1, so both orders end at the same pattern.
-  if (Options & RowMajor) {
+  EIGEN_IF_CONSTEXPR (Options & RowMajor) {
     for (Index k = 0; k < A.nonZeroBlocks(); ++k) A.innerIndexPtr()[k] += 1;
   } else {
     for (Index j = n; j >= 1; --j) A.outerIndexPtr()[j] = A.outerIndexPtr()[j - 1];
@@ -283,9 +283,10 @@ void test_scalar() {
 #endif  // EIGEN_HAS_CUSPARSE_BSR
 
 EIGEN_DECLARE_TEST(gpu_cusparse_bsr) {
-#if EIGEN_HAS_CUSPARSE_BSR
+  // Before the gate, so the empty test below cuSPARSE 12.6.3 also fails without a usable device.
   gpu_test::require_cusparse_context();
 
+#if EIGEN_HAS_CUSPARSE_BSR
   // Split by scalar so each part compiles in parallel.
   CALL_SUBTEST_1(test_scalar<float>());
   CALL_SUBTEST_2(test_scalar<double>());
@@ -295,8 +296,8 @@ EIGEN_DECLARE_TEST(gpu_cusparse_bsr) {
   CALL_SUBTEST_5((test_order<double, RowMajor, 4>()));
   CALL_SUBTEST_5((test_order<double, ColMajor, 4>()));
 #else
-  std::cout << "SKIP: BSR products need cuSPARSE >= 12.6.3 (CUDA 13.0 Update 1); this build has CUSPARSE_VERSION "
-            << CUSPARSE_VERSION << std::endl;
-  std::exit(77);
+  // Below cuSPARSE 12.6.3 a BlockSparseMatrix takes the CSC path, which cusparse_spmv covers.
+  std::cout << "cuSPARSE " << CUSPARSE_VERSION << " runs no BSR products (12.6.3 and later do); nothing to test."
+            << std::endl;
 #endif
 }

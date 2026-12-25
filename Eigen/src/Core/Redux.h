@@ -83,7 +83,10 @@ struct redux_traits {
   enum {
     MayLinearize = (int(Evaluator::Flags) & LinearAccessBit),
     MightVectorize = (int(Evaluator::Flags) & ActualPacketAccessBit) && (functor_traits<Func>::PacketAccess),
-    MayLinearVectorize = bool(MightVectorize) && bool(MayLinearize),
+    MayLinearVectorize = bool(MightVectorize) && bool(MayLinearize) &&
+                         !reads_in_scalars<typename Evaluator::Scalar>(Evaluator::SizeAtCompileTime, PacketSize,
+                                                                       Evaluator::XprType::MaxSizeAtCompileTime,
+                                                                       Evaluator::CoeffReadCost),
     MaySliceVectorize = bool(MightVectorize) && (int(SliceVectorizedWork) == Dynamic || int(SliceVectorizedWork) >= 3)
   };
 
@@ -643,10 +646,10 @@ struct redux_impl<Func, Evaluator, LinearVectorizedTraversal, CompleteUnrolling>
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar run(const Evaluator& eval, const Func& func, const XprType& xpr) {
     EIGEN_ONLY_USED_FOR_DEBUG(xpr);
     EIGEN_INTERNAL_ASSERT_NONEMPTY(xpr);
-    if (VectorizedSize > 0) {
+    EIGEN_IF_CONSTEXPR (VectorizedSize > 0) {
       Scalar res = func.predux(
           redux_vec_linear_unroller<Func, Evaluator, 0, Size / PacketSize>::template run<PacketType>(eval, func));
-      if (VectorizedSize != Size)
+      EIGEN_IF_CONSTEXPR (VectorizedSize != Size)
         res = func(
             res, redux_novec_linear_unroller<Func, Evaluator, VectorizedSize, Size - VectorizedSize>::run(eval, func));
       return res;
@@ -876,7 +879,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename internal::traits<Derived>::Scalar
 #pragma warning push
 #pragma warning(disable : 2259)
 #endif
-  return Scalar(derived().redux(Eigen::internal::scalar_sum_op<Scalar, Scalar>())) / Scalar(this->size());
+  return Scalar(derived().redux(Eigen::internal::scalar_sum_op<Scalar, Scalar>())) /
+         internal::scalar_from_index<Scalar>(this->size());
 #ifdef __INTEL_COMPILER
 #pragma warning pop
 #endif

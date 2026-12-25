@@ -627,7 +627,7 @@ EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, Su
   // below about sqrt(min) |block| inside a coupled graded chain are not accurate relative to themselves.
   // The floor is capped at eps^2, and at min() from below: in Eigen::half sqrt(min) = 8 eps would deflate a coupling of
   // a few eps, while eps^2 < min() leaves min(). The other types keep sqrt(min).
-  const RealScalar safmin = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar safmin = internal::min_or_zero<RealScalar>();
   const RealScalar precision = NumTraits<RealScalar>::epsilon();
   const RealScalar considerAsZero =
       numext::maxi<RealScalar>(safmin, numext::mini<RealScalar>(numext::sqrt(safmin), precision * precision));
@@ -677,7 +677,7 @@ EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, Su
     start = end - 1;
     while (start > 0 && !numext::is_exactly_zero(subdiag[start - 1])) start--;
 
-    if (PerBlockScaling) {
+    EIGEN_IF_CONSTEXPR (PerBlockScaling) {
       // Check if we've moved to a different block than the one currently scaled.
       if (start != scaled_start || end != scaled_end) {
         restore_block();
@@ -699,7 +699,7 @@ EIGEN_DEVICE_FUNC ComputationInfo computeFromTridiagonal_impl(DiagType& diag, Su
   }
 
   // Unscale any remaining scaled block.
-  if (PerBlockScaling) restore_block();
+  EIGEN_IF_CONSTEXPR (PerBlockScaling) restore_block();
   if (iter <= maxIterations * n)
     info = Success;
   else

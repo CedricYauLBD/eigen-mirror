@@ -32,6 +32,18 @@
     when: always
 
 ##### x86-64 ###################################################################
+# Test jobs that build their own tree instead of taking a build job's
+# (test:linux:lapack, test:linux:blas).  They compile through ccache like the
+# build jobs, each with a pool of its own; without it every compile ran
+# uncached.  Their tests stay off the pass cache, so the ccache pool replaces
+# the pass-cache stanza of .test:linux.
+.test:linux:own-tree:
+  extends: [ .test:linux, .ccache:linux ]
+  needs: []
+  script:
+    - . ci/scripts/build.linux.script.sh
+    - . ci/scripts/test.linux.script.sh
+
 .test:linux:x86-64:
   extends: .test:linux
   variables:
@@ -272,6 +284,16 @@ test:linux:x86-64:clang-19:cxx20:nightly:contrib:
     UBSAN_OPTIONS: print_stacktrace=1
     ASAN_SYMBOLIZER_PATH: /usr/lib/llvm-19/bin/llvm-symbolizer
     EIGEN_CI_CTEST_ARGS: --timeout 2000
+    # A sanitizer report, crash or failed assertion is a bug even when another
+    # seed passes, so these jobs do not retry: a failed first attempt fails the
+    # job, instead of exiting 42 behind .test:linux's allow_failure.
+    EIGEN_CI_CTEST_REPEAT: "0"
+    # Nor do they keep a pass cache. Otherwise a manual retry of a failed job
+    # would record a later seed's pass, and later pipelines would skip the
+    # test. cache: [] also drops the inherited stanza.
+    EIGEN_CI_TEST_CACHE: "off"
+  cache: []
+  allow_failure: false
   # An uncached Official run sums to ~2300 s of test time: 130 s wall here,
   # ~280 s on the large runner.
   tags:
@@ -342,7 +364,7 @@ test:linux:x86-64:nvhpc-26.1:default:contrib:
 # GCC-10, CUDA-11.8
 test:linux:cuda-11.8:gcc-10:
   extends: .test:linux:cuda
-  image: nvidia/cuda:11.8.0-devel-ubuntu20.04
+  image: nvidia/cuda:11.8.0-devel-ubuntu22.04
   needs: [ build:linux:cuda-11.8:gcc-10 ]
   variables:
     EIGEN_CI_INSTALL: gcc-10 g++-10
@@ -352,19 +374,8 @@ test:linux:cuda-11.8:gcc-10:
 # Clang-14, CUDA-11.8
 test:linux:cuda-11.8:clang-14:
   extends: .test:linux:cuda
-  image: nvidia/cuda:11.8.0-devel-ubuntu20.04
+  image: nvidia/cuda:11.8.0-devel-ubuntu22.04
   needs: [ build:linux:cuda-11.8:clang-14 ]
-  before_script:
-    # Ubuntu 20.04 lacks clang-14.  Add the LLVM apt repo before
-    # the common before_script installs EIGEN_CI_INSTALL packages.
-    - apt-get update -y > /dev/null
-    - apt-get install -y --no-install-recommends wget gnupg > /dev/null
-    - wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key
-        | gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
-    - echo 'deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/focal/ llvm-toolchain-focal-14 main'
-        > /etc/apt/sources.list.d/llvm-14.list
-    - apt-get update -y > /dev/null
-    - . ci/scripts/common.linux.before_script.sh
   variables:
     EIGEN_CI_INSTALL: clang-14
     EIGEN_CI_CXX_COMPILER: clang++-14
@@ -1033,8 +1044,7 @@ test:linux:buildsystem:
 # Retrying LAPACK_Test_Summary reruns every driver through its fixture, and a
 # retry that passes exits 42, which .test:linux allows to fail.
 test:linux:lapack:
-  extends: .test:linux
-  needs: []
+  extends: .test:linux:own-tree
   variables:
     EIGEN_CI_TARGET_ARCH: x86_64
     EIGEN_CI_CROSS_TARGET_TRIPLE: x86_64-linux-gnu
@@ -1052,10 +1062,6 @@ test:linux:lapack:
     EIGEN_CI_CTEST_ARGS: --no-tests=error
     EIGEN_CI_TEST_CACHE: "off"
     EIGEN_CI_CTEST_REPEAT: "1"
-  script:
-    - . ci/scripts/build.linux.script.sh
-    - . ci/scripts/test.linux.script.sh
-  cache: []
   artifacts:
     paths:
       - ${EIGEN_CI_BUILDDIR}/JUnitTestResults_*.xml
@@ -1092,8 +1098,7 @@ test:linux:lapack:
 # Builds its own tree because netlib's BLAS needs gfortran, which no build job
 # installs.  Not namespace-guarded: it runs on a fork's runners too.
 test:linux:blas:
-  extends: .test:linux
-  needs: []
+  extends: .test:linux:own-tree
   variables:
     EIGEN_CI_TARGET_ARCH: x86_64
     EIGEN_CI_CROSS_TARGET_TRIPLE: x86_64-linux-gnu
@@ -1109,12 +1114,8 @@ test:linux:blas:
     EIGEN_CI_CTEST_ARGS: --no-tests=error
     EIGEN_CI_TEST_CACHE: "off"
     EIGEN_CI_CTEST_REPEAT: "1"
-  script:
-    - . ci/scripts/build.linux.script.sh
-    - . ci/scripts/test.linux.script.sh
   tags:
     - saas-linux-large-amd64
-  cache: []
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
@@ -1133,9 +1134,8 @@ test:linux:blas:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_PROJECT_NAMESPACE == "libeigen" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 ##### MR Affected Tests ########################################################
-# Paired with the affected build jobs.  No CTest label is set: the regex from
-# select:tests is the only filter, so a selection spanning Official and
-# Contrib tests runs in one job.
+# Each build publishes the filter for its configured targets. The regex
+# can span both Official and Contrib tests in one job.
 #
 # Each job shares its trigger rule with the build job it needs; see
 # .rules:libeigen:affected-tests:* in ci/common.gitlab-ci.yml.

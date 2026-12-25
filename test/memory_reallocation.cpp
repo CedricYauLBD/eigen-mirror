@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "exception_test_helpers.h"
 #include <Eigen/SparseCore>
 #include <Eigen/SparseLU>
 #include <Eigen/SparseCholesky>
@@ -195,8 +196,8 @@ void reallocation_success() {
   Scalar* values = internal::conditional_aligned_new_auto<Scalar, Align>(3);
   for (int i = 0; i < 3; ++i) *values[i].value = i + 1;
   for (int size : {5, 5, 2, 0}) {
-    const int old_size = Scalar::live_objects;
-    values = internal::conditional_aligned_realloc_new<Scalar, Align>(values, size, old_size);
+    const auto old_size = static_cast<std::size_t>(Scalar::live_objects);
+    values = internal::conditional_aligned_realloc_new<Scalar, Align>(values, static_cast<std::size_t>(size), old_size);
     VERIFY_IS_EQUAL(Scalar::live_objects, size);
     VERIFY_IS_EQUAL(Scalar::live_resources, size);
     for (int i = 0; i < size; ++i) VERIFY_IS_EQUAL(*values[i].value, i < 3 ? i + 1 : 0);
@@ -209,7 +210,8 @@ template <bool Align>
 void reallocation_failure(bool fail_move, int successful_constructions, int old_size) {
   using Scalar = ReallocationScalar;
   Scalar::reset_failures();
-  Scalar* values = internal::conditional_aligned_new_auto<Scalar, Align>(old_size);
+  const auto count = static_cast<std::size_t>(old_size);
+  Scalar* values = internal::conditional_aligned_new_auto<Scalar, Align>(count);
   for (int i = 0; i < old_size; ++i) *values[i].value = i + 1;
   if (fail_move)
     Scalar::moves_before_throw = successful_constructions;
@@ -218,7 +220,7 @@ void reallocation_failure(bool fail_move, int successful_constructions, int old_
 
   bool caught = false;
   try {
-    values = internal::conditional_aligned_realloc_new<Scalar, Align>(values, old_size + 2, old_size);
+    values = internal::conditional_aligned_realloc_new<Scalar, Align>(values, count + 2, count);
   } catch (const Scalar::ConstructionFailure&) {
     caught = true;
   }
@@ -230,7 +232,7 @@ void reallocation_failure(bool fail_move, int successful_constructions, int old_
   if (!fail_move) {
     for (int i = 0; i < old_size; ++i) VERIFY_IS_EQUAL(*values[i].value, i + 1);
   }
-  internal::conditional_aligned_delete<Scalar, Align>(values, old_size);
+  internal::conditional_aligned_delete<Scalar, Align>(values, count);
   VERIFY_IS_EQUAL(Scalar::live_objects, 0);
   VERIFY_IS_EQUAL(Scalar::live_resources, 0);
 }
@@ -263,6 +265,17 @@ void sparse_reserve_failure() {
 }
 
 #ifdef EIGEN_TEST_WRAP_MALLOC
+// Whether f() throws std::bad_alloc when its first `successful_allocations` allocations succeed and the next fails.
+// If injected is given, it tells whether the failure was reached, which f() can survive by handling the failure.
+template <typename F>
+bool throws_bad_alloc_after(int successful_allocations, F&& f, bool* injected = nullptr) {
+  allocations_before_failure = successful_allocations;
+  const bool caught = throws_bad_alloc(f);
+  if (injected != nullptr) *injected = allocations_before_failure < 0;
+  allocations_before_failure = -1;
+  return caught;
+}
+
 // What a Scalar contributes to compressed_storage_allocation_failure: how to read and write it, and how it tracks
 // leaks. A trivially copyable Scalar is reallocated in place, so a failed squeeze may have shrunk the indices already
 // and the buffers may move; a tracked Scalar is constructed element by element, so a failure leaves them untouched.
@@ -315,17 +328,9 @@ void compressed_storage_allocation_failure() {
           else
             storage.atWithInsertion(1, inserted);
         };
-        bool caught = false;
-        allocations_before_failure = successful_allocations;
-        try {
-          update();
-        } catch (const std::bad_alloc&) {
-          caught = true;
-        }
-        allocations_before_failure = -1;
-        VERIFY(caught);
+        VERIFY(throws_bad_alloc_after(successful_allocations, update));
         VERIFY_IS_EQUAL(storage.size(), 3);
-        if (Traits::kTracked) {
+        EIGEN_IF_CONSTEXPR (Traits::kTracked) {
           VERIFY_IS_EQUAL(storage.allocatedSize(), capacity);
           VERIFY(storage.valuePtr() == values);
           VERIFY(storage.indexPtr() == indices);
@@ -374,15 +379,8 @@ void sparselu_allocation_failure() {
   for (int successful_allocations = 0; injected; ++successful_allocations) {
     SparseLU<SparseMatrix<double>> lu(first);
     VERIFY_IS_EQUAL(lu.info(), Success);
-    bool caught = false;
-    allocations_before_failure = successful_allocations;
-    try {
-      lu.compute(second);
-    } catch (const std::bad_alloc&) {
-      caught = true;
-    }
-    injected = allocations_before_failure < 0;
-    allocations_before_failure = -1;
+    const bool caught = throws_bad_alloc_after(
+        successful_allocations, [&] { lu.compute(second); }, &injected);
     if (caught) {
       ++thrown;
       VERIFY(lu.info() != Success);
@@ -403,14 +401,7 @@ int verify_failed_construction_frees(const Source& source) {
   bool caught = true;
   while (caught) {
     const int live_before = live_allocations;
-    caught = false;
-    allocations_before_failure = successful_allocations;
-    try {
-      Destination destination(source);
-    } catch (const std::bad_alloc&) {
-      caught = true;
-    }
-    allocations_before_failure = -1;
+    caught = throws_bad_alloc_after(successful_allocations, [&] { Destination destination(source); });
     const int live_after = live_allocations;
     VERIFY_IS_EQUAL(live_after, live_before);
     if (caught) ++successful_allocations;

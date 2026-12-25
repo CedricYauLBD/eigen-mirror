@@ -391,6 +391,7 @@ void EIGEN_DEVICE_FUNC outer_product_selector_run_small(Dst& dst, const Lhs& lhs
       } else {
         func.assignCoeff(dst.coeffRef(i, j), internal::mul(actual_lhs.coeff(i, Index(0)), rhs_j));
       }
+      EIGEN_GCC15_ISOLATE_COEFF(dst.coeffRef(i, j));
     }
   }
 }
@@ -410,6 +411,7 @@ void EIGEN_DEVICE_FUNC outer_product_selector_run_small(Dst& dst, const Lhs& lhs
       } else {
         func.assignCoeff(dst.coeffRef(i, j), internal::mul(lhs_i, actual_rhs.coeff(Index(0), j)));
       }
+      EIGEN_GCC15_ISOLATE_COEFF(dst.coeffRef(i, j));
     }
   }
 }
@@ -1102,7 +1104,7 @@ struct product_operand_packet {
 // Preserve real operands: promoting them to complex would introduce artificial 0*inf terms.
 template <typename Packet, typename Real>
 struct product_operand_packet<Packet, Real, std::complex<Real>, true> {
-  using type = typename unpacket_traits<Packet>::as_real;
+  using type = typename real_view<Packet>::type;
 };
 
 template <typename Packet, typename Scalar>
@@ -1129,14 +1131,13 @@ struct product_real_packet_evaluator {
   }
 
   template <int LoadMode, typename Packet>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename unpacket_traits<Packet>::as_real packet(Index row, Index col) const {
-    return ploaddup<typename unpacket_traits<Packet>::as_real>(&m_base.coeff(row, col));
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename real_view<Packet>::type packet(Index row, Index col) const {
+    return ploaddup<typename real_view<Packet>::type>(&m_base.coeff(row, col));
   }
 
   template <int LoadMode, typename Packet>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename unpacket_traits<Packet>::as_real packetSegment(Index row, Index col,
-                                                                                                Index begin,
-                                                                                                Index count) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename real_view<Packet>::type packetSegment(Index row, Index col,
+                                                                                       Index begin, Index count) const {
     // The product evaluator handles partial packets before loading either operand.
     EIGEN_UNUSED_VARIABLE(begin);
     EIGEN_UNUSED_VARIABLE(count);
@@ -1474,6 +1475,13 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, LazyCoeffBasedProduc
 *** Coeff based product, Packet path  ***
 ****************************************/
 
+// Broadcasts a coefficient of a product operand: an lvalue is in memory, a prvalue was usually just computed.
+template <typename Packet, typename Coeff>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pset1_coeff(Coeff&& coeff) {
+  return std::is_lvalue_reference<Coeff>::value ? pset1<Packet>(std::forward<Coeff>(coeff))
+                                                : pset1_computed<Packet>(std::forward<Coeff>(coeff));
+}
+
 template <int UnrollingIndex, typename Lhs, typename Rhs, typename Packet, int LoadMode>
 struct etor_product_packet_impl<RowMajor, UnrollingIndex, Lhs, Rhs, Packet, LoadMode> {
   using FactorPacket = product_operand_packet_t<Packet, remove_all_t<decltype(std::declval<const Lhs&>().coeff(0, 0))>>;
@@ -1483,14 +1491,14 @@ struct etor_product_packet_impl<RowMajor, UnrollingIndex, Lhs, Rhs, Packet, Load
                                                         Index innerDim, Packet& res) {
     etor_product_packet_impl<RowMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run(row, col, lhs, rhs,
                                                                                             innerDim, res);
-    res = Op().pmadd(pset1<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
+    res = Op().pmadd(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
                      rhs.template packet<LoadMode, Packet>(Index(UnrollingIndex - 1), col), res);
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     etor_product_packet_impl<RowMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run_segment(
         row, col, lhs, rhs, innerDim, res, begin, count);
-    res = Op().pmadd(pset1<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
+    res = Op().pmadd(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
                      rhs.template packetSegment<LoadMode, Packet>(Index(UnrollingIndex - 1), col, begin, count), res);
   }
 };
@@ -1505,14 +1513,14 @@ struct etor_product_packet_impl<ColMajor, UnrollingIndex, Lhs, Rhs, Packet, Load
     etor_product_packet_impl<ColMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run(row, col, lhs, rhs,
                                                                                             innerDim, res);
     res = Op().pmadd(lhs.template packet<LoadMode, Packet>(row, Index(UnrollingIndex - 1)),
-                     pset1<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
+                     pset1_coeff<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     etor_product_packet_impl<ColMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run_segment(
         row, col, lhs, rhs, innerDim, res, begin, count);
     res = Op().pmadd(lhs.template packetSegment<LoadMode, Packet>(row, Index(UnrollingIndex - 1), begin, count),
-                     pset1<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
+                     pset1_coeff<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
   }
 };
 
@@ -1523,13 +1531,13 @@ struct etor_product_packet_impl<RowMajor, 1, Lhs, Rhs, Packet, LoadMode> {
   using Op = conj_helper<FactorPacket, ValuePacket, false, false>;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                   Index /*innerDim*/, Packet& res) {
-    res =
-        Op().pmul(pset1<FactorPacket>(lhs.coeff(row, Index(0))), rhs.template packet<LoadMode, Packet>(Index(0), col));
+    res = Op().pmul(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(0))),
+                    rhs.template packet<LoadMode, Packet>(Index(0), col));
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index /*innerDim*/, Packet& res, Index begin,
                                                                 Index count) {
-    res = Op().pmul(pset1<FactorPacket>(lhs.coeff(row, Index(0))),
+    res = Op().pmul(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(0))),
                     rhs.template packetSegment<LoadMode, Packet>(Index(0), col, begin, count));
   }
 };
@@ -1541,14 +1549,14 @@ struct etor_product_packet_impl<ColMajor, 1, Lhs, Rhs, Packet, LoadMode> {
   using Op = conj_helper<ValuePacket, FactorPacket, false, false>;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                   Index /*innerDim*/, Packet& res) {
-    res =
-        Op().pmul(lhs.template packet<LoadMode, Packet>(row, Index(0)), pset1<FactorPacket>(rhs.coeff(Index(0), col)));
+    res = Op().pmul(lhs.template packet<LoadMode, Packet>(row, Index(0)),
+                    pset1_coeff<FactorPacket>(rhs.coeff(Index(0), col)));
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index /*innerDim*/, Packet& res, Index begin,
                                                                 Index count) {
     res = Op().pmul(lhs.template packetSegment<LoadMode, Packet>(row, Index(0), begin, count),
-                    pset1<FactorPacket>(rhs.coeff(Index(0), col)));
+                    pset1_coeff<FactorPacket>(rhs.coeff(Index(0), col)));
   }
 };
 
@@ -1603,13 +1611,13 @@ struct etor_product_packet_impl<RowMajor, Dynamic, Lhs, Rhs, Packet, LoadMode> {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                         Index innerDim, Packet& res) {
     res = product_packet_accumulate<Packet>(
-        innerDim, [&](Index i) { return pset1<FactorPacket>(lhs.coeff(row, i)); },
+        innerDim, [&](Index i) { return pset1_coeff<FactorPacket>(lhs.coeff(row, i)); },
         [&](Index i) { return rhs.template packet<LoadMode, Packet>(i, col); });
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     res = product_packet_accumulate<Packet>(
-        innerDim, [&](Index i) { return pset1<FactorPacket>(lhs.coeff(row, i)); },
+        innerDim, [&](Index i) { return pset1_coeff<FactorPacket>(lhs.coeff(row, i)); },
         [&](Index i) { return rhs.template packetSegment<LoadMode, Packet>(i, col, begin, count); });
   }
 };
@@ -1621,13 +1629,13 @@ struct etor_product_packet_impl<ColMajor, Dynamic, Lhs, Rhs, Packet, LoadMode> {
                                                         Index innerDim, Packet& res) {
     res = product_packet_accumulate<Packet>(
         innerDim, [&](Index i) { return lhs.template packet<LoadMode, Packet>(row, i); },
-        [&](Index i) { return pset1<FactorPacket>(rhs.coeff(i, col)); });
+        [&](Index i) { return pset1_coeff<FactorPacket>(rhs.coeff(i, col)); });
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     res = product_packet_accumulate<Packet>(
         innerDim, [&](Index i) { return lhs.template packetSegment<LoadMode, Packet>(row, i, begin, count); },
-        [&](Index i) { return pset1<FactorPacket>(rhs.coeff(i, col)); });
+        [&](Index i) { return pset1_coeff<FactorPacket>(rhs.coeff(i, col)); });
   }
 };
 
@@ -1787,6 +1795,20 @@ struct generic_product_impl<Lhs, Rhs, DiagonalShape, TriangularShape, ProductTag
 template <typename Lhs, int LhsMode, bool LhsIsVector, typename Rhs, int RhsMode, bool RhsIsVector>
 struct selfadjoint_product_impl;
 
+template <typename MatrixScalar, typename DiagonalScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_product_coeff(const MatrixScalar& matrix,
+                                                                  const DiagonalScalar& diagonal, true_type)
+    -> decltype(diagonal * matrix) {
+  return diagonal * matrix;
+}
+
+template <typename MatrixScalar, typename DiagonalScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_product_coeff(const MatrixScalar& matrix,
+                                                                  const DiagonalScalar& diagonal, false_type)
+    -> decltype(matrix * diagonal) {
+  return matrix * diagonal;
+}
+
 template <int Mode, int ProductOrder, typename MatrixType, typename DiagonalType>
 struct selfadjoint_diagonal_product_impl {
   // Accumulating: dst += alpha * (matrix.selfadjointView<Mode>() * diagonal[asDiagonal])
@@ -1831,12 +1853,26 @@ struct selfadjoint_diagonal_product_impl {
 
     const Index size = matrix.rows();
 
-    // Stored half: one column-strided segment per output column.
+    // Keep real diagonals in the segment. Complex diagonals must be made real before either scaling.
+    using MatrixScalar = typename MatrixType::Scalar;
+    constexpr bool separateDiagonal = NumTraits<MatrixScalar>::IsComplex;
     for (Index col = 0; col < size; ++col) {
+      EIGEN_IF_CONSTEXPR (separateDiagonal) {
+        const MatrixScalar value(numext::real(matrix.coeff(col, col)));
+        const auto factor = vector_evaluator<DiagonalType>(diagonal).coeff(col);
+        const auto product = diagonal_product_coeff(value, factor, bool_constant<ProductOrder == OnTheLeft>());
+        EIGEN_IF_CONSTEXPR (Accumulate) {
+          auto& coeff = dst.coeffRef(col, col);
+          coeff = coeff + alpha * product;
+        } else {
+          dst.coeffRef(col, col) = product;
+        }
+      }
       EIGEN_IF_CONSTEXPR ((Mode & Upper) == Upper) {
-        storedSegment<Accumulate>(dst, matrix, diagonal, 0, col + 1, col, alpha);
+        storedSegment<Accumulate>(dst, matrix, diagonal, 0, col + !separateDiagonal, col, alpha);
       } else {
-        storedSegment<Accumulate>(dst, matrix, diagonal, col, size - col, col, alpha);
+        const Index begin = col + separateDiagonal;
+        storedSegment<Accumulate>(dst, matrix, diagonal, begin, size - begin, col, alpha);
       }
     }
 
@@ -2359,20 +2395,6 @@ struct product_evaluator<Product<Lhs, Rhs, ProductKind>, ProductTag, DenseShape,
 #endif
 };
 
-template <typename MatrixScalar, typename DiagonalScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_product_coeff(const MatrixScalar& matrix,
-                                                                  const DiagonalScalar& diagonal, true_type)
-    -> decltype(diagonal * matrix) {
-  return diagonal * matrix;
-}
-
-template <typename MatrixScalar, typename DiagonalScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_product_coeff(const MatrixScalar& matrix,
-                                                                  const DiagonalScalar& diagonal, false_type)
-    -> decltype(matrix * diagonal) {
-  return matrix * diagonal;
-}
-
 // Lazy evaluators for triangular/selfadjoint × diagonal products.
 //
 // The triangular-assignment dispatcher in TriangularMatrix.h routes
@@ -2474,9 +2496,7 @@ struct selfadjoint_diagonal_product_lazy_evaluator_base : evaluator_base<Product
       : m_diagImpl(diag), m_matImpl(mat) {}
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar coeff(Index row, Index col) const {
-    const bool storedHere = ((Mode & Upper) == Upper) ? (row <= col) : (row >= col);
-    const MatrixScalar matCoeff =
-        storedHere ? MatrixScalar(m_matImpl.coeff(row, col)) : MatrixScalar(numext::conj(m_matImpl.coeff(col, row)));
+    const MatrixScalar matCoeff = selfadjoint_coeff<Mode, MatrixScalar>(m_matImpl, row, col);
     return Scalar(
         diagonal_product_coeff(matCoeff, m_diagImpl.coeff(ProductOrder == OnTheLeft ? row : col), DiagonalOnLeft()));
   }

@@ -128,7 +128,9 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr explicit inline Map(PointerArgType dataPtr, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr)), StrideStorage(stride.outer(), stride.inner()) {}
+      : Base(cast_to_pointer_type(dataPtr)), StrideStorage(stride.outer(), stride.inner()) {
+    checkStrideExtent();
+  }
 
   /** Constructor in the dynamic-size vector case.
    *
@@ -137,7 +139,9 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index size, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), size), StrideStorage(stride.outer(), stride.inner()) {}
+      : Base(cast_to_pointer_type(dataPtr), size), StrideStorage(stride.outer(), stride.inner()) {
+    checkStrideExtent();
+  }
 
   /** Constructor in the dynamic-size matrix case.
    *
@@ -148,9 +152,28 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index rows, Index cols,
                                          const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), rows, cols), StrideStorage(stride.outer(), stride.inner()) {}
+      : Base(cast_to_pointer_type(dataPtr), rows, cols), StrideStorage(stride.outer(), stride.inner()) {
+    checkStrideExtent();
+  }
 
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(Map)
+
+ protected:
+  // Kernels form offsets i * stride in Index, so the offset of the last coefficient must be an Index.
+  EIGEN_DEVICE_FUNC constexpr void checkStrideExtent() const {
+    EIGEN_IF_CONSTEXPR (internal::index_narrower_than_ptrdiff) {
+      const bool rowMajor = (int(Flags) & RowMajorBit) != 0;
+      const std::ptrdiff_t innerCount = rowMajor ? this->cols() : this->rows();
+      const std::ptrdiff_t outerCount = rowMajor ? this->rows() : this->cols();
+      const std::ptrdiff_t inner = innerStride();
+      // The derived outer stride, innerCount * inner, is what outerStride() returns, and it must be an Index too.
+      const std::ptrdiff_t outer =
+          (StrideType::OuterStrideAtCompileTime != 0 || Base::OuterStrideAtCompileTime != Dynamic)
+              ? std::ptrdiff_t(outerStride())
+              : innerCount * inner;
+      internal::check_strided_extent(innerCount, outerCount, inner, outer);
+    }
+  }
 };
 
 }  // end namespace Eigen

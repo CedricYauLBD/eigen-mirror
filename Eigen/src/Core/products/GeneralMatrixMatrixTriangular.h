@@ -93,8 +93,8 @@ struct general_matrix_matrix_triangular_product<Index, LhsScalar, LhsStorageOrde
       mc = (UnsignedIndex(mc) / Traits::nr) * Traits::nr;
     }
 
-    std::size_t sizeA = kc * mc;
-    std::size_t sizeB = kc * size;
+    std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
+    std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(size);
 
     gemm_packing_space<LhsScalar, RhsScalar> packing(sizeA, sizeB, blocking.blockA(), blocking.blockB());
     ei_declare_aligned_stack_constructed_variable(LhsScalar, blockA, sizeA, packing.blockA());
@@ -162,15 +162,20 @@ struct tribb_kernel {
                   Index size, Index depth, const ResScalar& alpha) const {
     using ResMapper = blas_data_mapper<ResScalar, Index, ColMajor, Unaligned, ResInnerStride>;
     using BufferMapper = blas_data_mapper<ResScalar, Index, ColMajor, Unaligned>;
+    using BufferGebp = gebp_kernel<LhsScalar, RhsScalar, Index, BufferMapper, mr, nr, ConjLhs, ConjRhs>;
+    constexpr bool kBufferGebpOverwrites = gebp_kernel_overwrites<BufferGebp>::value;
     ResMapper res(res_, resStride, resIncr);
     gebp_kernel<LhsScalar, RhsScalar, Index, ResMapper, mr, nr, ConjLhs, ConjRhs> gebp_kernel1;
-    gebp_kernel<LhsScalar, RhsScalar, Index, BufferMapper, mr, nr, ConjLhs, ConjRhs> gebp_kernel2;
+    BufferGebp gebp_kernel2;
 
     static constexpr int BufferCapacity =
         (EIGEN_STACK_ALLOCATION_LIMIT == 0 || BlockSize * BlockSize * sizeof(ResScalar) <= EIGEN_STACK_ALLOCATION_LIMIT)
             ? int(BlockSize)
             : Dynamic;
-    Matrix<ResScalar, BufferCapacity, BufferCapacity, ColMajor> buffer(BlockSize, BlockSize);
+    // Not buffer(BlockSize, BlockSize): GCC 13 compiles that constructor into a fill of the whole fixed-size buffer,
+    // which it cannot remove as dead next to the EIGEN_GEMM_NO_CLONE gebp_kernel calls below.
+    Matrix<ResScalar, BufferCapacity, BufferCapacity, ColMajor> buffer;
+    buffer.resize(BlockSize, BlockSize);
 
     // let's process the block per panel of actual_mc x BlockSize,
     // again, each is split into three parts, etc.
@@ -185,10 +190,14 @@ struct tribb_kernel {
       // selfadjoint micro block
       {
         Index i = j;
-        buffer.setZero();
-        // 1 - apply the kernel on the temporary buffer
-        gebp_kernel2(BufferMapper(buffer.data(), BlockSize), blockA + depth * i, actual_b, actualBlockSize, depth,
-                     actualBlockSize, alpha, -1, -1, 0, 0);
+        // 1 - buffer = alpha * A' * B' over the actualBlockSize^2 block, the only part that step 2 reads: overwritten
+        // where the kernel can and that pays (gebp_overwrite_t), accumulated onto zeros otherwise.
+        const bool overwrite =
+            kBufferGebpOverwrites && gebp_overwrite_pays<BufferGebp>(actualBlockSize, actualBlockSize, depth);
+        if (!overwrite) buffer.topLeftCorner(actualBlockSize, actualBlockSize).setZero();
+        gebp_run(bool_constant<kBufferGebpOverwrites>(), gebp_kernel2, overwrite,
+                 BufferMapper(buffer.data(), BlockSize), blockA + depth * i, actual_b, actualBlockSize, depth,
+                 actualBlockSize, alpha);
 
         // 2 - triangular accumulation
         for (Index j1 = 0; j1 < actualBlockSize; ++j1) {
@@ -243,7 +252,7 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
 
     // The rank-1 kernel below addresses mat with a unit inner stride.
     if (MatrixType::InnerStrideAtCompileTime != 1 && mat.innerStride() != 1) {
-      mat.template triangularView<UpLo>() += typename ProductType::PlainObject(alpha * prod);
+      mat.template triangularView<UpLo>() += typename internal::gemm_product_workspace<ProductType>::type(alpha * prod);
       return;
     }
 
@@ -287,54 +296,64 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
 
 template <typename MatrixType, typename ProductType, int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, false> {
+  using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
+  using LhsBlasTraits = internal::blas_traits<Lhs>;
+  using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
+  using RhsBlasTraits = internal::blas_traits<Rhs>;
+  static constexpr bool SkipDiag = (UpLo & (UnitDiag | ZeroDiag)) != 0;
+
   static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
-    using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
-    using LhsBlasTraits = internal::blas_traits<Lhs>;
+    EIGEN_INTERNAL_ASSERT_SAME_ROWS(prod.lhs(), mat);
+    EIGEN_INTERNAL_ASSERT_SAME_COLS(prod.rhs(), mat);
+    EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(prod.lhs(), prod.rhs());
+    if (LhsBlasTraits::hasZeroScalarFactor(prod.lhs()) || RhsBlasTraits::hasZeroScalarFactor(prod.rhs()) ||
+        mat.cols() <= Index(SkipDiag) || prod.lhs().cols() == 0) {
+      if (!beta) mat.template triangularView<UpLo>().setZero();
+      return;
+    }
+    run_packed(mat, prod, alpha, beta);
+  }
+
+ private:
+  template <typename Dest, std::enable_if_t<!internal::has_direct_access<Dest>::value, bool> = true>
+  static void run_packed(Dest& mat, const ProductType& prod, const typename Dest::Scalar& alpha, bool beta) {
+    internal::run_on_plain_triangle_copy<UpLo>(mat, [&](auto& plain) { run_packed(plain, prod, alpha, beta); });
+  }
+
+  template <typename Dest, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>
+  static EIGEN_ALWAYS_INLINE void run_packed(Dest& mat, const ProductType& prod, const typename Dest::Scalar& alpha,
+                                             bool beta) {
     using ActualLhs = typename LhsBlasTraits::DirectLinearAccessType;
     using ActualLhs_ = internal::remove_all_t<ActualLhs>;
-
-    using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
-    using RhsBlasTraits = internal::blas_traits<Rhs>;
     using ActualRhs = typename RhsBlasTraits::DirectLinearAccessType;
     using ActualRhs_ = internal::remove_all_t<ActualRhs>;
 
     typename ProductType::Scalar actualAlpha = alpha * LhsBlasTraits::extractScalarFactor(prod.lhs().derived()) *
                                                RhsBlasTraits::extractScalarFactor(prod.rhs().derived());
-
-    if (LhsBlasTraits::hasZeroScalarFactor(prod.lhs()) || RhsBlasTraits::hasZeroScalarFactor(prod.rhs())) {
-      if (!beta) mat.template triangularView<UpLo>().setZero();
-      return;
-    }
     internal::add_const_on_value_type_t<ActualLhs> actualLhs = LhsBlasTraits::extract(prod.lhs());
     internal::add_const_on_value_type_t<ActualRhs> actualRhs = RhsBlasTraits::extract(prod.rhs());
     if (!beta) mat.template triangularView<UpLo>().setZero();
 
     enum {
-      IsRowMajor = (internal::traits<MatrixType>::Flags & RowMajorBit) ? 1 : 0,
+      IsRowMajor = (internal::traits<Dest>::Flags & RowMajorBit) ? 1 : 0,
       LhsIsRowMajor = ActualLhs_::Flags & RowMajorBit ? 1 : 0,
-      RhsIsRowMajor = ActualRhs_::Flags & RowMajorBit ? 1 : 0,
-      SkipDiag = (UpLo & (UnitDiag | ZeroDiag)) != 0
+      RhsIsRowMajor = ActualRhs_::Flags & RowMajorBit ? 1 : 0
     };
 
     Index size = mat.cols();
     EIGEN_IF_CONSTEXPR (SkipDiag) size--;
     Index depth = actualLhs.cols();
-    EIGEN_INTERNAL_ASSERT_SAME_ROWS(actualLhs, mat);
-    EIGEN_INTERNAL_ASSERT_SAME_COLS(actualRhs, mat);
-    EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(actualLhs, actualRhs);
-    if (size <= 0 || depth == 0) return;
 
-    using BlockingType =
-        internal::gemm_blocking_space<IsRowMajor ? RowMajor : ColMajor, typename Lhs::Scalar, typename Rhs::Scalar,
-                                      MatrixType::MaxColsAtCompileTime, MatrixType::MaxColsAtCompileTime,
-                                      ActualRhs_::MaxColsAtCompileTime>;
+    using BlockingType = internal::gemm_blocking_space<IsRowMajor ? RowMajor : ColMajor, typename Lhs::Scalar,
+                                                       typename Rhs::Scalar, Dest::MaxColsAtCompileTime,
+                                                       Dest::MaxColsAtCompileTime, ActualRhs_::MaxColsAtCompileTime>;
 
     BlockingType blocking(size, size, depth, 1, false);
 
     internal::general_matrix_matrix_triangular_product<
         Index, typename Lhs::Scalar, LhsIsRowMajor ? RowMajor : ColMajor, LhsBlasTraits::NeedToConjugate,
         typename Rhs::Scalar, RhsIsRowMajor ? RowMajor : ColMajor, RhsBlasTraits::NeedToConjugate,
-        IsRowMajor ? RowMajor : ColMajor, MatrixType::InnerStrideAtCompileTime,
+        IsRowMajor ? RowMajor : ColMajor, Dest::InnerStrideAtCompileTime,
         UpLo&(Lower | Upper)>::run(size, depth, &actualLhs.coeffRef(SkipDiag && (UpLo & Lower) == Lower ? 1 : 0, 0),
                                    actualLhs.outerStride(),
                                    &actualRhs.coeffRef(0, SkipDiag && (UpLo & Upper) == Upper ? 1 : 0),
@@ -362,7 +381,7 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
 
   // The rank-k and rank-1 kernels below update a square triangle.
   if (derived().rows() != derived().cols()) {
-    typename ProductType::PlainObject tmp(alpha * prod);
+    const typename internal::gemm_product_workspace<ProductType>::type tmp(alpha * prod);
     if (beta)
       derived() += tmp;
     else

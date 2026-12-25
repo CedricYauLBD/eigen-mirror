@@ -192,7 +192,8 @@ class MapBase<Derived, ReadOnlyAccessors>
     constexpr Index minInnerStride = InnerStrideAtCompileTime == Dynamic ? 1 : Index(InnerStrideAtCompileTime);
     EIGEN_ONLY_USED_FOR_DEBUG(minInnerStride);
     eigen_assert((((std::uintptr_t(m_data) % internal::traits<Derived>::Alignment) == 0) ||
-                  (cols() * rows() * minInnerStride * sizeof(Scalar)) < internal::traits<Derived>::Alignment) &&
+                  (static_cast<std::size_t>(cols() * rows() * minInnerStride) * sizeof(Scalar)) <
+                      internal::traits<Derived>::Alignment) &&
                  "data is not aligned");
 #endif
   }

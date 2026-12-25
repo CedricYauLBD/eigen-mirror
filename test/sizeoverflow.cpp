@@ -62,7 +62,8 @@ EIGEN_DECLARE_TEST(sizeoverflow) {
   triggerMatrixBadAlloc<MatrixXd>(times_itself_gives_0, times_itself_gives_0);
 
   // rows * cols wraps to 16 coefficients, a size that the checks in Memory.h accept.
-  const Index times_4_gives_16 = (Index(1) << (8 * sizeof(Index) - 2)) + 4;
+  Index times_4_gives_16 = (Index(1) << (8 * sizeof(Index) - 2)) + 4;
+  EIGEN_OPTIMIZATION_BARRIER(times_4_gives_16);
   VERIFY(UIndex(UIndex(times_4_gives_16) * 4) == 16);
   triggerMatrixBadAlloc<MatrixXd>(4, times_4_gives_16);
   triggerMatrixBadAlloc<MatrixXd>(times_4_gives_16, 4);
@@ -77,7 +78,7 @@ EIGEN_DECLARE_TEST(sizeoverflow) {
   // The sizes below fit Index, and their byte counts overflow size_t only when it is no wider than Index. With a
   // narrower Index, as for EIGEN_DEFAULT_DENSE_INDEX_TYPE=int on a 64-bit target, the requests are representable and
   // need not fail, so the second level is not tested there.
-  if (sizeof(Index) == sizeof(size_t)) {
+  EIGEN_IF_CONSTEXPR (sizeof(Index) == sizeof(size_t)) {
     const Index times_4_gives_0 = Index(1) << (8 * sizeof(Index) - 2);
     VERIFY(size_t(times_4_gives_0) * 4 == 0);
 
@@ -98,7 +99,7 @@ EIGEN_DECLARE_TEST(sizeoverflow) {
   // A reallocation that fails throws for unaligned storage too, leaving the vector as it was. The request is
   // representable but not satisfiable; ASan aborts on such requests instead of failing them.
 #if defined(EIGEN_EXCEPTIONS) && !defined(__SANITIZE_ADDRESS__) && !__has_feature(address_sanitizer)
-  if (sizeof(Index) >= 8) {
+  EIGEN_IF_CONSTEXPR (sizeof(Index) >= 8) {
     using UnalignedVector = Matrix<float, Dynamic, 1, DontAlign>;
     UnalignedVector v = UnalignedVector::Ones(3);
     VERIFY_THROWS_BADALLOC(v.conservativeResize(Index(1) << (8 * sizeof(Index) - 4)));

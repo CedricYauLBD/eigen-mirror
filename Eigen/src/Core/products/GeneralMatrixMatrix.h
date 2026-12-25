@@ -60,8 +60,11 @@ class gemm_packing_space {
     // scratch_malloc guarantees only EIGEN_STACK_ALIGN_BYTES, or malloc's alignment when that is 0.
     constexpr std::size_t base_alignment =
         EIGEN_STACK_ALIGN_BYTES > 0 ? EIGEN_STACK_ALIGN_BYTES : alignof(std::max_align_t);
-    if ((std::max)(alignof(LhsScalar), alignof(RhsScalar)) > base_alignment) return nullptr;
-    return allocateCombined(sizeA, sizeB, blockA, blockB);
+    EIGEN_IF_CONSTEXPR ((std::max)(alignof(LhsScalar), alignof(RhsScalar)) > base_alignment) {
+      return nullptr;
+    } else {
+      return allocateCombined(sizeA, sizeB, blockA, blockB);
+    }
   }
 
  public:
@@ -341,6 +344,108 @@ EIGEN_STRONG_INLINE void gemm_run_overwrite(Index rows, Index cols, Index depth,
                                 resIncr, resStride, alpha, blocking, info);
 }
 
+// Whether small products may run gemm_unpacked_kernel.
+#ifndef EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS
+#if (EIGEN_ARCH_x86_64 || (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON))) && \
+    (EIGEN_COMP_GNUC_STRICT || EIGEN_COMP_CLANG)
+#define EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS 1
+#else
+#define EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS 0
+#endif
+#endif
+template <typename LhsScalar, typename RhsScalar, typename Index,
+          bool Candidate = std::is_same<LhsScalar, RhsScalar>::value &&
+                           (std::is_same<LhsScalar, float>::value || std::is_same<LhsScalar, double>::value ||
+                            std::is_same<LhsScalar, std::complex<float>>::value ||
+                            std::is_same<LhsScalar, std::complex<double>>::value)>
+struct gemm_has_unpacked_kernel : std::false_type {};
+#if EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS
+template <typename Scalar, typename Index>
+struct gemm_has_unpacked_kernel<Scalar, Scalar, Index, true>
+    : bool_constant<gemm_unpacked_kernel<Scalar, Index>::kAvailable> {};
+#endif
+
+// Whether the product runs on the unpacked kernel, which needs operands that the cache holds and the prefetcher
+// follows without the copy that packing makes. Either each of A, B and C spans at most the L1 data cache, the gaps its
+// strides leave included, so that no stride makes its columns evict one another. For real products outside AArch64 NEON
+// we also admit contiguous operands with columns (rows for a row-major rhs) of at most 1 KB, each operand occupying at
+// most a quarter of L2 and at most 128 KB.
+template <typename Scalar, typename Index>
+EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth, Index lhsStride, Index rhsDepthStride,
+                                            Index rhsColStride, Index resStride) {
+  using Kernel = gemm_unpacked_kernel<Scalar, Index>;
+  if (rows < Kernel::kMinRows || cols < Kernel::kMinCols) return false;
+  // Spans are formed in 64 bits, where the product of two sizes at most kMaxSize does not overflow, so that the rule
+  // is the same for every Index.
+  using Size = std::int64_t;
+  constexpr Size kMaxSize = Size(1) << 30;
+#ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
+  // The cache model of evaluateProductBlockingSizesHeuristic, so that test-sized products still pack and block.
+  const std::ptrdiff_t l1Bytes = 9 * 1024;
+#else
+  const std::ptrdiff_t l1Bytes = l1CacheSize();
+#endif
+  const Size l1 = numext::mini<Size>(Size(l1Bytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
+  // Bound the stride before taking its magnitude, since abs(lowest()) overflows. A single column ignores it.
+  auto span = [&](Size outer, Size stride, Size inner) {
+    if (outer == 1) return inner;
+    if (outer > l1 || inner > l1 || stride < -l1 || stride > l1) return l1 + 1;
+    return (outer - 1) * numext::abs(stride) + inner;
+  };
+  if (span(depth, lhsStride, rows) <= l1 && span(cols, resStride, rows) <= l1 &&
+      span(depth, rhsDepthStride, span(cols, rhsColStride, 1)) <= l1)
+    return true;
+#if EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON)
+  // On Cortex-A76 packing pays again for dense products beyond L1.
+  return false;
+#else
+  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+    return false;
+  } else {
+    constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
+#ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
+    const std::ptrdiff_t l2Bytes = 32 * 1024;
+#else
+    const std::ptrdiff_t l2Bytes = l2CacheSize();
+#endif
+    const std::ptrdiff_t denseBytes = numext::mini<std::ptrdiff_t>(l2Bytes / 4, 128 * 1024);
+    const Size most = numext::mini<Size>(Size(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
+    auto dense = [&](Size outer, Size stride, Size inner) {
+      return (outer == 1 || stride == inner) && inner <= kMaxInner && outer <= most && outer * inner <= most;
+    };
+    return dense(depth, lhsStride, rows) && dense(cols, resStride, rows) &&
+           (rhsDepthStride == 1 ? dense(cols, rhsColStride, depth)
+                                : rhsColStride == 1 && dense(depth, rhsDepthStride, cols));
+  }
+#endif
+}
+// Runs the product on the unpacked kernel where that wins, and returns whether it did. The false overload keeps the
+// kernel out of every other instantiation.
+template <int RhsOrder, bool ConjugateLhs, bool ConjugateRhs, typename Scalar, typename Index>
+EIGEN_ALWAYS_INLINE bool gemm_run_unpacked(std::true_type, bool overwrite, Index rows, Index cols, Index depth,
+                                           const Scalar* lhs, Index lhsStride, const Scalar* rhs, Index rhsStride,
+                                           Scalar* res, Index resStride, Scalar alpha) {
+  const Index rhsDepthStride = RhsOrder == ColMajor ? Index(1) : rhsStride;
+  const Index rhsColStride = RhsOrder == ColMajor ? rhsStride : Index(1);
+  if (!gemm_unpacked_wins<Scalar>(rows, cols, depth, lhsStride, rhsDepthStride, rhsColStride, resStride)) return false;
+#ifdef EIGEN_GEMM_UNPACKED_KERNEL_PLUGIN
+  // Lets a test count these products, whose result can have the packed kernel's bits.
+  EIGEN_GEMM_UNPACKED_KERNEL_PLUGIN
+#endif
+  using Kernel = gemm_unpacked_kernel<Scalar, Index, ConjugateLhs, ConjugateRhs>;
+  Kernel::run({/*overwrite=*/overwrite, /*rows=*/rows, /*cols=*/cols, /*depth=*/depth,
+               /*lhs=*/lhs, /*lhsStride=*/lhsStride, /*rhs=*/rhs,
+               /*rhsDepthStride=*/rhsDepthStride, /*rhsColStride=*/rhsColStride,
+               /*res=*/res, /*resStride=*/resStride, /*alpha=*/alpha});
+  return true;
+}
+template <int RhsOrder, bool ConjugateLhs, bool ConjugateRhs, typename LhsStorage, typename RhsStorage,
+          typename ResScalar, typename Index>
+EIGEN_ALWAYS_INLINE bool gemm_run_unpacked(std::false_type, bool, Index, Index, Index, const LhsStorage*, Index,
+                                           const RhsStorage*, Index, ResScalar*, Index, ResScalar) {
+  return false;
+}
+
 /* Specialization for a row-major destination matrix => simple transposition of the product */
 template <typename Index, typename LhsScalar, int LhsStorageOrder, bool ConjugateLhs, typename RhsScalar,
           int RhsStorageOrder, bool ConjugateRhs, int ResInnerStride, typename LhsStorage, typename RhsStorage>
@@ -414,14 +519,25 @@ struct general_matrix_matrix_product<Index, LhsScalar, LhsStorageOrder, Conjugat
                                                              GemmParallelInfo<Index>* info) {
     // A cooperative session needs every thread to pack and publish its part of A', so only a sequential call returns.
     if (info == nullptr && (rows <= 0 || cols <= 0)) return;
-    // BLAS contract: if alpha == 0, the result is unchanged (and lhs/rhs need not be read); overwriting, it is zero.
-    // A kernel that only accumulates or finds it does not pay, and an empty depth, overwrite by zeroing first.
-    if (overwrite && (is_identically_zero(alpha) || depth == 0 || !gebp_kernel_overwrites<Gebp>::value ||
-                      !gebp_overwrite_pays<Gebp>(rows, cols, depth))) {
+    // BLAS contract: if alpha == 0, the result is unchanged (and lhs/rhs need not be read); overwriting, it is zero,
+    // as it is for an empty depth.
+    if (is_identically_zero(alpha) || depth == 0) {
+      if (overwrite) gemm_zero_result(res_, rows, cols, resIncr, resStride);
+      return;
+    }
+    // A parallel session needs every thread to take the packed path. The unpacked kernel overwrites by itself.
+    constexpr bool kUnpacked =
+        gemm_has_unpacked_kernel<LhsScalar, RhsScalar, Index>::value && std::is_same<LhsStorage, LhsScalar>::value &&
+        std::is_same<RhsStorage, RhsScalar>::value && LhsStorageOrder == ColMajor && ResInnerStride == 1;
+    if (info == nullptr && gemm_run_unpacked<RhsStorageOrder, ConjugateLhs, ConjugateRhs>(
+                               bool_constant<kUnpacked>(), overwrite, rows, cols, depth, lhs_, lhsStride, rhs_,
+                               rhsStride, res_, resStride, alpha))
+      return;
+    // A packed kernel that only accumulates, or finds that overwriting does not pay, overwrites by zeroing first.
+    if (overwrite && (!gebp_kernel_overwrites<Gebp>::value || !gebp_overwrite_pays<Gebp>(rows, cols, depth))) {
       gemm_zero_result(res_, rows, cols, resIncr, resStride);
       overwrite = false;
     }
-    if (is_identically_zero(alpha) || depth == 0) return;
 #ifdef EIGEN_VECTORIZE_SME
     // A parallel session needs every thread to take the packed path; scaleAndAddTo runs tiny results on one thread.
     // The tiny-result and NEON kernels accumulate, so overwriting zeroes their result first; the tiny one runs exactly
@@ -467,7 +583,7 @@ struct general_matrix_matrix_product<Index, LhsScalar, LhsStorageOrder, Conjugat
       LhsScalar* blockA = blocking.blockA();
       eigen_internal_assert(blockA != 0);
 
-      std::size_t sizeB = kc * nc;
+      std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(nc);
       ei_declare_aligned_stack_constructed_variable(RhsScalar, blockB, sizeB, 0);
 
       // For each horizontal panel of the rhs, and corresponding vertical panel of the lhs...
@@ -536,8 +652,8 @@ struct general_matrix_matrix_product<Index, LhsScalar, LhsStorageOrder, Conjugat
       EIGEN_UNUSED_VARIABLE(info);
 
       // this is the sequential version!
-      std::size_t sizeA = kc * mc;
-      std::size_t sizeB = kc * nc;
+      std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
+      std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(nc);
 
       gemm_packing_space<LhsScalar, RhsScalar> packing(sizeA, sizeB, blocking.blockA(), blocking.blockB());
       ei_declare_aligned_stack_constructed_variable(LhsScalar, blockA, sizeA, packing.blockA());
@@ -716,8 +832,14 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
   using LhsScalar = std::conditional_t<Transpose, RhsScalar_, LhsScalar_>;
   using RhsScalar = std::conditional_t<Transpose, LhsScalar_, RhsScalar_>;
 
-  Index m_sizeA;
-  Index m_sizeB;
+  std::size_t m_sizeA;
+  std::size_t m_sizeB;
+
+  void updateBufferSizes() {
+    const auto kc = static_cast<std::size_t>(this->m_kc);
+    m_sizeA = static_cast<std::size_t>(this->m_mc) * kc;
+    m_sizeB = kc * static_cast<std::size_t>(this->m_nc);
+  }
 
  public:
   gemm_blocking_space(Index rows, Index cols, Index depth, Index num_threads, bool l3_blocking) {
@@ -735,8 +857,7 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
       if (this->m_nc > 0) this->m_kc = numext::mini<Index>(this->m_kc, NumTraits<Index>::highest() / this->m_nc);
     }
 
-    m_sizeA = this->m_mc * this->m_kc;
-    m_sizeB = this->m_kc * this->m_nc;
+    updateBufferSizes();
   }
 
   void initParallel(Index rows, Index cols, Index depth, Index num_threads) {
@@ -750,8 +871,7 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
     // The threads share one packed lhs block of rows x kc, whose rows cannot be blocked: bound kc so that
     // rows * kc fits Index.
     if (this->m_mc > 0) this->m_kc = numext::mini<Index>(this->m_kc, NumTraits<Index>::highest() / this->m_mc);
-    m_sizeA = this->m_mc * this->m_kc;
-    m_sizeB = this->m_kc * this->m_nc;
+    updateBufferSizes();
   }
 
   // The blocking buffers get the temporaries' alignment (64 bytes in SME builds, EIGEN_STACK_ALIGN_BYTES).
@@ -823,18 +943,6 @@ struct gemm_operand_traits<
 #endif
 template <typename Xpr>
 struct gemm_operand_traits<const Xpr> : gemm_operand_traits<Xpr> {};
-
-template <typename Xpr, int Order = Xpr::Flags & RowMajorBit>
-struct gemm_product_workspace {
-  static constexpr bool Fits =
-      Xpr::MaxSizeAtCompileTime != Dynamic &&
-      (EIGEN_STACK_ALLOCATION_LIMIT == 0 ||
-       std::size_t(Xpr::MaxSizeAtCompileTime) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(typename Xpr::Scalar));
-  using type =
-      Matrix<typename Xpr::Scalar, Fits ? Xpr::RowsAtCompileTime : Dynamic, Fits ? Xpr::ColsAtCompileTime : Dynamic,
-             Fits && Xpr::RowsAtCompileTime == 1 && Xpr::ColsAtCompileTime != 1 ? RowMajor : Order,
-             Fits ? Xpr::MaxRowsAtCompileTime : Dynamic, Fits ? Xpr::MaxColsAtCompileTime : Dynamic>;
-};
 
 template <typename Lhs, typename Rhs,
           bool Commutative = blas_product_is_commutative<typename Lhs::Scalar, typename Rhs::Scalar>::value>
@@ -1054,7 +1162,13 @@ struct gemm_product_impl<Lhs, Rhs, true>
  private:
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
-  template <typename Dest>
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha, bool overwrite) {
+    if (evalWithoutGemm(dst, a_lhs, a_rhs, alpha, overwrite)) return;
+    run_on_plain_copy(dst, [&](auto& plain) { scaleAndAddOrEvalTo(plain, a_lhs, a_rhs, alpha, overwrite); });
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
   static void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha, bool overwrite) {
     scaleAndAddOrEvalTo(gemm_accumulates_in_float<LhsScalar, RhsScalar>(), dst, a_lhs, a_rhs, alpha, overwrite);
   }

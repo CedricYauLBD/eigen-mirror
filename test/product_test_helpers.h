@@ -112,11 +112,14 @@ double frobenius_norm_in_double(const MatrixBase<Derived>& M) {
 // in Scalar, that rounding is one of the k+2 operations the bound already counts.
 template <typename Scalar, typename Accumulator, typename Derived>
 double result_rounding_bound(const MatrixBase<Derived>& expected, int num_products) {
-  if (std::is_same<product_accumulator_t<Scalar, Accumulator>, Scalar>::value) return 0.0;
-  return 0.5 * double(num_products) *
-         (static_cast<double>(NumTraits<Scalar>::epsilon()) * frobenius_norm_in_double(expected) +
-          static_cast<double>((std::numeric_limits<typename NumTraits<Scalar>::Real>::denorm_min)()) *
-              numext::sqrt(double(expected.size())));
+  EIGEN_IF_CONSTEXPR (std::is_same<product_accumulator_t<Scalar, Accumulator>, Scalar>::value) {
+    return 0.0;
+  } else {
+    return 0.5 * double(num_products) *
+           (static_cast<double>(NumTraits<Scalar>::epsilon()) * frobenius_norm_in_double(expected) +
+            static_cast<double>((std::numeric_limits<typename NumTraits<Scalar>::Real>::denorm_min)()) *
+                numext::sqrt(double(expected.size())));
+  }
 }
 
 // Returns true if ||actual - expected||_F <= bound.
@@ -305,6 +308,17 @@ bool gemv_matches_long_double(const Lhs& lhs, const Rhs& rhs, double factor) {
   }
   return ok;
 }
+
+// Block sizes chosen by the caller, for calling a level 3 product kernel directly. The product allocates the packing
+// buffers; nc = 0 is for kernels that never read it.
+template <typename Scalar>
+struct fixed_level3_blocking : internal::level3_blocking<Scalar, Scalar> {
+  fixed_level3_blocking(Index mc, Index nc, Index kc) {
+    this->m_mc = mc;
+    this->m_nc = nc;
+    this->m_kc = kc;
+  }
+};
 
 }  // namespace Eigen
 

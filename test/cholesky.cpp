@@ -97,11 +97,11 @@ void check_llt_inverse(const MatrixType& symm) {
   strided = llt.inverse();
   VERIFY_IS_CWISE_EQUAL(strided, strided.adjoint());
   VERIFY((symm * strided - MatrixType::Identity(n, n)).norm() <= residual_bound);
-  std::vector<bool> mapped(buffer_size, false);
+  std::vector<bool> mapped(static_cast<std::size_t>(buffer_size), false);
   for (Index j = 0; j < n; ++j)
     for (Index i = 0; i < n; ++i) mapped[static_cast<std::size_t>(&strided.coeffRef(i, j) - buffer.data())] = true;
   for (Index k = 0; k < buffer_size; ++k)
-    if (!mapped[k]) VERIFY_IS_EQUAL(buffer[k], before[k]);
+    if (!mapped[static_cast<std::size_t>(k)]) VERIFY_IS_EQUAL(buffer[k], before[k]);
 
   // An in-place decomposition may overwrite its own factor, whichever arm the size selects: the solve
   // fallback would read the factor after setIdentity() had destroyed it, so the alias takes POTRI.
@@ -272,7 +272,7 @@ void cholesky(const MatrixType& m) {
     VERIFY_IS_APPROX(MatrixType(ldltup.matrixL().transpose().conjugate()), MatrixType(ldltup.matrixU()));
     VERIFY_IS_APPROX(MatrixType(ldltup.matrixU().transpose().conjugate()), MatrixType(ldltup.matrixL()));
 
-    if (MatrixType::RowsAtCompileTime == Dynamic) {
+    EIGEN_IF_CONSTEXPR (MatrixType::RowsAtCompileTime == Dynamic) {
       // note : each inplace permutation requires a small temporary vector (mask)
 
       // check inplace solve
@@ -740,6 +740,45 @@ void cholesky_ldlt_nonfinite(Index n) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   check_ldlt_nonfinite<MatrixType>(n, Scalar(std::numeric_limits<RealScalar>::quiet_NaN()));
   check_ldlt_nonfinite<MatrixType>(n, Scalar(std::numeric_limits<RealScalar>::infinity()));
+}
+
+// NaN pivots and non-finite entries reaching a zero pivot must propagate NaN through LDLT::solve().
+template <typename MatrixType, int UpLo>
+void check_ldlt_nonfinite_solve(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using RhsVector = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  using RhsMatrix = Matrix<Scalar, MatrixType::RowsAtCompileTime, Dynamic>;
+  const RealScalar nan = std::numeric_limits<RealScalar>::quiet_NaN();
+  const RealScalar inf = std::numeric_limits<RealScalar>::infinity();
+
+  MatrixType diagNan = MatrixType::Identity(n, n);
+  diagNan(n / 2, n / 2) = Scalar(nan);
+  LDLT<MatrixType, UpLo> ldltNan(diagNan);
+  VERIFY_IS_EQUAL(ldltNan.info(), NumericalIssue);
+  VERIFY(RhsVector(ldltNan.solve(RhsVector::Ones(n))).hasNaN());
+  VERIFY(RhsVector(ldltNan.solve(RhsVector::Zero(n))).hasNaN());
+  VERIFY(RhsVector(ldltNan.transpose().solve(RhsVector::Zero(n))).hasNaN());
+  VERIFY(RhsMatrix(ldltNan.solve(RhsMatrix::Zero(n, 3))).hasNaN());
+
+  MatrixType singular = MatrixType::Ones(n, n);
+  if (n == 1) singular.setZero();
+  LDLT<MatrixType, UpLo> ldltSing(singular);
+  VERIFY_IS_EQUAL(ldltSing.info(), Success);
+  RhsVector finiteRhs = RhsVector::Ones(n);
+  finiteRhs(n - 1) = Scalar(2);
+  VERIFY(RhsVector(ldltSing.solve(finiteRhs)).allFinite());
+  for (RealScalar bad : {nan, inf}) {
+    RhsVector badRhs = RhsVector::Ones(n);
+    badRhs(n - 1) = Scalar(bad);
+    VERIFY(RhsVector(ldltSing.solve(badRhs)).hasNaN());
+  }
+}
+
+template <typename MatrixType>
+void cholesky_ldlt_nonfinite_solve(Index n) {
+  check_ldlt_nonfinite_solve<MatrixType, Lower>(n);
+  check_ldlt_nonfinite_solve<MatrixType, Upper>(n);
 }
 
 // A non-finite entry in the referenced triangle must make LLT report NumericalIssue, as LDLT does, whether it
@@ -1215,7 +1254,7 @@ void cholesky_rowmajor_boundary() {
 template <typename Scalar>
 void cholesky_dynamic_preallocated_no_malloc() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
-  Index size = 8;
+  constexpr Index size = 8;
   MatrixType A = MatrixType::Random(size, size);
   MatrixType spd = A * A.adjoint() + MatrixType::Identity(size, size) * Scalar(size);
   LLT<MatrixType> llt(size);
@@ -1230,7 +1269,27 @@ void cholesky_dynamic_preallocated_no_malloc() {
   VERIFY(llt.rcond() > 0);
 }
 
+// Regression for #3427: default construction need not produce zero.
+template <typename Real>
+void cholesky_unspecialized_limits() {
+  struct Scalar {
+    Real value;
+    Scalar(Real x = 4) : value(x) {}
+    operator Real&() { return value; }
+    operator const Real&() const { return value; }
+  };
+  using MatrixType = Matrix<Scalar, 1, 1>;
+  MatrixType a, b;
+  a(0) = 2;
+  b(0) = 1;
+  const MatrixType x = a.ldlt().solve(b);
+  VERIFY_IS_EQUAL(x(0).value, 0.5);
+  const MatrixType y = a.bunchKaufman().solve(b);
+  VERIFY_IS_EQUAL(y(0).value, 0.5);
+}
+
 EIGEN_DECLARE_TEST(cholesky) {
+  CALL_SUBTEST_1(cholesky_unspecialized_limits<double>());
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(cholesky(Matrix<double, 1, 1>()));
@@ -1344,6 +1403,14 @@ EIGEN_DECLARE_TEST(cholesky) {
     CALL_SUBTEST_2(cholesky_llt_nonfinite<MatrixXd>(1));
     CALL_SUBTEST_5(cholesky_llt_nonfinite<Matrix4d>(4));
     CALL_SUBTEST_5(cholesky_llt_nonfinite<MatrixXf>(65));
+
+    CALL_SUBTEST_5(cholesky_ldlt_nonfinite_solve<Matrix4d>(4));
+    for (Index n : {Index(1), Index(10), 4 * nb + 1}) {
+      CALL_SUBTEST_2(cholesky_ldlt_nonfinite_solve<MatrixXd>(n));
+      CALL_SUBTEST_4(cholesky_ldlt_nonfinite_solve<MatrixXf>(n));
+      CALL_SUBTEST_6(cholesky_ldlt_nonfinite_solve<MatrixXcd>(n));
+      TEST_SET_BUT_UNUSED_VARIABLE(n);
+    }
   }
 
   // Blocking and vectorization boundary tests (deterministic, outside g_repeat).

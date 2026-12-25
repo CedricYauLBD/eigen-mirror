@@ -277,7 +277,8 @@ template <typename Mat>
 Mat hilbert(Index n) {
   Mat H(n, n);
   for (Index i = 0; i < n; ++i)
-    for (Index j = 0; j < n; ++j) H(i, j) = typename Mat::Scalar(1) / typename Mat::Scalar(i + j + 1);
+    for (Index j = 0; j < n; ++j)
+      H(i, j) = typename Mat::Scalar(1) / typename Mat::Scalar(typename Mat::RealScalar(i + j + 1));
   return H;
 }
 
@@ -747,7 +748,8 @@ void test_ksum_fixed() {
 template <typename = void>
 void test_ksum_dimension_overflow() {
 #ifdef EIGEN_EXCEPTIONS
-  const Index n = Index((std::numeric_limits<std::make_unsigned_t<Index>>::max)() / 3) + 1;
+  Index n = Index((std::numeric_limits<std::make_unsigned_t<Index>>::max)() / 3) + 1;
+  EIGEN_OPTIMIZATION_BARRIER(n);
   bool threw = false;
   try {
     const MatrixXd K = makeKroneckerSum(MatrixXd::Ones(3, 3), MatrixXd::Identity(n, n));

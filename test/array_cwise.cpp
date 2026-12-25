@@ -85,7 +85,7 @@ std::vector<Scalar> special_values() {
 template <typename Scalar>
 void special_value_pairs(Array<Scalar, Dynamic, Dynamic>& x, Array<Scalar, Dynamic, Dynamic>& y) {
   std::vector<Scalar> vals = special_values<Scalar>();
-  std::size_t num_cases = vals.size() * vals.size();
+  const Index num_cases = static_cast<Index>(vals.size() * vals.size());
   // ensure both vectorized and non-vectorized paths taken
   const Index num_repeats = 2 * (Index)internal::packet_traits<Scalar>::size + 1;
   x.resize(num_repeats, num_cases);
@@ -164,7 +164,7 @@ template <typename Scalar, typename Fn, typename RefFn>
 void unary_op_test(const std::string& name, Fn fun, RefFn ref) {
   const Scalar tol = test_precision<Scalar>();
   auto values = special_values<Scalar>();
-  Map<Array<Scalar, Dynamic, 1>> valuesMap(values.data(), values.size());
+  Map<Array<Scalar, Dynamic, 1>> valuesMap(values.data(), static_cast<Index>(values.size()));
 
   Array<Scalar, Dynamic, Dynamic> actual = fun(valuesMap);
   bool all_pass = true;
@@ -697,18 +697,19 @@ struct functor_traits<test_signbit_op<Scalar>> {
 
 template <typename Scalar>
 void signbit_test() {
-  const size_t size = 100 * internal::packet_traits<Scalar>::size;
+  const Index size = 100 * internal::packet_traits<Scalar>::size;
   ArrayX<Scalar> x(size), y(size);
   x.setRandom();
   std::vector<Scalar> special_vals = special_values<Scalar>();
-  for (size_t i = 0; i < special_vals.size(); i++) {
-    x(2 * i + 0) = special_vals[i];
-    x(2 * i + 1) = negative_or_zero(special_vals[i]);
+  Index pos = 0;
+  for (const Scalar& value : special_vals) {
+    x(pos++) = value;
+    x(pos++) = negative_or_zero(value);
   }
   y = x.unaryExpr(internal::test_signbit_op<Scalar>());
 
   bool all_pass = true;
-  for (size_t i = 0; i < size; i++) {
+  for (Index i = 0; i < size; i++) {
     const Scalar ref_val = numext::signbit(x(i));
     bool not_same = internal::predux_any(internal::bitwise_helper<Scalar>::bitwise_xor(ref_val, y(i)));
     if (not_same) std::cout << "signbit(" << x(i) << ") != " << y(i) << "\n";
@@ -1065,7 +1066,7 @@ void array_real(const ArrayType& m) {
 
   // sin and cos must reduce large arguments accurately. A Cody-Waite reduction in Scalar loses every bit of the
   // reduced argument long before |x| reaches 2^digits.
-  if (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) {
     Array<Scalar, Dynamic, 1> x(2 * NumTraits<Scalar>::digits());
     for (Index i = 0; i < x.size(); ++i) x(i) = Scalar(std::ldexp(1.0 + 0.37 * double(i % 3), int(i)));
     const Array<Scalar, Dynamic, 1> s = x.sin(), c = x.cos();
@@ -1188,7 +1189,7 @@ void array_real(const ArrayType& m) {
 
   VERIFY_IS_APPROX(numext::abs2(numext::real(m1)) + numext::abs2(numext::imag(m1)), numext::abs2(m1));
   VERIFY_IS_APPROX(numext::abs2(Eigen::real(m1)) + numext::abs2(Eigen::imag(m1)), numext::abs2(m1));
-  if (!NumTraits<Scalar>::IsComplex) VERIFY_IS_APPROX(numext::real(m1), m1);
+  EIGEN_IF_CONSTEXPR (!NumTraits<Scalar>::IsComplex) VERIFY_IS_APPROX(numext::real(m1), m1);
 
   // shift argument of logarithm so that it is not zero
   Scalar smallNumber = NumTraits<Scalar>::dummy_precision();
@@ -1757,7 +1758,7 @@ void int64_to_float_midpoint_cast_test() {
     }
   }
   const size_t count = values.size();
-  if (std::is_signed<T>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_signed<T>::value) {
     for (size_t i = 0; i < count; ++i) values.push_back(T(-values[i]));
     values.push_back(NumTraits<T>::lowest());
   }
@@ -1872,7 +1873,7 @@ void modulus_test_impl() {
 
   // Agreement with the scalar operator, including negative dividends where the
   // sign of the result follows the dividend (C++11 onwards).
-  if (NumTraits<Scalar>::IsSigned) {
+  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsSigned) {
     Array<Scalar, 4, 1> neg(Scalar(-7), Scalar(-1), Scalar(7), Scalar(0));
     Array<Scalar, 4, 1> div(Scalar(3), Scalar(3), Scalar(-3), Scalar(3));
     for (Index i = 0; i < neg.size(); ++i) {

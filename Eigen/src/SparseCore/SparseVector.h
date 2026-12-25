@@ -451,7 +451,8 @@ struct sparse_vector_assign_selector<Dest, Src, SVA_Inner> {
     eigen_internal_assert(src.innerSize() == src.size());
     using SrcEvaluatorType = internal::evaluator<Src>;
     SrcEvaluatorType srcEval(src);
-    for (typename SrcEvaluatorType::InnerIterator it(srcEval, 0); it; ++it) dst.insert(it.index()) = it.value();
+    for (typename SrcEvaluatorType::InnerIterator it(srcEval, 0); it; ++it)
+      dst.insert(internal::convert_index<Index>(it.index())) = it.value();
   }
 };
 
@@ -499,7 +500,7 @@ class Serializer<SparseVector<Scalar, Options, StorageIndex>, void> {
   };
 
   EIGEN_DEVICE_FUNC size_t size(const SparseMat& value) const {
-    return sizeof(Header) + (sizeof(Scalar) + sizeof(StorageIndex)) * value.nonZeros();
+    return sizeof(Header) + (sizeof(Scalar) + sizeof(StorageIndex)) * static_cast<std::size_t>(value.nonZeros());
   }
 
   EIGEN_DEVICE_FUNC uint8_t* serialize(uint8_t* dest, uint8_t* end, const SparseMat& value) {
@@ -513,14 +514,15 @@ class Serializer<SparseVector<Scalar, Options, StorageIndex>, void> {
     dest += header_bytes;
 
     // Inner indices.
-    std::size_t data_bytes = sizeof(StorageIndex) * header.num_non_zeros;
+    const auto count = static_cast<std::size_t>(header.num_non_zeros);
+    std::size_t data_bytes = sizeof(StorageIndex) * count;
     if (data_bytes != 0) {
       memcpy(dest, value.innerIndexPtr(), data_bytes);
     }
     dest += data_bytes;
 
     // Values.
-    data_bytes = sizeof(Scalar) * header.num_non_zeros;
+    data_bytes = sizeof(Scalar) * count;
     if (data_bytes != 0) {
       memcpy(dest, value.valuePtr(), data_bytes);
     }
@@ -553,14 +555,15 @@ class Serializer<SparseVector<Scalar, Options, StorageIndex>, void> {
     value.resizeNonZeros(header.num_non_zeros);
 
     // Inner indices.
-    std::size_t data_bytes = sizeof(StorageIndex) * header.num_non_zeros;
+    const auto count = static_cast<std::size_t>(header.num_non_zeros);
+    std::size_t data_bytes = sizeof(StorageIndex) * count;
     if (data_bytes != 0) {
       memcpy(value.innerIndexPtr(), src, data_bytes);
     }
     src += data_bytes;
 
     // Values.
-    data_bytes = sizeof(Scalar) * header.num_non_zeros;
+    data_bytes = sizeof(Scalar) * count;
     if (EIGEN_PREDICT_FALSE(!internal::valid_serialized_values<Scalar>(src, header.num_non_zeros))) {
       value.resize(0);
       return nullptr;

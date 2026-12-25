@@ -51,6 +51,14 @@ class SparseSymmetricPermutationProduct;
 
 namespace internal {
 
+// Sparse duplicate reduction uses += for custom scalars and logical OR for bool.
+template <typename Scalar, typename Value>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void sparse_add_assign(Scalar& dst, Value&& value) {
+  dst += std::forward<Value>(value);
+}
+
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void sparse_add_assign(bool& dst, bool value) { dst = dst || value; }
+
 // Retain the existing evaluation order for products declared commutative.
 template <typename LhsScalar, typename RhsScalar, bool Reverse,
           bool Commutative = functor_is_commutative<scalar_product_op<LhsScalar, RhsScalar>>::value>
@@ -62,6 +70,15 @@ struct sparse_scalar_product_op {
   template <typename Acc>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Acc& acc, const LhsScalar& lhs, const RhsScalar& rhs) const {
     acc += lhs * rhs;
+  }
+};
+
+template <bool Reverse>
+struct sparse_scalar_product_op<bool, bool, Reverse, true> {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE bool operator()(bool lhs, bool rhs) const { return lhs && rhs; }
+  template <typename Acc>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Acc& acc, bool lhs, bool rhs) const {
+    internal::sparse_add_assign(acc, lhs && rhs);
   }
 };
 
@@ -99,9 +116,10 @@ inline Index sparse_max_stored_entries() {
 
 // A stored inner index or entry count as StorageIndex. A dimension may exceed the range of StorageIndex, but a value
 // that is stored may not: it throws std::bad_alloc.
-template <typename StorageIndex>
-EIGEN_STRONG_INLINE StorageIndex sparse_stored_index(Index i) {
-  if (EIGEN_PREDICT_FALSE(i > sparse_max_stored_entries<StorageIndex>())) throw_std_bad_alloc();
+template <typename StorageIndex, typename InputIndex>
+EIGEN_STRONG_INLINE StorageIndex sparse_stored_index(InputIndex i) {
+  using WideIndex = std::common_type_t<Index, InputIndex>;
+  if (EIGEN_PREDICT_FALSE(WideIndex(i) > WideIndex(sparse_max_stored_entries<StorageIndex>()))) throw_std_bad_alloc();
   return static_cast<StorageIndex>(i);
 }
 
@@ -210,6 +228,19 @@ template <>
 struct glue_shapes<SparseShape, TriangularShape> {
   using type = SparseTriangularShape;
 };
+
+/** \internal
+ * Whether \c Xpr is a diagonal, permutation or scaled permutation matrix: neither dense nor sparse, with at most one
+ * stored coefficient per row and per column and an assignment kernel to a sparse destination in SparseAssign.h.
+ * Sparse matrices can be constructed from, assigned from and summed with such an expression. The test is on the
+ * base class, not on evaluator_traits, so that it is false for any other type instead of requiring its traits.
+ */
+template <typename Xpr>
+struct is_sparse_assignable_structured : bool_constant<std::is_base_of<DiagonalBase<Xpr>, Xpr>::value ||
+                                                       std::is_base_of<PermutationBase<Xpr>, Xpr>::value ||
+                                                       std::is_base_of<ScaledPermutationBase<Xpr>, Xpr>::value> {};
+template <typename PermutationType>
+struct is_sparse_assignable_structured<Inverse<PermutationType>> : is_permutation_base_xpr<PermutationType> {};
 
 // return type of SparseCompressedBase::lower_bound;
 struct LowerBoundIndex {

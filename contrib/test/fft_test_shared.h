@@ -17,6 +17,7 @@
 #define EIGEN_RUNTIME_NO_MALLOC
 
 #include "main.h"
+#include "exception_test_helpers.h"
 
 #include <cstdlib>
 #include <new>
@@ -54,10 +55,10 @@ long double fft_rmse(const VT1& fftbuf, const VT2& timebuf) {
   for (size_t k0 = 0; k0 < (size_t)fftbuf.size(); ++k0) {
     complex<long double> acc = 0;
     for (size_t k1 = 0; k1 < n; ++k1) {
-      acc += promote(timebuf[k1]) * twiddle[(k0 * k1) % n];
+      acc += promote(timebuf[static_cast<decltype(timebuf.size())>(k1)]) * twiddle[(k0 * k1) % n];
     }
     totalpower += numext::abs2(acc);
-    complex<long double> x = promote(fftbuf[k0]);
+    complex<long double> x = promote(fftbuf[static_cast<decltype(fftbuf.size())>(k0)]);
     complex<long double> dif = acc - x;
     difpower += numext::abs2(dif);
     // cerr << k0 << "\t" << acc << "\t" <<  x << "\t" << sqrt(numext::abs2(dif)) << endl;
@@ -70,8 +71,8 @@ template <typename VT1, typename VT2>
 long double dif_rmse(const VT1 buf1, const VT2 buf2) {
   long double totalpower = 0;
   long double difpower = 0;
-  size_t n = (min)(buf1.size(), buf2.size());
-  for (size_t k = 0; k < n; ++k) {
+  const auto n = (min)(buf1.size(), buf2.size());
+  for (decltype(buf1.size()) k = 0; k < n; ++k) {
     totalpower += (long double)((numext::abs2(buf1[k]) + numext::abs2(buf2[k])) / 2);
     difpower += (long double)(numext::abs2(buf1[k] - buf2[k]));
   }
@@ -122,9 +123,9 @@ void test_scalar_generic(int nfft) {
   using ComplexVector = typename VectorType<ComplexContainer, Complex>::type;
 
   FFT<T> fft;
-  ScalarVector tbuf(nfft);
+  ScalarVector tbuf(static_cast<decltype(ScalarVector().size())>(nfft));
   ComplexVector freqBuf;
-  for (int k = 0; k < nfft; ++k) tbuf[k] = (T)(rand() / (double)RAND_MAX - .5);
+  for (auto& value : tbuf) value = (T)(rand() / (double)RAND_MAX - .5);
 
   // make sure it DOESN'T give the right full spectrum answer
   // if we've asked for half-spectrum
@@ -150,7 +151,7 @@ void test_scalar_generic(int nfft) {
 
   fft.inv(tbuf3, freqBuf);
 
-  for (int k = 0; k < nfft; ++k) tbuf3[k] *= T(1. / nfft);
+  for (auto& value : tbuf3) value *= T(1. / nfft);
 
   // for (size_t i=0;i<(size_t) tbuf.size();++i)
   //     cout << "freqBuf=" << freqBuf[i] << " in2=" << tbuf3[i] << " -  in=" << tbuf[i] << " => " << (tbuf3[i] -
@@ -199,11 +200,10 @@ void test_complex_generic(int nfft) {
 
   FFT<T> fft;
 
-  ComplexVectorB inbuf(nfft);
+  ComplexVectorB inbuf(static_cast<decltype(ComplexVectorB().size())>(nfft));
   ComplexVectorA outbuf;
   ComplexVectorB buf3;
-  for (int k = 0; k < nfft; ++k)
-    inbuf[k] = Complex((T)(rand() / (double)RAND_MAX - .5), (T)(rand() / (double)RAND_MAX - .5));
+  for (auto& value : inbuf) value = Complex((T)(rand() / (double)RAND_MAX - .5), (T)(rand() / (double)RAND_MAX - .5));
   fft.fwd(outbuf, inbuf);
 
   VERIFY(T(fft_rmse(outbuf, inbuf)) < test_precision<T>());  // gross check
@@ -215,7 +215,7 @@ void test_complex_generic(int nfft) {
   ComplexVectorA buf4;
   fft.SetFlag(fft.Unscaled);
   fft.inv(buf4, outbuf);
-  for (int k = 0; k < nfft; ++k) buf4[k] *= T(1. / nfft);
+  for (auto& value : buf4) value *= T(1. / nfft);
   VERIFY(T(dif_rmse(inbuf, buf4)) < test_precision<T>());  // gross check
 
   // verify that ClearFlag works
@@ -1027,6 +1027,19 @@ void test_plan_cache_large_sizes() {
 #endif  // EIGEN_FFTW_DEFAULT
 
 EIGEN_DECLARE_TEST(FFTW) {
+#ifdef EIGEN_EXCEPTIONS
+  EIGEN_IF_CONSTEXPR (sizeof(Index) > sizeof(int)) {
+    FFT<double> fft;
+    const Index length = static_cast<Index>((1LL << 32) + 3);
+    std::complex<double> data[3] = {};
+    VERIFY(throws_bad_alloc([&] { fft.fwd(data, data, length); }));
+    VERIFY(throws_bad_alloc([&] { fft.inv(data, data, length); }));
+    VectorXcd src(1), dst(1);
+    VERIFY(throws_bad_alloc([&] { fft.fwd(dst, src, length); }));
+    VERIFY_IS_EQUAL(dst.size(), 1);
+  }
+  VERIFY(throws_bad_alloc([] { Eigen::internal::fft_length(NumTraits<int>::highest() / 2 + 2, true); }));
+#endif
   CALL_SUBTEST(test_dynamic_matrix_operands<float>(32));
   CALL_SUBTEST(test_dynamic_matrix_operands<double>(32));
   CALL_SUBTEST(test_dynamic_matrix_operands<double>(2 * 3 * 4 * 5));

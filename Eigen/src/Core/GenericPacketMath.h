@@ -358,7 +358,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pbarrier(eigen_packet_wrapper<T, uniq
 /** \internal \returns a + b (coeff-wise) */
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline Packet padd(const Packet& a, const Packet& b) {
-  return a + b;
+  using Result = integer_result_t<Packet, decltype(a + b)>;
+  return static_cast<Result>(a + b);
 }
 // Bool arithmetic is specialized to avoid compiler warnings. Bitwise operations are intentional to keep scalar
 // evaluator loops branch-free.
@@ -378,7 +379,8 @@ EIGEN_DEVICE_FUNC inline std::enable_if_t<unpacket_traits<Packet>::masked_fpops_
 /** \internal \returns a - b (coeff-wise) */
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline Packet psub(const Packet& a, const Packet& b) {
-  return a - b;
+  using Result = integer_result_t<Packet, decltype(a - b)>;
+  return static_cast<Result>(a - b);
 }
 
 /** \internal \returns -a (coeff-wise) */
@@ -402,7 +404,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pconj(const Packet& a) {
 /** \internal \returns a * b (coeff-wise) */
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline Packet pmul(const Packet& a, const Packet& b) {
-  return internal::mul(a, b);
+  return internal::mul_as<Packet>(a, b);
 }
 template <>
 EIGEN_DEVICE_FUNC inline bool pmul(const bool& a, const bool& b) {
@@ -447,18 +449,19 @@ struct ptrue_impl<bool, void> {
 /** \internal \returns one bits. */
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline Packet ptrue(const Packet& a) {
-  if (is_scalar<Packet>::value || std::is_same<Packet, bool>::value) {
+  EIGEN_IF_CONSTEXPR (is_scalar<Packet>::value || std::is_same<Packet, bool>::value) {
     // Scalar and boolean "masks" hold the value one, which is a legal value class; delegating
     // to ptrue_impl (and its specializations) is safe here.
     return ptrue_impl<Packet>::run(a);
+  } else {
+    Packet b;
+    memset(static_cast<void*>(&b), 0xff, sizeof(Packet));
+    // Every backend stores integer packets in integer vector types, which the poison folding does not affect.
+    EIGEN_IF_CONSTEXPR (!NumTraits<typename unpacket_traits<Packet>::type>::IsInteger) {
+      EIGEN_FAST_MATH_CONSTANT_BARRIER(b);
+    }
+    return b;
   }
-  Packet b;
-  memset(static_cast<void*>(&b), 0xff, sizeof(Packet));
-  // Every backend stores integer packets in integer vector types, which the poison folding does not affect.
-  EIGEN_IF_CONSTEXPR (!NumTraits<typename unpacket_traits<Packet>::type>::IsInteger) {
-    EIGEN_FAST_MATH_CONSTANT_BARRIER(b);
-  }
-  return b;
 }
 
 // In the general packet case, memset to zero.
@@ -501,7 +504,10 @@ struct bit_xor {
 
 template <typename T>
 struct bit_not {
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T operator()(const T& a) const { return ~a; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T operator()(const T& a) const {
+    using Result = integer_result_t<T, decltype(~a)>;
+    return static_cast<Result>(~a);
+  }
 };
 
 template <>
@@ -889,6 +895,14 @@ EIGEN_DEVICE_FUNC inline Packet pset1(const typename unpacket_traits<Packet>::ty
   return a;
 }
 
+/** \internal \returns pset1<Packet>(a), for a scalar \a a that was just computed. GCC stores a computed complex<double>
+ * as two reals, and the load of both in pset1 cannot be forwarded from those stores; specializations avoid the load.
+ * Use pset1 for a scalar already in memory, where the load is faster. */
+template <typename Packet>
+EIGEN_DEVICE_FUNC inline Packet pset1_computed(const typename unpacket_traits<Packet>::type& a) {
+  return pset1<Packet>(a);
+}
+
 /** \internal \returns a packet with constant coefficients set from bits */
 template <typename Packet, typename BitsType>
 EIGEN_DEVICE_FUNC inline Packet pset1frombits(BitsType a) {
@@ -1086,18 +1100,19 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plset(const typename unpacket_trait
 template <typename Packet>
 EIGEN_DEVICE_FUNC inline Packet peven_mask(const Packet& /*a*/) {
   using Scalar = typename unpacket_traits<Packet>::type;
-  if (is_scalar<Packet>::value) {
+  EIGEN_IF_CONSTEXPR (is_scalar<Packet>::value) {
     // The scalar "mask" is numeric: true is represented by the value one.
     return pset1<Packet>(Scalar(1));
+  } else {
+    const size_t n = unpacket_traits<Packet>::size;
+    Packet b;
+    char* bytes = reinterpret_cast<char*>(&b);
+    for (size_t i = 0; i < n; ++i) {
+      memset(bytes + i * sizeof(Scalar), ((i & 1) == 0 ? 0xff : 0), sizeof(Scalar));
+    }
+    EIGEN_FAST_MATH_CONSTANT_BARRIER(b);
+    return b;
   }
-  const size_t n = unpacket_traits<Packet>::size;
-  Packet b;
-  char* bytes = reinterpret_cast<char*>(&b);
-  for (size_t i = 0; i < n; ++i) {
-    memset(bytes + i * sizeof(Scalar), ((i & 1) == 0 ? 0xff : 0), sizeof(Scalar));
-  }
-  EIGEN_FAST_MATH_CONSTANT_BARRIER(b);
-  return b;
 }
 
 /** \internal copy the packet \a from to \a *to, \a to must be properly aligned */

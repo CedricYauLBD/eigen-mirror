@@ -9,6 +9,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "exception_test_helpers.h"
+#include "overaligned_scalar.h"
 
 #include <Eigen/Tensor>
 
@@ -23,6 +25,8 @@ static void test_0d() {
 
   scalar3.resize();
   scalar4.resize();
+  Eigen::array<unsigned, 0> empty;
+  scalar1.resize(empty);
 
   scalar1() = 7;
   scalar2() = 13;
@@ -301,6 +305,13 @@ static void test_simple_assign() {
 }
 
 static void test_resize() {
+  struct MutableDimension {
+    operator Index() { return 2; }
+  };
+  Tensor<int, 2> custom(1, 1);
+  custom.resize(1, MutableDimension{});
+  VERIFY_IS_EQUAL(custom.dimension(1), 2);
+
   Tensor<int, 3> epsilon;
   epsilon.resize(2, 3, 7);
   VERIFY_IS_EQUAL(epsilon.dimension(0), 2);
@@ -332,13 +343,7 @@ static void test_resize_bad_alloc() {
 
   PtrdiffTensor tensor(3, 5);
   tensor.setConstant(1.f);
-  bool threw = false;
-  try {
-    tensor.resize(too_large, 1);
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
+  VERIFY(throws_bad_alloc([&] { tensor.resize(too_large, 1); }));
   VERIFY_IS_EQUAL(tensor.dimension(0), std::ptrdiff_t(0));
   VERIFY_IS_EQUAL(tensor.dimension(1), std::ptrdiff_t(0));
   VERIFY_IS_EQUAL(tensor.size(), std::ptrdiff_t(0));
@@ -354,13 +359,7 @@ static void test_resize_bad_alloc() {
   PtrdiffTensor source(1, 1);
   source.setConstant(3.f);
   const Eigen::array<std::ptrdiff_t, 2> broadcasts{{too_large, 1}};
-  threw = false;
-  try {
-    tensor = source.broadcast(broadcasts);
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
+  VERIFY(throws_bad_alloc([&] { tensor = source.broadcast(broadcasts); }));
   VERIFY_IS_EQUAL(tensor.size(), std::ptrdiff_t(15));
   VERIFY_IS_EQUAL(tensor(4, 2), 2.f);
 #endif
@@ -372,15 +371,6 @@ static void test_size_overflow() {
 #ifdef EIGEN_EXCEPTIONS
   // 4 * wraps_to_4 == 4 modulo 2^(bits of Index): the wrapped product is a small, valid allocation size.
   const Index wraps_to_4 = (Index(1) << (8 * sizeof(Index) - 2)) + 1;
-
-  const auto throws_bad_alloc = [](const auto& make_tensor) {
-    try {
-      make_tensor();
-    } catch (const std::bad_alloc&) {
-      return true;
-    }
-    return false;
-  };
 
   VERIFY(throws_bad_alloc([&] { Tensor<float, 2> tensor(wraps_to_4, 4); }));
   VERIFY(throws_bad_alloc([&] { Tensor<float, 2, RowMajor> tensor(4, wraps_to_4); }));
@@ -419,6 +409,15 @@ static void test_unsigned_indices() {
   const Tensor<int, 3>& const_tensor = tensor;
   VERIFY_IS_EQUAL(const_tensor(0u, std::size_t(0), 0ul), 7);
   VERIFY_IS_EQUAL(const_tensor.coeff(0ul, 0u, 0u), 7);
+
+  Eigen::array<unsigned, 3> dims{{2, 3, 4}};
+  tensor.resize(dims);
+  Eigen::array<unsigned, 3> indices{{1, 2, 3}};
+  tensor(indices) = 11;
+  VERIFY_IS_EQUAL(const_tensor.coeff(indices), 11);
+  tensor.coeffRef(indices) = 13;
+  VERIFY_IS_EQUAL(const_tensor(indices), 13);
+  VERIFY_IS_EQUAL(tensor(1, 2, 3), 13);
 }
 
 // An index the tensor's index type cannot represent must assert rather than silently truncate.
@@ -430,7 +429,6 @@ static void test_narrowing_indices() {
   tensor.setZero();
   VERIFY_RAISES_ASSERT(tensor(0, 0, too_large) = 1);
   VERIFY_RAISES_ASSERT(tensor.coeffRef(0, 0, too_large) = 1);
-  VERIFY_RAISES_ASSERT(tensor.resize(2, 3, too_large));
 
   const Tensor<int, 3, ColMajor, int>& const_tensor = tensor;
   VERIFY_RAISES_ASSERT(const_tensor(0, 0, too_large));
@@ -442,7 +440,30 @@ static void test_narrowing_indices() {
   VERIFY_RAISES_ASSERT(wide_tensor(0, 0, std::size_t(-1)) = 1);
 }
 
+// A Tensor of a scalar aligned beyond what malloc provides, with or without Eigen's default storage alignment, stores
+// its coefficients at an aligned address.
+template <typename Scalar, int Options>
+static void test_overaligned_scalar() {
+  using TensorType = Tensor<Scalar, 2, Options>;
+  overaligned_scalar_misplaced_objects() = 0;
+  std::vector<void*> perturbation;
+  for (int n = 1; n <= 12; ++n) {
+    perturbation.push_back(std::malloc(8 * n));
+    TensorType t(n, 3);
+    VERIFY_IS_EQUAL(std::uintptr_t(t.data()) % alignof(Scalar), std::uintptr_t(0));
+    t.resize(2 * n + 1, 2);
+    VERIFY_IS_EQUAL(std::uintptr_t(t.data()) % alignof(Scalar), std::uintptr_t(0));
+    TensorType copy(t);
+    VERIFY_IS_EQUAL(std::uintptr_t(copy.data()) % alignof(Scalar), std::uintptr_t(0));
+  }
+  for (void* p : perturbation) std::free(p);
+  VERIFY_IS_EQUAL(overaligned_scalar_misplaced_objects(), 0);
+}
+
 EIGEN_DECLARE_TEST(tensor_simple) {
+  CALL_SUBTEST((test_overaligned_scalar<OverAlignedScalar<32, false>, DontAlign>()));
+  CALL_SUBTEST((test_overaligned_scalar<OverAlignedScalar<128, false>, 0>()));
+  CALL_SUBTEST((test_overaligned_scalar<OverAlignedScalar<64, true>, DontAlign>()));
   CALL_SUBTEST(test_0d());
   CALL_SUBTEST(test_1d());
   CALL_SUBTEST(test_2d());

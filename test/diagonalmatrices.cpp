@@ -169,9 +169,9 @@ void diagonalmatrices(const MatrixType& m) {
   // Zero and Identity
   LeftDiagonalMatrix zero = LeftDiagonalMatrix::Zero(rows);
   LeftDiagonalMatrix identity = LeftDiagonalMatrix::Identity(rows);
-  VERIFY_IS_APPROX(identity.diagonal().sum(), Scalar(rows));
+  VERIFY_IS_APPROX(identity.diagonal().sum(), Scalar(RealScalar(rows)));
   VERIFY_IS_APPROX(zero.diagonal().sum(), Scalar(0));
-  VERIFY_IS_APPROX((zero + 2 * LeftDiagonalMatrix::Identity(rows)).diagonal().sum(), Scalar(2 * rows));
+  VERIFY_IS_APPROX((zero + 2 * LeftDiagonalMatrix::Identity(rows)).diagonal().sum(), Scalar(RealScalar(2 * rows)));
 
   // Lazy sums and differences with a dense matrix: the expression is a CwiseBinaryOp over the diagonal itself,
   // so building it and reading one coefficient allocates nothing.
@@ -691,7 +691,7 @@ void diagonal_matrix_move(Index size) {
   DiagonalType source;
   source.resize(size);
   for (Index i = 0; i < size; ++i) {
-    const Scalar value = Scalar(i + 1);
+    const Scalar value = Scalar(typename NumTraits<Scalar>::Real(i + 1));
     source.diagonal()(i) = value;
   }
   const DiagonalType expected(source);
@@ -703,7 +703,8 @@ void diagonal_matrix_move(Index size) {
   DiagonalType constructed(std::move(source));
   internal::set_is_malloc_allowed(true);
   VERIFY_IS_EQUAL(constructed.rows(), size);
-  if (VectorType::MaxSizeAtCompileTime == Dynamic) VERIFY(constructed.diagonal().data() == original_data);
+  EIGEN_IF_CONSTEXPR (VectorType::MaxSizeAtCompileTime == Dynamic)
+    VERIFY(constructed.diagonal().data() == original_data);
   for (Index i = 0; i < size; ++i) {
     VERIFY_IS_EQUAL(constructed.diagonal()(i), expected.diagonal()(i));
     VERIFY_IS_EQUAL(copied.diagonal()(i), expected.diagonal()(i));
@@ -715,18 +716,18 @@ void diagonal_matrix_move(Index size) {
   assigned = std::move(constructed);
   internal::set_is_malloc_allowed(true);
   VERIFY_IS_EQUAL(assigned.rows(), size);
-  if (VectorType::MaxSizeAtCompileTime == Dynamic) VERIFY(assigned.diagonal().data() == original_data);
+  EIGEN_IF_CONSTEXPR (VectorType::MaxSizeAtCompileTime == Dynamic) VERIFY(assigned.diagonal().data() == original_data);
   for (Index i = 0; i < size; ++i) VERIFY_IS_EQUAL(assigned.diagonal()(i), expected.diagonal()(i));
 
   constructed = expected;
   // Also move into an existing allocation, with a different size when storage is dynamic.
-  if (VectorType::SizeAtCompileTime == Dynamic) assigned.resize(size == 0 ? 1 : size - 1);
+  EIGEN_IF_CONSTEXPR (VectorType::SizeAtCompileTime == Dynamic) assigned.resize(size == 0 ? 1 : size - 1);
   original_data = constructed.diagonal().data();
   internal::set_is_malloc_allowed(false);
   assigned = std::move(constructed);
   internal::set_is_malloc_allowed(true);
   VERIFY_IS_EQUAL(assigned.rows(), size);
-  if (VectorType::MaxSizeAtCompileTime == Dynamic) VERIFY(assigned.diagonal().data() == original_data);
+  EIGEN_IF_CONSTEXPR (VectorType::MaxSizeAtCompileTime == Dynamic) VERIFY(assigned.diagonal().data() == original_data);
   for (Index i = 0; i < size; ++i) VERIFY_IS_EQUAL(assigned.diagonal()(i), expected.diagonal()(i));
 
   constructed = expected;
@@ -799,7 +800,7 @@ void check_unaligned_diagonal_product_size(Index n = Size) {
     rv_res.noalias() = rv * umap.asDiagonal();
     VERIFY_IS_APPROX(rv_res, rv_dm_ref);
 
-    if (Size != Dynamic) {
+    EIGEN_IF_CONSTEXPR (Size != Dynamic) {
       cm_res.noalias() = storage.template segment<Size>(offset).asDiagonal() * cm;
       VERIFY_IS_APPROX(cm_res, dm_cm_ref);
 

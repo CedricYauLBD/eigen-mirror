@@ -41,13 +41,13 @@ namespace internal {
 enum { LUNoMarker = 3 };
 enum { emptyIdxLU = -1 };
 inline Index LUnumTempV(Index& m, Index& w, Index& t, Index& b) { return (std::max)(m, (t + b) * w); }
-// Length to expand a vector of \a length elements to, for the ratio \a alpha > 1: at least one more element, and the
-// largest Index if the product does not fit (which is \a length itself once there is nothing left to add).
-inline Index LUexpandedLength(Index length, float alpha) {
+// Length to expand a vector of \a length elements to, for the ratio \a alpha > 1: at least one more element, and \a
+// limit if the product does not fit (which is \a length itself once there is nothing left to add).
+inline Index LUexpandedLength(Index length, float alpha, Index limit = NumTraits<Index>::highest()) {
   const float new_len = alpha * float(length);
-  // float(highest()) is at most highest() + 1, so any smaller float converts to Index without overflow
-  if (new_len < float(NumTraits<Index>::highest())) return (std::max)(length + 1, Index(new_len));
-  return NumTraits<Index>::highest();
+  // float(limit) is at most limit + 1, so any smaller float converts to Index without overflow
+  if (new_len < float(limit)) return (std::min)(limit, (std::max)(length + 1, Index(new_len)));
+  return limit;
 }
 
 /**
@@ -64,12 +64,16 @@ Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length,
                                                  Index& num_expansions) {
   float alpha = 1.5;  // Ratio of the memory increase
   Index new_len;      // New size of the allocated memory
+  // The factor stores positions in its arrays as StorageIndex (xlsub, xlusup, xusub, xprune), so no array may be longer
+  // than the largest of them: memInit() caps the initial lengths, and expansion stops there with a failure that the
+  // caller reports through info().
+  const Index max_len = sparse_max_stored_entries<StorageIndex>();
 
   if (num_expansions == 0 || keep_prev)
     new_len = length;  // First time allocate requested
   else {
-    new_len = LUexpandedLength(length, alpha);
-    if (new_len == length) return length;  // Already the largest length: report it as memory that is not available
+    if (length >= max_len) return length;  // Already the largest length: report it as memory that is not available
+    new_len = LUexpandedLength(length, alpha, max_len);
   }
 
   VectorType old_vec;  // Temporary vector to hold the previous values
@@ -101,7 +105,7 @@ Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length,
       Index tries = 0;  // Number of attempts
       do {
         alpha = (alpha + 1) / 2;
-        new_len = LUexpandedLength(length, alpha);
+        new_len = LUexpandedLength(length, alpha, max_len);
 #ifdef EIGEN_EXCEPTIONS
         try
 #endif
@@ -137,9 +141,9 @@ Index SparseLUImpl<Scalar, StorageIndex>::expand(VectorType& vec, Index& length,
  * \param glu persistent data to facilitate multiple factors (may be deleted later).
  * \param fillratio estimated ratio of fill in the factors
  * \param panel_size Size of a panel
- * \return an estimated size of the required memory if lwork = -1; otherwise, return the size of actually allocated
- * memory when allocation failed, and 0 on success \note Unlike SuperLU, this routine does not support successive
- * factorization with the same pattern and the same row permutation
+ * \return the estimated byte count, capped at the largest Index, if lwork = -1; otherwise, the size of actually
+ * allocated memory when allocation failed, and 0 on success \note Unlike SuperLU, this routine does not support
+ * successive factorization with the same pattern and the same row permutation
  */
 template <typename Scalar, typename StorageIndex>
 Index SparseLUImpl<Scalar, StorageIndex>::memInit(Index m, Index n, Index annz, Index lwork, Index fillratio,
@@ -156,15 +160,33 @@ Index SparseLUImpl<Scalar, StorageIndex>::memInit(Index m, Index n, Index annz, 
   glu.nzlmax = lfillratio * annz1 / 4;  // estimated  nnz in L factor
   // Return the estimated size to the user if necessary
   if (lwork == emptyIdxLU) {
-    Index tempSpace;
-    tempSpace = (2 * panel_size + 4 + LUNoMarker) * m * sizeof(Index) + (panel_size + 1) * m * sizeof(Scalar);
-    Index estimated_size;
-    estimated_size = (5 * n + 5) * sizeof(Index) + tempSpace + (glu.nzlmax + glu.nzumax) * sizeof(Index) +
-                     (glu.nzlumax + glu.nzumax) * sizeof(Scalar) + n;
-    return estimated_size;
+    // A byte estimate can exceed Index even when every individual buffer length fits.
+    const Index limit = NumTraits<Index>::highest();
+    Index bytes = n;
+    const auto add = [&](Index count, Index width, Index elementSize) {
+      if (count == 0 || width == 0) return;
+      if (count > (limit - bytes) / elementSize / width)
+        bytes = limit;
+      else
+        bytes += count * width * elementSize;
+    };
+    add(m, panel_size, 2 * sizeof(Index) + sizeof(Scalar));
+    add(m, 1, (4 + LUNoMarker) * sizeof(Index) + sizeof(Scalar));
+    add(n, 5, sizeof(Index));
+    add(1, 5, sizeof(Index));
+    add(glu.nzlmax, 1, sizeof(Index));
+    add(glu.nzumax, 1, sizeof(Index) + sizeof(Scalar));
+    add(glu.nzlumax, 1, sizeof(Scalar));
+    return bytes;
   }
 
   // Setup the required space
+
+  // Every position in lsub, lusup and ucol is stored as StorageIndex, see expand().
+  const Index max_len = sparse_max_stored_entries<StorageIndex>();
+  glu.nzlmax = (std::min)(glu.nzlmax, max_len);
+  glu.nzlumax = (std::min)(glu.nzlumax, max_len);
+  glu.nzumax = (std::min)(glu.nzumax, max_len);
 
   // First allocate Integer pointers for L\U factors
   glu.xsup.resize(n + 1);

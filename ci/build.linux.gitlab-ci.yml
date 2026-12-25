@@ -1,13 +1,11 @@
 # Base configuration for linux cross-compilation.
 # SPDX-FileCopyrightText: The Eigen Authors
 # SPDX-License-Identifier: MPL-2.0
-.build:linux:cross:
-  needs: []
-  extends: [ .common:linux:cross, .artifacts:linux:builddir ]
-  stage: build
+
+# Compiler cache for every job that runs build.linux.script.sh: the build jobs
+# below and the test jobs that build their own tree (test.linux.gitlab-ci.yml).
+.ccache:linux:
   variables:
-    EIGEN_CI_BUILD_TARGET: buildtests
-    EIGEN_CI_SKIP_APT: "false"
     # "off" disables the ccache compiler launchers (see build.linux.script.sh);
     # the jobs that set it explain why. Images without ccache build exactly as
     # before regardless of this setting.
@@ -43,11 +41,6 @@
     # job's targets with the same flags names that job's slug instead (see the
     # affected-tests section), so it draws on a pool the full builds fill.
     EIGEN_CI_CCACHE_POOL: $CI_JOB_NAME_SLUG
-  script:
-    - . ci/scripts/build.linux.script.sh
-  tags:
-    - saas-linux-2xlarge-amd64
-  rules: !reference [.rules:libeigen:all-tests, rules]
   # Cache the ccache directory, not ${EIGEN_CI_BUILDDIR}: each job starts from
   # a fresh clone whose checkout mtimes are newer than any restored build
   # output, so ninja rebuilt every target despite a successfully restored
@@ -86,6 +79,19 @@
       # Push the cache even when the build fails: the retry pipeline after a
       # compile error is exactly where cache hits matter most.
       when: always
+
+.build:linux:cross:
+  needs: []
+  extends: [ .common:linux:cross, .artifacts:linux:builddir, .ccache:linux ]
+  stage: build
+  variables:
+    EIGEN_CI_BUILD_TARGET: buildtests
+    EIGEN_CI_SKIP_APT: "false"
+  script:
+    - . ci/scripts/build.linux.script.sh
+  tags:
+    - saas-linux-2xlarge-amd64
+  rules: !reference [.rules:libeigen:all-tests, rules]
 
 ######## x86-64 ################################################################
 
@@ -261,6 +267,8 @@ build:linux:docs:
 
 # ASAN/UBSAN builds are split into official/contrib because the
 # instrumented executables are too large to upload as a single artifact.
+# The official half outgrew GitLab's 1 GB upload limit again in December 2026
+# (every upload failed with 413), so it builds as two `parallel:` shards.
 .build:linux:cross:x86-64:clang-19:default:asan-ubsan:
   extends: .build:linux:cross:x86-64
   # Disable caching for ASAN builds: instrumented .o files are so large that
@@ -269,7 +277,9 @@ build:linux:docs:
   # cache: [] drops the archive round trip, and without it a pool populated
   # before ccache was turned off here would keep being restored under the same
   # $CI_JOB_NAME_SLUG-ccache key; EIGEN_CI_CCACHE: "off" drops the compiler
-  # launchers, so nothing is written to the runner's disk either.
+  # launchers, so nothing is written to the runner's disk either.  A runner
+  # with a host cache directory, which has no archive, may turn the cache back
+  # on with EIGEN_CI_RUNNER_CCACHE (ci/README.md).
   cache: []
   timeout: 2h
   variables:
@@ -283,8 +293,12 @@ build:linux:docs:
       -DEIGEN_TEST_CUSTOM_CXX_FLAGS=-fsanitize=address,undefined;-fno-omit-frame-pointer;-fno-sanitize-recover=undefined
       -DEIGEN_TEST_CUSTOM_LINKER_FLAGS=-fsanitize=address,undefined;-shared-libsan
 
+# build.linux.script.sh gives each shard every second target of BuildOfficial.
+# The official test job `needs:` this job by name, which makes it wait for both
+# shards and download both artifacts into the same build directory.
 build:linux:cross:x86-64:clang-19:default:asan-ubsan:official:
   extends: .build:linux:cross:x86-64:clang-19:default:asan-ubsan
+  parallel: 2
   variables:
     EIGEN_CI_BUILD_TARGET: BuildOfficial
 
@@ -392,24 +406,13 @@ build:linux:x86-64:nvhpc-26.1:default:contrib:
 
 # ---- CUDA 11.8 + oldest supported compilers ---------------------------------
 # 11.8 is the oldest toolkit that knows sm_89, so gcc can cover the default
-# T4/L4 architecture set. CUDA 11.x images are Ubuntu 20.04 only, which lacks
-# clang-14 and cmake >= 3.17; the before_scripts add the Kitware and LLVM apt
-# repos.
+# T4/L4 architecture set. The 11.8.0 image is used on Ubuntu 22.04, whose
+# archive has gcc-10, clang-14 and cmake 3.22 (Eigen requires 3.18+), so no
+# extra apt repositories are needed. NVIDIA publishes no 24.04 image of 11.8.
 
 build:linux:cuda-11.8:gcc-10:
   extends: .build:linux:cuda
-  image: nvidia/cuda:11.8.0-devel-ubuntu20.04
-  before_script:
-    # Ubuntu 20.04 has cmake 3.16; Eigen requires 3.17+. Pull a newer
-    # cmake from Kitware's official apt repo for focal.
-    - apt-get update -y > /dev/null
-    - apt-get install -y --no-install-recommends wget gnupg ca-certificates > /dev/null
-    - wget -qO - https://apt.kitware.com/keys/kitware-archive-latest.asc
-        | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
-    - echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ focal main'
-        > /etc/apt/sources.list.d/kitware.list
-    - apt-get update -y > /dev/null
-    - . ci/scripts/common.linux.before_script.sh
+  image: nvidia/cuda:11.8.0-devel-ubuntu22.04
   variables:
     EIGEN_CI_INSTALL: gcc-10 g++-10
     EIGEN_CI_C_COMPILER: gcc-10
@@ -417,23 +420,6 @@ build:linux:cuda-11.8:gcc-10:
 
 build:linux:cuda-11.8:clang-14:
   extends: build:linux:cuda-11.8:gcc-10
-  before_script:
-    # Ubuntu 20.04 lacks clang-14 and has cmake 3.16. Add both the LLVM
-    # apt repo (for clang-14) and Kitware's apt repo (for cmake >= 3.17)
-    # before running common.linux.before_script.sh, which apt-installs
-    # cmake + the requested compiler.
-    - apt-get update -y > /dev/null
-    - apt-get install -y --no-install-recommends wget gnupg ca-certificates > /dev/null
-    - wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key
-        | gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
-    - echo 'deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/focal/ llvm-toolchain-focal-14 main'
-        > /etc/apt/sources.list.d/llvm-14.list
-    - wget -qO - https://apt.kitware.com/keys/kitware-archive-latest.asc
-        | gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
-    - echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ focal main'
-        > /etc/apt/sources.list.d/kitware.list
-    - apt-get update -y > /dev/null
-    - . ci/scripts/common.linux.before_script.sh
   variables:
     EIGEN_CI_INSTALL: clang-14
     EIGEN_CI_C_COMPILER: clang-14
@@ -510,7 +496,8 @@ build:linux:rocm-latest:gcc-11:
   rules: !reference [.rules:libeigen:gpu, rules]
   # Disable cache for ROCm, since it fails whenever the image updates.  As with
   # the ASAN build above, this and EIGEN_CI_CCACHE: "off" are both needed: one
-  # drops the archive round trip, the other the compiler launchers.
+  # drops the archive round trip, the other the compiler launchers; and a
+  # runner with a host cache directory may turn the cache back on.
   cache: []
 
 
@@ -600,7 +587,9 @@ build:linux:cross:arm:clang-14:default:
     # and GEMV kernels, whose blocks and tail predicates scale with the SVL.
     # Explicit list, not `buildtests`: cross-building every test under the SME
     # flags overruns the runner timeout.
-    EIGEN_CI_BUILD_TARGET: product_sme product_symm product_trsolve product_trmm product_syrk product_mmtr mixingtypes vector_sme
+    EIGEN_CI_BUILD_TARGET: >-
+      product_sme product_symm product_trsolve product_trmm product_syrk product_syrk_scratch
+      product_syrk_scratch_heap product_mmtr mixingtypes vector_sme
   # Inherit the 2xlarge runner from .build:linux:cross: GitLab's open-source
   # program bills small and large runners the same, so don't downsize.
 
@@ -850,8 +839,10 @@ build:linux:cross:loongarch64:gcc-14:default:
 # the runner's 256-bit VLEN with zvl256b and -mrvv-vector-bits=zvl (gcc-15 rejects
 # a numeric -mrvv-vector-bits=256, accepting only "zvl"/"scalable"; "zvl" takes the
 # length from the Zvl*b march extension).  Zvfh enables half-precision
-# vectorization.  Set here so every riscv64 build below -- full builds and smoke
-# tests, gcc and clang -- is actually vectorized.
+# vectorization, and Zvfbfmin+Zvfbfwma the bfloat16 packets, which
+# ConfigureVectorization.h leaves off with clang before 22.  Set here so every
+# riscv64 build below -- full builds and smoke tests, gcc and clang -- is
+# actually vectorized.
 .build:linux:riscv64:
   extends: .build:linux:cross
   # Cross-compiles to riscv64 on an amd64 runner using the prebuilt image, which
@@ -863,7 +854,7 @@ build:linux:cross:loongarch64:gcc-14:default:
     EIGEN_CI_SKIP_APT: "true"
     EIGEN_CI_CROSS_TARGET_TRIPLE: riscv64-linux-gnu
     EIGEN_CI_ADDITIONAL_ARGS: >-
-      -DEIGEN_TEST_CUSTOM_CXX_FLAGS=-march=rv64gc_v_zvl256b_zfh_zvfh;-mrvv-vector-bits=zvl;-DEIGEN_RISCV64_USE_RVV10
+      -DEIGEN_TEST_CUSTOM_CXX_FLAGS=-march=rv64gc_v_zvl256b_zfh_zvfh_zvfbfmin_zvfbfwma;-mrvv-vector-bits=zvl;-DEIGEN_RISCV64_USE_RVV10
   allow_failure: true
 
 build:linux:riscv64:gcc-15:default:
@@ -874,13 +865,6 @@ build:linux:riscv64:gcc-15:default:
     EIGEN_CI_CROSS_INSTALL: g++-15-riscv64-linux-gnu
     EIGEN_CI_CROSS_C_COMPILER: riscv64-linux-gnu-gcc-15
     EIGEN_CI_CROSS_CXX_COMPILER: riscv64-linux-gnu-g++-15
-    # Zvfbfmin+Zvfbfwma additionally enable the bfloat16 packets
-    # (PacketMathBF16.h), which are otherwise never compiled by CI.  gcc-only:
-    # clang 21 crashes mangling any function signature containing a
-    # fixed-length (riscv_rvv_vector_bits) RVV bfloat16 vector type; fixed in
-    # clang 22.
-    EIGEN_CI_ADDITIONAL_ARGS: >-
-      -DEIGEN_TEST_CUSTOM_CXX_FLAGS=-march=rv64gc_v_zvl256b_zfh_zvfh_zvfbfmin_zvfbfwma;-mrvv-vector-bits=zvl;-DEIGEN_RISCV64_USE_RVV10
 
 build:linux:riscv64:clang-21:default:
   extends: .build:linux:riscv64

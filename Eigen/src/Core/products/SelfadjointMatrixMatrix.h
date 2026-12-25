@@ -258,8 +258,8 @@ product_selfadjoint_matrix<Scalar, Index, LhsStorageOrder, true, ConjugateLhs, R
   Index mc = (std::min)(rows, blocking.mc());  // cache block size along the M direction
   // kc must be smaller than mc
   kc = (std::min)(kc, mc);
-  std::size_t sizeA = kc * mc;
-  std::size_t sizeB = kc * cols;
+  std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
+  std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(cols);
   ei_declare_aligned_stack_constructed_variable(Scalar, blockA, sizeA, blocking.blockA());
   ei_declare_aligned_stack_constructed_variable(Scalar, blockB, sizeB, blocking.blockB());
 
@@ -343,8 +343,8 @@ product_selfadjoint_matrix<Scalar, Index, LhsStorageOrder, false, ConjugateLhs, 
   // Preallocated blocks (fixed-size products) have kc >= size and are never rounded.
   if (kc < size && kc % Traits::nr != 0) kc = (std::min)(kc + Traits::nr - kc % Traits::nr, size);
   eigen_internal_assert(kc == blocking.kc() || (blocking.blockA() == 0 && blocking.blockB() == 0));
-  std::size_t sizeA = kc * mc;
-  std::size_t sizeB = kc * cols;
+  std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
+  std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(cols);
   ei_declare_aligned_stack_constructed_variable(Scalar, blockA, sizeA, blocking.blockA());
   ei_declare_aligned_stack_constructed_variable(Scalar, blockB, sizeB, blocking.blockB());
 
@@ -402,14 +402,24 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
     if (is_identically_zero(alpha) || LhsBlasTraits::hasZeroScalarFactor(a_lhs) ||
         RhsBlasTraits::hasZeroScalarFactor(a_rhs))
       return;
+    // Empty product, return early.  Otherwise, we get `nullptr` use errors below when we try to access
+    // coeffRef(0,0).
+    if (a_lhs.size() == 0 || a_rhs.size() == 0) return;
+    run_packed(dst, a_lhs, a_rhs, alpha);
+  }
+
+ private:
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+    run_on_plain_copy(dst, [&](auto& plain) { run_packed(plain, a_lhs, a_rhs, alpha); });
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
+  static EIGEN_ALWAYS_INLINE void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
     Scalar actualAlpha = alpha * LhsBlasTraits::extractScalarFactor(a_lhs) * RhsBlasTraits::extractScalarFactor(a_rhs);
 
     add_const_on_value_type_t<ActualLhsType> lhs = LhsBlasTraits::extract(a_lhs);
     add_const_on_value_type_t<ActualRhsType> rhs = RhsBlasTraits::extract(a_rhs);
-
-    // Empty product, return early.  Otherwise, we get `nullptr` use errors below when we try to access
-    // coeffRef(0,0).
-    if (lhs.size() == 0 || rhs.size() == 0) return;
 
     using BlockingType = internal::gemm_blocking_space<(Dest::Flags & RowMajorBit) ? RowMajor : ColMajor, Scalar,
                                                        Scalar, Lhs::MaxRowsAtCompileTime, Rhs::MaxColsAtCompileTime,

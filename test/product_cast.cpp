@@ -4,6 +4,9 @@
 #define TEST_ENABLE_TEMPORARY_TRACKING
 #define EIGEN_RUNTIME_NO_MALLOC
 #define TEST_IGNORE_STACK_ALLOCATED_TEMPORARY
+// The bit-for-bit references below are products of materialized casts, which have to run the packed kernel the cast
+// operands run.
+#define EIGEN_GEMM_UNPACKED_SMALL_PRODUCTS 0
 
 #include "main.h"
 #include "product_test_helpers.h"
@@ -20,7 +23,7 @@ constexpr int kCastTemporaries = 1;
 // Integers in [-bound, bound], or for a floating-point Src, fractions there that a narrowing cast rounds.
 template <typename Src, int Order>
 Matrix<Src, Dynamic, Dynamic, Order> random_operand(Index rows, Index cols, int bound) {
-  if (NumTraits<Src>::IsInteger)
+  EIGEN_IF_CONSTEXPR (NumTraits<Src>::IsInteger)
     return RandomIntegerMatrix<Matrix<Src, Dynamic, Dynamic, Order>>(rows, cols, -bound, bound);
   return Matrix<Src, Dynamic, Dynamic, Order>::Random(rows, cols) * Src(bound);
 }

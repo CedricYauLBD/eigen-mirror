@@ -130,7 +130,7 @@ void sparse_product_add_assign_random() {
   using Scalar = typename SparseMatrixType::Scalar;
   using StorageIndex = typename SparseMatrixType::StorageIndex;
   using DenseMatrix = Matrix<Scalar, Dynamic, Dynamic>;
-  double density = (std::max)(8. / (rows * cols), 0.2);
+  double density = (std::max)(8. / static_cast<double>(rows * cols), 0.2);
   Scalar s1 = internal::random<Scalar>();
   Scalar s2 = internal::random<Scalar>();
   DenseMatrix refMat2 = DenseMatrix::Zero(rows, depth), refMat2t = DenseMatrix::Zero(depth, rows);
@@ -161,7 +161,7 @@ void sparse_product_add_assign_random() {
   VERIFY_IS_EQUAL(m4.innerIndicesAreSorted(), m4.outerSize());
 
 #ifndef EIGEN_SPARSE_PRODUCT_IGNORE_TEMPORARY_COUNT
-  if (!SparseMatrixType::IsRowMajor) {
+  EIGEN_IF_CONSTEXPR (!SparseMatrixType::IsRowMajor) {
     VERIFY_EVALUATION_COUNT(m4 += m2 * m3, 0);
     VERIFY_EVALUATION_COUNT(m4 -= m2 * m3, 0);
     VERIFY_EVALUATION_COUNT(m4 += s1 * (m2 * m3), 0);
@@ -180,7 +180,7 @@ void sparse_product() {
   using Scalar = typename SparseMatrixType::Scalar;
   enum { Flags = SparseMatrixType::Flags };
 
-  double density = (std::max)(8. / (rows * cols), 0.2);
+  double density = (std::max)(8. / static_cast<double>(rows * cols), 0.2);
   using DenseMatrix = Matrix<Scalar, Dynamic, Dynamic>;
   using DenseVector = Matrix<Scalar, Dynamic, 1>;
   using RowDenseVector = Matrix<Scalar, 1, Dynamic>;
@@ -241,7 +241,7 @@ void sparse_product() {
 
 #ifndef EIGEN_SPARSE_PRODUCT_IGNORE_TEMPORARY_COUNT
     // make sure the right product implementation is called:
-    if (!SparseMatrixType::IsRowMajor) {
+    EIGEN_IF_CONSTEXPR (!SparseMatrixType::IsRowMajor) {
       VERIFY_EVALUATION_COUNT(m4 = m2 * m3, 0);  // the product is sorted as computed, and moved into m4.
       // Pruned as computed, and moved into m4.
       VERIFY_EVALUATION_COUNT(m4 = (m2 * m3).pruned(0), 0);
@@ -256,7 +256,7 @@ void sparse_product() {
       SparseMatrixType As(Ad.sparseView()), B(2, 2);
       VERIFY_IS_EQUAL((As * As.transpose()).eval().nonZeros(), 4);
       VERIFY_IS_EQUAL((Ad * Ad.transpose()).eval().sparseView().eval().nonZeros(), 2);
-      VERIFY_IS_EQUAL((As * As.transpose()).pruned(1e-6).eval().nonZeros(), 2);
+      VERIFY_IS_EQUAL((As * As.transpose()).pruned(Scalar(1e-6)).eval().nonZeros(), 2);
     }
 
     // dense ?= sparse * sparse
@@ -447,11 +447,7 @@ void sparse_product() {
     SparseMatrixType mS(rows, rows);
     SparseMatrixType mA(rows, rows);
     initSparse<Scalar>(density, refA, mA);
-    initSparse<Scalar>(density, refUp, mUp, ForceRealDiag | /*ForceNonZeroDiag|*/ MakeUpperTriangular);
-    if (refUp.isZero()) {
-      refUp(0, 0) = Scalar(1);
-      mUp.coeffRef(0, 0) = Scalar(1);
-    }
+    initSparse<Scalar>(density, refUp, mUp, MakeUpperTriangular | ForceNonZeroDiag);
     refLo = refUp.adjoint();
     mLo = mUp.adjoint();
     refS = refUp + refLo;
@@ -467,28 +463,30 @@ void sparse_product() {
     VERIFY_IS_APPROX(mS, refS);
     VERIFY_IS_APPROX(x = mS * b, refX = refS * b);
 
+    SparseMatrixType fullStorage = mS;
+    fullStorage.coeffRef(0, 0) = mUp.coeff(0, 0);
+    const auto fullView = fullStorage.template selfadjointView<Upper | Lower>();
+
     // sparse selfadjointView with dense matrices
     VERIFY_IS_APPROX(x = mUp.template selfadjointView<Upper>() * b, refX = refS * b);
     VERIFY_IS_APPROX(x = mLo.template selfadjointView<Lower>() * b, refX = refS * b);
-    VERIFY_IS_APPROX(x = mS.template selfadjointView<Upper | Lower>() * b, refX = refS * b);
+    VERIFY_IS_APPROX(x = fullView * b, refX = refS * b);
 
     VERIFY_IS_APPROX(x = b * mUp.template selfadjointView<Upper>(), refX = b * refS);
     VERIFY_IS_APPROX(x = b * mLo.template selfadjointView<Lower>(), refX = b * refS);
-    VERIFY_IS_APPROX(x = b * mS.template selfadjointView<Upper | Lower>(), refX = b * refS);
+    VERIFY_IS_APPROX(x = b * fullView, refX = b * refS);
 
     VERIFY_IS_APPROX(x.noalias() += mUp.template selfadjointView<Upper>() * b, refX += refS * b);
     VERIFY_IS_APPROX(x.noalias() -= mLo.template selfadjointView<Lower>() * b, refX -= refS * b);
-    VERIFY_IS_APPROX(x.noalias() += mS.template selfadjointView<Upper | Lower>() * b, refX += refS * b);
+    VERIFY_IS_APPROX(x.noalias() += fullView * b, refX += refS * b);
 
     DenseVector scale = DenseVector::Random(rows);
     VERIFY_IS_APPROX(x = mLo.template selfadjointView<Lower>() * scale.asDiagonal(), refX = refS * scale.asDiagonal());
     VERIFY_IS_APPROX(x = scale.asDiagonal() * mLo.template selfadjointView<Lower>(), refX = scale.asDiagonal() * refS);
     VERIFY_IS_APPROX(x = mUp.template selfadjointView<Upper>() * scale.asDiagonal(), refX = refS * scale.asDiagonal());
     VERIFY_IS_APPROX(x = scale.asDiagonal() * mUp.template selfadjointView<Upper>(), refX = scale.asDiagonal() * refS);
-    VERIFY_IS_APPROX(x = mS.template selfadjointView<Upper | Lower>() * scale.asDiagonal(),
-                     refX = refS * scale.asDiagonal());
-    VERIFY_IS_APPROX(x = scale.asDiagonal() * mS.template selfadjointView<Upper | Lower>(),
-                     refX = scale.asDiagonal() * refS);
+    VERIFY_IS_APPROX(x = fullView * scale.asDiagonal(), refX = refS * scale.asDiagonal());
+    VERIFY_IS_APPROX(x = scale.asDiagonal() * fullView, refX = scale.asDiagonal() * refS);
     // A diagonal without linear access.
     const DenseVector reversed = scale.reverse();
     VERIFY_IS_APPROX(x = mLo.template selfadjointView<Lower>() * scale.reverse().asDiagonal(),
@@ -510,10 +508,8 @@ void sparse_product() {
                      refX = refS * scale.asDiagonal());
     VERIFY_IS_APPROX(mSres = scale.asDiagonal() * mUp.template selfadjointView<Upper>(),
                      refX = scale.asDiagonal() * refS);
-    VERIFY_IS_APPROX(mSres = mS.template selfadjointView<Upper | Lower>() * scale.asDiagonal(),
-                     refX = refS * scale.asDiagonal());
-    VERIFY_IS_APPROX(mSres = scale.asDiagonal() * mS.template selfadjointView<Upper | Lower>(),
-                     refX = scale.asDiagonal() * refS);
+    VERIFY_IS_APPROX(mSres = fullView * scale.asDiagonal(), refX = refS * scale.asDiagonal());
+    VERIFY_IS_APPROX(mSres = scale.asDiagonal() * fullView, refX = scale.asDiagonal() * refS);
 
     // A diagonal without LinearAccessBit, next to a self-adjoint view and a sparse vector.
     {
@@ -892,7 +888,7 @@ void test_sparse_product_small_vectors() {
   // Row-major, the terms of a result row are rows of the right operand: multiply the transposes, b^T a^T.
   const bool rowMajor = Order == RowMajor;
   Dense ref = sparse_product_reference<Dense>(a, b);
-  if (rowMajor) ref = Dense(ref.transpose());
+  EIGEN_IF_CONSTEXPR (rowMajor) ref = Dense(ref.transpose());
   for (bool compressed : {true, false}) {
     // a, or a^T row-major, from the arrays of a: a conversion would reject the reversed and the repeated indices.
     SpMat terms(rowMajor ? mid : rows, rowMajor ? rows : mid);
@@ -944,12 +940,12 @@ void test_sparse_product_disjoint_terms() {
   };
   ColMat b(mid, cols);
   for (Index j = 0; j < cols; ++j)
-    for (Index k : sums[j]) b.insert(k, j) = double(k % 2 ? -1 : 2);
+    for (Index k : sums[static_cast<std::size_t>(j)]) b.insert(k, j) = double(k % 2 ? -1 : 2);
   b.makeCompressed();
   // Row-major, the terms of a result row are rows of the right operand: multiply the transposes, b^T a^T.
   const bool rowMajor = Order == RowMajor;
   MatrixXd ref = sparse_product_reference<MatrixXd>(a, b);
-  if (rowMajor) ref = MatrixXd(ref.transpose());
+  EIGEN_IF_CONSTEXPR (rowMajor) ref = MatrixXd(ref.transpose());
   // a, or a^T row-major, from the arrays of a: a conversion would reject the reversed and the repeated indices.
   SpMat terms(rowMajor ? mid : rows, rowMajor ? rows : mid);
   terms.resizeNonZeros(a.nonZeros());
@@ -981,27 +977,27 @@ void test_rank_bitmap() {
     Index last = Index(set.size()) - 1;
     bitmap.reserve(last);
     for (Index d = 0; d <= last; ++d)
-      if (set[d]) bitmap.set(d);
+      if (set[static_cast<std::size_t>(d)]) bitmap.set(d);
     bitmap.countRanks(last);
     Index below = 0;
     for (Index d = 0; d <= last; ++d) {
       VERIFY_IS_EQUAL(bitmap.rank(d), below);
-      below += set[d] ? 1 : 0;
+      below += set[static_cast<std::size_t>(d)] ? 1 : 0;
     }
     bitmap.clear(last);
   };
-  const Index window = 12, first = W - window / 2;
+  const std::size_t window = 12, first = W - window / 2;
   for (unsigned mask = 0; mask < (1u << window); ++mask) {
     std::vector<bool> set(first + window);
-    for (Index d = 0; d < first; ++d) set[d] = d % 3 == 0;
-    for (Index d = 0; d < window; ++d) set[first + d] = ((mask >> d) & 1u) != 0;
+    for (std::size_t d = 0; d < first; ++d) set[d] = d % 3 == 0;
+    for (std::size_t d = 0; d < window; ++d) set[first + d] = ((mask >> d) & 1u) != 0;
     check(set);
   }
   const Index lasts[] = {0, 1, W - 2, W - 1, W, W + 1, 2 * W - 1, 2 * W, 5 * W + 3, 64 * W + 17, 3 * W};
   for (Index last : lasts)
     for (int density = 0; density <= 8; ++density) {
-      std::vector<bool> set(last + 1);
-      for (Index d = 0; d <= last; ++d) set[d] = internal::random<int>(0, 7) < density;
+      std::vector<bool> set(static_cast<std::size_t>(last) + 1);
+      for (std::size_t d = 0; d < set.size(); ++d) set[d] = internal::random<int>(0, 7) < density;
       check(set);
     }
   // Nothing set: every rank of the largest span is 0 only if clear() zeroed every word used above.
@@ -1114,7 +1110,7 @@ template <typename = void>
 void test_sparse_product_small_vectors_huge_indices() {
   using StorageIndex = long long;
   using SpMat = SparseMatrix<double, ColMajor, StorageIndex>;
-  if (sizeof(Index) < 8) return;
+  EIGEN_IF_CONSTEXPR (sizeof(Index) < 8) return;
   const Index rows = Index(1) << (8 * sizeof(Index) - 2);
   const StorageIndex top = StorageIndex(rows - 1), half = StorageIndex(rows / 2);
   SpMat a(rows, 2), b(2, 1);
@@ -1181,7 +1177,7 @@ template <typename = void>
 void test_sparse_product_huge_inner_dimension() {
   using StorageIndex = long long;
   using SpMat = SparseMatrix<double, ColMajor, StorageIndex>;
-  if (sizeof(Index) < 8) return;
+  EIGEN_IF_CONSTEXPR (sizeof(Index) < 8) return;
   const Index rows = Index(1) << (8 * sizeof(Index) - 2), perVector = 80, mid = 6;
   SpMat a(rows, mid), b(mid, 2);
   a.reserve(VectorXi::Constant(mid, int(perVector)));
@@ -1269,18 +1265,15 @@ void test_sparse_view_dense_product() {
   using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
   using RowMajorMat = Matrix<double, Dynamic, Dynamic, RowMajor>;
   const Index n = 256;
-  const DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  const DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
   const SparseMatrix<double, Order> A = D.sparseView();
   const VectorXd v = VectorXd::Random(n);
   const RowMajorMat B = RowMajorMat::Random(n, 3);
   const VectorXd refv = D * v;
   const MatrixXd refB = D * B;
 
-  auto estimate = [](const auto& xpr) {
-    return internal::evaluator<std::decay_t<decltype(xpr)>>(xpr).nonZerosEstimate();
-  };
-  VERIFY_IS_EQUAL(estimate(D.sparseView()), n * n);
-  VERIFY_IS_EQUAL(estimate(A.pruned()), A.nonZeros());
+  VERIFY_IS_EQUAL(nonzeros_estimate(D.sparseView()), n * n);
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.pruned()), A.nonZeros());
   VERIFY(A.nonZeros() > 20000);
 
   VectorXd resv = D.sparseView() * v;
@@ -1306,11 +1299,8 @@ void test_sparse_unary_view_dense_product() {
   const VectorXd v = VectorXd::Random(n);
   const RowMajorMat B = RowMajorMat::Random(n, 3);
 
-  auto estimate = [](const auto& xpr) {
-    return internal::evaluator<std::decay_t<decltype(xpr)>>(xpr).nonZerosEstimate();
-  };
-  VERIFY_IS_EQUAL(estimate(A.real()), A.nonZeros());
-  VERIFY_IS_EQUAL(estimate(A.imag()), A.nonZeros());
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.real()), A.nonZeros());
+  VERIFY_IS_EQUAL(nonzeros_estimate(A.imag()), A.nonZeros());
   VERIFY(A.nonZeros() > 20000);
 
   VectorXd resv = A.real() * v;
@@ -1332,8 +1322,8 @@ void test_sparse_expression_panel_dense_product() {
   using DenseMat = Matrix<double, Dynamic, Dynamic, Order>;
   using RowMajorMat = Matrix<double, Dynamic, 2, RowMajor>;
   const Index n = 256, start = 40, size = 160;
-  const DenseMat D1 = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
-  const DenseMat D2 = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  const DenseMat D1 = random_sparse_dense<DenseMat>(n, n, 0.5);
+  const DenseMat D2 = random_sparse_dense<DenseMat>(n, n, 0.5);
   const SparseMatrix<double, Order> A1 = D1.sparseView(), A2 = D2.sparseView();
   const DenseMat ref =
       Order == RowMajor ? DenseMat((D1 + D2).middleRows(start, size)) : DenseMat((D1 + D2).middleCols(start, size));
@@ -1373,9 +1363,9 @@ void test_sparse_view_sparse_product() {
                               typename SparseOperandView::PlainObject>::value));
 
   const Index n = 200;
-  const DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  const DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
   const SpMat A = D.sparseView();
-  const SpMat S = (DenseMat::Random(n, n).array().abs() < 0.05).select(DenseMat::Random(n, n), 0.0).sparseView();
+  const SpMat S = random_sparse_dense<DenseMat>(n, n, 0.05).sparseView();
   const MatrixXd denseS = S.toDense();
 
   SpMat C = D.sparseView() * S;
@@ -1401,6 +1391,7 @@ void test_sparse_view_sparse_product() {
 // vector.
 template <typename Scalar, int DstOrder>
 void test_sparse_product_add_assign() {
+  using Real = typename NumTraits<Scalar>::Real;
   using Dense = Matrix<Scalar, Dynamic, Dynamic>;
   using Dst = SparseMatrix<Scalar, DstOrder>;
   SparseMatrix<Scalar> a(5, 4), b(4, 6);
@@ -1458,7 +1449,7 @@ void test_sparse_product_add_assign() {
   // The operands may be dst itself.
   Dst square(4, 4);
   Dense squared = Dense::Zero(4, 4);
-  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Scalar(k + 1);
+  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Real(k + 1);
   square.insert(2, 2) = Scalar(-1);
   squared = square.toDense();
   square += square * square;
@@ -1473,7 +1464,7 @@ void test_sparse_product_add_assign() {
   big.insert(4, 5) = Scalar(2);
   Dense bigd = big.toDense();
   big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) += a * b;
-  if (DstOrder == ColMajor)
+  EIGEN_IF_CONSTEXPR (DstOrder == ColMajor)
     bigd.middleCols(1, 6) += ad * bd;
   else
     bigd.middleRows(1, 5) += ad * bd;
@@ -1481,7 +1472,7 @@ void test_sparse_product_add_assign() {
   // Merged with the panel: a scaled and a pruned product.
   big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) -= alpha * (a * b);
   big.innerVectors(1, DstOrder == ColMajor ? 6 : 5) += (a * b).pruned();
-  if (DstOrder == ColMajor)
+  EIGEN_IF_CONSTEXPR (DstOrder == ColMajor)
     bigd.middleCols(1, 6) += ad * bd - alpha * (ad * bd);
   else
     bigd.middleRows(1, 5) += ad * bd - alpha * (ad * bd);
@@ -1529,7 +1520,7 @@ void test_sparse_product_add_assign() {
 
   // dst in an operand is summed out of place, whatever its pattern.
   Dst diagonal(4, 4);
-  for (Index k = 0; k < 4; ++k) diagonal.insert(k, k) = Scalar(k + 2);
+  for (Index k = 0; k < 4; ++k) diagonal.insert(k, k) = Real(k + 2);
   diagonal.makeCompressed();
   Dense diagonald = diagonal.toDense();
   diagonal += diagonal * diagonal;
@@ -1594,7 +1585,7 @@ void test_sparse_product_add_assign_pruned() {
   }
   // The operands may be dst itself.
   Dst square(4, 4);
-  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Scalar(k + 1);
+  for (Index k = 0; k < 4; ++k) square.insert(k, (k + 1) % 4) = Real(k + 1);
   square.insert(2, 2) = Scalar(Real(1) / Real(1024));
   square.makeCompressed();
   Dst expected = square + Dst((square * square).pruned(Real(1), Real(1) / Real(100)));
@@ -1666,19 +1657,11 @@ void test_sparse_product_add_assign_throw_guarantee() {
   c.makeCompressed();
   MatrixXd cd = c.toDense(), pd = a.toDense() * b.toDense();
 
-  auto throwsBadAlloc = [](const std::function<void()>& f) {
-    try {
-      f();
-    } catch (const std::bad_alloc&) {
-      return true;
-    }
-    return false;
-  };
   Mat sum = c;
-  VERIFY(throwsBadAlloc([&] { sum = sum + a * b; }));
+  VERIFY(throws_bad_alloc([&] { sum = sum + a * b; }));
   VERIFY_IS_EQUAL(MatrixXd(sum.toDense()), cd);
 
-  VERIFY(throwsBadAlloc([&] { sum += a * b; }));
+  VERIFY(throws_bad_alloc([&] { sum += a * b; }));
   VERIFY_IS_EQUAL(sum.nonZeros(), Index(n));
   VERIFY(sum.isCompressed());
   MatrixXd sd = sum.toDense();
@@ -1880,7 +1863,7 @@ void test_sparse_product_add_assign_rounding() {
     const SparseMatrix<double>& l = DstOrder == ColMajor ? lhs : rhsT;
     const SparseMatrix<double>& r = DstOrder == ColMajor ? rhs : lhsT;
     Dst sum;
-    if (DstOrder == ColMajor)
+    EIGEN_IF_CONSTEXPR (DstOrder == ColMajor)
       sum = dst;
     else
       sum = dst.transpose();
@@ -2439,17 +2422,9 @@ void test_sparse_selfadjoint_index_limit() {
   VERIFY_IS_EQUAL(mid.toDense(), refSym);
 
 #ifdef EIGEN_EXCEPTIONS
-  const auto throwsBadAlloc = [](const std::function<void()>& assign) {
-    try {
-      assign();
-    } catch (const std::bad_alloc&) {
-      return true;
-    }
-    return false;
-  };
   ShortMat narrow;
-  VERIFY(throwsBadAlloc([&] { narrow = up.template selfadjointView<Upper>(); }));
-  VERIFY(throwsBadAlloc([&] { narrow += up.template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = up.template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow += up.template selfadjointView<Upper>(); }));
 #endif
 }
 
@@ -2481,24 +2456,16 @@ void test_sparse_selfadjoint_narrow_coordinates() {
   VERIFY_IS_EQUAL(narrow.toDense(), ref);
 
 #ifdef EIGEN_EXCEPTIONS
-  const auto throwsBadAlloc = [](const std::function<void()>& assign) {
-    try {
-      assign();
-    } catch (const std::bad_alloc&) {
-      return true;
-    }
-    return false;
-  };
   // A diagonal entry at inner index 256, and an off-diagonal entry at (200, 1), one of whose two mirror images needs
   // inner index 200.
   const IntMat diagonal = makeMatrix({{256, 256, 1.0}});
   const IntMat offDiagonal = makeMatrix({{200, 1, 1.0}});
-  VERIFY(throwsBadAlloc([&] { narrow = diagonal.template selfadjointView<Lower>(); }));
-  VERIFY(throwsBadAlloc([&] { narrow = diagonal.template selfadjointView<Upper>(); }));
-  VERIFY(throwsBadAlloc([&] { narrow = offDiagonal.template selfadjointView<Lower>(); }));
-  VERIFY(throwsBadAlloc([&] { narrow = offDiagonal.transpose().template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = diagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = diagonal.template selfadjointView<Upper>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = offDiagonal.template selfadjointView<Lower>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = offDiagonal.transpose().template selfadjointView<Upper>(); }));
   const IntMat fullOffDiagonal = DenseMat(offDiagonal.toDense().template selfadjointView<Lower>()).sparseView();
-  VERIFY(throwsBadAlloc([&] { narrow = fullOffDiagonal.template selfadjointView<Upper | Lower>(); }));
+  VERIFY(throws_bad_alloc([&] { narrow = fullOffDiagonal.template selfadjointView<Upper | Lower>(); }));
   VERIFY_IS_EQUAL(narrow.toDense(), ref);
 #endif
 }
@@ -2515,14 +2482,14 @@ void test_sparse_product_operand_order() {
   lhs.insert(0, 2).values = {{2, 1, 0, 1}};
   rhs.insert(0, 1).values = {{1, 0, 3, 1}};
   rhs.insert(2, 1).values = {{2, 0, 1, 1}};
-  if (!Pruned) {
+  EIGEN_IF_CONSTEXPR (!Pruned) {
     lhs.insert(1, 1).values = {{1, -1, 1, 1}};
     rhs.insert(1, 0).values = {{1, 1, 2, 1}};
   }
   for (int compressed = 0; compressed < 2; ++compressed) {
     SparseMatrix<Scalar, DstOrder> sparse(2, 2), publicSparse;
     Matrix<Scalar, Dynamic, Dynamic, DstOrder> dense;
-    if (Pruned) {
+    EIGEN_IF_CONSTEXPR (Pruned) {
       internal::conservative_sparse_sparse_product_selector<decltype(lhs), decltype(rhs), decltype(sparse)>::run(
           lhs, rhs, sparse, internal::sparse_product_keep_above<double>{0.0});
       publicSparse = (lhs * rhs).pruned(Scalar(0), 0.0);
@@ -2806,8 +2773,8 @@ void test_sparse_dense_outer_product_estimate() {
   // The evaluator of a sparse view of a dense vector need not have an estimate: every coefficient counts as an entry.
   const auto viewRow = v * w.sparseView();
   const auto viewCol = v.sparseView() * w;
-  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(viewRow)>>(viewRow).nonZerosEstimate(), n * n);
-  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(viewCol)>>(viewCol).nonZerosEstimate(), n * n);
+  VERIFY_IS_EQUAL(nonzeros_estimate(viewRow), n * n);
+  VERIFY_IS_EQUAL(nonzeros_estimate(viewCol), n * n);
   const DenseMat refOuter = v * w;
   VERIFY_IS_APPROX(res = viewRow * x, refOuter * x);
   VERIFY_IS_APPROX(res = viewRow * x.col(0), refOuter * x.col(0));
@@ -2825,12 +2792,10 @@ void test_sparse_dense_outer_product_estimate_saturates() {
   for (Index i = 0; i < 3; ++i) sparseCol.insert(i) = sparseRow.insert(i) = 1.0;
   const auto rowOuter = VectorXd::Ones(huge) * sparseRow;
   const auto colOuter = sparseCol * RowVectorXd::Ones(huge);
-  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(rowOuter)>>(rowOuter).nonZerosEstimate(),
-                  NumTraits<Index>::highest());
-  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(colOuter)>>(colOuter).nonZerosEstimate(),
-                  NumTraits<Index>::highest());
+  VERIFY_IS_EQUAL(nonzeros_estimate(rowOuter), NumTraits<Index>::highest());
+  VERIFY_IS_EQUAL(nonzeros_estimate(colOuter), NumTraits<Index>::highest());
   const auto small = VectorXd::Ones(4) * sparseRow;
-  VERIFY_IS_EQUAL(internal::evaluator<std::decay_t<decltype(small)>>(small).nonZerosEstimate(), 12);
+  VERIFY_IS_EQUAL(nonzeros_estimate(small), 12);
 }
 
 template <typename = void>
@@ -2918,7 +2883,7 @@ void check_sparse_triangular_view_products(Index n) {
   using SM = SparseMatrix<double, Order>;
   using DenseMat = Matrix<double, Dynamic, Dynamic>;
   using View = TriangularView<const SM, Mode>;
-  DenseMat D = (DenseMat::Random(n, n).array().abs() < 0.5).select(DenseMat::Random(n, n), 0.0);
+  DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
   SM A = D.sparseView();
   A.makeCompressed();
   const DenseMat T = D.template triangularView<Mode>();
@@ -2977,7 +2942,7 @@ struct alignas(128) OverAlignedScalar {
 template <typename = void>
 void test_sparse_scratch_allocator_alignment() {
   using Alloc = internal::sparse_scratch_allocator<OverAlignedScalar>;
-  for (int i = 0; i < 50; ++i) {
+  for (std::size_t i = 0; i < 50; ++i) {
     // Small allocations in between move the heap's position, so that an under-aligning allocator is caught.
     std::unique_ptr<char[]> filler(new char[24 + i]);
     std::vector<OverAlignedScalar, Alloc> buf;
@@ -3081,12 +3046,11 @@ void verify_sparse_compound_assignment(bool throws, const MatrixXd& term, Apply 
   dst.insert(0, 0) = -1.0;
   dst.insert(10, 1) = 7.0;
   dst.makeCompressed();
-  const MatrixXd start(dst);
-  VERIFY_IS_EQUAL(throws_bad_alloc([&] { apply(dst); }), throws);
   if (throws) {
-    VERIFY_IS_EQUAL(dst.nonZeros(), 2);
-    VERIFY_IS_EQUAL(MatrixXd(dst), start);
+    verify_bad_alloc_keeps(dst, [&] { apply(dst); });
   } else {
+    const MatrixXd start(dst);
+    VERIFY(!throws_bad_alloc([&] { apply(dst); }));
     VERIFY_IS_EQUAL(MatrixXd(dst), MatrixXd(start + term));
   }
 }
@@ -3421,8 +3385,9 @@ void sparse_product_long_vectors(bool unsortedOperands) {
   // x(i, k) for i in indices; y(k, j): vectors 0 and 3 take x(:, 3), vectors 1 and 2 take x(:, 0..2).
   Entries x, y;
   for (Index k = 0; k < mid; ++k)
-    for (Index q = 0; q < Index(indices.size()); ++q)
-      x[Entry(indices[q], k)] = sparse_product_test_value(1 + (q + 2 * k) % 5, static_cast<Scalar*>(nullptr));
+    for (std::size_t q = 0; q < indices.size(); ++q)
+      x[Entry(indices[q], k)] =
+          sparse_product_test_value(1 + (static_cast<Index>(q) + 2 * k) % 5, static_cast<Scalar*>(nullptr));
   y[Entry(3, 0)] = sparse_product_test_value(2, static_cast<Scalar*>(nullptr));
   y[Entry(3, 3)] = sparse_product_test_value(3, static_cast<Scalar*>(nullptr));
   for (Index j = 1; j < 3; ++j)
@@ -3536,7 +3501,7 @@ void sparse_product_long_vectors(bool unsortedOperands) {
   Scalar two = sparse_product_test_value(2, static_cast<Scalar*>(nullptr));
   Entries sumRef = combine(addend, [](const Scalar& p) { return p; });
   // A scalar whose sum may not commute or lack 0 as its identity merges dst with the product, as a scaled one does.
-  if (!internal::sparse_sum_has_identity<Scalar>::value) sum.sortInnerIndices();
+  EIGEN_IF_CONSTEXPR (!internal::sparse_sum_has_identity<Scalar>::value) sum.sortInnerIndices();
   sum += lhs * rhs;
   check(sumRef);
   sum -= lhs * rhs;
@@ -3680,13 +3645,7 @@ void test_sparse_product_index_limit() {
     VERIFY_IS_EQUAL(pruned.coeff(i, full), i < 5 ? 3.0 : 0.0);
   }
 #ifdef EIGEN_EXCEPTIONS
-  bool threw = false;
-  try {
-    SpMat conservative = a * b;
-  } catch (const std::bad_alloc&) {
-    threw = true;
-  }
-  VERIFY(threw);
+  VERIFY(throws_bad_alloc([&] { SpMat conservative = a * b; }));
 #endif
 }
 

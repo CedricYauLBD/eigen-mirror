@@ -99,8 +99,8 @@ EIGEN_DONT_INLINE void product_triangular_matrix_matrix<
   const Index panelWidth =
       horizontal ? Index(HorizontalPanelWidth) : (std::min)(Index(SmallPanelWidth), (std::min)(kc, mc));
 
-  std::size_t sizeA = kc * mc;
-  std::size_t sizeB = kc * cols;
+  std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
+  std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(cols);
 
   ei_declare_aligned_stack_constructed_variable(Scalar, blockA, sizeA, blocking.blockA());
   ei_declare_aligned_stack_constructed_variable(Scalar, blockB, sizeB, blocking.blockB());
@@ -262,10 +262,10 @@ EIGEN_DONT_INLINE void product_triangular_matrix_matrix<
   Index kc = blocking.kc();                    // cache block size along the K direction
   Index mc = (std::min)(rows, blocking.mc());  // cache block size along the M direction
 
-  std::size_t sizeA = kc * mc;
+  std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
   // Room for realigning geb below to the packet's alignment requirement, clamped to EIGEN_DEFAULT_ALIGN_BYTES
   // so it always fits within fixed-size gemm_blocking_space slack (including 2048-bit SVE and wide RVV).
-  std::size_t sizeB = kc * cols + PanelAlignBytes / sizeof(Scalar);
+  std::size_t sizeB = static_cast<std::size_t>(kc) * static_cast<std::size_t>(cols) + PanelAlignBytes / sizeof(Scalar);
 
   ei_declare_aligned_stack_constructed_variable(Scalar, blockA, sizeA, blocking.blockA());
   ei_declare_aligned_stack_constructed_variable(Scalar, blockB, sizeB, blocking.blockB());
@@ -367,8 +367,6 @@ template <int Mode, bool LhsIsTriangular, typename Lhs, typename Rhs>
 struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
   template <typename Dest>
   static void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
-    using LhsScalar = typename Lhs::Scalar;
-    using RhsScalar = typename Rhs::Scalar;
     using Scalar = typename Dest::Scalar;
 
     if (a_lhs.rows() == 0 || a_lhs.cols() == 0 || a_rhs.cols() == 0) return;
@@ -397,7 +395,21 @@ struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
       }
       return;
     }
+    run_packed(dst, a_lhs, a_rhs, alpha);
+  }
 
+ private:
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
+    run_on_plain_copy(dst, [&](auto& plain) { run_packed(plain, a_lhs, a_rhs, alpha); });
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
+  static EIGEN_ALWAYS_INLINE void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs,
+                                             const typename Dest::Scalar& alpha) {
+    using LhsScalar = typename Lhs::Scalar;
+    using RhsScalar = typename Rhs::Scalar;
+    using Scalar = typename Dest::Scalar;
     using LhsBlasTraits = internal::blas_traits<Lhs>;
     using ActualLhsType = typename LhsBlasTraits::DirectLinearAccessType;
     using ActualLhsTypeCleaned = internal::remove_all_t<ActualLhsType>;

@@ -13,6 +13,7 @@
 #ifdef EIGEN_TEST_PART_1
 
 #include "sparse.h"
+#include "exception_test_helpers.h"
 #include <Eigen/SparseExtra>
 #include <Eigen/KroneckerProduct>
 #include "structured_test_helpers.h"
@@ -112,12 +113,7 @@ void check_kronecker_compressed_results() {
 #ifdef EIGEN_EXCEPTIONS
 template <typename Dest, typename Lhs, typename Rhs>
 bool kronecker_product_throws_bad_alloc(Dest& dst, const Lhs& a, const Rhs& b) {
-  try {
-    dst = kroneckerProduct(a, b);
-  } catch (const std::bad_alloc&) {
-    return true;
-  }
-  return false;
+  return throws_bad_alloc([&] { dst = kroneckerProduct(a, b); });
 }
 #endif
 
@@ -149,7 +145,7 @@ void check_sparse_kronecker_product_entry_count() {
 
   // One inner vector of 65280 * 65792 == 2^32 - 65536 entries, which is -65536 as an int. The inner size of this
   // product needs a 64-bit Index.
-  if (sizeof(Index) > sizeof(int)) {
+  EIGEN_IF_CONSTEXPR (sizeof(Index) > sizeof(int)) {
     a = full(65280, 1);
     b = full(65792, 1);
     sparse_a = a.sparseView();

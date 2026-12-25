@@ -16,6 +16,8 @@
 #include <Eigen/SparseLU>
 #include <sstream>
 
+#include "exception_test_helpers.h"
+
 template <typename Solver, typename Rhs, typename Guess, typename Result>
 void solve_with_guess(IterativeSolverBase<Solver>& solver, const MatrixBase<Rhs>& b, const Guess& g, Result& x) {
   if (internal::random<bool>()) {
@@ -394,15 +396,29 @@ void check_sparse_log_abs_determinant(Solver& solver, const typename Solver::Mat
     return;
   }
 
-  Scalar refDet = dA.determinant();
-  RealScalar refAbsDet = numext::abs(refDet);
-  const RealScalar tolerance = sparse_determinant_tolerance(dA);
-  VERIFY(numext::abs(refAbsDet - solver.absDeterminant()) <= tolerance * refAbsDet);
-  VERIFY_IS_APPROX(numext::sign(refDet), solver.signDeterminant());
-  // log|det| crosses zero, so the meaningful bound here is absolute once |log|det|| drops below one.
-  RealScalar refLogAbsDet = numext::log(refAbsDet);
-  VERIFY_IS_MUCH_SMALLER_THAN(solver.logAbsDeterminant() - refLogAbsDet,
-                              numext::maxi(RealScalar(1), numext::abs(refLogAbsDet)));
+  // Factor float inputs in double so the dense reference contributes little to the factorization error.
+  using RefReal = std::common_type_t<RealScalar, double>;
+  using RefScalar = std::conditional_t<NumTraits<Scalar>::IsComplex, std::complex<RefReal>, RefReal>;
+  const RefScalar refDet = dA.template cast<RefScalar>().determinant();
+  const RefReal refAbsDet = numext::abs(refDet);
+  const RefReal tolerance = RefReal(sparse_determinant_tolerance(dA));
+  const Scalar absDet = solver.absDeterminant();
+  const Scalar logAbsDet = solver.logAbsDeterminant();
+  VERIFY(numext::abs(refAbsDet - RefScalar(absDet)) <= tolerance * refAbsDet);
+  VERIFY_IS_APPROX(Scalar(numext::sign(refDet)), solver.signDeterminant());
+  // A relative perturbation of |det| gives a first-order absolute error in log|det|.
+  const RefReal refLogAbsDet = numext::log(refAbsDet);
+  const RefReal logTolerance = numext::maxi(tolerance, RefReal(test_precision<Scalar>()) * numext::abs(refLogAbsDet));
+  VERIFY(numext::abs(RefScalar(logAbsDet) - refLogAbsDet) <= logTolerance);
+
+  // Both results use the same factors. Only product and logarithm rounding count when |det| is normal.
+  const RealScalar magnitude = numext::real(absDet);
+  if (magnitude >= (std::numeric_limits<RealScalar>::min)() && (numext::isfinite)(magnitude)) {
+    const RefReal expected = numext::log(RefReal(magnitude));
+    const RefReal rounding = RefReal(8) * RefReal(NumTraits<RealScalar>::epsilon()) *
+                             numext::maxi(RefReal(dA.rows()), numext::abs(expected));
+    VERIFY(numext::abs(RefScalar(logAbsDet) - expected) <= rounding);
+  }
 }
 
 template <typename Solver, typename DenseMat>
@@ -424,7 +440,7 @@ int generate_sparse_spd_problem(Solver&, typename Solver::MatrixType& A, typenam
   dA = dM * dM.adjoint();
 
   halfA.resize(size, size);
-  if (Solver::UpLo == (Lower | Upper))
+  EIGEN_IF_CONSTEXPR (Solver::UpLo == (Lower | Upper))
     halfA = A;
   else
     halfA.template selfadjointView<Solver::UpLo>().rankUpdate(M);
@@ -442,7 +458,8 @@ int generate_sparse_spd_problem(Solver&, typename Solver::MatrixType& A, typenam
 template <typename Scalar>
 inline std::string get_matrixfolder() {
   std::string mat_folder = TEST_REAL_CASES;
-  if (std::is_same<Scalar, std::complex<float>>::value || std::is_same<Scalar, std::complex<double>>::value)
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, std::complex<float>>::value ||
+                      std::is_same<Scalar, std::complex<double>>::value)
     mat_folder = mat_folder + static_cast<std::string>("/complex/");
   else
     mat_folder = mat_folder + static_cast<std::string>("/real/");
@@ -511,7 +528,7 @@ void check_sparse_spd_solving(Solver& solver, int maxSize = (std::min)(300, EIGE
   // First, get the folder
 #ifdef TEST_REAL_CASES
   // Test real problems with double precision only
-  if (std::is_same<typename NumTraits<Scalar>::Real, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<typename NumTraits<Scalar>::Real, double>::value) {
     std::string mat_folder = get_matrixfolder<Scalar>();
     MatrixMarketIterator<Scalar> it(mat_folder);
     for (; it; ++it) {
@@ -522,7 +539,7 @@ void check_sparse_spd_solving(Solver& solver, int maxSize = (std::min)(300, EIGE
           DenseVector refX = it.refX();
           PermutationMatrix<Dynamic, Dynamic, StorageIndex> pnull;
           halfA.resize(A.rows(), A.cols());
-          if (Solver::UpLo == (Lower | Upper))
+          EIGEN_IF_CONSTEXPR (Solver::UpLo == (Lower | Upper))
             halfA = A;
           else
             halfA.template selfadjointView<Solver::UpLo>() = A.template triangularView<Eigen::Lower>().twistedBy(pnull);
@@ -593,7 +610,7 @@ int generate_sparse_nonhermitian_problem(Solver&, typename Solver::MatrixType& A
   dA = dM * dM.transpose();
 
   halfA.resize(size, size);
-  if (Solver::UpLo == (Lower | Upper))
+  EIGEN_IF_CONSTEXPR (Solver::UpLo == (Lower | Upper))
     halfA = A;
   else
     halfA = A.template triangularView<Solver::UpLo>();
@@ -763,7 +780,7 @@ void check_sparse_square_solving(Solver& solver, int maxSize = 300, int maxRealW
   // First, get the folder
 #ifdef TEST_REAL_CASES
   // Test real problems with double precision only
-  if (std::is_same<typename NumTraits<Scalar>::Real, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<typename NumTraits<Scalar>::Real, double>::value) {
     std::string mat_folder = get_matrixfolder<Scalar>();
     MatrixMarketIterator<Scalar> it(mat_folder);
     for (; it; ++it) {
@@ -800,7 +817,7 @@ void check_sparse_square_determinant(Solver& solver) {
     int size = internal::random<int>(1, 30);
     dA.setRandom(size, size);
 
-    dA = (dA.array().abs() < 0.3).select(0, dA);
+    dA = (dA.array().abs() < typename NumTraits<Scalar>::Real(0.3)).select(0, dA);
     dA.diagonal() = (dA.diagonal().array() == 0).select(1, dA.diagonal());
     A = dA.sparseView();
     A.makeCompressed();
@@ -860,7 +877,7 @@ void check_sparse_leastsquare_solving(Solver& solver) {
     DenseVector b = DenseVector::Random(A.rows());
     DenseMatrix dB(A.rows(), rhsCols);
     SpMat B(A.rows(), rhsCols);
-    double density = (std::max)(8. / (A.rows() * rhsCols), 0.1);
+    double density = (std::max)(8. / static_cast<double>(A.rows() * rhsCols), 0.1);
     initSparse<Scalar>(density, dB, B, ForceNonZeroDiag);
     B.makeCompressed();
     check_sparse_solving(solver, A, b, dA, b);
@@ -873,6 +890,88 @@ void check_sparse_leastsquare_solving(Solver& solver) {
       check_sparse_solving(solver, A, b, dA, b);
     }
   }
+}
+
+// tridiag(lower, diag, upper) of size n.
+template <typename Mat>
+Mat sparse_tridiagonal(Index n, const typename Mat::Scalar& lower, const typename Mat::Scalar& diag,
+                       const typename Mat::Scalar& upper) {
+  using Scalar = typename Mat::Scalar;
+  std::vector<Triplet<Scalar, Index>> triplets;
+  for (Index i = 0; i < n; ++i) {
+    triplets.emplace_back(i, i, diag);
+    if (i + 1 < n) {
+      triplets.emplace_back(i, i + 1, upper);
+      triplets.emplace_back(i + 1, i, lower);
+    }
+  }
+  Mat A(n, n);
+  A.setFromTriplets(triplets.begin(), triplets.end());
+  return A;
+}
+
+// D T D for T = tridiag(-1, 4, -1) and a diagonal D with entries in [spread^-1/2, spread^1/2], in a fixed order.
+template <typename Mat>
+Mat sparse_scaled_tridiagonal(Index n, double spread) {
+  using Scalar = typename Mat::Scalar;
+  VectorXd d(n);
+  for (Index i = 0; i < n; ++i) d(i) = std::pow(spread, double((i * 7) % 9) / 8.0 - 0.5);
+  std::vector<Triplet<Scalar, Index>> triplets;
+  for (Index i = 0; i < n; ++i) {
+    triplets.emplace_back(i, i, Scalar(d(i) * d(i) * 4));
+    if (i + 1 < n) {
+      triplets.emplace_back(i, i + 1, Scalar(-d(i) * d(i + 1)));
+      triplets.emplace_back(i + 1, i, Scalar(-d(i) * d(i + 1)));
+    }
+  }
+  Mat A(n, n);
+  A.setFromTriplets(triplets.begin(), triplets.end());
+  return A;
+}
+
+// The 5-point Laplacian on an m x m grid.
+template <typename Mat>
+Mat sparse_poisson2d(Index m) {
+  using Scalar = typename Mat::Scalar;
+  std::vector<Triplet<Scalar, Index>> triplets;
+  for (Index i = 0; i < m; ++i) {
+    for (Index j = 0; j < m; ++j) {
+      const Index k = i * m + j;
+      triplets.emplace_back(k, k, Scalar(4));
+      if (j + 1 < m) triplets.emplace_back(k, k + 1, Scalar(-1));
+      if (j > 0) triplets.emplace_back(k, k - 1, Scalar(-1));
+      if (i + 1 < m) triplets.emplace_back(k, k + m, Scalar(-1));
+      if (i > 0) triplets.emplace_back(k, k - m, Scalar(-1));
+    }
+  }
+  Mat A(m * m, m * m);
+  A.setFromTriplets(triplets.begin(), triplets.end());
+  return A;
+}
+
+// Solves `solves` systems A x = makeRhs() with a solver at its default tolerance. Each solve that reports Success must
+// have a normwise backward error |b - A x| / (|A| |x| + |b|) of at most twice the 8 sqrt(n) eps that the default
+// tolerance accepts, for |A|_2 < 4, and at least minSuccesses solves must succeed. Returns the number of solves that
+// reached maxIterations().
+template <typename Solver, typename MakeRhs>
+int check_sparse_backward_error(Solver& solver, const typename Solver::MatrixType& A, int solves, int minSuccesses,
+                                MakeRhs makeRhs) {
+  using Scalar = typename Solver::MatrixType::Scalar;
+  const Index n = A.rows();
+  const SparseMatrix<double> Ad = A.template cast<double>();
+  const double bound = 2 * 8 * numext::sqrt(double(n)) * double(NumTraits<Scalar>::epsilon());
+  int successes = 0, atMaxIterations = 0;
+  for (int k = 0; k < solves; ++k) {
+    const Matrix<Scalar, Dynamic, 1> b = makeRhs();
+    const Matrix<Scalar, Dynamic, 1> x = solver.solve(b);
+    atMaxIterations += solver.iterations() >= solver.maxIterations();
+    if (solver.info() != Success) continue;
+    ++successes;
+    const VectorXd bd = b.template cast<double>(), xd = x.template cast<double>();
+    VERIFY_LE((bd - Ad * xd).norm(), bound * (4 * xd.norm() + bd.norm()));
+  }
+  VERIFY_GE(successes, minSuccesses);
+  return atMaxIterations;
 }
 
 // Solves systems with tolerance 0, which asks the solver to iterate until the residual vanishes or maxIterations() is
@@ -893,8 +992,8 @@ void check_sparse_zero_tolerance(Solver& solver) {
     for (Index i = 0; i < n; ++i) {
       Scalar d(1);
       if (kind == 1) d = Scalar(1 + i % 3);
-      if (kind == 2) d = Scalar(1 + i);
-      if (kind == 3) d = Scalar(4 + i);
+      if (kind == 2) d = Scalar(RealScalar(1 + i));
+      if (kind == 3) d = Scalar(RealScalar(4 + i));
       triplets.emplace_back(i, i, d);
       if (kind == 3 && i + 1 < n) {
         triplets.emplace_back(i, i + 1, Scalar(1));
@@ -936,19 +1035,7 @@ void check_sparse_default_tolerance(const Solver&) {
   using DenseVector = Matrix<Scalar, Dynamic, 1>;
 
   const Index m = 30, n = m * m;
-  std::vector<Triplet<Scalar, Index>> triplets;
-  for (Index i = 0; i < m; ++i) {
-    for (Index j = 0; j < m; ++j) {
-      const Index k = i * m + j;
-      triplets.emplace_back(k, k, Scalar(4));
-      if (j + 1 < m) triplets.emplace_back(k, k + 1, Scalar(-1));
-      if (j > 0) triplets.emplace_back(k, k - 1, Scalar(-1));
-      if (i + 1 < m) triplets.emplace_back(k, k + m, Scalar(-1));
-      if (i > 0) triplets.emplace_back(k, k - m, Scalar(-1));
-    }
-  }
-  Mat A(n, n);
-  A.setFromTriplets(triplets.begin(), triplets.end());
+  const Mat A = sparse_poisson2d<Mat>(m);
   const DenseVector b = DenseVector::Random(n);
 
   Solver solver(A);
@@ -1025,16 +1112,7 @@ void check_sparse_small_rhs(const Solver&) {
   using DenseVector = Matrix<Scalar, Dynamic, 1>;
 
   const Index n = 40;
-  std::vector<Triplet<Scalar, Index>> triplets;
-  for (Index i = 0; i < n; ++i) {
-    triplets.emplace_back(i, i, Scalar(4));
-    if (i + 1 < n) {
-      triplets.emplace_back(i, i + 1, Scalar(-1));
-      triplets.emplace_back(i + 1, i, Scalar(-1));
-    }
-  }
-  Mat A(n, n);
-  A.setFromTriplets(triplets.begin(), triplets.end());
+  const Mat A = sparse_tridiagonal<Mat>(n, -1, 4, -1);
   const DenseVector xt = DenseVector::Random(n);
   const DenseVector b0 = A * xt;
 
@@ -1077,22 +1155,13 @@ void check_sparse_tiny_rhs(const Solver&) {
   const RealScalar tiny = std::ldexp(RealScalar(1), std::numeric_limits<RealScalar>::min_exponent / 2 + 3);
   for (int c = 0; c < 2; ++c) {
     const Index n = c == 0 ? 400 : 200;
-    const int diagonal = c == 0 ? 4 : 2;
-    std::vector<Triplet<Scalar, Index>> triplets;
-    for (Index i = 0; i < n; ++i) {
-      triplets.emplace_back(i, i, Scalar(diagonal));
-      if (i + 1 < n) {
-        triplets.emplace_back(i, i + 1, Scalar(-1));
-        triplets.emplace_back(i + 1, i, Scalar(-1));
-      }
-    }
-    Mat A(n, n);
-    A.setFromTriplets(triplets.begin(), triplets.end());
+    const RealScalar diagonal = c == 0 ? RealScalar(4) : RealScalar(2);
+    const Mat A = sparse_tridiagonal<Mat>(n, -1, diagonal, -1);
     const DenseVector xt = DenseVector::Random(n);
     const DenseVector b0 = A * xt;
     // The eigenvalues of tridiag(-1, d, -1) are d - 2 cos(k pi / (n + 1)), k = 1, ..., n.
     const RealScalar extreme = RealScalar(2) * numext::cos(RealScalar(EIGEN_PI) / RealScalar(n + 1));
-    const RealScalar cond = (RealScalar(diagonal) + extreme) / (RealScalar(diagonal) - extreme);
+    const RealScalar cond = (diagonal + extreme) / (diagonal - extreme);
 
     const unsigned int seed = internal::random<unsigned int>();
     std::srand(seed);
@@ -1153,6 +1222,48 @@ void check_unrepresentable_solution() {
       VERIFY_LE(numext::abs(RealScalar(3) * (x(0) / rhs) - RealScalar(1)), accuracy);
     }
   }
+}
+
+// The default tolerance is eps, so that a well-conditioned system is solved to the accuracy of the arithmetic: for
+// tridiag(-1, 4, -1) and x = 1 in float, a default of 8 sqrt(n) eps stopped at a forward error of 3e-5 to 4e-5
+// for n = 10000, where eps gives at most 2e-7.
+template <typename Solver>
+void check_sparse_default_accuracy() {
+  using Mat = typename Solver::MatrixType;
+  using Scalar = typename Mat::Scalar;
+  using DenseVector = Matrix<Scalar, Dynamic, 1>;
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  for (Index n : {40, 10000}) {
+    const Mat A = sparse_tridiagonal<Mat>(n, -1, 4, -1);
+    const DenseVector ones = DenseVector::Ones(n);
+    const DenseVector b = A * ones;
+    Solver solver(A);
+    VERIFY_IS_EQUAL(solver.tolerance(), eps);
+    const DenseVector x = solver.solve(b);
+    VERIFY_IS_EQUAL(solver.info(), Success);
+    VERIFY_LE((x - ones).norm() / ones.norm(), 10 * eps);
+  }
+}
+
+// solve() of a least-squares solver works on max(rows, cols) rows, more than a destination with a compile-time bound
+// of 4 unknowns can hold. A is rows x Cols and refX is the reference solution for b.
+template <int Cols, typename Solver, typename Rhs, typename Ref>
+void check_solve_bounded_destination(Solver& solver, const Rhs& b, const Ref& refX) {
+  using Scalar = typename Ref::Scalar;
+  static_assert(Cols <= 4, "the bounded destination holds 4 unknowns");
+
+  const Matrix<Scalar, Dynamic, 1, ColMajor, 4, 1> boundedVector = solver.solve(b);
+  VERIFY_IS_EQUAL(solver.info(), Success);
+  VERIFY_IS_APPROX(boundedVector, refX);
+
+  const Matrix<Scalar, Cols, 1> fixedVector = solver.solve(b);
+  VERIFY_IS_APPROX(fixedVector, refX);
+
+  // A block of a fixed-size vector inherits the vector's bound.
+  Matrix<Scalar, 5, 1> padded = Matrix<Scalar, 5, 1>::Ones();
+  padded.head(Cols) = solver.solve(b);
+  VERIFY_IS_APPROX(padded.head(Cols), refX);
+  for (Index i = Cols; i < 5; ++i) VERIFY_IS_EQUAL(padded(i), Scalar(1));
 }
 
 #endif  // EIGEN_TEST_SPARSE_SOLVER_H

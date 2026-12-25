@@ -29,7 +29,12 @@ done
 launchers=""
 compiler_launcher=""
 
-if [[ "${EIGEN_CI_CCACHE}" == "on" ]]; then
+# A runner whose cache lives in a host directory (ci/README.md) may set
+# EIGEN_CI_RUNNER_CCACHE in its config.toml to override the job's
+# EIGEN_CI_CCACHE: the jobs that turn the cache off do so because of the GitLab
+# cache archive, which such a runner does not use.
+use_compiler_cache="${EIGEN_CI_RUNNER_CCACHE:-${EIGEN_CI_CCACHE}}"
+if [[ "${use_compiler_cache}" == "on" ]]; then
   . "${rootdir}/ci/scripts/install_compiler_cache.sh"
 
   if [[ "${EIGEN_CI_SCCACHE:-on}" != "off" && -n "${sccache_bin}" ]]; then
@@ -161,12 +166,33 @@ show_ccache_stats() {
   if [[ -n "${xtrace}" ]]; then set -x; fi
 }
 
+# Request the configured target graph only for source changes that need it.
+selection_args=()
+if [[ -n "${EIGEN_CI_BUILD_TARGET_FILE}" ]]; then
+  target_file="${EIGEN_CI_BUILD_TARGET_FILE}"
+  [[ "${target_file}" = /* ]] || target_file="${rootdir}/${target_file}"
+  selection_dir=$(dirname "${target_file}")
+  for artifact in "${target_file}" "${selection_dir}/ctest_regex.txt" "${selection_dir}/changes.json"; do
+    if [[ ! -f "${artifact}" ]]; then
+      echo "Missing select:tests artifact: ${artifact}" >&2
+      exit 1
+    fi
+  done
+  if [[ $(cat "${selection_dir}/changes.json") != "[]" ]]; then
+    mkdir -p .cmake/api/v1/query
+    touch .cmake/api/v1/query/codemodel-v2
+    selection_args=(-DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+  fi
+fi
+
+# Build and test jobs can unpack the same tree under different absolute paths.
 cmake -G Ninja                                                   \
+  -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON                              \
   -DCMAKE_CXX_COMPILER=${EIGEN_CI_CXX_COMPILER}                  \
   -DCMAKE_C_COMPILER=${EIGEN_CI_C_COMPILER}                      \
   -DCMAKE_CXX_COMPILER_TARGET=${EIGEN_CI_CXX_COMPILER_TARGET}    \
   ${launchers}                                                   \
-  ${EIGEN_CI_ADDITIONAL_ARGS} ${rootdir}
+  ${EIGEN_CI_ADDITIONAL_ARGS} "${selection_args[@]}" ${rootdir}
 
 # The affected-tests tier (see scripts/affected_tests.py) passes its selection
 # as a file rather than a variable so the list is not bounded by CI variable
@@ -178,14 +204,12 @@ cmake -G Ninja                                                   \
 # and this is the first point that knows what CMake actually configured.
 selected_targets=""
 if [[ -n "${EIGEN_CI_BUILD_TARGET_FILE}" ]]; then
-  target_file="${EIGEN_CI_BUILD_TARGET_FILE}"
-  [[ "${target_file}" = /* ]] || target_file="${rootdir}/${target_file}"
-  # Fail loudly rather than falling through to the default target: a missing
-  # selection would otherwise silently build the entire test suite.
-  if [[ ! -f "${target_file}" ]]; then
-    echo "EIGEN_CI_BUILD_TARGET_FILE=${EIGEN_CI_BUILD_TARGET_FILE} does not exist." >&2
-    echo "The select:tests artifact is missing; refusing to guess a build target." >&2
-    exit 1
+  # Publish the matching filter with this build, including for an empty selection.
+  if (( ${#selection_args[@]} )); then
+    python3 "${rootdir}/scripts/configured_tests.py" "${selection_dir}/changes.json" "${NPROC}"
+    target_file=affected-targets.txt
+  else
+    cp "${selection_dir}/ctest_regex.txt" affected-regex.txt
   fi
   requested=$(cat "${target_file}")
   if [[ "${requested}" == "NONE" ]]; then
@@ -213,6 +237,10 @@ if [[ -n "${EIGEN_CI_BUILD_TARGET_FILE}" ]]; then
     nrequested=$(echo "${requested_targets}" | grep -c . || true)
     nselected=$(echo "${selected_targets}" | grep -c . || true)
     echo "Affected selection: ${nselected} of ${nrequested} requested targets are configured here."
+    if [[ -n "${unconfigured}" && ${#selection_args[@]} -gt 0 ]]; then
+      echo "Configured targets missing from Ninja: ${unconfigured}" >&2
+      exit 1
+    fi
     if [[ -n "${unconfigured}" ]]; then
       echo "Not configured in this build: $(echo "${unconfigured}" | tr '\n' ' ')"
     fi
@@ -412,6 +440,29 @@ if [[ -n "${deps}" ]]; then
     { h=0
       for(i=1;i<=length($0);i++) h=(h+ord[substr($0,i,1)])*2654435761%2147483647
       printf "%010d %s\n",h,$0 }' | sort | sed 's/^[^ ]* //')
+  # A `parallel:` build job builds one share of the list: line i goes to shard
+  # (i - 1) mod CI_NODE_TOTAL + 1.  Every shard configures the same tree and so
+  # computes the same list, which makes the shares a partition of it.  A test
+  # job that `needs:` the build job downloads the artifacts of every shard into
+  # one build directory.  This exists because one artifact of the instrumented
+  # sanitizer executables exceeds GitLab's 1 GB upload limit.
+  # A list shorter than CI_NODE_TOTAL leaves the last shards empty, which is
+  # not a failure.  An index outside 1..CI_NODE_TOTAL would also select
+  # nothing, so it fails rather than pass as an empty shard.
+  if (( ${CI_NODE_TOTAL:-1} > 1 )); then
+    if [[ ! "${CI_NODE_INDEX:-}" =~ ^[1-9][0-9]*$ ]] || (( CI_NODE_INDEX > CI_NODE_TOTAL )); then
+      echo "Invalid CI_NODE_INDEX '${CI_NODE_INDEX:-}' for CI_NODE_TOTAL=${CI_NODE_TOTAL}." >&2
+      cd ${rootdir}
+      exit 1
+    fi
+    shuffled_deps=$(echo "$shuffled_deps" \
+      | awk -v n="${CI_NODE_TOTAL}" -v k="${CI_NODE_INDEX}" '(NR - 1) % n == k - 1')
+    echo "Shard ${CI_NODE_INDEX} of ${CI_NODE_TOTAL}."
+    if [[ -z "$shuffled_deps" ]]; then
+      echo "No targets fall to this shard."
+      shuffled=true
+    fi
+  fi
   if [[ -n "$shuffled_deps" ]]; then
     ndeps=$(echo "$shuffled_deps" | wc -l)
     echo "Building ${ndeps} targets in batches of ${batch_size} (njobs=${njobs})"
@@ -443,6 +494,13 @@ if [[ -n "${deps}" ]]; then
 fi
 
 if [[ "$shuffled" != "true" ]]; then
+  # The fallback below builds the whole target.  In a `parallel:` job every
+  # shard would then build and upload everything, so fail instead.
+  if (( ${CI_NODE_TOTAL:-1} > 1 )); then
+    echo "A parallel build job needs a target list to split, and found none for '${EIGEN_CI_BUILD_TARGET}'." >&2
+    cd ${rootdir}
+    exit 1
+  fi
   build_failed=false
   halving_build cmake_target || recache_build ${EIGEN_CI_BUILD_TARGET} || build_failed=true
   if [[ "$build_failed" == "true" ]]; then
