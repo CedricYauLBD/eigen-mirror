@@ -594,6 +594,13 @@ struct ldlt_inplace<Lower> {
     const RealScalar sqrt_highest = numext::sqrt(NumTraits<RealScalar>::highest());
     const RealScalar large = numext::sqrt(sqrt_highest);
     const bool w_is_large = !(w_max <= sqrt_highest);
+    const RealScalar n_eps = RealScalar(size) * NumTraits<RealScalar>::epsilon();
+
+    // sum_k |d_k| |l_ik|^2 over the first `summed` updated columns, computed only when a zero pivot needs it.
+    gemv_static_vector_if<RealScalar, MatrixType::RowsAtCompileTime, MatrixType::MaxRowsAtCompileTime, true> buffer;
+    ei_declare_aligned_stack_constructed_variable(RealScalar, diagonal_data, size, buffer.data());
+    Map<typename plain_col_type<MatrixType, RealScalar>::type> diagonal(diagonal_data, size);
+    Index summed = 0;
 
     // Apply the update
     for (Index j = 0; j < size; j++) {
@@ -603,6 +610,22 @@ struct ldlt_inplace<Lower> {
       // Update the diagonal terms
       RealScalar dj = numext::real(mat.coeff(j, j));
       Scalar wj = w.coeff(j);
+
+      // Do not start a pivot from a rounding residue: its column of L would have entries of about 1 / eps, and the next
+      // update would cancel against them. The pivot would be sigma |wj|^2 / alpha. Take wj as zero if that is at most
+      // (n eps)^2 a_jj, with a_jj = sum_{k<j} |d_k| |l_jk|^2.
+      if (numext::is_exactly_zero(dj) && !numext::is_exactly_zero(wj)) {
+        if (summed == 0) diagonal.setZero();
+        for (; summed < j; ++summed) {
+          const RealScalar dk = numext::abs(numext::real(mat.coeff(summed, summed)));
+          if (!numext::is_exactly_zero(dk)) diagonal.tail(size - j) += dk * mat.col(summed).tail(size - j).cwiseAbs2();
+        }
+        const RealScalar ajj = diagonal.coeff(j);
+        if ((numext::isfinite)(ajj) &&
+            numext::sqrt(numext::abs(sigma / alpha)) * numext::abs(wj) <= n_eps * numext::sqrt(ajj))
+          continue;
+      }
+
       RealScalar swj2 = sigma * numext::abs2(wj);
       RealScalar gamma = dj * alpha + swj2;
       const RealScalar previous_alpha = alpha;
@@ -631,8 +654,7 @@ struct ldlt_inplace<Lower> {
             (numext::is_exactly_zero(pivot) || numext::is_exactly_zero(gamma) || numext::is_exactly_zero(next_alpha))) {
           // Dropping w' leaves out (sigma conj(wj)/alpha) w' in this column. Since |sigma| |wj|^2 = |dj alpha|, that is
           // at most n eps sqrt(|dj sigma|) |w| for the w' accepted here. The rest of the update is then a no-op.
-          const RealScalar tolerance =
-              RealScalar(size) * NumTraits<RealScalar>::epsilon() * numext::sqrt(numext::abs(alpha)) * w_max;
+          const RealScalar tolerance = n_eps * numext::sqrt(numext::abs(alpha)) * w_max;
           if (!(numext::isfinite)(tolerance) || !(w.tail(rs).cwiseAbs().array() <= tolerance).all()) return false;
           mat.coeffRef(j, j) = Scalar(pivot);
           return true;
@@ -750,12 +772,14 @@ LDLT<MatrixType, UpLo_>& LDLT<MatrixType, UpLo_>::compute(const EigenBase<InputT
  * matrix and \f$ \varepsilon \f$ is NumTraits<RealScalar>::epsilon(). A failed update stops early, and \c *this then
  * represents neither \f$ A \f$ nor \f$ A + \sigma w w^* \f$: call compute(), or setZero() to build from scratch.
  *
+ * If \f$ d_j \f$ is zero and the new pivot \f$ \delta \f$ would be a rounding residue,
+ * \f$ |\delta| \le (n \varepsilon)^2 \sum_{k<j} |d_k| |l_{jk}|^2 \f$, the pivot stays zero and the update skips it.
+ *
  * \warning An update keeps the pivot order of \c *this and tests only for a pivot that cancels to exactly zero:
  * - A downdate (\f$ \sigma < 0 \f$) that lowers the rank can report \c NumericalIssue because rounding errors in the
- *   column exceed the bound above, although \f$ A + \sigma w w^* \f$ has a factorization, which compute() usually
- * finds.
+ *   column exceed the bound above, although \f$ A + \sigma w w^* \f$ has a factorization that compute() finds.
  * - \c Success does not bound the error. A pivot that nearly cancels is not detected, and can make the error
- * arbitrarily large. Large entries of L also amplify it.
+ *   arbitrarily large. Large entries of L also amplify it.
  * - \f$ |w_j|^2 \f$ and \f$ |w_j|^2 / d_j \f$ can overflow or underflow although the factors of
  *   \f$ A + \sigma w w^* \f$ are finite. The update then reports \c NumericalIssue, or \c Success with a wrong result.
  *   In particular, a zero pivot above a non-zero column is not reported if the pivot was zero before the update and the

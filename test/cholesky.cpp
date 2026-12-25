@@ -1266,8 +1266,47 @@ void check_ldlt_rankupdate_sliding_window(Index n) {
   VERIFY(accurate >= count - count / 20);
 }
 
+// Updates of an empty factorization by the columns of B = diag(d) C, with integer C and powers of two d. Integer data
+// often leaves a rounding residue where a pivot is zero. It must not start a new pivot, but an entry that is small only
+// because of d must. The bound is entrywise because the rows have very different sizes.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_zero_pivot(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Factor = Matrix<Scalar, MatrixType::RowsAtCompileTime, Dynamic>;
+  using RealVector = Matrix<RealScalar, MatrixType::RowsAtCompileTime, 1>;
+  const Scalar i = ldlt_test_phase<Scalar>();
+  const auto check = [&](const Factor& c, const RealVector& d) {
+    LDLT<MatrixType, UpLo> ldlt(n);
+    for (Index k = 0; k < c.cols(); ++k) ldlt.rankUpdate(d.asDiagonal() * c.col(k), RealScalar(1));
+    VERIFY_IS_EQUAL(ldlt.info(), Success);
+    const RealVector d_inv = d.cwiseInverse();
+    const MatrixType scaled = d_inv.asDiagonal() * ldlt.reconstructedMatrix() * d_inv.asDiagonal();
+    const MatrixType expected = c * c.adjoint();
+    VERIFY((scaled - expected).cwiseAbs().maxCoeff() <=
+           RealScalar(1000) * NumTraits<RealScalar>::epsilon() * expected.cwiseAbs().maxCoeff());
+  };
+  // With FMA, the third update leaves a residue at the zero pivot of the second.
+  Factor c = Factor::Zero(n, 3);
+  c.template topRows<3>() << Scalar(3), Scalar(3), Scalar(2), Scalar(1), Scalar(1), Scalar(-2), Scalar(0), Scalar(3),
+      Scalar(-2);
+  check(c, RealVector::Ones(n));
+  const int digits = std::numeric_limits<RealScalar>::digits;
+  const auto random_integer = [] { return Scalar(RealScalar(internal::random<int>(-3, 3))); };
+  for (int k = 0; k < 500; ++k) {
+    c.resize(n, 2 + k % 4);
+    for (Index l = 0; l < c.size(); ++l)
+      c.coeffRef(l) = random_integer() + (NumTraits<Scalar>::IsComplex ? i * random_integer() : Scalar(0));
+    RealVector d(n);
+    for (Index l = 0; l < n; ++l) d(l) = std::ldexp(RealScalar(1), internal::random<int>(-digits, digits));
+    check(c, d);
+  }
+}
+
 template <typename MatrixType>
 void cholesky_ldlt_rankupdate_tolerance(const MatrixType& m) {
+  check_ldlt_rankupdate_zero_pivot<MatrixType, Lower>(m.rows());
+  check_ldlt_rankupdate_zero_pivot<MatrixType, Upper>(m.rows());
   check_ldlt_rankupdate_tolerance<MatrixType, Lower>(m.rows());
   check_ldlt_rankupdate_tolerance<MatrixType, Upper>(m.rows());
   check_ldlt_rankupdate_sliding_window<MatrixType, Lower>(m.rows());
