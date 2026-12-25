@@ -617,8 +617,8 @@ struct nested_eval {
                                       //      solution could be to count the number of temps?
     NAsInteger = n == Dynamic ? HugeCost : n,
     CostEval = (NAsInteger + 1) * ScalarReadCost + CoeffReadCost,
-    CostNoEval = int(NAsInteger) * int(CoeffReadCost),
-    Evaluate = (int(evaluator<T>::Flags) & EvalBeforeNestingBit) || (int(CostEval) < int(CostNoEval))
+    Evaluate = (int(evaluator<T>::Flags) & EvalBeforeNestingBit) ||
+               (int(CostEval) < numext::int64_t(NAsInteger) * int(CoeffReadCost))
   };
 
   using type = std::conditional_t<Evaluate, PlainObject, typename ref_selector<T>::type>;
@@ -963,6 +963,10 @@ constexpr int math_function_cost(math_function_ops float_ops, math_function_ops 
                         ops.divs * scalar_div_cost<RealScalar, packet_traits<RealScalar>::HasDiv>::value;
   return NumTraits<Scalar>::IsComplex ? 4 * real_cost : real_cost;
 }
+
+// The CoeffReadCost of an evaluator that reads a fixed number of coefficients per result, as a reduction does.
+// It saturates at the cost of a runtime number of coefficients.
+constexpr int saturated_cost(numext::int64_t cost) { return cost < HugeCost ? int(cost) : HugeCost; }
 
 #ifdef EIGEN_DEBUG_ASSIGN
 std::string demangle_traversal(int t) {
