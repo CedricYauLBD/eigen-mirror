@@ -1094,7 +1094,7 @@ static void test_scaled_full_contraction() {
   using Tensor1 = Tensor<float, 1, DataLayout>;
   using Complex1 = Tensor<std::complex<float>, 1, DataLayout>;
   const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5);
-  const float ab = number(contract(a, b, IndexPair<int>(0, 0)));
+  const float ab = number(contract(a, b, IndexPair(0, 0)));
   VERIFY((std::is_same_v<decltype(0.5 * (a(i) * b(i))), double>));
   VERIFY((std::is_same_v<decltype(a(i) * b(i) * 0.5), double>));
   VERIFY_IS_APPROX(float(2 * (a(i) * b(i))), 2 * ab);
@@ -1102,7 +1102,7 @@ static void test_scaled_full_contraction() {
   VERIFY_IS_APPROX(float(2.f * (a(i) * b(i))), 2.f * ab);
 
   const Complex1 u = random_tensor<Complex1>(5), v = random_tensor<Complex1>(5);
-  const std::complex<float> uv = number(contract(u, v, IndexPair<int>(0, 0)));
+  const std::complex<float> uv = number(contract(u, v, IndexPair(0, 0)));
   const std::complex<float> left = 0.5 * (u(i) * v(i)), right = u(i) * v(i) * 2;
   VERIFY_IS_APPROX(left, 0.5f * uv);
   VERIFY_IS_APPROX(right, 2.f * uv);
@@ -1223,7 +1223,7 @@ static void test_aliasing() {
   check([&](Tensor2& a) { a(j, i) = a(j, i) - b(i, j); }, a0 - bt);
 
   // The destination as a factor: the contraction must be evaluated before the destination is written.
-  const Tensor2 ab = contract(a0, b, IndexPair<int>(1, 0));
+  const Tensor2 ab = contract(a0, b, IndexPair(1, 0));
   const Tensor2 abt = ab.shuffle(std::array{1, 0});
   check([&](Tensor2& a) { a(k, i) = a(i, j) * b(j, k); }, abt);
   check([&](Tensor2& a) { a(i, k) += a(i, j) * b(j, k); }, a0 + ab);
@@ -1271,6 +1271,22 @@ static void test_destination_size() {
   VERIFY_IS_EQUAL(wrong.dimension(0), 2);
   VERIFY_IS_EQUAL(wrong.dimension(1), 2);
   VERIFY_IS_EQUAL(empty.size(), 0);
+}
+
+template <int Id, internal::DimensionIndex Dim>
+using Bound = internal::BoundTensorIndex<Id, Dim>;
+
+// Inserts and merges keep the indices sorted by id, each with its dimension.
+void test_sorted_indices() {
+  using internal::sorted_indices_t;
+  using A = decltype(sorted_indices_t<>{}.insert(Bound<7, 0>{}).insert(Bound<2, 1>{}).insert(Bound<5, 2>{}));
+  using B = decltype(sorted_indices_t<>{}.insert(Bound<6, 0>{}).insert(Bound<1, 1>{}));
+  static_assert(std::is_same_v<A, sorted_indices_t<Bound<2, 1>, Bound<5, 2>, Bound<7, 0>>>);
+  static_assert(std::is_same_v<decltype(A{} + B{}),
+                               sorted_indices_t<Bound<1, 1>, Bound<2, 1>, Bound<5, 2>, Bound<6, 0>, Bound<7, 0>>>);
+  static_assert(
+      std::is_same_v<decltype(internal::indexed_merge(B{}, A{}, sorted_indices_t<Bound<3, 9>>{})),
+                     sorted_indices_t<Bound<1, 1>, Bound<2, 1>, Bound<3, 9>, Bound<5, 2>, Bound<6, 0>, Bound<7, 0>>>);
 }
 
 // The example of Cormen et al., "Matrix-chain multiplication": matrix l is p[l] x p[l+1], and the cheapest bracketing
@@ -1350,6 +1366,7 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_13((test_products<float, RowMajor>()));
   CALL_SUBTEST_14((test_products<double, ColMajor>()));
   CALL_SUBTEST_14((test_products<std::complex<float>, RowMajor>()));
+  CALL_SUBTEST_15(test_sorted_indices());
   CALL_SUBTEST_15(test_bracketing<ColMajor>());
   CALL_SUBTEST_15(test_bracketing<RowMajor>());
   CALL_SUBTEST_16(test_product_const_scalar<ColMajor>());
