@@ -22,9 +22,16 @@
 
 namespace Eigen {
 
+namespace internal {
+// By value where a copy is trivial, so that the kernel does not read alpha again after each write to the matrix.
+template <typename Scalar>
+using selfadjoint_rank1_alpha_t = std::conditional_t<std::is_trivially_copyable<Scalar>::value, Scalar, const Scalar&>;
+}  // namespace internal
+
 template <typename Scalar, typename Index, int UpLo, bool ConjLhs, bool ConjRhs>
 struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs> {
-  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY, const Scalar& alpha) {
+  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
+                  internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
     using Packet = typename internal::packet_traits<Scalar>::type;
     const Index PacketSize = internal::unpacket_traits<Packet>::size;
 
@@ -129,7 +136,8 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
 
 template <typename Scalar, typename Index, int UpLo, bool ConjLhs, bool ConjRhs>
 struct selfadjoint_rank1_update<Scalar, Index, RowMajor, UpLo, ConjLhs, ConjRhs> {
-  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY, const Scalar& alpha) {
+  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
+                  internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
     selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo == Lower ? Upper : Lower, ConjRhs, ConjLhs>::run(
         size, mat, stride, vecY, vecX, alpha);
   }
