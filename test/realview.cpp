@@ -280,7 +280,8 @@ void test_edge_cases(const ComplexScalar&) {
 template <typename ComplexScalar>
 void test_strided_realview(const ComplexScalar&) {
   using RealScalar = typename NumTraits<ComplexScalar>::Real;
-  using ComplexMatrix = Matrix<ComplexScalar, Dynamic, Dynamic>;
+  // Column-major, so that a row is the strided case.
+  using ComplexMatrix = Matrix<ComplexScalar, Dynamic, Dynamic, ColMajor>;
   using RealRowVector = Matrix<RealScalar, 1, Dynamic>;
   const ComplexMatrix a = ComplexMatrix::Random(6, 8);
   VERIFY((int(internal::traits<std::decay_t<decltype(a.row(2).realView())>>::Flags) & DirectAccessBit) == 0);
@@ -449,7 +450,8 @@ void test_realview_coeff_ref_availability() {
   static_assert(std::is_same<decltype(std::declval<StdView&>().coeffRef(Index(0))), double&>::value, "writable");
 
   using Custom = reordered_complex::Complex;
-  using CustomMatrix = Matrix<Custom, Dynamic, Dynamic>;
+  // Column-major: the coefficients checked below are indexed by row.
+  using CustomMatrix = Matrix<Custom, Dynamic, Dynamic, ColMajor>;
   using CustomView = decltype(std::declval<CustomMatrix&>().realView());
   using ConstCustomView = decltype(std::declval<const CustomMatrix&>().realView());
   static_assert(!has_coeff_ref<CustomView>::value, "custom, non-const");

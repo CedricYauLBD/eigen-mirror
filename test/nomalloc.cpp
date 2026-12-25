@@ -243,7 +243,9 @@ void selfadjoint_direct_operands_no_malloc() {
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   Eigen::internal::set_is_malloc_allowed(true);
-  Mat m = Mat::Random(9, 9), a = Mat::Random(9, 9);
+  // A rank-2 update of a row-major matrix conjugates complex vectors into temporaries.
+  Matrix<Scalar, Dynamic, Dynamic, ColMajor> m = Matrix<Scalar, Dynamic, Dynamic, ColMajor>::Random(9, 9);
+  Mat a = Mat::Random(9, 9);
   Vec u = Vec::Random(9), v = Vec::Random(9), y = Vec::Zero(9);
   Eigen::internal::set_is_malloc_allowed(false);
   m.template selfadjointView<Lower>().rankUpdate(u, v, Scalar(0.5));
