@@ -228,8 +228,9 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjoi
     // Only need to conjugate if complex and the condition triggers
     NeedConjU = (int(IsRowMajor) ^ int(UBlasTraits::NeedToConjugate)) && NumTraits<Scalar>::IsComplex,
     NeedConjV = (int(IsRowMajor) ^ int(VBlasTraits::NeedToConjugate)) && NumTraits<Scalar>::IsComplex,
-    UseUDirectly = ActualUType_::InnerStrideAtCompileTime == 1 && !NeedConjU,
-    UseVDirectly = ActualVType_::InnerStrideAtCompileTime == 1 && !NeedConjV
+    // The coefficients of a vector at run time only, such as one column of a row-major matrix, need not be contiguous.
+    UseUDirectly = ActualUType_::IsVectorAtCompileTime && ActualUType_::InnerStrideAtCompileTime == 1 && !NeedConjU,
+    UseVDirectly = ActualVType_::IsVectorAtCompileTime && ActualVType_::InnerStrideAtCompileTime == 1 && !NeedConjV
   };
 
   EIGEN_IF_CONSTEXPR (IsRowMajor) {
