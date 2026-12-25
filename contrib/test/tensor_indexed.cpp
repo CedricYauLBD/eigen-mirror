@@ -1159,6 +1159,22 @@ static void test_scaled_number_operand() {
   verify_indexed(r, Tensor1((2.f * ab) * c));
 }
 
+// Dimensions given as an array, which reshape and slice keep as such.
+template <int DataLayout>
+static void test_array_dimensions() {
+  using Tensor2 = Tensor<float, 2, DataLayout>;
+  const Tensor2 a = random_tensor<Tensor2>(6, 4);
+  const Eigen::array<Index, 2> shape{{8, 3}}, flipped{{4, 6}}, start{{1, 1}}, size{{4, 3}}, swap{{1, 0}};
+  Tensor2 r(3, 8), s(3, 4), own = a;
+  r(j, i) = a.reshape(shape)(i, j);
+  verify_indexed(r, a.reshape(shape).shuffle(swap));
+  s(j, i) = a.slice(start, size)(i, j);
+  verify_indexed(s, a.slice(start, size).shuffle(swap));
+  // A reshape shares the memory of its argument.
+  own(j, i) = own.reshape(flipped)(i, j);
+  verify_indexed(own, a.reshape(flipped).shuffle(swap));
+}
+
 // a(i,j) * b(i,j) alone is a scalar, so the product compiles only in the parentheses given.
 template <int DataLayout>
 static void test_scaled_parentheses() {
@@ -1345,6 +1361,8 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16((test_full_contraction_operand<std::complex<float>, RowMajor>()));
   CALL_SUBTEST_16(test_scaled_number_operand<ColMajor>());
   CALL_SUBTEST_16(test_scaled_number_operand<RowMajor>());
+  CALL_SUBTEST_16(test_array_dimensions<ColMajor>());
+  CALL_SUBTEST_16(test_array_dimensions<RowMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
