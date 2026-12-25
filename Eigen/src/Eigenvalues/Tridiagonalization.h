@@ -536,11 +536,11 @@ void tridiagonalization_form_q_blocked(MatrixType& mat, const CoeffVectorType& h
       HouseholderSequence<Block<MatrixType, Dynamic, Dynamic>, Block<const CoeffVectorType, Dynamic, 1>>;
   // Reflectors shorter than this are applied one at a time.
   constexpr Index kMinSize = 64;
-  const Index n = mat.rows();
-  const Index blockSize = block_householder_width_on_the_left<Scalar>(n);
+  Index n = mat.rows();
+  Index blockSize = block_householder_width_on_the_left<Scalar>(n);
   Index k = numext::maxi<Index>(0, n - kMinSize);
   {
-    const Index size = n - k;
+    Index size = n - k;
     auto corner = mat.block(k, k, size, size);
     HouseholderSequenceType(corner, hCoeffs.template block<Dynamic, 1>(k, 0, size - 1, 1))
         .setLength(size - 1)
@@ -549,10 +549,10 @@ void tridiagonalization_form_q_blocked(MatrixType& mat, const CoeffVectorType& h
   }
   Matrix<Scalar, Dynamic, Dynamic> vectors(n - 1, numext::mini(blockSize, k));
   while (k > 0) {
-    const Index bs = numext::mini(blockSize, k);
+    Index bs = numext::mini(blockSize, k);
     k -= bs;
     // Reflector j starts at row j + 1.
-    const Index size = n - k - 1;
+    Index size = n - k - 1;
     auto v = vectors.block(0, 0, size, bs);
     v = mat.block(k + 1, k, size, bs);
     mat.block(k, k, bs, n - k).setZero();
@@ -658,7 +658,7 @@ struct tridiagonalization_inplace_selector {
 #if !defined(EIGEN_GPU_COMPILE_PHASE)
       EIGEN_IF_CONSTEXPR (MatrixType::RowsAtCompileTime == Dynamic || MatrixType::ColsAtCompileTime == Dynamic) {
         if (mat.rows() >= kTridiagonalizationMinBlockedSize) {
-          tridiagonalization_form_q_blocked(mat, hCoeffs.conjugate().eval(), workspace);
+          tridiagonalization_form_q_blocked(mat, hCoeffs.conjugate(), workspace);
           return;
         }
       }

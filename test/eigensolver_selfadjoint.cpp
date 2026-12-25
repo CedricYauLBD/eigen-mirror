@@ -1975,6 +1975,26 @@ void selfadjointeigensolver_batched() {
   }
 }
 
+// Q replaces a full matrix, whose upper triangle the reduction does not touch.
+template <typename MatrixType>
+void tridiagonalization_full_matrix() {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  for (Index n : {95, 96, 97, 161}) {
+    MatrixType r = MatrixType::Random(n, n), a = r + r.adjoint(), q = a;
+    Matrix<RealScalar, Dynamic, 1> diag(n), subdiag(n - 1);
+    Matrix<Scalar, Dynamic, 1> hCoeffs(n - 1), workspace(n);
+    internal::tridiagonalization_inplace(q, diag, subdiag, hCoeffs, workspace, true);
+    MatrixType t = MatrixType::Zero(n, n);
+    t.diagonal() = diag.template cast<Scalar>();
+    t.template diagonal<1>() = subdiag.template cast<Scalar>();
+    t.template diagonal<-1>() = subdiag.template cast<Scalar>();
+    RealScalar tol = RealScalar(8 * n) * NumTraits<RealScalar>::epsilon();
+    VERIFY(q.isUnitary(tol));
+    VERIFY((q * t * q.adjoint() - a).norm() <= tol * a.norm());
+  }
+}
+
 // A matrix of bounded size does not allocate, so its rotations are not batched.
 template <int>
 void selfadjointeigensolver_bounded_no_malloc() {
@@ -2149,7 +2169,9 @@ EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
     CALL_SUBTEST_24(rotation_sweeps<MatrixXcd>());
     CALL_SUBTEST_24(selfadjointeigensolver_batched<MatrixXd>());
     CALL_SUBTEST_24(selfadjointeigensolver_bounded_no_malloc<0>());
+    CALL_SUBTEST_24(tridiagonalization_full_matrix<MatrixXd>());
     CALL_SUBTEST_25(rotation_sweeps<MatrixXcf>());
+    CALL_SUBTEST_25(tridiagonalization_full_matrix<MatrixXcf>());
     CALL_SUBTEST_25(selfadjointeigensolver_batched<MatrixXf>());
     CALL_SUBTEST_25((selfadjointeigensolver_batched<Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>>()));
   }
