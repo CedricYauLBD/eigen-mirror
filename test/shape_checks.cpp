@@ -83,6 +83,28 @@ void rank_update_of_1x1_by_row_vector() {
   VERIFY_RAISES_ASSERT(updated.template selfadjointView<Lower>().rankUpdate(u.transpose()));
 }
 
+void rank_2_update_shape_checks() {
+  MatrixXd updated = MatrixXd::Zero(4, 4);
+  const VectorXd u = VectorXd::LinSpaced(4, 1, 4), v = VectorXd::LinSpaced(4, 2, 8), longer = VectorXd::Ones(5);
+  updated.selfadjointView<Lower>().rankUpdate(u, v);
+  VERIFY_IS_EQUAL(MatrixXd(updated.selfadjointView<Lower>()), (u * v.transpose() + v * u.transpose()).eval());
+  // square has as many coefficients as a valid vector.
+  const MatrixXd tall = MatrixXd::Ones(4, 3), square = MatrixXd::Ones(2, 2);
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Lower>().rankUpdate(tall, tall));
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Lower>().rankUpdate(tall, v));
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Upper>().rankUpdate(u, tall));
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Upper>().rankUpdate(square, v));
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Lower>().rankUpdate(u, longer));
+  VERIFY_RAISES_ASSERT(updated.selfadjointView<Lower>().rankUpdate(u.head(3), v));
+#ifdef EIGEN_NO_STATIC_ASSERT
+  Matrix4d fixed = Matrix4d::Zero();
+  const Vector3d fixed_short = Vector3d::Ones();
+  const Matrix2d fixed_square = Matrix2d::Ones();
+  VERIFY_RAISES_ASSERT(fixed.selfadjointView<Lower>().rankUpdate(fixed_short, v));
+  VERIFY_RAISES_ASSERT(fixed.selfadjointView<Lower>().rankUpdate(u, fixed_square));
+#endif
+}
+
 void product_coefficient_shape_checks() {
   Matrix2d a = Matrix2d::Identity(), b = Matrix2d::Constant(2);
   VERIFY_IS_EQUAL(a.lazyProduct(b).coeff(0, 1), 2);
@@ -119,6 +141,7 @@ void product_shape_checks() {
   rank_update_of_1x1_by_row_vector<double, Dynamic>();
   rank_update_of_1x1_by_row_vector<std::complex<float>, Dynamic>();
   rank_update_of_1x1_by_row_vector<double, 1>();
+  rank_2_update_shape_checks();
   ShapeProbe<2, 2> a, b;
   const auto product = a * b;
   EIGEN_UNUSED_VARIABLE(product);

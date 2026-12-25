@@ -195,6 +195,10 @@ template <typename MatrixType, unsigned int UpLo>
 template <typename DerivedU, typename DerivedV>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE SelfAdjointView<MatrixType, UpLo>& SelfAdjointView<MatrixType, UpLo>::rankUpdate(
     const MatrixBase<DerivedU>& u, const MatrixBase<DerivedV>& v, const Scalar& alpha) {
+  EIGEN_INTERNAL_ASSERT_VECTOR(u);
+  EIGEN_INTERNAL_ASSERT_VECTOR(v);
+  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(u, *this);
+  EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(v, *this);
   if (internal::is_identically_zero(alpha)) return *this;
   using UBlasTraits = internal::blas_traits<DerivedU>;
   using VBlasTraits = internal::blas_traits<DerivedV>;
