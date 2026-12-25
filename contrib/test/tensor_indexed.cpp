@@ -1041,7 +1041,7 @@ static void test_product_index_type() {
   verify_indexed(r_long, expected);
 }
 
-// ColMajor with the real factors first: contract() compiles a real by complex product in that order only.
+// Real and complex factors in a chain, and a complex number scaling a real by complex product.
 void test_product_mixed_scalars() {
   using P = IndexPair<int>;
   using Real2 = Tensor<float, 2>;
@@ -1064,7 +1064,7 @@ void test_product_mixed_scalars() {
   verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * v), P(1, 0)));
 }
 
-// contract() compiles a real by complex product in one order only, which depends on the layout.
+// A real and a complex factor in either order.
 template <int DataLayout>
 static void test_product_mixed_order() {
   using P = IndexPair<int>;
