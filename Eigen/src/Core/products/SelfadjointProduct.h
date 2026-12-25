@@ -37,8 +37,8 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
     for (; j + 1 < size; j += 2) {
       Scalar s0 = alpha * cjy(vecY[j]);
       Scalar s1 = alpha * cjy(vecY[j + 1]);
-      Packet ps0 = internal::pset1<Packet>(s0);
-      Packet ps1 = internal::pset1<Packet>(s1);
+      Packet ps0 = internal::pset1_computed<Packet>(s0);
+      Packet ps1 = internal::pset1_computed<Packet>(s1);
 
       EIGEN_IF_CONSTEXPR (UpLo == Lower) {
         Scalar* EIGEN_RESTRICT col0 = mat + stride * j + j;
@@ -106,7 +106,7 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
     // Handle last column if size is odd
     if (j < size) {
       Scalar s = alpha * cjy(vecY[j]);
-      Packet ps = internal::pset1<Packet>(s);
+      Packet ps = internal::pset1_computed<Packet>(s);
       Index start = UpLo == Lower ? j : 0;
       Index len = UpLo == Lower ? size - j : j + 1;
       Scalar* EIGEN_RESTRICT dst = mat + stride * j + start;
