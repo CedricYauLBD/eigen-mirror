@@ -1201,7 +1201,8 @@ static void test_contraction_with_full_queues(Index m, Index k, Index n) {
   const int num_threads = 4;
   Eigen::Notification release;
   Eigen::Barrier blocked(num_threads);
-  PoolDevice pool(num_threads);
+  TestAllocator test_allocator;
+  PoolDevice pool(num_threads, &test_allocator);
   // Block the workers and fill their queues, so that every task of the contraction runs inside Schedule().
   for (int i = 0; i < num_threads; ++i) {
     pool.pool.Schedule([&]() {
@@ -1218,6 +1219,12 @@ static void test_contraction_with_full_queues(Index m, Index k, Index n) {
   pool.assign<Async>(result, left.contract(right, dims));
   release.Notify();
 
+  // A thread-local block can be overwritten only in ContractionPath::ThreadLocalPack, identified by its two
+  // allocations, and with more than one k slice. The slices then also share global packed blocks of the sharded
+  // operand, which are much larger than the thread-local ones.
+  VERIFY_IS_EQUAL(test_allocator.alloc_count(), 2);
+  const size_t sharded_bytes = static_cast<size_t>(k) * static_cast<size_t>(numext::maxi(m, n)) * sizeof(float);
+  VERIFY(test_allocator.alloc_bytes() > sharded_bytes / 4);
   for (Index i = 0; i < result.size(); ++i) VERIFY_IS_EQUAL(result.data()[i], expected.data()[i]);
 }
 
