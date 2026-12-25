@@ -126,7 +126,7 @@ struct triangular_view_read<View, true> {
   // A real factor scales the two parts of a coefficient separately, as the coefficient-wise -A and r * A do: the
   // complex product would turn an infinite part into NaN through 0 * inf, and -A would not be an exact negation.
   EIGEN_DEVICE_FUNC Scalar apply(const Scalar& value) const {
-    if (numext::imag(factor) == RealScalar(0)) return numext::real(factor) * value;
+    if (numext::imag(factor) == RealScalar(0)) return internal::mul(numext::real(factor), value);
     return factor * value;
   }
   EIGEN_DEVICE_FUNC void assignCoeff(Scalar& dst, const Scalar& src) const { dst = apply(src); }
@@ -1248,8 +1248,14 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXp
   Kernel kernel(dstEvaluator, srcEvaluator, func, dst.const_cast_derived());
 
   constexpr bool unroll = triangular_assignment_unrolls<DstEvaluatorType, SrcEvaluatorType>::value;
-  triangular_assignment_loop<Kernel, Mode, unroll ? int(DstXprType::SizeAtCompileTime) : Dynamic, SetOpposite>::run(
-      kernel);
+  using Loop =
+      triangular_assignment_loop<Kernel, Mode, unroll ? int(DstXprType::SizeAtCompileTime) : Dynamic, SetOpposite>;
+#if EIGEN_GCC15_FMADDSUB_BUG
+  EIGEN_IF_CONSTEXPR (Kernel::AffectedByGcc15Bug)
+    gcc15_run_without_slp<Loop>(kernel);
+  else
+#endif
+    Loop::run(kernel);
 }
 
 template <int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType>

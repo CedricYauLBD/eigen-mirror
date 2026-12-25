@@ -112,28 +112,8 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
       m_is_identity &= axis == i;
     }
 
-    EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-      m_unshuffledInputStrides[0] = 1;
-      m_outputStrides[0] = 1;
-
-      for (std::size_t i = 1; i < NumDims; ++i) {
-        m_unshuffledInputStrides[i] = m_unshuffledInputStrides[i - 1] * input_dims[i - 1];
-        m_outputStrides[i] = m_outputStrides[i - 1] * m_dimensions[i - 1];
-        m_fastOutputStrides[i] =
-            internal::TensorIntDivisor<Index>(m_outputStrides[i] > 0 ? m_outputStrides[i] : Index(1));
-      }
-    } else {
-      m_unshuffledInputStrides[NumDims - 1] = 1;
-      m_outputStrides[NumDims - 1] = 1;
-      for (std::size_t i = NumDims; i > 1;) {
-        --i;
-        m_unshuffledInputStrides[i - 1] = m_unshuffledInputStrides[i] * input_dims[i];
-        m_outputStrides[i - 1] = m_outputStrides[i] * m_dimensions[i];
-        m_fastOutputStrides[i - 1] =
-            internal::TensorIntDivisor<Index>(m_outputStrides[i - 1] > 0 ? m_outputStrides[i - 1] : Index(1));
-      }
-    }
-
+    m_unshuffledInputStrides = internal::strides_impl<Layout, Index, NumDims>(input_dims);
+    m_outputStrides = internal::strides<Layout>(m_dimensions, m_fastOutputStrides);
     for (std::size_t i = 0; i < NumDims; ++i) {
       m_inputStrides[i] = m_unshuffledInputStrides[static_cast<std::size_t>(m_shuffle[i])];
     }
@@ -141,15 +121,62 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
 
-  EIGEN_STRONG_INLINE bool evalSubExprsIfNeeded(EvaluatorPointerType /*data*/) {
+  EIGEN_STRONG_INLINE bool evalSubExprsIfNeeded(EvaluatorPointerType data) {
     m_impl.evalSubExprsIfNeeded(nullptr);
+#if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
+    EIGEN_IF_CONSTEXPR (internal::is_cpu_shuffle_device<Device>::value) {
+      if (data != nullptr) {
+        const ScalarNoConst* src = m_impl.data();
+        ScalarNoConst* dst = const_cast<ScalarNoConst*>(data);
+        if (src != nullptr) {
+          const Index total_size = m_dimensions.TotalSize();
+          if (total_size == 0) return false;
+          if (m_is_identity && src == dst) return false;
+          if (!internal::transpose_buffers_overlap(dst, src, static_cast<size_t>(total_size) * sizeof(ScalarNoConst))) {
+            EIGEN_TRY {
+              internal::TensorTransposeExecutor<ScalarNoConst, NumDims, Index, Device>::run(
+                  m_device, m_impl.dimensions(), m_shuffle, Layout, src, dst);
+              return false;
+            }
+            EIGEN_CATCH(...) {
+              m_impl.cleanup();
+              EIGEN_THROW;
+            }
+          }
+        }
+      }
+    }
+#endif
     return true;
   }
 
 #ifdef EIGEN_USE_THREADS
   template <typename EvalSubExprsCallback>
-  EIGEN_STRONG_INLINE void evalSubExprsIfNeededAsync(EvaluatorPointerType, EvalSubExprsCallback done) {
-    m_impl.evalSubExprsIfNeededAsync(nullptr, [done](bool) { done(true); });
+  EIGEN_STRONG_INLINE void evalSubExprsIfNeededAsync(EvaluatorPointerType data, EvalSubExprsCallback done) {
+    m_impl.evalSubExprsIfNeededAsync(nullptr, [this, data, done](bool) {
+#if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
+      EIGEN_IF_CONSTEXPR (internal::is_cpu_shuffle_device<Device>::value) {
+        if (data != nullptr) {
+          const ScalarNoConst* src = m_impl.data();
+          ScalarNoConst* dst = const_cast<ScalarNoConst*>(data);
+          if (src != nullptr) {
+            const Index total_size = m_dimensions.TotalSize();
+            if (total_size == 0 || (m_is_identity && src == dst)) {
+              done(false);
+              return;
+            }
+            if (!internal::transpose_buffers_overlap(dst, src,
+                                                     static_cast<size_t>(total_size) * sizeof(ScalarNoConst))) {
+              internal::TensorTransposeExecutor<ScalarNoConst, NumDims, Index, Device>::runAsync(
+                  m_device, m_impl.dimensions(), m_shuffle, Layout, src, dst, [done]() { done(false); });
+              return;
+            }
+          }
+        }
+      }
+#endif
+      done(true);
+    });
   }
 #endif  // EIGEN_USE_THREADS
 

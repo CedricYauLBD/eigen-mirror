@@ -714,10 +714,6 @@ EIGEN_STRONG_INLINE Packet16i cat256i(const Packet8i& a, const Packet8i& b) {
 }
 #endif
 
-// Helper function for bit packing snippet of low precision comparison.
-// It packs the flags from 32x16 to 16x16.
-EIGEN_STRONG_INLINE __m256i Pack32To16(const Packet16f& rf) { return _mm512_cvtepi32_epi16(_mm512_castps_si512(rf)); }
-
 template <>
 EIGEN_STRONG_INLINE Packet16f pisnan(const Packet16f& a) {
   __mmask16 mask = _mm512_cmp_ps_mask(a, a, _CMP_UNORD_Q);
@@ -1244,6 +1240,18 @@ EIGEN_DEVICE_FUNC inline Packet8d pgather<double, Packet8d>(const Packet8d& src,
   return _mm512_mask_i32gather_pd(src, mask, indices, from, 8);
 }
 
+// A gather merges into its destination register, so it depends on the register's previous value even when all lanes are
+// loaded. GCC does not break this dependency, and it discards an explicit zero source when it can see that the mask is
+// full: a gather can then wait for the result computed from the previous packet. Hiding the mask keeps the zero source.
+template <typename Mask>
+EIGEN_STRONG_INLINE Mask avx512_full_gather_mask() {
+  int mask = -1;
+#if EIGEN_COMP_GNUC_STRICT || (EIGEN_COMP_MINGW && !EIGEN_COMP_CLANG)
+  EIGEN_OPTIMIZATION_BARRIER(mask)
+#endif
+  return static_cast<Mask>(mask);
+}
+
 template <>
 EIGEN_DEVICE_FUNC inline Packet16f pgather<float, Packet16f>(const float* from, Index stride) {
   if (stride == 2) {
@@ -1258,7 +1266,7 @@ EIGEN_DEVICE_FUNC inline Packet16f pgather<float, Packet16f>(const float* from, 
   Packet16i stride_multiplier = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
   Packet16i indices = _mm512_mullo_epi32(stride_vector, stride_multiplier);
 
-  return _mm512_i32gather_ps(indices, from, 4);
+  return _mm512_mask_i32gather_ps(_mm512_setzero_ps(), avx512_full_gather_mask<__mmask16>(), indices, from, 4);
 }
 template <>
 EIGEN_DEVICE_FUNC inline Packet8d pgather<double, Packet8d>(const double* from, Index stride) {
@@ -1273,7 +1281,7 @@ EIGEN_DEVICE_FUNC inline Packet8d pgather<double, Packet8d>(const double* from, 
   Packet8i stride_multiplier = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
   Packet8i indices = _mm256_mullo_epi32(stride_vector, stride_multiplier);
 
-  return _mm512_i32gather_pd(indices, from, 8);
+  return _mm512_mask_i32gather_pd(_mm512_setzero_pd(), avx512_full_gather_mask<__mmask8>(), indices, from, 8);
 }
 template <>
 EIGEN_DEVICE_FUNC inline Packet8l pgather<int64_t, Packet8l>(const int64_t* from, Index stride) {
@@ -1282,7 +1290,7 @@ EIGEN_DEVICE_FUNC inline Packet8l pgather<int64_t, Packet8l>(const int64_t* from
   Packet8i stride_multiplier = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
   Packet8i indices = _mm256_mullo_epi32(stride_vector, stride_multiplier);
 
-  return _mm512_i32gather_epi64(indices, from, 8);
+  return _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), avx512_full_gather_mask<__mmask8>(), indices, from, 8);
 }
 template <>
 EIGEN_DEVICE_FUNC inline Packet16i pgather<int, Packet16i>(const int* from, Index stride) {
@@ -1290,7 +1298,7 @@ EIGEN_DEVICE_FUNC inline Packet16i pgather<int, Packet16i>(const int* from, Inde
   Packet16i stride_vector = _mm512_set1_epi32(convert_index<int>(stride));
   Packet16i stride_multiplier = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
   Packet16i indices = _mm512_mullo_epi32(stride_vector, stride_multiplier);
-  return _mm512_i32gather_epi32(indices, from, 4);
+  return _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), avx512_full_gather_mask<__mmask16>(), indices, from, 4);
 }
 
 template <typename Scalar, typename Packet>
@@ -2121,6 +2129,20 @@ EIGEN_DEVICE_FUNC inline void ptranspose(PacketBlock<Packet16i, 4>& kernel) {
   PACK_OUTPUT_I32_2(kernel.packet, tmp.packet, 3, 1);
 }
 
+// The 256-bit forms of the helpers in arch/AVX/PacketMath.h that compare half and bfloat16 as integers.
+EIGEN_STRONG_INLINE __m256i pmaptosigned(const __m256i& a) {
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  return _mm256_sign_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), a);
+}
+
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m256i pisordered_helper(const __m256i& a, const __m256i& b) {
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  __m256i abs_a = _mm256_and_si256(a, _mm256_set1_epi16(kAbsMask));
+  __m256i abs_b = _mm256_and_si256(b, _mm256_set1_epi16(kAbsMask));
+  return _mm256_cmpgt_epi16(_mm256_set1_epi16(kInf + 1), _mm256_max_epu16(abs_a, abs_b));
+}
+
 // Packet math for Eigen::half
 #ifndef EIGEN_VECTORIZE_AVX512FP16
 template <>
@@ -2263,25 +2285,44 @@ EIGEN_STRONG_INLINE Packet16h ptrunc<Packet16h>(const Packet16h& a) {
 }
 
 template <>
+EIGEN_STRONG_INLINE Packet16h pisnan<Packet16h>(const Packet16h& a) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  return _mm256_cmpgt_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), _mm256_set1_epi16(kInf));
+}
+
+EIGEN_STRONG_INLINE Packet16h pisordered(const Packet16h& a, const Packet16h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return pisordered_helper<kInf>(a, b);
+}
+
+template <>
 EIGEN_STRONG_INLINE Packet16h pcmp_eq(const Packet16h& a, const Packet16h& b) {
-  Packet16f af = half2float(a);
-  Packet16f bf = half2float(b);
-  return Pack32To16(pcmp_eq(af, bf));
+  // a == b implies |a| == |b|, so checking either operand for NaN suffices.
+  // Callers put constants on the right, where the check folds away.
+  __m256i isEqual = _mm256_cmpeq_epi16(pmaptosigned(a), pmaptosigned(b));
+  return _mm256_andnot_si256(pisnan(b), isEqual);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pcmp_le(const Packet16h& a, const Packet16h& b) {
-  return Pack32To16(pcmp_le(half2float(a), half2float(b)));
+  __m256i isOrdered = pisordered(a, b);
+  __m256i isGreater = _mm256_cmpgt_epi16(pmaptosigned(a), pmaptosigned(b));
+  return _mm256_andnot_si256(isGreater, isOrdered);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pcmp_lt(const Packet16h& a, const Packet16h& b) {
-  return Pack32To16(pcmp_lt(half2float(a), half2float(b)));
+  __m256i isOrdered = pisordered(a, b);
+  __m256i isLess = _mm256_cmpgt_epi16(pmaptosigned(b), pmaptosigned(a));
+  return _mm256_and_si256(isOrdered, isLess);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pcmp_lt_or_nan(const Packet16h& a, const Packet16h& b) {
-  return Pack32To16(pcmp_lt_or_nan(half2float(a), half2float(b)));
+  __m256i isUnordered = por(pisnan(a), pisnan(b));
+  __m256i isLess = _mm256_cmpgt_epi16(pmaptosigned(b), pmaptosigned(a));
+  return _mm256_or_si256(isUnordered, isLess);
 }
 
 template <>
@@ -2755,23 +2796,44 @@ EIGEN_STRONG_INLINE Packet16bf ptrunc<Packet16bf>(const Packet16bf& a) {
 }
 
 template <>
+EIGEN_STRONG_INLINE Packet16bf pisnan<Packet16bf>(const Packet16bf& a) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  return _mm256_cmpgt_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), _mm256_set1_epi16(kInf));
+}
+
+EIGEN_STRONG_INLINE Packet16bf pisordered(const Packet16bf& a, const Packet16bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return pisordered_helper<kInf>(a, b);
+}
+
+template <>
 EIGEN_STRONG_INLINE Packet16bf pcmp_eq(const Packet16bf& a, const Packet16bf& b) {
-  return Pack32To16(pcmp_eq(Bf16ToF32(a), Bf16ToF32(b)));
+  // a == b implies |a| == |b|, so checking either operand for NaN suffices.
+  // Callers put constants on the right, where the check folds away.
+  __m256i isEqual = _mm256_cmpeq_epi16(pmaptosigned(a), pmaptosigned(b));
+  return _mm256_andnot_si256(pisnan(b), isEqual);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pcmp_le(const Packet16bf& a, const Packet16bf& b) {
-  return Pack32To16(pcmp_le(Bf16ToF32(a), Bf16ToF32(b)));
+  __m256i isOrdered = pisordered(a, b);
+  __m256i isGreater = _mm256_cmpgt_epi16(pmaptosigned(a), pmaptosigned(b));
+  return _mm256_andnot_si256(isGreater, isOrdered);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pcmp_lt(const Packet16bf& a, const Packet16bf& b) {
-  return Pack32To16(pcmp_lt(Bf16ToF32(a), Bf16ToF32(b)));
+  __m256i isOrdered = pisordered(a, b);
+  __m256i isLess = _mm256_cmpgt_epi16(pmaptosigned(b), pmaptosigned(a));
+  return _mm256_and_si256(isOrdered, isLess);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pcmp_lt_or_nan(const Packet16bf& a, const Packet16bf& b) {
-  return Pack32To16(pcmp_lt_or_nan(Bf16ToF32(a), Bf16ToF32(b)));
+  __m256i isUnordered = por(pisnan(a), pisnan(b));
+  __m256i isLess = _mm256_cmpgt_epi16(pmaptosigned(b), pmaptosigned(a));
+  return _mm256_or_si256(isUnordered, isLess);
 }
 
 // Classify on the raw bits, as the scalar isinf/isnan/isfinite do: |a| ==, >, < 0x7f80.
@@ -2780,13 +2842,6 @@ EIGEN_STRONG_INLINE Packet16bf pisinf<Packet16bf>(const Packet16bf& a) {
   constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
   constexpr uint16_t kAbsMask = (1 << 15) - 1;
   return _mm256_cmpeq_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), _mm256_set1_epi16(kInf));
-}
-
-template <>
-EIGEN_STRONG_INLINE Packet16bf pisnan<Packet16bf>(const Packet16bf& a) {
-  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
-  constexpr uint16_t kAbsMask = (1 << 15) - 1;
-  return _mm256_cmpgt_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), _mm256_set1_epi16(kInf));
 }
 
 // Compare encoded lanes: widening bf16 subnormals to float loses them under DAZ/FZ.

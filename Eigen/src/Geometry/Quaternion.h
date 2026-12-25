@@ -421,6 +421,8 @@ template <typename Scalar_, int Options_>
 struct traits<Map<Quaternion<Scalar_>, Options_> >
     : traits<Quaternion<Scalar_, (int(Options_) & Aligned) == Aligned ? AutoAlign : DontAlign> > {
   using Coefficients = Map<Matrix<Scalar_, 4, 1>, Options_>;
+  // The alignment the Map promises, not that of the plain quaternion the other traits come from.
+  static constexpr int Alignment = traits<Coefficients>::Alignment;
 };
 }  // namespace internal
 
@@ -430,6 +432,7 @@ struct traits<Map<const Quaternion<Scalar_>, Options_> >
     : traits<Quaternion<Scalar_, (int(Options_) & Aligned) == Aligned ? AutoAlign : DontAlign> > {
   using Coefficients = Map<const Matrix<Scalar_, 4, 1>, Options_>;
   using TraitsBase = traits<Quaternion<Scalar_, (int(Options_) & Aligned) == Aligned ? AutoAlign : DontAlign>>;
+  static constexpr int Alignment = traits<Coefficients>::Alignment;
   enum { Flags = TraitsBase::Flags & ~LvalueBit };
 };
 }  // namespace internal
@@ -983,11 +986,14 @@ struct quaternionbase_assign_impl<Other, 3, 3> {
 
   template <bool Normalize>
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Scalar compute_scale(Scalar& t) {
-    if (!Normalize) return Scalar(1);
-    t = numext::sqrt(t);
-    Scalar s = Scalar(0.5) / t;
-    t *= Scalar(0.5);
-    return s;
+    EIGEN_IF_CONSTEXPR (!Normalize) {
+      return Scalar(1);
+    } else {
+      t = numext::sqrt(t);
+      Scalar s = Scalar(0.5) / t;
+      t *= Scalar(0.5);
+      return s;
+    }
   }
 
   template <int AxisI, int AxisJ, int AxisK, bool Normalize, class Derived, class Mat>

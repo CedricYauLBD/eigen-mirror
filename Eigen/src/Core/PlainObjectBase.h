@@ -60,13 +60,20 @@ template <typename Scalar, typename OtherDerived>
 struct is_valid_dense_conversion<Scalar, ReturnByValue<OtherDerived>, true> : std::true_type {};
 
 // Storage sizes are products of nonnegative dimensions and must fit Index before allocation.
+// Signals overflow via throw_std_bad_alloc() and returns Index(0) on device passes where that call returns.
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr Index checked_matrix_size(Index rows, Index cols) {
 #if EIGEN_HAS_BUILTIN(__builtin_mul_overflow) && !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__)
   Index size = 0;
-  if (__builtin_mul_overflow(rows, cols, &size)) throw_std_bad_alloc();
+  if (__builtin_mul_overflow(rows, cols, &size)) {
+    throw_std_bad_alloc();
+    return Index(0);
+  }
   return size;
 #else
-  if (cols > 0 && rows > NumTraits<Index>::highest() / cols) throw_std_bad_alloc();
+  if (cols > 0 && rows > NumTraits<Index>::highest() / cols) {
+    throw_std_bad_alloc();
+    return Index(0);
+  }
   return rows * cols;
 #endif
 }
@@ -482,11 +489,15 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
                                                         const Scalar& a3, const ArgTypes&... args) {
     EIGEN_STATIC_ASSERT_VECTOR_SPECIFIC_SIZE(PlainObjectBase, sizeof...(args) + 4);
     m_storage.data()[0] = a0;
+    EIGEN_GCC15_ISOLATE_COEFF(m_storage.data()[0]);
     m_storage.data()[1] = a1;
+    EIGEN_GCC15_ISOLATE_COEFF(m_storage.data()[1]);
     m_storage.data()[2] = a2;
+    EIGEN_GCC15_ISOLATE_COEFF(m_storage.data()[2]);
     m_storage.data()[3] = a3;
     Index i = 4;
-    auto x = {(m_storage.data()[i++] = static_cast<AssignmentArg<ArgTypes>>(args), 0)...};
+    auto x = {(EIGEN_GCC15_ISOLATE_COEFF(m_storage.data()[i - 1]),
+               m_storage.data()[i++] = static_cast<AssignmentArg<ArgTypes>>(args), 0)...};
     static_cast<void>(x);
   }
 
@@ -804,6 +815,7 @@ class PlainObjectBase : public internal::dense_xpr_base<Derived>::type {
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void _init2(const T0& val0, const T1& val1) {
     EIGEN_STATIC_ASSERT_VECTOR_SPECIFIC_SIZE(PlainObjectBase, 2)
     m_storage.data()[0] = Scalar(static_cast<ScalarArg<T0>>(val0));
+    EIGEN_GCC15_ISOLATE_COEFF(m_storage.data()[0]);
     m_storage.data()[1] = Scalar(static_cast<ScalarArg<T1>>(val1));
   }
 

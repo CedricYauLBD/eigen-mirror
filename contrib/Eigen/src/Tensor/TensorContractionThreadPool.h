@@ -19,6 +19,31 @@
 
 namespace Eigen {
 
+namespace internal {
+// Opt-in hook for synchronous, non-empty (m, n, k > 0) ThreadPoolDevice contractions, run before blocking, sharding,
+// or sequential/GEMV paths. A TensorContractionKernel with static constexpr bool HasDirectEval = true must define
+// static bool evalDirect(device, lhs, rhs, output, output_kernel, params, m, n, k), templated on OutputKernel (and
+// Device if compiled without EIGEN_USE_THREADS). The mappers and m, n, k are in evaluation order: for RowMajor the
+// operands are already swapped. The output holds arbitrary values on entry. To handle the contraction, overwrite the
+// whole output, apply output_kernel and return true. To decline it, return false without applying output_kernel; the
+// evaluator overwrites partial writes. Join spawned tasks before returning or throwing.
+template <typename Kernel, typename = void>
+struct TensorContractionKernelDirectEval : std::false_type {
+  template <typename... Args>
+  static EIGEN_ALWAYS_INLINE bool run(Args&&...) {
+    return false;
+  }
+};
+
+template <typename Kernel>
+struct TensorContractionKernelDirectEval<Kernel, std::enable_if_t<Kernel::HasDirectEval>> : std::true_type {
+  template <typename... Args>
+  static EIGEN_ALWAYS_INLINE bool run(Args&&... args) {
+    return Kernel::evalDirect(std::forward<Args>(args)...);
+  }
+};
+}  // namespace internal
+
 template <typename Indices, typename LeftArgType, typename RightArgType, typename OutputKernelType>
 struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgType, OutputKernelType>,
                        ThreadPoolDevice>
@@ -119,6 +144,28 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
           this->m_lhs_inner_dim_contiguous, this->m_rhs_inner_dim_contiguous, this->m_rhs_inner_dim_reordered);
       EIGEN_IF_CONSTEXPR (!IsEvalInSyncMode) done();
       return;
+    }
+
+    EIGEN_IF_CONSTEXPR (IsEvalInSyncMode) {
+      bool handled = false;
+      dispatchContraction(
+          [&](auto lhs_c, auto rhs_c, auto rhs_r) {
+            using Ctx = EvalParallelContext<DoneCallback, lhs_c(), rhs_c(), rhs_r()>;
+            using DirectEval = internal::TensorContractionKernelDirectEval<typename Ctx::TensorContractionKernel>;
+            EIGEN_IF_CONSTEXPR (DirectEval::value) {
+              const typename Ctx::LhsMapper lhs_mapper(this->m_leftImpl, this->m_left_nocontract_strides,
+                                                       this->m_i_strides, this->m_left_contracting_strides,
+                                                       this->m_k_strides);
+              const typename Ctx::RhsMapper rhs_mapper(this->m_rightImpl, this->m_right_nocontract_strides,
+                                                       this->m_j_strides, this->m_right_contracting_strides,
+                                                       this->m_k_strides);
+              const typename Ctx::OutputMapper output_mapper(buffer, m);
+              handled = DirectEval::run(this->m_device, lhs_mapper, rhs_mapper, output_mapper, this->m_output_kernel,
+                                        this->m_tensor_contraction_params, m, n, k);
+            }
+          },
+          this->m_lhs_inner_dim_contiguous, this->m_rhs_inner_dim_contiguous, this->m_rhs_inner_dim_reordered);
+      if (handled) return;
     }
 
     // Compute a set of algorithm parameters:
@@ -669,6 +716,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
 
       size_t size() const { return is_pre_allocated_ ? grain_size_ : blocks_.size(); }
 
+      // Set while kernels still have to read what was packed into these blocks.
+      bool in_use = false;
+
      private:
       bool is_pre_allocated_;
 
@@ -816,6 +866,19 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       }
     }
 
+    // Claims the calling thread's blocks. Fails if they are in use further up this thread's stack: a packing task can
+    // run inside ThreadPoolInterface::Schedule(), as ThreadPool does when a queue is full. That can only happen while
+    // there is a next slice to schedule, so the shared blocks to fall back to exist (nk_ > 1).
+    template <typename BlockType>
+    bool try_claim(ThreadLocalBlocks<BlockType>& blocks) {
+      if (blocks.in_use) {
+        eigen_assert(nk_ > 1);
+        return false;
+      }
+      blocks.in_use = true;
+      return true;
+    }
+
     // In following two methods (pack_lhs and pack_rhs), if we know for sure
     // that we'll be able to immediately call a kernel with packed data, and do
     // not submit it to the thread pool, we can use thread local memory for
@@ -832,7 +895,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       if (parallelize_by_sharding_dim_only_ && !shard_by_col_ &&
           can_use_thread_local_packed_[m].load(std::memory_order_relaxed)) {
         if (state_kernel_[k % P][m][0].load(std::memory_order_relaxed) == 1) {
-          use_thread_local = true;
+          use_thread_local = try_claim(lhs_thread_local_blocks_.local());
         } else {
           // If we can't guarantee that all kernels in `k` slice will be
           // executed sequentially in current thread, it's no longer safe to use
@@ -853,6 +916,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         signal_switch(k + 1);
         for (Index n = nn_ - 1; n >= 0; n--) {
           bool sync = parallelize_by_sharding_dim_only_ || n == 0;
+          // Release before the last kernel, which can complete the evaluation and destroy this context.
+          if (n == 0 && use_thread_local) lhs_thread_local_blocks_.local().in_use = false;
           signal_kernel(m, n, k, sync, use_thread_local);
         }
       }
@@ -864,7 +929,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       if (parallelize_by_sharding_dim_only_ && shard_by_col_ &&
           can_use_thread_local_packed_[n].load(std::memory_order_relaxed)) {
         if (state_kernel_[k % P][0][n].load(std::memory_order_relaxed) == 1) {
-          use_thread_local = true;
+          use_thread_local = try_claim(rhs_thread_local_blocks_.local());
         } else {
           // If we can't guarantee that all kernels in `k` slice will be
           // executed sequentially in current thread, it's no longer safe to use
@@ -897,6 +962,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         signal_switch(k + 1);
         for (Index m = nm_ - 1; m >= 0; m--) {
           bool sync = parallelize_by_sharding_dim_only_ || m == 0;
+          // Release before the last kernel, which can complete the evaluation and destroy this context.
+          if (m == 0 && use_thread_local) rhs_thread_local_blocks_.local().in_use = false;
           signal_kernel(m, n, k, sync, use_thread_local);
         }
       } else {

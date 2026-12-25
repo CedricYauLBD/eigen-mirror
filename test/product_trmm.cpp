@@ -73,7 +73,7 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
   VERIFY_IS_APPROX(ge_xs.noalias() = mat.template triangularView<Mode>() * ge_right, tri * ge_right);
   VERIFY_IS_APPROX(ge_sx.noalias() = ge_left * mat.template triangularView<Mode>(), ge_left * tri);
 
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         ge_xs.noalias() = (s1 * mat.adjoint()).template triangularView<Mode>() * (s2 * ge_left.transpose()),
         s1 * triTr.conjugate() * (s2 * ge_left.transpose()));
@@ -90,7 +90,7 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
                    ge_right.adjoint() * triTr.conjugate());
 
   ge_xs_save = ge_xs;
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         (ge_xs_save + s1 * triTr.conjugate() * (s2 * ge_left.adjoint())).eval(),
         ge_xs.noalias() += (s1 * mat.adjoint()).template triangularView<Mode>() * (s2 * ge_left.adjoint()));
@@ -100,12 +100,12 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
       ge_xs.noalias() += (s1 * mat.transpose()).template triangularView<Mode>() * (s2 * ge_left.adjoint()));
   ge_sx.setRandom();
   ge_sx_save = ge_sx;
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         ge_sx_save - (ge_right.adjoint() * (-s1 * triTr).conjugate()).eval(),
         ge_sx.noalias() -= (ge_right.adjoint() * (-s1 * mat).adjoint().template triangularView<Mode>()).eval());
 
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(ge_xs = (s1 * mat).adjoint().template triangularView<Mode>() * ge_left.adjoint(),
                      numext::conj(s1) * triTr.conjugate() * ge_left.adjoint());
   VERIFY_IS_APPROX(ge_xs = (s1 * mat).transpose().template triangularView<Mode>() * ge_left.adjoint(),
@@ -313,7 +313,7 @@ void trmm_blocks_up_to_largest_index() {
   using RightLower = internal::product_triangular_matrix_matrix<Scalar, Index, Lower, false, ColMajor, false, ColMajor,
                                                                 false, ColMajor, 1>;
   // Only a 32-bit Index on a 64-bit target leaves the address space room for n coefficients.
-  if (sizeof(void*) <= sizeof(Index)) return;
+  EIGEN_IF_CONSTEXPR (sizeof(void*) <= sizeof(Index)) return;
   // n + 1 + 1 fits Index, as the public products require; blocks of 2^20 leave a partial one at the end.
   const Index n = NumTraits<Index>::highest() - 2, block = Index(1) << 20;
   const Scalar one(1);
@@ -421,13 +421,21 @@ EIGEN_DECLARE_TEST(product_trmm) {
   CALL_SUBTEST_11((trmm<float, Lower, ColMajor, ColMajor, ColMajor>(6, 6, 6)));
   CALL_SUBTEST_14((trmm<std::complex<double>, Upper, RowMajor, ColMajor, RowMajor>(1, 1, 1)));
   CALL_SUBTEST_12((trmm<double, Upper, ColMajor, ColMajor, ColMajor>(EIGEN_TEST_MAX_SIZE, EIGEN_TEST_MAX_SIZE, 1)));
-  // Trapezoids spanning several depth blocks, with partial diagonal panels and packet tails.
-  CALL_SUBTEST_11((trmm<float, Lower, ColMajor, ColMajor, ColMajor>(513, 521, 517)));
-  CALL_SUBTEST_12((trmm<double, Upper, RowMajor, RowMajor, RowMajor>(521, 513, 517)));
-  CALL_SUBTEST_21((trmm<float, UnitLower, ColMajor, RowMajor, RowMajor>(521, 513, 517)));
-  CALL_SUBTEST_22((trmm<double, UnitUpper, RowMajor, ColMajor, ColMajor>(513, 521, 517)));
-  CALL_SUBTEST_31((trmm<float, StrictlyUpper, ColMajor, ColMajor, ColMajor>(521, 513, 517)));
-  CALL_SUBTEST_32((trmm<double, StrictlyLower, RowMajor, RowMajor, RowMajor>(513, 521, 517)));
+  // Trapezoids spanning several depth blocks, with partial diagonal panels and packet tails. AVX512 switches float
+  // and double to longer depth blocks once the result has 512 rows and columns. Elsewhere half that size still spans
+  // several depth blocks of the suite's reduced cache model.
+#ifdef EIGEN_VECTORIZE_AVX512
+  const int n = 512;
+#else
+  const int n = 256;
+#endif
+  TEST_SET_BUT_UNUSED_VARIABLE(n);
+  CALL_SUBTEST_11((trmm<float, Lower, ColMajor, ColMajor, ColMajor>(n + 1, n + 9, n + 5)));
+  CALL_SUBTEST_12((trmm<double, Upper, RowMajor, RowMajor, RowMajor>(n + 9, n + 1, n + 5)));
+  CALL_SUBTEST_21((trmm<float, UnitLower, ColMajor, RowMajor, RowMajor>(n + 9, n + 1, n + 5)));
+  CALL_SUBTEST_22((trmm<double, UnitUpper, RowMajor, ColMajor, ColMajor>(n + 1, n + 9, n + 5)));
+  CALL_SUBTEST_31((trmm<float, StrictlyUpper, ColMajor, ColMajor, ColMajor>(n + 9, n + 1, n + 5)));
+  CALL_SUBTEST_32((trmm<double, StrictlyLower, RowMajor, RowMajor, RowMajor>(n + 1, n + 9, n + 5)));
   CALL_SUBTEST_11((trmm_maps<Lower, Matrix<float, 24, 20>, Matrix<float, 20, 16>, Matrix<float, 24, 16>>(24, 20, 16)));
   // Upper trapezoids filling the inline blockB, with a packed triangle (depth^2 scalars) that ends off a packet
   // boundary, so the general panel after it is moved forward to realign. Large enough (rows + depth + cols >=

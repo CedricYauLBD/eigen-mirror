@@ -1169,6 +1169,10 @@ struct gebp_overwritable_scalar<std::complex<Real>> : bool_constant<std::is_arit
 template <typename LhsScalar, typename RhsScalar, typename Index, typename DataMapper, int mr, int nr,
           bool ConjugateLhs, bool ConjugateRhs>
 struct gebp_kernel {
+  // Callers need no padding: the x86 kernels read nothing past the packed data of blockA and blockB, and access res
+  // only inside rows x cols, which gebp_guard_page_tail in test/product_large.cpp checks. Both blocks must be aligned
+  // like the packed-block allocations: the kernels read blockA with pload, and SSE without AVX also reads blockB with
+  // it, in pbroadcast4.
   using Traits = gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target>;
   using HalfTraits =
       gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target, GEBPPacketHalf>;
@@ -2314,7 +2318,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
             blB += SwappedTraits::LhsProgress;
             blA += spk;
           }
-          if (SwappedTraits::LhsProgress == 8) {
+          EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 8) {
             // Special case where we have to first reduce the accumulation register C0
             using SResPacketHalf = std::conditional_t<SwappedTraits::LhsProgress >= 8,
                                                       typename unpacket_traits<SResPacket>::half, SResPacket>;
@@ -2341,7 +2345,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.acc(predux_half(C0), alphav, R);
             }
             res.scatterPacket(i, j2, R);
-          } else if (SwappedTraits::LhsProgress == 16) {
+          } else EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 16) {
             // Special case where we have to first reduce the
             // accumulation register C0. We specialize the block in
             // template form, so that LhsProgress < 16 paths don't
