@@ -12,6 +12,7 @@
 #define EIGEN_RUNTIME_NO_MALLOC
 
 #include "main.h"
+#include "fp_control.h"
 #include <Eigen/Cholesky>
 #include <Eigen/QR>
 #include "solverbase.h"
@@ -1152,6 +1153,43 @@ void cholesky_ldlt_rankupdate_breakdown(Index n) {
     }
   }
 
+  // An entry of L overflows below a finite pivot: with max the largest finite value, it is (1/4) / (1/8) * 3/4 max for
+  // the update and (3/4) / (7/16) * 3/4 max for the downdate. The zero pivot that follows ends the update.
+  if (n >= 3) {
+    const RealScalar big = RealScalar(0.75) * (std::numeric_limits<RealScalar>::max)();
+    MatrixType B = MatrixType::Zero(n, n);
+    for (RealScalar sigma : {RealScalar(1), RealScalar(-1)}) {
+      B(0, 0) = sigma > RealScalar(0) ? Scalar(RealScalar(0.0625)) : Scalar(1);
+      w.setZero();
+      w(0) = sigma > RealScalar(0) ? RealScalar(0.25) * i : RealScalar(0.75) * i;
+      w(1) = Scalar(1);
+      w(n - 1) = Scalar(big);
+      LDLT<MatrixType, UpLo> ldlt(B);
+      ldlt.rankUpdate(w, sigma);
+      VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+    }
+  }
+
+  // With M = 2^max_exponent, the second step has alpha = 2 and d' = 0.52 M, so alpha d' overflows, but A + w w^*, D and
+  // L do not.
+  if (n >= 3) {
+    const RealScalar quarter = std::ldexp(RealScalar(1), std::numeric_limits<RealScalar>::max_exponent - 2);
+    MatrixType B = MatrixType::Zero(n, n);
+    B(0, 0) = Scalar(quarter);
+    B(1, 1) = Scalar(RealScalar(0.96) * quarter);
+    B(2, 2) = Scalar(1);
+    w.setZero();
+    w(0) = numext::sqrt(quarter) * i;
+    w(1) = Scalar(numext::sqrt(RealScalar(2.24) * quarter));
+    w(2) = w(1) * i;
+    LDLT<MatrixType, UpLo> ldlt(B);
+    ldlt.rankUpdate(w, RealScalar(1));
+    VERIFY_IS_EQUAL(ldlt.info(), Success);
+    const VectorType scaled_w = w / numext::sqrt(quarter);
+    VERIFY_IS_APPROX(MatrixType(ldlt.reconstructedMatrix() / quarter),
+                     MatrixType(B / quarter + scaled_w * scaled_w.adjoint()));
+  }
+
   // |w_0|^2 overflows, or w is NaN: D would not be finite.
   for (RealScalar bad : {(std::numeric_limits<RealScalar>::max)(), std::numeric_limits<RealScalar>::quiet_NaN()}) {
     w = Scalar(bad) * VectorType::Unit(n, 0);
@@ -1167,23 +1205,109 @@ void cholesky_ldlt_rankupdate_breakdown(Index n) {
   }
 }
 
-// Cancellations that only one of the two tests sees, and an underflowing zero pivot that neither reports.
+// The update of the identity cancels a pivot and leaves the residue delta below it, which counts as zero up to
+// n eps sqrt(|alpha|) |w|_inf. All arithmetic but that of the tolerance is exact.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_tolerance(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  const Scalar i = ldlt_test_phase<Scalar>();
+  const RealScalar n_eps = RealScalar(n) * NumTraits<RealScalar>::epsilon();
+  const auto check = [&](const VectorType& w, RealScalar scale, ComputationInfo expected_info) {
+    const MatrixType A = numext::abs2(scale) * MatrixType::Identity(n, n);
+    LDLT<MatrixType, UpLo> ldlt(A);
+    ldlt.rankUpdate(scale * w, RealScalar(-1));
+    VERIFY_IS_EQUAL(ldlt.info(), expected_info);
+    if (expected_info != Success) return;
+    const MatrixType expected = A - numext::abs2(scale) * w * w.adjoint();
+    VERIFY((ldlt.reconstructedMatrix() - expected).cwiseAbs().maxCoeff() <=
+           RealScalar(2) * n_eps * numext::abs2(scale));
+  };
+  for (RealScalar scale : {RealScalar(1), RealScalar(1) / RealScalar(1024), RealScalar(1024)}) {
+    // alpha = 1 and |w| = 1.
+    VectorType w = VectorType::Zero(n);
+    w(0) = i;
+    w(n - 1) = Scalar(n_eps / RealScalar(2));
+    check(w, scale, Success);
+    w(n - 1) = Scalar(RealScalar(2) * n_eps);
+    check(w, scale, NumericalIssue);
+    // alpha = 1/4 and |w| = 1/2, so the tolerance is n eps / 4.
+    if (n >= 5) {
+      w.template head<4>() << Scalar(0.5), Scalar(0.5) * i, -Scalar(0.5), -Scalar(0.5) * i;
+      w(n - 1) = Scalar(n_eps / RealScalar(8));
+      check(w, scale, Success);
+      w(n - 1) = Scalar(n_eps * RealScalar(0.375));
+      check(w, scale, NumericalIssue);
+    }
+  }
+}
+
+// Removing the first of two random vectors lowers the rank, so the second pivot cancels up to rounding. Requiring a
+// zero residue rejects 10% to 18% of these downdates, and the tolerance less than 1%.
+template <typename MatrixType, int UpLo>
+void check_ldlt_rankupdate_sliding_window(Index n) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  const int count = 400;
+  int accurate = 0;
+  for (int k = 0; k < count; ++k) {
+    const VectorType u = VectorType::Random(n), v = VectorType::Random(n);
+    LDLT<MatrixType, UpLo> ldlt(n);
+    ldlt.rankUpdate(u, RealScalar(1));
+    ldlt.rankUpdate(v, RealScalar(1));
+    ldlt.rankUpdate(u, RealScalar(-1));
+    const MatrixType expected = v * v.adjoint();
+    if (ldlt.info() == Success && (ldlt.reconstructedMatrix() - expected).norm() <=
+                                      numext::sqrt(NumTraits<RealScalar>::epsilon()) * expected.norm())
+      ++accurate;
+  }
+  VERIFY(accurate >= count - count / 20);
+}
+
+template <typename MatrixType>
+void cholesky_ldlt_rankupdate_tolerance(const MatrixType& m) {
+  check_ldlt_rankupdate_tolerance<MatrixType, Lower>(m.rows());
+  check_ldlt_rankupdate_tolerance<MatrixType, Upper>(m.rows());
+  check_ldlt_rankupdate_sliding_window<MatrixType, Lower>(m.rows());
+  check_ldlt_rankupdate_sliding_window<MatrixType, Upper>(m.rows());
+}
+
+// Cancellations that only one of the three tests sees, and an underflowing zero pivot that none reports.
 template <typename MatrixType, int UpLo>
 void check_ldlt_rankupdate_rounded_cancellation() {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
   using VectorType = Matrix<Scalar, MatrixType::RowsAtCompileTime, 1>;
+  const RealScalar u = std::numeric_limits<RealScalar>::denorm_min();
   MatrixType A = MatrixType::Identity(3, 3);
   VectorType w = VectorType::Zero(3);
 
+  // These cancellations need every operation to round to RealScalar, which x87 arithmetic (FLT_EVAL_METHOD 2) does not.
+#if FLT_EVAL_METHOD != 2
   // alpha = 3/4 after the first step. With u the smallest subnormal, d = 2u and |w_1|^2 = 2u give
   // gamma = fl(3u/2) - 2u = 0, fused or not, and a new pivot 2u - fl(8u/3) = -u != 0. The diagonal is kept
   // decreasing, so that compute() does not pivot.
-  const RealScalar u = std::numeric_limits<RealScalar>::denorm_min();
-  A(1, 1) = Scalar(RealScalar(2) * u);
-  A(2, 2) = Scalar(0);
-  w << Scalar(RealScalar(0.5)), Scalar(numext::sqrt(RealScalar(2) * u)), Scalar(1);
-  check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+  {
+    const ScopedFlushToZero gradual(FlushToZeroMode::None);
+    if (subnormalInputProbe<RealScalar>() != RealScalar(0) && underflowProbe<RealScalar>() != RealScalar(0)) {
+      A(1, 1) = Scalar(RealScalar(2) * u);
+      A(2, 2) = Scalar(0);
+      w << Scalar(RealScalar(0.5)), Scalar(numext::sqrt(RealScalar(2) * u)), Scalar(1);
+      check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+
+      // With d = |w_0|^2 = 2^(-2p), subnormal, L(2, 0) is about |w_2| / (2 |w_0|) = 2^(max_exponent + 3), and D is
+      // finite.
+      const int half = std::numeric_limits<RealScalar>::max_exponent / 2, p = half + 6;
+      MatrixType B = MatrixType::Zero(3, 3);
+      B(0, 0) = Scalar(std::ldexp(RealScalar(1), -2 * p));
+      w << Scalar(std::ldexp(RealScalar(1), -p)), Scalar(0), Scalar(std::ldexp(RealScalar(1), half - 2));
+      LDLT<MatrixType, UpLo> ldlt(B);
+      ldlt.rankUpdate(w, RealScalar(1));
+      VERIFY_IS_EQUAL(ldlt.info(), NumericalIssue);
+    }
+  }
 
   // The new pivot d - s / alpha rounds to zero while d alpha - s does not (values for double).
   EIGEN_IF_CONSTEXPR ((internal::is_same<RealScalar, double>::value)) {
@@ -1191,7 +1315,15 @@ void check_ldlt_rankupdate_rounded_cancellation() {
     A(2, 2) = Scalar(RealScalar(0.5));
     w << Scalar(RealScalar(0.61)), Scalar(RealScalar(0.68623975402187243)), Scalar(1);
     check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+
+    // Only the next alpha rounds to zero. The update must then stop here too, because the next step divides by alpha.
+    A(1, 1) = Scalar(RealScalar(0.7));
+    w << Scalar(RealScalar(0.59)), Scalar(RealScalar(0.6755220203664718)), Scalar(1);
+    check_ldlt_rankupdate_breakdown<MatrixType, UpLo>(A, w, 1);
+    w(2) = Scalar(NumTraits<RealScalar>::epsilon() / RealScalar(8));
+    check_ldlt_rankupdate_semidefinite<MatrixType, UpLo>(A, w);
   }
+#endif
 
   // A pivot that was zero and whose update underflows is not a cancellation; this pins the documented limit.
   A.setZero();
@@ -1496,6 +1628,10 @@ EIGEN_DECLARE_TEST(cholesky) {
     CALL_SUBTEST_4(cholesky_ldlt_rankupdate_breakdown(Matrix<float, 6, 6>()));
     CALL_SUBTEST_5(cholesky_ldlt_rankupdate_breakdown(Matrix<double, 6, 6>()));
     CALL_SUBTEST_6(cholesky_ldlt_rankupdate_breakdown(Matrix<std::complex<double>, 5, 5>()));
+    CALL_SUBTEST_3(cholesky_ldlt_rankupdate_tolerance(Matrix3d()));
+    CALL_SUBTEST_4(cholesky_ldlt_rankupdate_tolerance(Matrix<float, 6, 6>()));
+    CALL_SUBTEST_2(cholesky_ldlt_rankupdate_tolerance(MatrixXd(17, 17)));
+    CALL_SUBTEST_6(cholesky_ldlt_rankupdate_tolerance(Matrix<std::complex<double>, 5, 5>()));
     CALL_SUBTEST_3(cholesky_ldlt_rankupdate_rounded_cancellation<Matrix3d>());
     CALL_SUBTEST_4(cholesky_ldlt_rankupdate_rounded_cancellation<Matrix3f>());
     CALL_SUBTEST_2(cholesky_ldlt_rankupdate_rounded_cancellation<MatrixXd>());

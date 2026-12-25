@@ -584,8 +584,16 @@ struct ldlt_inplace<Lower> {
     const Index size = mat.rows();
     EIGEN_INTERNAL_ASSERT_SQUARE(mat);
     EIGEN_INTERNAL_ASSERT_SIZE_MATCHES_ROWS(w, mat);
+    if (size == 0) return true;
 
     RealScalar alpha = 1;
+    const RealScalar w_max = w.cwiseAbs().maxCoeff();
+    // Scan a new column of L for overflow only if |w| > t^2 or the column adds more than t w', with t the fourth root
+    // of the largest finite value. An overflow elsewhere needs an old entry of L near that value, or a w' that the
+    // forward substitution with L has made larger than w by a factor of about t.
+    const RealScalar sqrt_highest = numext::sqrt(NumTraits<RealScalar>::highest());
+    const RealScalar large = numext::sqrt(sqrt_highest);
+    const bool w_is_large = !(w_max <= sqrt_highest);
 
     // Apply the update
     for (Index j = 0; j < size; j++) {
@@ -597,6 +605,8 @@ struct ldlt_inplace<Lower> {
       Scalar wj = w.coeff(j);
       RealScalar swj2 = sigma * numext::abs2(wj);
       RealScalar gamma = dj * alpha + swj2;
+      const RealScalar previous_alpha = alpha;
+      RealScalar pivot = dj;
 
       // w is scratch, so this can precede the breakdown test. The test must read the stored residue: a second
       // evaluation of w - wj l can round differently, for example when one of the two is contracted into an FMA.
@@ -612,19 +622,37 @@ struct ldlt_inplace<Lower> {
         // With l the old column and w' the updated w, the column below the new pivot d' = dj + swj2/alpha is
         // d' l + (sigma conj(wj)/alpha) w' (Gill, Golub, Murray and Saunders, 1974, method C1). If the update cancels
         // a pivot and w' != 0, this pivot order has no factorization. -ffinite-math-only may drop isfinite tests.
-        const RealScalar pivot = dj + swj2 / alpha;
+        pivot = dj + swj2 / alpha;
         if (!(numext::isfinite)(pivot)) return false;
-        const bool cancelled =
-            !numext::is_exactly_zero(dj) && (numext::is_exactly_zero(pivot) || numext::is_exactly_zero(gamma));
-        if (cancelled && (w.tail(rs).array() != Scalar(0)).any()) return false;
-        mat.coeffRef(j, j) += swj2 / alpha;
-        alpha += swj2 / dj;
+        // In exact arithmetic d', gamma and the next alpha vanish together; after rounding, only one of them may be
+        // zero.
+        const RealScalar next_alpha = alpha + swj2 / dj;
+        if (!numext::is_exactly_zero(dj) &&
+            (numext::is_exactly_zero(pivot) || numext::is_exactly_zero(gamma) || numext::is_exactly_zero(next_alpha))) {
+          // Dropping w' leaves out (sigma conj(wj)/alpha) w' in this column. Since |sigma| |wj|^2 = |dj alpha|, that is
+          // at most n eps sqrt(|dj sigma|) |w| for the w' accepted here. The rest of the update is then a no-op.
+          const RealScalar tolerance =
+              RealScalar(size) * NumTraits<RealScalar>::epsilon() * numext::sqrt(numext::abs(alpha)) * w_max;
+          if (!(numext::isfinite)(tolerance) || !(w.tail(rs).cwiseAbs().array() <= tolerance).all()) return false;
+          mat.coeffRef(j, j) = Scalar(pivot);
+          return true;
+        }
+        mat.coeffRef(j, j) = Scalar(pivot);
+        alpha = next_alpha;
       }
 
-      // Update the terms of L
-      if (!numext::is_exactly_zero(gamma)) mat.col(j).tail(rs) += (sigma * numext::conj(wj) / gamma) * w.tail(rs);
-      // An infinite alpha ends the loop with the rest of w unread; a NaN or Inf in it has reached this column.
-      if (!(numext::isfinite)(alpha) && !mat.col(j).tail(rs).allFinite()) return false;
+      // Update the terms of L. gamma = previous_alpha * pivot can overflow although pivot and L are finite; divide by
+      // its two factors then.
+      if (!numext::is_exactly_zero(gamma)) {
+        const Scalar swj = sigma * numext::conj(wj);
+        const Scalar factor = (numext::isfinite)(gamma) ? Scalar(swj / gamma) : Scalar(swj / previous_alpha / pivot);
+        mat.col(j).tail(rs) += factor * w.tail(rs);
+        // An infinite alpha ends the loop with the rest of w unread; a NaN or Inf in it has reached this column.
+        const bool factor_is_large =
+            !(numext::abs(numext::real(factor)) <= large && numext::abs(numext::imag(factor)) <= large);
+        const bool scan = w_is_large || factor_is_large || !(numext::isfinite)(alpha);
+        if (scan && !mat.col(j).tail(rs).allFinite()) return false;
+      }
     }
     return true;
   }
@@ -716,19 +744,24 @@ LDLT<MatrixType, UpLo_>& LDLT<MatrixType, UpLo_>::compute(const EigenBase<InputT
  * it. LLT::rankUpdate() differs on both counts: it requires an existing factorization and re-reports the status on
  * every call.
  *
- * The update fails, and info() returns \c NumericalIssue, if a new pivot is not finite, if the update cancels a
- * non-zero pivot to zero above a non-zero column, or if a NaN or infinity reaches L after a zero pivot. A failed update
- * stops early, and \c *this then represents neither \f$ A \f$ nor \f$ A + \sigma w w^* \f$: call compute(), or
- * setZero() to build from scratch.
+ * The update fails, and info() returns \c NumericalIssue, if a new pivot or a new entry of L is not finite, or if the
+ * update cancels a non-zero pivot \f$ d_j \f$ to zero above a column that does not vanish with it. What is left of the
+ * column is dropped if it is at most \f$ n \varepsilon \sqrt{|d_j \sigma|}\, |w|_\infty \f$, where n is the size of the
+ * matrix and \f$ \varepsilon \f$ is NumTraits<RealScalar>::epsilon(). A failed update stops early, and \c *this then
+ * represents neither \f$ A \f$ nor \f$ A + \sigma w w^* \f$: call compute(), or setZero() to build from scratch.
  *
- * \warning An update keeps the pivot order of \c *this and tests for exact cancellation only, which limits downdates
- * (\f$ \sigma < 0 \f$):
- * - A downdate that lowers the rank often reports \c NumericalIssue because rounding leaves a non-zero residue in
- *   the column, although \f$ A + \sigma w w^* \f$ has a factorization, which compute() usually finds.
- * - \c Success does not bound the error: a pivot that nearly cancels is not detected, and can make the error
- *   arbitrarily large.
- * - A zero pivot above a non-zero column is not reported if the pivot was zero before the update and the new one
- *   underflows to zero.
+ * \warning An update keeps the pivot order of \c *this and tests only for a pivot that cancels to exactly zero:
+ * - A downdate (\f$ \sigma < 0 \f$) that lowers the rank can report \c NumericalIssue because rounding errors in the
+ *   column exceed the bound above, although \f$ A + \sigma w w^* \f$ has a factorization, which compute() usually
+ * finds.
+ * - \c Success does not bound the error. A pivot that nearly cancels is not detected, and can make the error
+ * arbitrarily large. Large entries of L also amplify it.
+ * - \f$ |w_j|^2 \f$ and \f$ |w_j|^2 / d_j \f$ can overflow or underflow although the factors of
+ *   \f$ A + \sigma w w^* \f$ are finite. The update then reports \c NumericalIssue, or \c Success with a wrong result.
+ *   In particular, a zero pivot above a non-zero column is not reported if the pivot was zero before the update and the
+ *   new one underflows to zero.
+ * - An overflow in L can go unreported if L already has entries near the largest finite value m, or if the forward
+ *   substitution of w with L makes it larger by a factor of about \f$ m^{1/4} \f$.
  *
  * \note rcond(), isPositive() and isNegative() are not maintained across rank updates. rcond() keeps using the L1
  * norm recorded by the last compute(), which is zero when there was none, and the definiteness flags are assigned
