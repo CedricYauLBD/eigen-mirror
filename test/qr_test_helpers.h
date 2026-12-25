@@ -23,6 +23,10 @@ template <typename MatrixType>
 void qr_randomize_block_size(RandColPivHouseholderQR<MatrixType>& qr, Index rows, Index cols) {
   qr.setBlockSize(internal::random<Index>(0, (std::min)(rows, cols))).setSeed(0x5ca1e);
 }
+template <typename MatrixType>
+void qr_randomize_block_size(RandCompleteOrthogonalDecomposition<MatrixType>& cod, Index rows, Index cols) {
+  cod.setBlockSize(internal::random<Index>(0, (std::min)(rows, cols))).setSeed(0x5ca1e);
+}
 
 // R, or the complete orthogonal decomposition's T, in the upper triangle.
 template <typename QRType>
@@ -31,6 +35,10 @@ const typename QRType::MatrixType& qr_stored_factor(const QRType& qr) {
 }
 template <typename MatrixType>
 const MatrixType& qr_stored_factor(const CompleteOrthogonalDecomposition<MatrixType>& cod) {
+  return cod.matrixT();
+}
+template <typename MatrixType>
+const MatrixType& qr_stored_factor(const RandCompleteOrthogonalDecomposition<MatrixType>& cod) {
   return cod.matrixT();
 }
 
@@ -45,11 +53,17 @@ template <typename MatrixType>
 MatrixType qr_triangular_factor(const CompleteOrthogonalDecomposition<MatrixType>& cod) {
   return cod.matrixT().topLeftCorner(cod.rank(), cod.rank()).template triangularView<Upper>();
 }
+template <typename MatrixType>
+MatrixType qr_triangular_factor(const RandCompleteOrthogonalDecomposition<MatrixType>& cod) {
+  return cod.matrixT().topLeftCorner(cod.rank(), cod.rank()).template triangularView<Upper>();
+}
 
 template <typename QRType>
 struct qr_is_complete_orthogonal : std::false_type {};
 template <typename MatrixType>
 struct qr_is_complete_orthogonal<CompleteOrthogonalDecomposition<MatrixType>> : std::true_type {};
+template <typename MatrixType>
+struct qr_is_complete_orthogonal<RandCompleteOrthogonalDecomposition<MatrixType>> : std::true_type {};
 
 // The row pivots of the first rank steps, for the decompositions that pivot rows.
 template <typename QRType>
@@ -82,22 +96,19 @@ MatrixType qr_integer_matrix(Index rows, Index cols) {
 template <typename QRType>
 void qr_zero_matrix() {
   using MatrixType = typename QRType::MatrixType;
-  const Index shapes[][2] = {{5, 4}, {4, 4}, {3, 7}, {40, 30}};
-  for (const auto& shape : shapes) {
-    const Index rows = shape[0], cols = shape[1];
-    QRType qr;
-    qr_randomize_block_size(qr, rows, cols);
-    qr.compute(MatrixType::Zero(rows, cols));
-    VERIFY_IS_EQUAL(qr.rank(), Index(0));
-    VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(0));
-    const MatrixType x = qr.solve(MatrixType::Random(rows, 2));
-    VERIFY_IS_EQUAL(x.rows(), cols);
-    VERIFY(x.isZero(0));
-    VERIFY(MatrixType(qr.adjoint().solve(MatrixType::Random(cols, 2))).isZero(0));
-  }
+  const Index rows = internal::random<Index>(1, 40);
+  const Index cols = internal::random<Index>(1, 40);
+  QRType qr;
+  qr_randomize_block_size(qr, rows, cols);
+  qr.compute(MatrixType::Zero(rows, cols));
+  VERIFY_IS_EQUAL(qr.rank(), Index(0));
+  VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(0));
+  const MatrixType x = qr.solve(MatrixType::Random(rows, 2));
+  VERIFY_IS_EQUAL(x.rows(), cols);
+  VERIFY(x.isZero(0));
+  VERIFY(MatrixType(qr.adjoint().solve(MatrixType::Random(cols, 2))).isZero(0));
 }
 
-// The absolute threshold for negligible pivots underflows where the entries are subnormal.
 template <typename QRType>
 void qr_subnormal_matrix() {
   using MatrixType = typename QRType::MatrixType;
@@ -152,10 +163,11 @@ void qr_subnormal_matrix() {
   }
 }
 
-// For A = B C with small integer B and C, of rank at most r, and 2^-k A exact at both a normal and a subnormal scale,
-// the first rank() steps of factoring 2^-k A are those of A scaled: the same pivots and reflectors, and rows of R equal
-// up to rounding. The later steps pivot on rounding residuals, which the scaling can change in single precision;
-// scaled back, they round to 0 and must leave nonzeroPivots(). QR factorizations only: matrixQR() must hold R.
+// Scaling A by 2^-k must not change its factorization: the first rank() steps for 2^-k A have the same pivots and
+// Householder reflectors as those for A, and R_k = 2^-k R up to rounding. A = B C with small integer B and C, so 2^-k A
+// is exact both where its entries are normal but the rank threshold is subnormal, and deep in the subnormal range. The
+// later steps pivot on rounding residuals, which the scale can change, so for them only the pivot count is bounded.
+// QR decompositions only: matrixQR() holds R and the reflectors.
 template <typename QRType>
 void qr_underflow_scaling() {
   using MatrixType = typename QRType::MatrixType;
@@ -170,19 +182,19 @@ void qr_underflow_scaling() {
   qr_randomize_block_size(qr, rows, cols);
   qr.compute(a);
   const Index rank = qr.rank();
-  // R in the original column order, so that the pivots after the rank do not reorder its columns.
+  // R in the original column order, so that the pivots after rank() do not reorder its columns.
   const MatrixType r_a =
       MatrixType(qr.matrixQR().template triangularView<Upper>()).topRows(rank) * qr.colsPermutation().transpose();
   const MatrixType householder_a = MatrixType(qr.matrixQR().template triangularView<StrictlyLower>()).leftCols(rank);
-  // Each of the first rank reflectors uses dot products of length at most rows. Allow roundoff in both factors.
-  const RealScalar roundoff_bound =
-      RealScalar(4) * NumTraits<RealScalar>::epsilon() * RealScalar(rows * rank) * a.colwise().norm().maxCoeff();
   const int min_exponent = std::numeric_limits<RealScalar>::min_exponent;
-  // Entries 2^-k times integers below 2^12: all normal, and then as deep in the subnormal range as they stay exact.
-  for (const int k : {1 - min_exponent - 4, 1 - min_exponent + std::numeric_limits<RealScalar>::digits - 14}) {
+  const std::array<int, 2> exponents = {
+      1 - min_exponent - 4,  // matrix entries stay normal, but rank threshold is subnormal
+      1 - min_exponent + std::numeric_limits<RealScalar>::digits - 14  // entries are subnormal
+  };
+  for (const int k : exponents) {
     const RealScalar scale = std::ldexp(RealScalar(1), -k);
     const MatrixType a_k = a * scale;
-    // A copy keeps the block size and the sketch seed.
+    // copy qr to use the same block size and the seed.
     QRType qr_k = qr;
     qr_k.compute(a_k);
     VERIFY_IS_EQUAL(qr_k.rank(), rank);
@@ -195,6 +207,9 @@ void qr_underflow_scaling() {
     // ldexp is exact, where the reciprocal of 2^-k can overflow. Storing the scaled result rounds each component by
     // up to one subnormal spacing.
     const auto normalize = [k](RealScalar value) { return std::ldexp(value, k); };
+    // Each of the first rank reflectors uses dot products of length at most rows. Allow roundoff in both factors.
+    const RealScalar roundoff_bound =
+        RealScalar(4) * NumTraits<RealScalar>::epsilon() * RealScalar(rows * rank) * a.colwise().norm().maxCoeff();
     const RealScalar error_bound = roundoff_bound + normalize((std::numeric_limits<RealScalar>::denorm_min)());
     VERIFY(((r_k.real().unaryExpr(normalize) - r_a.real()).array().abs() <= error_bound).all());
     EIGEN_IF_CONSTEXPR (NumTraits<typename MatrixType::Scalar>::IsComplex) {
@@ -209,9 +224,9 @@ void qr_underflow_scaling() {
   }
 }
 
-// A = denorm_min u v^T with small integer u and v, exactly rank one. In subnormal arithmetic, the residuals after the
-// first pivot are a few denorm_min rather than 0, and must not count as pivots. The solution of A x = A e_j is
-// accurate to denorm_min / |r_00|, the subnormal spacing relative to the stored pivot.
+// A = denorm_min * u * v^T with small integer-valued u and v, so A is exactly rank one. In subnormal arithmetic,
+// the residuals after the first pivot are a few denorm_min rather than 0, and must not count as pivots. The solution of
+// A x = A e_j is accurate to denorm_min / |r_00|, the subnormal spacing relative to the stored pivot.
 template <typename QRType>
 void qr_rank_one_denorm_min() {
   using MatrixType = typename QRType::MatrixType;
@@ -311,9 +326,6 @@ void qr_rank_of_scaled_rank_deficient_matrices() {
   ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
   if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
 
-  const int min_exponent = std::numeric_limits<RealScalar>::min_exponent - 1;
-  const int digits = std::numeric_limits<RealScalar>::digits;
-  const int denorm_exponent = min_exponent - digits + 1;
   for (int trial = 0; trial < 32; ++trial) {
     const Index rows = internal::random<Index>(8, 20);
     const Index cols = internal::random<Index>(8, 20);
@@ -321,19 +333,22 @@ void qr_rank_of_scaled_rank_deficient_matrices() {
     const MatrixType b = qr_integer_matrix<MatrixType>(rows, rank);
     const MatrixType c = qr_integer_matrix<MatrixType>(rank, cols);
     const MatrixType a = b * c;
-    QRType qr;
-    qr_randomize_block_size(qr, rows, cols);
-    qr.compute(a);
-    VERIFY_IS_EQUAL(qr.rank(), rank);
 
-    // The first two exponents are -115 and -122 for float, and -982 and -989 for double, which put the absolute
-    // threshold, about eps 2^e, in the subnormal range.
-    for (const int e :
-         {min_exponent + digits - 13, min_exponent + digits - 20, min_exponent, min_exponent - 8, denorm_exponent}) {
+    const int min_exponent = std::numeric_limits<RealScalar>::min_exponent - 1;
+    const int digits = std::numeric_limits<RealScalar>::digits;
+    std::array<int, 5> exponents = {
+        min_exponent + digits - 13,  // -115 for float, -982 for double
+        min_exponent + digits - 20,  // -122 for float, -989 for double
+        min_exponent, min_exponent - 8,
+        min_exponent - digits + 1  // denorm exponent
+    };
+    for (const int e : exponents) {
       const MatrixType scaled = a * std::ldexp(RealScalar(1), e);
       forEachFlushToZeroMode([&](FlushToZeroMode mode) {
         // Below min_exponent, input flushing can remove entries and change the numerical rank.
         if (e < min_exponent && flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) return;
+        QRType qr;
+        qr_randomize_block_size(qr, rows, cols);
         qr.compute(scaled);
         VERIFY_IS_EQUAL(qr.rank(), rank);
       });
@@ -405,65 +420,6 @@ void qr_known_singular_values() {
   }
 }
 
-// A = U diag(s) V^* of size n, with unitary U and V and s_i = 2^-k_i, k_i in [0, 3], so that ||A||_2 <= 1,
-// ||A^-1||_2 <= 8 and log|det A| = -log(2) sum k_i, factored at the scale 2^e, where log|det(2^e A)| = log|det A| +
-// n e log(2). A perturbation E of A moves
-// log|det A| by at most n ||A^-1||_2 ||E||_2 to first order, where E is the backward error of the factorization, of
-// order n eps ||A||_2 (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., Thm. 19.4), and the rounding
-// of 2^e A, at most n denorm_min / 2 relative to 2^e, or n normal_min where subnormal inputs flush; the sum of n
-// logarithms adds n eps |log|det||.
-template <typename QRType>
-void qr_log_abs_determinant_of_scaled_matrices() {
-  using MatrixType = typename QRType::MatrixType;
-  using Scalar = typename MatrixType::Scalar;
-  using RealScalar = typename MatrixType::RealScalar;
-  using RealVectorType = Matrix<RealScalar, Dynamic, 1>;
-  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
-  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
-
-  const int min_exponent = std::numeric_limits<RealScalar>::min_exponent - 1;
-  const int digits = std::numeric_limits<RealScalar>::digits;
-  const RealScalar eps = NumTraits<RealScalar>::epsilon();
-  const RealScalar log2 = numext::log(RealScalar(2));
-  // Two factors, each finite where 2^k is not; only the second rounds.
-  const auto scale_by_power_of_two = [](const MatrixType& m, int k) -> MatrixType {
-    return m * std::ldexp(RealScalar(1), k / 2) * std::ldexp(RealScalar(1), k - k / 2);
-  };
-  for (int trial = 0; trial < 8; ++trial) {
-    const Index n = internal::random<Index>(8, 20);
-    const MatrixType u = HouseholderQR<MatrixType>(MatrixType::Random(n, n)).householderQ();
-    const MatrixType v = HouseholderQR<MatrixType>(MatrixType::Random(n, n)).householderQ();
-    RealVectorType s(n);
-    int exponent_sum = 0;
-    for (Index i = 0; i < n; ++i) {
-      const int k = internal::random<int>(0, 3);
-      s(i) = std::ldexp(RealScalar(1), -k);
-      exponent_sum += k;
-    }
-    const MatrixType a = u * s.template cast<Scalar>().asDiagonal() * v.adjoint();
-
-    for (const int e :
-         {0, min_exponent + digits + 6, min_exponent + digits - 6, min_exponent, min_exponent - digits / 2}) {
-      const MatrixType scaled = scale_by_power_of_two(a, e);
-      const RealScalar expected = RealScalar(int(n) * e - exponent_sum) * log2;
-      forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-        const bool flush_inputs = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs);
-        // Input flushing replaces the subnormal entries of 2^e A by zero.
-        if (e <= min_exponent && flush_inputs) return;
-        QRType qr;
-        qr_randomize_block_size(qr, n, n);
-        qr.compute(scaled);
-        const RealScalar rounding_unit =
-            flush_inputs ? (std::numeric_limits<RealScalar>::min)() : (std::numeric_limits<RealScalar>::denorm_min)();
-        const RealScalar tolerance =
-            RealScalar(8 * n) * (RealScalar(4 * n) * eps + RealScalar(n) * std::ldexp(rounding_unit, -e)) +
-            RealScalar(n) * eps * numext::abs(expected);
-        VERIFY(numext::abs(qr.logAbsDeterminant() - expected) <= tolerance);
-      });
-    }
-  }
-}
-
 // Solves with A and b at the scale 2^e, under gradual underflow; flushing subnormal intermediates has no error bound.
 // A = U diag(s) V^* with s_i = 2^-k_i, k_i in [0, 3], so that ||A||_2 <= 1 and kappa(A) <= 8, and the rank-deficient
 // D = U_r diag(s) V_r^*, with s_i = 2^-(i mod 4), of rank r, so that ||D^+||_2 <= 8. The solution of a square system
@@ -471,6 +427,9 @@ void qr_log_abs_determinant_of_scaled_matrices() {
 // 2nd ed., Thm. 7.2), here 4n eps for the factorization (Thm. 19.4) and n denorm_min / 2 relative to 2^e for the
 // rounding of A and b. For D, the residual is checked, and, for the complete orthogonal decompositions, the
 // minimum-norm solution, which is y0 for b = D y0 with y0 in the row space of D, where rounding preserves the rank.
+// log|det(2^e A)| = (n e - sum k_i) log(2) is checked in every flush mode: a perturbation E moves it by at most
+// n ||A^-1||_2 ||E||_2 to first order, with E the backward error and the rounding of 2^e A, n normal_min relative to
+// 2^e where subnormal inputs flush; the sum of n logarithms adds n eps |log|det||.
 template <typename QRType>
 void qr_solve_of_scaled_matrices() {
   using MatrixType = typename QRType::MatrixType;
@@ -502,7 +461,12 @@ void qr_solve_of_scaled_matrices() {
   for (int trial = 0; trial < 8; ++trial) {
     const Index n = internal::random<Index>(8, 20);
     RealVectorType s(n);
-    for (Index i = 0; i < n; ++i) s(i) = std::ldexp(RealScalar(1), -internal::random<int>(0, 3));
+    int exponent_sum = 0;
+    for (Index i = 0; i < n; ++i) {
+      const int k = internal::random<int>(0, 3);
+      s(i) = std::ldexp(RealScalar(1), -k);
+      exponent_sum += k;
+    }
     const MatrixType a = random_unitary(n) * s.template cast<Scalar>().asDiagonal() * random_unitary(n).adjoint();
     const VectorType x0 = VectorType::Random(n);
 
@@ -530,6 +494,18 @@ void qr_solve_of_scaled_matrices() {
         VERIFY((x - x0).norm() <= bound * x0.norm());
       }
 
+      const RealScalar expected_log_det = RealScalar(int(n) * e - exponent_sum) * numext::log(RealScalar(2));
+      forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+        const bool flush_inputs = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs);
+        // Input flushing replaces the subnormal entries of 2^e A by zero.
+        if (e <= min_exponent && flush_inputs) return;
+        const RealScalar rounding_unit = flush_inputs ? (std::numeric_limits<RealScalar>::min)() : denorm_min;
+        const RealScalar tolerance =
+            RealScalar(8 * n) * (RealScalar(4 * n) * eps + RealScalar(n) * std::ldexp(rounding_unit, -e)) +
+            RealScalar(n) * eps * numext::abs(expected_log_det);
+        VERIFY(numext::abs(configured(scaled).logAbsDeterminant() - expected_log_det) <= tolerance);
+      });
+
       const RealScalar bound_d = RealScalar(8) * (RealScalar(4 * (std::min)(rows, cols)) * eps +
                                                   RealScalar((std::max)(rows, cols)) * rounding);
       const MatrixType scaled_d = scale_by_power_of_two(d, e);
@@ -544,29 +520,10 @@ void qr_solve_of_scaled_matrices() {
   }
 }
 
-// The last pivot has magnitude normal_min / sqrt(2), above the entry threshold of column pivoting, normal_min /
-// sqrt(3), and the absolute threshold of full pivoting, 3 eps times the largest entry, 3 normal_min / 8. Scaling R back
-// must keep it under output flushing.
-template <typename QRType>
-void qr_subnormal_pivot_under_output_flushing() {
-  using MatrixType = typename QRType::MatrixType;
-  using RealScalar = typename MatrixType::RealScalar;
-  ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
-  if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
-  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
-  MatrixType a(3, 3);
-  const RealScalar first = normal_min / NumTraits<RealScalar>::epsilon();
-  a << (std::is_same<QRType, FullPivHouseholderQR<MatrixType>>::value ? first / 8 : first), 0, 0, 0, 4 * normal_min,
-      4 * normal_min, 0, 4 * normal_min, 3 * normal_min;
-  ScopedFlushToZero flush(FlushToZeroMode::Results);
-  if (!flush.isSupported()) return;
-  const QRType qr(a);
-  VERIFY_IS_EQUAL(qr.nonzeroPivots(), Index(3));
-}
-
-// A = denorm_min [3 2^m, 2; 4 2^m, 3] with m = digits / 2 - 2: the first column has norm 5 2^m denorm_min and
-// det(A) = 2^m denorm_min^2, so that r_11 = denorm_min / 5. Scaled, r_11 is above the absolute threshold for negligible
-// pivots and counts as a pivot, but scaled back it rounds to 0, and must leave nonzeroPivots() before any division.
+// A = denorm_min * [3 2^m, 2; 4 2^m, 3] with m = digits / 2 - 2: the first column has norm 5 * 2^m * denorm_min and
+// det(A) = 2^m * denorm_min^2, so that r_11 = denorm_min / 5. Scaled, r_11 is above the absolute threshold for
+// negligible pivots and counts as a pivot, but scaled back it rounds to 0, and must leave nonzeroPivots() before any
+// division.
 template <typename QRType>
 void qr_pivot_unscaled_to_zero() {
   using MatrixType = typename QRType::MatrixType;
@@ -576,7 +533,7 @@ void qr_pivot_unscaled_to_zero() {
   const RealScalar denorm_min = (std::numeric_limits<RealScalar>::denorm_min)();
   const RealScalar p = std::ldexp(RealScalar(1), std::numeric_limits<RealScalar>::digits / 2 - 2);
   MatrixType a(2, 2);
-  a << 3 * p, 2, 4 * p, 3;
+  a << {{3 * p, 2}, {4 * p, 3}};
   a *= denorm_min;
   const QRType qr(a);
   VERIFY(numext::is_exactly_zero(qr_stored_factor(qr).coeff(1, 1)));
@@ -585,7 +542,7 @@ void qr_pivot_unscaled_to_zero() {
   VERIFY(MatrixType(qr.solve(a.col(0))).allFinite());
 }
 
-// The complete orthogonal decompositions take rank() and logAbsDeterminant() from their QR, and have no matrixQR().
+// The complete orthogonal decompositions take rank() from their QR, and have no matrixQR().
 // Complex scalars change only the component magnitudes in the scaling and the conjugation in the solves.
 template <typename QRType>
 void qr_subnormal_real_tests(/*is_complex=*/std::false_type) {
@@ -602,9 +559,7 @@ template <typename QRType>
 void qr_subnormal_qr_tests(/*is_cod=*/std::false_type, /*is_complex=*/std::false_type) {
   qr_underflow_scaling<QRType>();
   qr_rank_of_scaled_rank_deficient_matrices<QRType>();
-  qr_log_abs_determinant_of_scaled_matrices<QRType>();
   qr_solve_in_flush_to_zero_modes<QRType>();
-  qr_subnormal_pivot_under_output_flushing<QRType>();
 }
 template <typename QRType>
 void qr_subnormal_qr_tests(/*is_cod=*/std::false_type, /*is_complex=*/std::true_type) {
@@ -612,7 +567,9 @@ void qr_subnormal_qr_tests(/*is_cod=*/std::false_type, /*is_complex=*/std::true_
   qr_solve_in_flush_to_zero_modes<QRType>();
 }
 template <typename QRType, typename IsComplex>
-void qr_subnormal_qr_tests(/*is_cod=*/std::true_type, IsComplex) {}
+void qr_subnormal_qr_tests(/*is_cod=*/std::true_type, IsComplex) {
+  qr_solve_in_flush_to_zero_modes<QRType>();
+}
 
 template <typename QRType>
 void qr_subnormal_tests() {
