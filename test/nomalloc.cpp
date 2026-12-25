@@ -220,7 +220,7 @@ void strided_realview_fixed_no_malloc() {
   const Mat a = Mat::Random(), b = Mat::Random();
   const Vec x = Vec::Random();
   Matrix<std::complex<Scalar>, 25, 24> buffer = Matrix<std::complex<Scalar>, 25, 24>::Random();
-  Map<Matrix<std::complex<Scalar>, 12, 24>, 0, Stride<25, 2>> z(buffer.data());
+  Map<Matrix<std::complex<Scalar>, 12, 24, ColMajor>, 0, Stride<25, 2>> z(buffer.data());
   auto r = z.realView();
   Mat expected = r;
   const auto update = [&a, &b, &x](auto& dst) {

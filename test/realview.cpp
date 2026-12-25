@@ -671,7 +671,7 @@ void test_strided_realview_large_fixed_matrix() {
   using RealScalar = typename NumTraits<ComplexScalar>::Real;
   using RealMatrix = Matrix<RealScalar, Dynamic, Dynamic>;
   Matrix<ComplexScalar, Dynamic, 1> buffer = Matrix<ComplexScalar, Dynamic, 1>::Random((N + 1) * N);
-  Map<Matrix<ComplexScalar, N / 2, N>, 0, Stride<N + 1, 2>> z(buffer.data());
+  Map<Matrix<ComplexScalar, N / 2, N, ColMajor>, 0, Stride<N + 1, 2>> z(buffer.data());
   const RealMatrix a = RealMatrix::Random(N, N), b = RealMatrix::Random(N, N);
   const Matrix<RealScalar, Dynamic, 1> x = a.col(0), y = b.col(0);
   auto view = z.realView();
