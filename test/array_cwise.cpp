@@ -648,7 +648,7 @@ void pow_exponent_one_test() {}
 template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
 void pow_exceptions_test() {
   using Packet = typename internal::packet_traits<Scalar>::type;
-  constexpr int kSize = internal::packet_traits<Scalar>::size;
+  static constexpr int kSize = internal::packet_traits<Scalar>::size;
   const auto raised = [](Scalar x, Scalar y, Scalar expected, int flags) {
     Scalar in[2 * kSize], out[kSize];
     std::fill_n(in, kSize, x);
