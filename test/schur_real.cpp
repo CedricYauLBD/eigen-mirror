@@ -549,6 +549,100 @@ void schur_reorder_overflow() {
   }
 }
 
+// The swaps must not overflow where the reordered T is representable.
+template <typename MatrixType>
+void verify_schur_reorder_huge(const MatrixType& t, const typename MatrixType::Scalar& scale) {
+  using Scalar = typename MatrixType::Scalar;
+  const Index size = t.rows();
+  RealSchur<MatrixType> schur(scale * t);
+  VERIFY_IS_EQUAL(schur.info(), Success);
+  VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() > Scalar(0); }),
+                  size / 2);
+  VERIFY(schur.matrixT().allFinite());
+  const MatrixType reordered = schur.matrixT() / scale;
+  verifyIsQuasiTriangular(reordered);
+  VERIFY_IS_UNITARY(schur.matrixU());
+  const Scalar bound = Scalar(8 * size) * NumTraits<Scalar>::epsilon();
+  VERIFY((t - schur.matrixU() * reordered * schur.matrixU().transpose()).norm() <= bound * t.norm());
+  VERIFY(reordered.topLeftCorner(size / 2, size / 2).trace() > Scalar(0));
+}
+
+// reorder() moves the last block of 2^k t exactly like that of t.
+template <typename MatrixType>
+void verify_schur_reorder_scale_invariance(const MatrixType& t, int exponent) {
+  using Scalar = typename MatrixType::Scalar;
+  const Index size = t.rows();
+  const Scalar scale = std::ldexp(Scalar(1), exponent);
+  RealSchur<MatrixType> reference(t), schur(t * scale);
+  VERIFY_IS_CWISE_EQUAL(reference.matrixT(), t);
+  VERIFY_IS_CWISE_EQUAL(schur.matrixT(), (t * scale).eval());
+  const std::complex<Scalar> last(t(size - 1, size - 1), numext::sqrt(-t(size - 1, size - 2) * t(size - 2, size - 1)));
+  const Index expected = reference.reorder([&](const std::complex<Scalar>& lambda) { return lambda == last; });
+  VERIFY_IS_EQUAL(expected, 2);
+  VERIFY_IS_EQUAL(schur.reorder([&](const std::complex<Scalar>& lambda) { return lambda / scale == last; }), expected);
+  VERIFY_IS_CWISE_EQUAL((schur.matrixT() / scale).eval(), reference.matrixT());
+  VERIFY_IS_CWISE_EQUAL(schur.matrixU(), reference.matrixU());
+}
+
+template <typename Scalar>
+void schur_reorder_huge() {
+  const Scalar highest = NumTraits<Scalar>::highest();
+  // The coefficients of the reordered T are those of t up to signs.
+  Matrix<Scalar, 2, 2> real_pair;
+  real_pair << -1, 1, 0, 1;
+  verify_schur_reorder_huge(real_pair, Scalar(Scalar(0.99) * highest));
+  real_pair << Scalar(-0.125), Scalar(0.375), 0, 1;
+  verify_schur_reorder_huge(real_pair, highest);
+  // No coefficient of a reordered T exceeds the Frobenius norm of t.
+  Matrix<Scalar, 4, 4> complex_pairs;
+  complex_pairs << -1, 1, 1, 1, -1, -1, 1, 1, 0, 0, 1, 1, 0, 0, -1, 1;
+  verify_schur_reorder_huge(complex_pairs, Scalar(Scalar(0.99) * highest / complex_pairs.norm()));
+  // On both sides of the scaling threshold.
+  for (const Scalar& scale : {Scalar(highest / 64), Scalar(highest / 8)}) {
+    verify_schur_reorder_huge(real_pair, scale);
+    verify_schur_reorder_huge(complex_pairs, scale);
+  }
+}
+
+// A 2x2 block with a tiny subdiagonal moves past two eigenvalues that are equal to working precision: the solution of
+// the Sylvester equation is about 1 / eps, and the vectors that span the subspace have very different lengths.
+template <typename Scalar>
+void schur_reorder_nearly_defective() {
+  using Limits = std::numeric_limits<Scalar>;
+  const Scalar low = std::ldexp(Scalar(1), -2 * Limits::digits), eps = NumTraits<Scalar>::epsilon();
+  Matrix<Scalar, 4, 4> t;
+  t << low, Scalar(-0.875), Scalar(0.0385), Scalar(-0.705),  //
+      0, low * (1 + Scalar(0.0234375)), Scalar(-0.757), Scalar(-0.095),  //
+      0, 0, low, Scalar(-0.494),  //
+      0, 0, eps, low;
+  for (int margin : {Limits::digits, Limits::digits - 1, 8, 1})
+    verify_schur_reorder_scale_invariance(t, Limits::max_exponent - margin);
+}
+
+// A graded T keeps its small eigenvalues, and a moved real eigenvalue is exact.
+template <typename Scalar>
+void schur_reorder_graded() {
+  using MatrixType = Matrix<Scalar, 3, 3>;
+  using Limits = std::numeric_limits<Scalar>;
+  const Scalar low = Scalar(64) * (Limits::min)();
+  for (const int exponent : {Limits::max_exponent - 1, Limits::max_exponent - 2 * Limits::digits}) {
+    const Scalar high = std::ldexp(Scalar(1), exponent);
+    MatrixType t = Matrix<Scalar, 3, 1>(high, Scalar(1.5) * low, low).asDiagonal();
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(t, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.reorder([low](const std::complex<Scalar>& lambda) { return lambda.real() == low; }), 1);
+    VERIFY_IS_CWISE_EQUAL(schur.matrixT().diagonal(), (Matrix<Scalar, 3, 1>(low, high, Scalar(1.5) * low)));
+  }
+  const Scalar large = Scalar(1) / NumTraits<Scalar>::epsilon();
+  Matrix<Scalar, 2, 2> coupled;
+  coupled << large, Scalar(0.7) * large, 0, 1;
+  RealSchur<Matrix<Scalar, 2, 2>> schur;
+  schur.computeFromHessenberg(coupled, Matrix<Scalar, 2, 2>::Identity(), true);
+  VERIFY_IS_EQUAL(schur.reorder([](const std::complex<Scalar>& lambda) { return lambda.real() == Scalar(1); }), 1);
+  VERIFY_IS_EQUAL(schur.matrixT()(0, 0), Scalar(1));
+  VERIFY_IS_EQUAL(schur.matrixT()(1, 1), large);
+}
+
 // An empty Hessenberg matrix comes with an empty workspace, which has no first coefficient to take the address of.
 template <typename MatrixType>
 void schur_empty_hessenberg() {
@@ -787,6 +881,12 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_19(schur_reorder_nearly_real_pair<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
+  CALL_SUBTEST_20(schur_reorder_huge<float>());
+  CALL_SUBTEST_20(schur_reorder_huge<double>());
+  CALL_SUBTEST_20(schur_reorder_nearly_defective<float>());
+  CALL_SUBTEST_20(schur_reorder_nearly_defective<double>());
+  CALL_SUBTEST_20(schur_reorder_graded<float>());
+  CALL_SUBTEST_20(schur_reorder_graded<double>());
 
   CALL_SUBTEST_21((schur_subnormal_scale<Matrix4d>(4)));
   CALL_SUBTEST_22((schur_subnormal_scale<MatrixXf>(8)));
