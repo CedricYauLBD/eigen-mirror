@@ -95,6 +95,7 @@ Bug fixes:
 - `UmfPackLU::solve()` with a row-major dense right-hand side or destination used to assert, and without assertions passed UMFPACK the wrong values
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `solve()` of the CHOLMOD-based decompositions returned wrong solutions for a dense right-hand side with several columns
+- With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `SPQR::matrixQ()` and its transpose, applied to a dense matrix with several columns, returned wrong values
 
 Breaking changes:
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
