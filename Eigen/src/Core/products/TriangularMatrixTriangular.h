@@ -37,7 +37,7 @@ struct triangular_triangular_product {
           ? SmallTriangleSize
           : Dynamic;
 
-  template <typename Dst, typename Lhs, typename Rhs>
+  template <typename Dst, typename Lhs, typename Rhs, std::enable_if_t<has_direct_access<Dst>::value, bool> = true>
   static void run(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     // Strip the zero rows and columns: rows <= depth <= cols for upper factors, rows >= depth >= cols for lower ones.
     const Index depth = (numext::mini)(lhs.cols(), IsUpper ? rhs.cols() : lhs.rows());
@@ -54,7 +54,16 @@ struct triangular_triangular_product {
     if ((numext::maxi)(rows, cols) > size) offDiagonal(dst, lhs, rhs, alpha, 0, size, rows, depth, cols);
   }
 
-  // The same for small factors, which need not have direct access.
+  // The products in offDiagonal() need direct access to their destination.
+  template <typename Dst, typename Lhs, typename Rhs, std::enable_if_t<!has_direct_access<Dst>::value, bool> = true>
+  static void run(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+    using Plain = typename gemm_product_workspace<Dst>::type;
+    Plain tmp = Plain::Zero(dst.rows(), dst.cols());
+    run(tmp, lhs, rhs, alpha);
+    dst.matrix().template triangularView<UpLo>() += tmp;
+  }
+
+  // run() for small factors. Neither they nor dst need direct access.
   template <typename Dst, typename Lhs, typename Rhs>
   static void runCoeffBased(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     leaf(dst, lhs, rhs, alpha, 0, lhs.rows(), lhs.cols(), rhs.cols());
@@ -261,11 +270,9 @@ struct triangular_triangular_product_impl
   }
 };
 
-// Inner products keep the path that also supports a destination without direct access.
 template <typename Lhs, typename Rhs, int ProductTag>
 struct generic_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag>
-    : std::conditional_t<triangular_product_side<Lhs, Rhs>::value != 0 && ProductTag != InnerProduct,
-                         triangular_triangular_product_impl<Lhs, Rhs>,
+    : std::conditional_t<triangular_product_side<Lhs, Rhs>::value != 0, triangular_triangular_product_impl<Lhs, Rhs>,
                          structured_view_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag, true>> {};
 
 }  // end namespace internal

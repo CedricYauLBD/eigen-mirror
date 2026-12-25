@@ -372,7 +372,8 @@ class TriangularBase : public EigenBase<Derived> {
    * direct access and a unit inner stride need no dense temporary, except for a scaled right factor, as in
    * <tt>A.triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>, and for a scaled left factor if its diagonal is
    * unit, its scalars do not commute or the destination is a triangular view. The triangle of any other expression,
-   * such as \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B.
+   * such as \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B. A destination without
+   * direct access, such as \c R.reverse(), also needs a dense temporary.
    *
    * For any other pair of views, one factor is evaluated into a dense temporary and the product runs the kernel of the
    * other one times a dense matrix.
