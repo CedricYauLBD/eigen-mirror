@@ -176,7 +176,7 @@ void test_expensive_source_is_not_peeled() {
 template <typename Scalar, int Rows, int Cols>
 void test_expensive_source_is_not_peeled_in_slices() {
   constexpr int Stride = 32;
-  using Plain = Array<Scalar, Rows, Cols>;
+  using Plain = Array<Scalar, Rows, Cols, ColMajor>;
   using Destination = Map<Plain, 0, OuterStride<Stride>>;
   using Functor = expensive_identity_op<Scalar>;
   using Source = CwiseUnaryOp<Functor, const Plain>;
