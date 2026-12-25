@@ -610,9 +610,77 @@ void triangular_product_fixed() {
   VERIFY_IS_APPROX(fa.lazyProduct(fb.lazyProduct(fa.lazyProduct(y).eval()).eval()).eval(), v);
 }
 
-// The destination of an inner product need not have direct access.
+template <unsigned int UpLo, typename Dst, typename ProductType, typename MatrixType>
+void check_destination_without_direct_access(Dst dst, const ProductType& product, const MatrixType& ta,
+                                             const MatrixType& tb) {
+  using Scalar = typename MatrixType::Scalar;
+  STATIC_CHECK(!internal::has_direct_access<Dst>::value);
+  const MatrixType expected = ta.lazyProduct(tb), saved = MatrixType::Random(ta.rows(), tb.cols());
+  dst = saved;
+  dst.noalias() = product;
+  VERIFY(verifyProduct(MatrixType(dst), expected, ta, tb));
+  dst = saved;
+  dst.noalias() -= product;
+  VERIFY(verifyProductUpdate(MatrixType(dst), (saved - expected).eval(), Scalar(-1), ta, tb, saved));
+  const Scalar s = internal::random<Scalar>();
+  dst = saved;
+  dst.noalias() += s * product;
+  VERIFY(verifyProductUpdate(MatrixType(dst), (saved + s * expected).eval(), s, ta, tb, saved));
+  dst = saved;
+  dst.template triangularView<UpLo>() = product;
+  VERIFY(same_outside_triangle<UpLo>(dst, saved));
+  VERIFY(verifyProduct(dense_triangle<UpLo>(MatrixType(dst)), expected, ta, tb));
+  dst = saved;
+  dst.template triangularView<UpLo>() += product;
+  VERIFY(same_outside_triangle<UpLo>(dst, saved));
+  const MatrixType savedTriangle = dense_triangle<UpLo>(saved);
+  VERIFY(verifyProductUpdate(dense_triangle<UpLo>(MatrixType(dst)), (savedTriangle + expected).eval(), Scalar(1), ta,
+                             tb, savedTriangle));
+}
+
+template <typename Scalar, unsigned int UpLo, int LhsOrder>
+void triangular_product_reversed_destination(Index n) {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Matrix<Scalar, Dynamic, Dynamic, LhsOrder> a = Mat::Random(n, n);
+  const Mat b = Mat::Random(n, n + 3);
+  const Vec v = Vec::Random(n);
+  const Mat ta = dense_triangle<UpLo>(Mat(a)), tb = dense_triangle<UpLo>(b), tv = dense_triangle<UpLo>(Mat(v));
+  const auto matrixVector = a.template triangularView<UpLo>() * v.template triangularView<UpLo>();
+
+  Vec x(n);
+  check_destination_without_direct_access<UpLo>(x.reverse(), matrixVector, ta, tv);
+  std::vector<Index> indices(n);
+  for (Index i = 0; i < n; ++i) indices[i] = (i + n / 2) % n;
+  check_destination_without_direct_access<UpLo>(x(indices), matrixVector, ta, tv);
+  // Trapezoidal factors and a unit diagonal.
+  Mat m(n, n + 3);
+  const Mat unit = dense_triangle<UpLo | UnitDiag>(Mat(a));
+  check_destination_without_direct_access<UpLo>(
+      m.reverse(), a.template triangularView<UpLo | UnitDiag>() * b.template triangularView<UpLo>(), unit, tb);
+}
+
+// The RealView of a strided complex vector has an inner stride, but no direct access.
+template <typename RealScalar, unsigned int UpLo, int LhsOrder>
+void triangular_product_real_view_destination(Index n) {
+  using Mat = Matrix<RealScalar, Dynamic, Dynamic>;
+  using Vec = Matrix<RealScalar, Dynamic, 1>;
+  const Matrix<RealScalar, Dynamic, Dynamic, LhsOrder> a = Mat::Random(2 * n, 2 * n);
+  const Vec v = Vec::Random(2 * n);
+  const Mat ta = dense_triangle<UpLo>(Mat(a)), tv = dense_triangle<UpLo>(Mat(v));
+
+  using ComplexMat = Matrix<std::complex<RealScalar>, Dynamic, Dynamic, ColMajor>;
+  ComplexMat z = ComplexMat::Random(3, n);
+  const ComplexMat original = z;
+  check_destination_without_direct_access<UpLo>(
+      z.row(1).transpose().realView(), a.template triangularView<UpLo>() * v.template triangularView<UpLo>(), ta, tv);
+  VERIFY_IS_EQUAL(z.row(0), original.row(0));
+  VERIFY_IS_EQUAL(z.row(2), original.row(2));
+}
+
+// Products of fixed-size vectors, also into destinations without direct access.
 template <typename Scalar>
-void triangular_product_inner() {
+void triangular_product_fixed_vectors() {
   const Matrix<Scalar, 1, 4> row = Matrix<Scalar, 1, 4>::Random();
   const Matrix<Scalar, 4, 1> col = Matrix<Scalar, 4, 1>::Random();
   Matrix<Scalar, 1, 1> dst;
@@ -620,6 +688,20 @@ void triangular_product_inner() {
   VERIFY_IS_APPROX(dst(0), row(0) * col(0));
   dst.noalias() = row.template triangularView<Upper>() * col.template triangularView<Upper>();
   VERIFY_IS_APPROX(dst(0), row(0) * col(0));
+
+  // The views do not use the other coefficients.
+  Matrix<Scalar, 1, 4> infiniteTail = row;
+  infiniteTail.template tail<3>().setConstant(NumTraits<Scalar>::infinity());
+  dst.noalias() = infiniteTail.template triangularView<Lower>() * col.template triangularView<Lower>();
+  VERIFY_IS_APPROX(dst(0), row(0) * col(0));
+
+  // A fixed-size row as the destination, large enough for the blocked kernel.
+  using Row = Matrix<Scalar, 1, 12>;
+  const Row a = Row::Random();
+  const Matrix<Scalar, Dynamic, Dynamic> b = Matrix<Scalar, Dynamic, Dynamic>::Random(12, 12);
+  Row c;
+  c.reverse().noalias() = a.template triangularView<Upper>() * b.template triangularView<Upper>();
+  VERIFY_IS_APPROX(Row(c.reverse()), Row(a.lazyProduct(dense_triangle<Upper>(b))));
 }
 
 // An Inf reaches only the coefficients that depend on it, also in a small product with one long dimension.
@@ -674,6 +756,11 @@ EIGEN_DECLARE_TEST(product_triangular_triangular) {
       CALL_SUBTEST_9((triangular_product_chains<double, Lower>(n)));
       CALL_SUBTEST_10((triangular_product_operands<std::complex<float>, Lower>(n)));
       CALL_SUBTEST_10((triangular_product_chains<std::complex<float>, Lower>(n)));
+      CALL_SUBTEST_7((triangular_product_reversed_destination<float, Upper, RowMajor>(n)));
+      CALL_SUBTEST_7((triangular_product_real_view_destination<float, Upper, ColMajor>(n)));
+      CALL_SUBTEST_9((triangular_product_reversed_destination<double, Lower, ColMajor>(n)));
+      CALL_SUBTEST_9((triangular_product_real_view_destination<double, Lower, RowMajor>(n)));
+      CALL_SUBTEST_10((triangular_product_reversed_destination<std::complex<float>, Lower, RowMajor>(n)));
       CALL_SUBTEST_8((triangular_product_mixed_scalars<double, Upper>(n)));
       CALL_SUBTEST_10((triangular_product_mixed_scalars<float, Lower>(n)));
     }
@@ -689,7 +776,7 @@ EIGEN_DECLARE_TEST(product_triangular_triangular) {
     CALL_SUBTEST_9((triangular_product_fixed<Matrix<double, 11, 11, RowMajor>, Lower>()));
   }
   CALL_SUBTEST_9(triangular_product_asserts<double>());
-  CALL_SUBTEST_9(triangular_product_inner<double>());
+  CALL_SUBTEST_9(triangular_product_fixed_vectors<double>());
   CALL_SUBTEST_9((triangular_product_small_infinity<double, Upper>()));
   CALL_SUBTEST_9((triangular_product_small_infinity<float, UnitUpper>()));
   CALL_SUBTEST_11((triangular_product_low_precision<half, Upper>()));
