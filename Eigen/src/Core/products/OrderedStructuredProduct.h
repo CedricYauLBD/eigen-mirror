@@ -15,11 +15,17 @@ namespace Eigen {
 
 namespace internal {
 
-// A dense or diagonal operand is used as it is.
+// A dense, diagonal or sparse operand is used as it is.
 template <typename Xpr, typename Shape>
 struct ordered_product_operand {
   // The caller's operand outlives the reference.
   static const Xpr& run(const Xpr& xpr) { return xpr; }  // NOLINT(bugprone-return-const-ref-from-parameter)
+  static bool hasZeroScalarFactor(const Xpr&) { return false; }
+};
+
+// blas_traits takes dense expressions only.
+template <typename Xpr>
+struct ordered_product_operand<Xpr, DenseShape> : ordered_product_operand<Xpr, void> {
   static bool hasZeroScalarFactor(const Xpr& xpr) { return blas_traits<Xpr>::hasZeroScalarFactor(xpr); }
 };
 
@@ -35,7 +41,7 @@ struct ordered_product_operand<TriangularView<MatrixType, Mode>, TriangularShape
 
 // The dense form of matrix.selfadjointView<UpLo>(). As in the kernels, a constant factor s of the nested expression
 // scales the whole view: s * S(A) or S(A) * s. The view of s * A would instead hold conj(A_ji) conj(s) in its
-// unstored triangle.
+// unstored triangle. The specializations below cover the expressions that blas_traits takes a factor out of.
 template <typename MatrixType, unsigned int UpLo>
 struct ordered_selfadjoint_operand {
   using DenseType = typename gemm_product_workspace<MatrixType>::type;
@@ -56,6 +62,30 @@ struct ordered_selfadjoint_operand<CwiseUnaryOp<scalar_conjugate_op<Scalar>, Nes
   static DenseType run(const CwiseUnaryOp<scalar_conjugate_op<Scalar>, NestedXpr>& xpr) {
     return Nested::run(xpr.nestedExpression()).conjugate();
   }
+};
+
+template <typename Scalar, typename NestedXpr, unsigned int UpLo>
+struct ordered_selfadjoint_operand<CwiseUnaryOp<scalar_opposite_op<Scalar>, NestedXpr>, UpLo> {
+  using Nested = ordered_selfadjoint_operand<remove_all_t<NestedXpr>, UpLo>;
+  using DenseType = typename Nested::DenseType;
+  static DenseType run(const CwiseUnaryOp<scalar_opposite_op<Scalar>, NestedXpr>& xpr) {
+    return -Nested::run(xpr.nestedExpression());
+  }
+};
+
+// The lower triangle of A^T is the upper one of A.
+template <typename NestedXpr, unsigned int UpLo>
+struct ordered_selfadjoint_operand<Transpose<NestedXpr>, UpLo> {
+  using Nested = ordered_selfadjoint_operand<remove_all_t<NestedXpr>, (UpLo == Lower ? Upper : Lower)>;
+  using DenseType = typename Nested::DenseType;
+  static DenseType run(const Transpose<NestedXpr>& xpr) { return Nested::run(xpr.nestedExpression()).transpose(); }
+};
+
+template <typename NestedXpr, unsigned int UpLo>
+struct ordered_selfadjoint_operand<NestByValue<NestedXpr>, UpLo> {
+  using Nested = ordered_selfadjoint_operand<remove_all_t<NestedXpr>, UpLo>;
+  using DenseType = typename Nested::DenseType;
+  static DenseType run(const NestByValue<NestedXpr>& xpr) { return Nested::run(xpr.nestedExpression()); }
 };
 
 template <typename Scalar, typename Plain, typename NestedXpr, unsigned int UpLo>
