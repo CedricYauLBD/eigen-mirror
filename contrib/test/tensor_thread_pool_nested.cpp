@@ -305,7 +305,7 @@ static void test_thread_local_packing() {
 static void test_pool_unused_after_contraction() {
   const ThreadLocalPacking contraction;
   check_pool_unused_after_return(
-      2, 50, [&](Eigen::ThreadPool& pool, TrackingPool& tracker, const ThreadPoolDevice& device) -> int {
+      4, 50, [&](Eigen::ThreadPool& pool, TrackingPool& tracker, const ThreadPoolDevice& device) -> int {
         int active = 0;
         Eigen::Notification done;
         tracker.delay = std::chrono::milliseconds(5);
