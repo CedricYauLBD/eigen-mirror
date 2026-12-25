@@ -77,6 +77,13 @@ The pair runs where the full-suite jobs do: schedules that are not GPU-scoped, w
 `all-tests`, so the full tier includes it. The smoke and affected tiers never build it; when a change touches code that
 depends on `EIGEN_MAX_ALIGN_BYTES` or `EIGEN_DONT_VECTORIZE`, recommend `all-tests` or run the configuration locally.
 
+The pair `build:linux:cross:x86-64:gcc-13:row-major` and `test:linux:x86-64:gcc-13:row-major:{official,contrib}`
+builds and runs the whole suite with `EIGEN_DEFAULT_TO_ROW_MAJOR`, for the baseline x86-64 instruction set. No other job
+compiles with a row-major default. It runs where the `novec` pair does: schedules that are not GPU-scoped, web pipelines,
+and merge requests labeled `all-tests`. A test that needs a particular storage order, for example one that passes raw
+pointers to a product kernel, must name it; to check such a change before the scheduled run, recommend `all-tests` or
+configure with `-DEIGEN_DEFAULT_TO_ROW_MAJOR=ON` locally.
+
 The pair `build:linux:cross:x86-64:gcc-10:openmp` and `test:linux:x86-64:gcc-10:openmp` builds with
 `EIGEN_TEST_OPENMP`, which compiles the tests with `-fopenmp`. No other job compiles the code under `EIGEN_HAS_OPENMP`:
 the parallel GEMM driver in `Parallelizer.h`, and the OpenMP branches of the sparse-dense product, the threaded sparse
