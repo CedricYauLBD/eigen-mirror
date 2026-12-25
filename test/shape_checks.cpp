@@ -83,6 +83,19 @@ void rank_update_of_1x1_by_row_vector() {
   VERIFY_RAISES_ASSERT(updated.template selfadjointView<Lower>().rankUpdate(u.transpose()));
 }
 
+// The kernel multiplies u by alpha before conj(u): |u|^2 alone overflows or underflows here.
+template <typename Scalar, int Size>
+void rank_update_of_1x1_by_extreme_coefficient() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  const RealScalar large = std::ldexp(RealScalar(1), std::numeric_limits<RealScalar>::max_exponent - 4);
+  for (RealScalar value : {large, RealScalar(1) / large}) {
+    const Matrix<Scalar, 1, Size> u = Matrix<Scalar, 1, Size>::Constant(1, 1, Scalar(value));
+    Matrix<Scalar, Size, Size> updated = Matrix<Scalar, Size, Size>::Zero(1, 1);
+    updated.template selfadjointView<Lower>().rankUpdate(u, Scalar(RealScalar(1) / value));
+    VERIFY_IS_EQUAL(updated(0, 0), Scalar(value));
+  }
+}
+
 void rank_2_update_shape_checks() {
   MatrixXd updated = MatrixXd::Zero(4, 4);
   const VectorXd u = VectorXd::LinSpaced(4, 1, 4), v = VectorXd::LinSpaced(4, 2, 8), longer = VectorXd::Ones(5);
@@ -141,6 +154,9 @@ void product_shape_checks() {
   rank_update_of_1x1_by_row_vector<double, Dynamic>();
   rank_update_of_1x1_by_row_vector<std::complex<float>, Dynamic>();
   rank_update_of_1x1_by_row_vector<double, 1>();
+  rank_update_of_1x1_by_extreme_coefficient<double, Dynamic>();
+  rank_update_of_1x1_by_extreme_coefficient<std::complex<float>, Dynamic>();
+  rank_update_of_1x1_by_extreme_coefficient<double, 1>();
   rank_2_update_shape_checks();
   ShapeProbe<2, 2> a, b;
   const auto product = a * b;
