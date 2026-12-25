@@ -59,15 +59,14 @@ struct traits<RefBase<Derived> > : public traits<Derived> {};
 
 template <typename Derived>
 class RefBase
-    : public MapBase<Derived>,
-      private internal::variable_if_dynamic_array<Index, 1,
-                                                  internal::traits<Derived>::StrideType::OuterStrideAtCompileTime,
-                                                  internal::traits<Derived>::StrideType::InnerStrideAtCompileTime> {
+    : public internal::variable_if_dynamic_array<MapBase<Derived>, Index,
+                                                 internal::traits<Derived>::StrideType::OuterStrideAtCompileTime,
+                                                 internal::traits<Derived>::StrideType::InnerStrideAtCompileTime> {
   using PlainObjectType = typename internal::traits<Derived>::PlainObjectType;
   using StrideType = typename internal::traits<Derived>::StrideType;
-  // Tag 1: distinct from MapBase's dimensions.
-  using StrideStorage = internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
-                                                            StrideType::InnerStrideAtCompileTime>;
+  using StrideStorage =
+      internal::variable_if_dynamic_array<MapBase<Derived>, Index, StrideType::OuterStrideAtCompileTime,
+                                          StrideType::InnerStrideAtCompileTime>;
 
  public:
   using Base = MapBase<Derived>;
@@ -87,10 +86,10 @@ class RefBase
   }
 
   EIGEN_DEVICE_FUNC RefBase()
-      : Base(0, RowsAtCompileTime == Dynamic ? 0 : RowsAtCompileTime,
-             ColsAtCompileTime == Dynamic ? 0 : ColsAtCompileTime),
-        StrideStorage(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
-                      StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime) {}
+      : StrideStorage(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
+                      StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime,
+                      typename Base::PointerType(nullptr), RowsAtCompileTime == Dynamic ? 0 : Index(RowsAtCompileTime),
+                      ColsAtCompileTime == Dynamic ? 0 : Index(ColsAtCompileTime)) {}
 
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(RefBase)
 

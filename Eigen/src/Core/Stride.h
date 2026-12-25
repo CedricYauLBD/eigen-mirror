@@ -53,10 +53,11 @@ namespace Eigen {
  * \sa class InnerStride, class OuterStride, \ref TopicStorageOrders
  */
 template <int OuterStrideAtCompileTime_, int InnerStrideAtCompileTime_>
-class Stride : private internal::variable_if_dynamic_array<Eigen::Index, 0, OuterStrideAtCompileTime_,
-                                                           InnerStrideAtCompileTime_> {
-  using Storage =
-      internal::variable_if_dynamic_array<Eigen::Index, 0, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>;
+class Stride : private internal::variable_if_dynamic_array<
+                   internal::empty_holder_base<Stride<OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>>,
+                   Eigen::Index, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_> {
+  using Storage = internal::variable_if_dynamic_array<internal::empty_holder_base<Stride>, Eigen::Index,
+                                                      OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>;
 
  public:
   using Index = Eigen::Index;  ///< \deprecated since Eigen 3.3

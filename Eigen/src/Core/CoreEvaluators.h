@@ -70,17 +70,17 @@ template <typename T, typename Arg1Kind = typename evaluator_traits<typename T::
           typename Arg1Scalar = typename traits<typename T::Arg1>::Scalar,
           typename Arg2Scalar = typename traits<typename T::Arg2>::Scalar,
           typename Arg3Scalar = typename traits<typename T::Arg3>::Scalar>
-struct EIGEN_EMPTY_BASES ternary_evaluator;
+struct ternary_evaluator;
 
 template <typename T, typename LhsKind = typename evaluator_traits<typename T::Lhs>::Kind,
           typename RhsKind = typename evaluator_traits<typename T::Rhs>::Kind,
           typename LhsScalar = typename traits<typename T::Lhs>::Scalar,
           typename RhsScalar = typename traits<typename T::Rhs>::Scalar>
-struct EIGEN_EMPTY_BASES binary_evaluator;
+struct binary_evaluator;
 
 template <typename T, typename Kind = typename evaluator_traits<typename T::NestedExpression>::Kind,
           typename Scalar = typename T::Scalar>
-struct EIGEN_EMPTY_BASES unary_evaluator;
+struct unary_evaluator;
 
 // evaluator_traits<T> contains traits for evaluator<T>
 
@@ -439,10 +439,9 @@ struct nullary_wrapper<Scalar, NullaryOp, false, false, false> {};
 
 template <typename NullaryOp, typename PlainObjectType>
 struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
-    : evaluator_base<CwiseNullaryOp<NullaryOp, PlainObjectType>>,
-      private functor_holder<NullaryOp, evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>> {
+    : functor_holder<NullaryOp, evaluator_base<CwiseNullaryOp<NullaryOp, PlainObjectType>>> {
  private:
-  using FunctorHolder = functor_holder<NullaryOp, evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>>;
+  using FunctorHolder = functor_holder<NullaryOp, evaluator_base<CwiseNullaryOp<NullaryOp, PlainObjectType>>>;
 
  public:
   using XprType = CwiseNullaryOp<NullaryOp, PlainObjectType>;
@@ -550,9 +549,9 @@ struct unary_evaluator<CwiseUnaryOp<UnaryOp, ArgType>, IndexBased> : evaluator_b
   }
 
  protected:
-  struct Data : functor_holder<UnaryOp, Data> {
+  struct Data : functor_holder<UnaryOp, empty_holder_base<Data>> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : functor_holder<UnaryOp, Data>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
+        : functor_holder<UnaryOp, empty_holder_base<Data>>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
     evaluator<ArgType> argImpl;
   };
 
@@ -564,11 +563,12 @@ struct unary_evaluator<CwiseUnaryOp<UnaryOp, ArgType>, IndexBased> : evaluator_b
 template <typename SrcType, typename DstType, typename ArgType>
 struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, IndexBased>
     : private variable_if_dynamic_array<
-          Index, 0, traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::RowsAtCompileTime,
+          empty_holder_base<unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, IndexBased>>, Index,
+          traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::RowsAtCompileTime,
           traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::ColsAtCompileTime> {
  private:
   using Dims =
-      variable_if_dynamic_array<Index, 0,
+      variable_if_dynamic_array<empty_holder_base<unary_evaluator>, Index,
                                 traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::RowsAtCompileTime,
                                 traits<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>>::ColsAtCompileTime>;
 
@@ -990,9 +990,9 @@ struct ternary_evaluator<CwiseTernaryOp<TernaryOp, Arg1, Arg2, Arg3>, IndexBased
   }
 
  protected:
-  struct Data : functor_holder<TernaryOp, Data> {
+  struct Data : functor_holder<TernaryOp, empty_holder_base<Data>> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : functor_holder<TernaryOp, Data>(xpr.functor()),
+        : functor_holder<TernaryOp, empty_holder_base<Data>>(xpr.functor()),
           arg1Impl(xpr.arg1()),
           arg2Impl(xpr.arg2()),
           arg3Impl(xpr.arg3()) {}
@@ -1178,9 +1178,9 @@ struct binary_evaluator<CwiseBinaryOp<BinaryOp, Lhs, Rhs>, IndexBased, IndexBase
   }
 
  protected:
-  struct Data : functor_holder<BinaryOp, Data> {
+  struct Data : functor_holder<BinaryOp, empty_holder_base<Data>> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : functor_holder<BinaryOp, Data>(xpr.functor()), lhsImpl(xpr.lhs()), rhsImpl(xpr.rhs()) {}
+        : functor_holder<BinaryOp, empty_holder_base<Data>>(xpr.functor()), lhsImpl(xpr.lhs()), rhsImpl(xpr.rhs()) {}
     evaluator<Lhs> lhsImpl;
     evaluator<Rhs> rhsImpl;
   };
@@ -1230,9 +1230,9 @@ struct unary_evaluator<CwiseUnaryView<UnaryOp, ArgType, StrideType>, IndexBased>
   }
 
  protected:
-  struct Data : functor_holder<UnaryOp, Data> {
+  struct Data : functor_holder<UnaryOp, empty_holder_base<Data>> {
     EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Data(const XprType& xpr)
-        : functor_holder<UnaryOp, Data>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
+        : functor_holder<UnaryOp, empty_holder_base<Data>>(xpr.functor()), argImpl(xpr.nestedExpression()) {}
     evaluator<ArgType> argImpl;
   };
 
@@ -1246,7 +1246,7 @@ template <typename XprType, int Component,
                                        inner_stride_at_compile_time<typename XprType::NestedExpression>::value == 1 &&
                                        (std::is_same<typename XprType::Scalar, float>::value ||
                                         std::is_same<typename XprType::Scalar, double>::value)>
-struct EIGEN_EMPTY_BASES complex_component_evaluator : unary_evaluator<XprType> {
+struct complex_component_evaluator : unary_evaluator<XprType> {
   using Base = unary_evaluator<XprType>;
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
       : Base(xpr) {}
@@ -1254,12 +1254,12 @@ struct EIGEN_EMPTY_BASES complex_component_evaluator : unary_evaluator<XprType> 
 
 template <typename XprType, int Component>
 struct complex_component_evaluator<XprType, Component, true>
-    : unary_evaluator<XprType>,
-      private variable_if_dynamic_array<Index, 0,
-                                        outer_stride_at_compile_time<typename XprType::NestedExpression>::value> {
+    : variable_if_dynamic_array<unary_evaluator<XprType>, Index,
+                                outer_stride_at_compile_time<typename XprType::NestedExpression>::value> {
  private:
   using OuterStrideHolder =
-      variable_if_dynamic_array<Index, 0, outer_stride_at_compile_time<typename XprType::NestedExpression>::value>;
+      variable_if_dynamic_array<unary_evaluator<XprType>, Index,
+                                outer_stride_at_compile_time<typename XprType::NestedExpression>::value>;
 
  public:
   using Base = unary_evaluator<XprType>;
@@ -1278,8 +1278,7 @@ struct complex_component_evaluator<XprType, Component, true>
   static constexpr int Alignment = 0;
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
-      : Base(xpr),
-        OuterStrideHolder(xpr.nestedExpression().outerStride()),
+      : OuterStrideHolder(xpr.nestedExpression().outerStride(), xpr),
         m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())) {
     // The packet paths address m_data + 2 * index + Component, with 2 * index formed in Index. The doubled outer
     // stride is never formed itself, so it is bounded only when more than one outer slice uses it.
@@ -1361,15 +1360,11 @@ struct evaluator<const CwiseUnaryView<scalar_imag_ref_op<std::complex<Real>>, Ar
 // FIXME: consider using Derived::PlainObject for PlainObjectType.
 // but that might complicate template specialization
 template <typename Derived, typename PlainObjectType>
-struct EIGEN_EMPTY_BASES mapbase_evaluator;
-
-template <typename Derived, typename PlainObjectType>
-struct mapbase_evaluator : evaluator_base<Derived>,
-                           private variable_if_dynamic_array<Index, 0, Derived::InnerStrideAtCompileTime,
-                                                             Derived::OuterStrideAtCompileTime> {
+struct mapbase_evaluator : variable_if_dynamic_array<evaluator_base<Derived>, Index, Derived::InnerStrideAtCompileTime,
+                                                     Derived::OuterStrideAtCompileTime> {
  private:
-  using Strides =
-      variable_if_dynamic_array<Index, 0, Derived::InnerStrideAtCompileTime, Derived::OuterStrideAtCompileTime>;
+  using Strides = variable_if_dynamic_array<evaluator_base<Derived>, Index, Derived::InnerStrideAtCompileTime,
+                                            Derived::OuterStrideAtCompileTime>;
 
  public:
   using XprType = Derived;
@@ -1599,7 +1594,8 @@ struct block_forward_linear_access
 // a start that can be nonzero.
 template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
 using block_evaluator_offsets =
-    block_start_array<Index, ArgType, BlockRows, BlockCols,
+    block_start_array<evaluator_base<Block<ArgType, BlockRows, BlockCols, InnerPanel>>, Index, ArgType, BlockRows,
+                      BlockCols,
                       block_forward_linear_access<ArgType, BlockRows, BlockCols, InnerPanel>::value &&
                               (block_start_at_compile_time(ArgType::RowsAtCompileTime, BlockRows) == Dynamic ||
                                block_start_at_compile_time(ArgType::ColsAtCompileTime, BlockCols) == Dynamic)
@@ -1608,8 +1604,7 @@ using block_evaluator_offsets =
 
 template <typename ArgType, int BlockRows, int BlockCols, bool InnerPanel>
 struct unary_evaluator<Block<ArgType, BlockRows, BlockCols, InnerPanel>, IndexBased>
-    : evaluator_base<Block<ArgType, BlockRows, BlockCols, InnerPanel>>,
-      private block_evaluator_offsets<ArgType, BlockRows, BlockCols, InnerPanel> {
+    : block_evaluator_offsets<ArgType, BlockRows, BlockCols, InnerPanel> {
  private:
   using Offsets = block_evaluator_offsets<ArgType, BlockRows, BlockCols, InnerPanel>;
 
@@ -1754,10 +1749,11 @@ struct block_evaluator<ArgType, BlockRows, BlockCols, InnerPanel, /* HasDirectAc
 
 template <typename ArgType, int RowFactor, int ColFactor>
 struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
-    : evaluator_base<Replicate<ArgType, RowFactor, ColFactor>>,
-      private variable_if_dynamic_array<Index, 0, ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime> {
+    : variable_if_dynamic_array<evaluator_base<Replicate<ArgType, RowFactor, ColFactor>>, Index,
+                                ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime> {
  private:
-  using Dims = variable_if_dynamic_array<Index, 0, ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime>;
+  using Dims = variable_if_dynamic_array<evaluator_base<Replicate<ArgType, RowFactor, ColFactor>>, Index,
+                                         ArgType::RowsAtCompileTime, ArgType::ColsAtCompileTime>;
 
  public:
   using XprType = Replicate<ArgType, RowFactor, ColFactor>;
@@ -1959,15 +1955,17 @@ struct reverse_packet_cond;
 
 template <typename ArgType, int Direction>
 struct unary_evaluator<Reverse<ArgType, Direction>>
-    : evaluator_base<Reverse<ArgType, Direction>>,
-      private variable_if_dynamic_array<
-          Index, 0, (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
-          (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime : 1> {
+    : variable_if_dynamic_array<evaluator_base<Reverse<ArgType, Direction>>, Index,
+                                (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
+                                (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime
+                                                                                         : 1> {
  private:
   // Only the reversed dimensions are needed; the other is 1 so that coeff(index) works for vectors.
-  using Dims = variable_if_dynamic_array<
-      Index, 0, (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
-      (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime : 1>;
+  using Dims =
+      variable_if_dynamic_array<evaluator_base<Reverse<ArgType, Direction>>, Index,
+                                (Direction == Vertical || Direction == BothDirections) ? ArgType::RowsAtCompileTime : 1,
+                                (Direction == Horizontal || Direction == BothDirections) ? ArgType::ColsAtCompileTime
+                                                                                         : 1>;
 
  public:
   using XprType = Reverse<ArgType, Direction>;
@@ -2121,11 +2119,17 @@ struct unary_evaluator<Reverse<ArgType, Direction>>
 
 // -------------------- Diagonal --------------------
 
+// The row and column where a diagonal starts.
 template <typename ArgType, int DiagIndex>
-struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType, DiagIndex>>,
-                                                 private variable_if_dynamicindex<Index, DiagIndex> {
+using diagonal_evaluator_offsets =
+    variable_if_dynamic_array<evaluator_base<Diagonal<ArgType, DiagIndex>>, Index,
+                              DiagIndex == DynamicIndex ? Dynamic : (DiagIndex > 0 ? 0 : -DiagIndex),
+                              DiagIndex == DynamicIndex ? Dynamic : (DiagIndex > 0 ? DiagIndex : 0)>;
+
+template <typename ArgType, int DiagIndex>
+struct evaluator<Diagonal<ArgType, DiagIndex>> : diagonal_evaluator_offsets<ArgType, DiagIndex> {
  private:
-  using DiagonalIndex = variable_if_dynamicindex<Index, DiagIndex>;
+  using Offsets = diagonal_evaluator_offsets<ArgType, DiagIndex>;
 
  public:
   using XprType = Diagonal<ArgType, DiagIndex>;
@@ -2140,7 +2144,8 @@ struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit evaluator(const XprType& diagonal)
-      : DiagonalIndex(diagonal.index()), m_argImpl(diagonal.nestedExpression()) {}
+      : Offsets(diagonal.index() > 0 ? 0 : -diagonal.index(), diagonal.index() > 0 ? diagonal.index() : 0),
+        m_argImpl(diagonal.nestedExpression()) {}
 
   using Scalar = typename XprType::Scalar;
   using CoeffReturnType = typename XprType::CoeffReturnType;
@@ -2165,12 +2170,8 @@ struct evaluator<Diagonal<ArgType, DiagIndex>> : evaluator_base<Diagonal<ArgType
   evaluator<ArgType> m_argImpl;
 
  private:
-  EIGEN_DEVICE_FUNC constexpr Index rowOffset() const {
-    return DiagonalIndex::value() > 0 ? 0 : -DiagonalIndex::value();
-  }
-  EIGEN_DEVICE_FUNC constexpr Index colOffset() const {
-    return DiagonalIndex::value() > 0 ? DiagonalIndex::value() : 0;
-  }
+  EIGEN_DEVICE_FUNC constexpr Index rowOffset() const { return Offsets::template held<0>(); }
+  EIGEN_DEVICE_FUNC constexpr Index colOffset() const { return Offsets::template held<1>(); }
 };
 
 // -------------------- vector_evaluator --------------------

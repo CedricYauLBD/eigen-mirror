@@ -315,13 +315,15 @@ class indexed_based_stl_reverse_iterator_base {
 
 template <typename XprType>
 class pointer_based_stl_iterator
-    : private variable_if_dynamic_array<Index, 0, XprType::InnerStrideAtCompileTime == 1 ? 0 : Dynamic,
+    : private variable_if_dynamic_array<empty_holder_base<pointer_based_stl_iterator<XprType>>, Index,
+                                        XprType::InnerStrideAtCompileTime == 1 ? 0 : Dynamic,
                                         XprType::InnerStrideAtCompileTime> {
   static constexpr bool is_lvalue = internal::is_lvalue<XprType>::value;
   static constexpr bool is_contiguous = XprType::InnerStrideAtCompileTime == 1;
   // Only unit stride guarantees a valid end pointer. Otherwise keep the base pointer and a logical index.
   // Holds that index (fixed to 0 for unit stride) and the inner stride.
-  using IndexIncr = variable_if_dynamic_array<Index, 0, is_contiguous ? 0 : Dynamic, XprType::InnerStrideAtCompileTime>;
+  using IndexIncr = variable_if_dynamic_array<empty_holder_base<pointer_based_stl_iterator>, Index,
+                                              is_contiguous ? 0 : Dynamic, XprType::InnerStrideAtCompileTime>;
   using non_const_iterator = pointer_based_stl_iterator<std::remove_const_t<XprType>>;
   using const_iterator = pointer_based_stl_iterator<std::add_const_t<XprType>>;
   using other_iterator = std::conditional_t<std::is_const<XprType>::value, non_const_iterator, const_iterator>;

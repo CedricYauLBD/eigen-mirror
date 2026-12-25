@@ -127,7 +127,6 @@ struct FinalDifference final {
 
 static float twice(float x) { return 2 * x; }
 
-// Compile-time sizes, strides, offsets and empty functors occupy no storage in evaluators.
 // An empty, trivially copyable functor that cannot be moved, which C++14 needs to return one by value.
 struct CopyOnlyEmptyFunctor {
   CopyOnlyEmptyFunctor() = default;
@@ -136,12 +135,22 @@ struct CopyOnlyEmptyFunctor {
   float operator()(float x) const { return x + 1.0f; }
 };
 
-static void copy_only_empty_functor() {
+// The same with an explicit copy constructor.
+struct ExplicitCopyEmptyFunctor {
+  ExplicitCopyEmptyFunctor() = default;
+  explicit ExplicitCopyEmptyFunctor(const ExplicitCopyEmptyFunctor&) = default;
+  float operator()(float x) const { return x + 1.0f; }
+};
+
+template <typename Functor>
+static void empty_functor_not_returnable_by_value() {
   Vector2f v(1.0f, 2.0f);
-  Vector2f r = v.unaryExpr(CopyOnlyEmptyFunctor());
+  const Functor func;
+  Vector2f r = v.unaryExpr(func);
   VERIFY_IS_EQUAL(r, Vector2f(2.0f, 3.0f));
 }
 
+// Compile-time sizes, strides, offsets and empty functors occupy no storage in evaluators.
 static void evaluator_storage() {
   // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
   using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
@@ -624,5 +633,6 @@ EIGEN_DECLARE_TEST(evaluators) {
   }
 
   evaluator_storage();
-  copy_only_empty_functor();
+  empty_functor_not_returnable_by_value<CopyOnlyEmptyFunctor>();
+  empty_functor_not_returnable_by_value<ExplicitCopyEmptyFunctor>();
 }

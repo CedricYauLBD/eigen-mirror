@@ -45,7 +45,7 @@ template <typename T>
 struct evaluator_traits;
 
 template <typename T>
-struct EIGEN_EMPTY_BASES evaluator;
+struct evaluator;
 
 }  // end namespace internal
 
@@ -145,7 +145,7 @@ class TranspositionsWrapper;
 
 template <typename Derived,
           int Level = internal::accessors_level<Derived>::has_write_access ? WriteAccessors : ReadOnlyAccessors>
-class EIGEN_EMPTY_BASES MapBase;
+class MapBase;
 template <int OuterStrideAtCompileTime, int InnerStrideAtCompileTime>
 class Stride;
 template <int Value = Dynamic>
@@ -153,9 +153,9 @@ class InnerStride;
 template <int Value = Dynamic>
 class OuterStride;
 template <typename MatrixType, int MapOptions = Unaligned, typename StrideType = Stride<0, 0>>
-class EIGEN_EMPTY_BASES Map;
+class Map;
 template <typename Derived>
-class EIGEN_EMPTY_BASES RefBase;
+class RefBase;
 template <typename PlainObjectType, int Options = 0,
           typename StrideType =
               std::conditional_t<PlainObjectType::IsVectorAtCompileTime, InnerStride<1>, OuterStride<>>>

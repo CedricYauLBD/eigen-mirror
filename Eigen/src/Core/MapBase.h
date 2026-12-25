@@ -40,10 +40,11 @@ namespace Eigen {
  */
 template <typename Derived>
 class MapBase<Derived, ReadOnlyAccessors>
-    : public internal::dense_xpr_base<Derived>::type,
-      private internal::variable_if_dynamic_array<Index, 0, internal::traits<Derived>::RowsAtCompileTime,
-                                                  internal::traits<Derived>::ColsAtCompileTime> {
-  using Dims = internal::variable_if_dynamic_array<Index, 0, internal::traits<Derived>::RowsAtCompileTime,
+    : public internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
+                                                 internal::traits<Derived>::RowsAtCompileTime,
+                                                 internal::traits<Derived>::ColsAtCompileTime> {
+  using Dims = internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
+                                                   internal::traits<Derived>::RowsAtCompileTime,
                                                    internal::traits<Derived>::ColsAtCompileTime>;
 
  public:

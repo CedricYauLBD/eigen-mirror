@@ -1102,6 +1102,31 @@ void test_reverse() {
 #endif
 }
 
+// Host and device must agree on the layout of an expression captured by a kernel.
+struct type_sizes {
+  EIGEN_DEVICE_FUNC void operator()(int i, const int* /*in*/, int* out) const {
+    using namespace Eigen;
+    using internal::evaluator;
+    if (i != 0) return;
+    int sizes[] = {int(sizeof(Stride<0, 0>)),
+                   int(sizeof(Map<Vector4f>)),
+                   int(sizeof(Map<Matrix4f, Unaligned, OuterStride<>>)),
+                   int(sizeof(Map<MatrixXf>)),
+                   int(sizeof(Ref<MatrixXf>)),
+                   int(sizeof(Block<Matrix4f, 2, 2>)),
+                   int(sizeof(Block<Matrix4f, 4, 1, true>)),
+                   int(sizeof(evaluator<Map<Vector4f>>)),
+                   int(sizeof(evaluator<Block<Matrix4f, 2, 2>>)),
+                   int(sizeof(evaluator<Diagonal<Matrix4f, 1>>)),
+                   int(sizeof(evaluator<Reverse<Vector4f, Vertical>>)),
+                   int(sizeof(evaluator<Replicate<Vector4f, 1, 2>>)),
+                   int(sizeof(evaluator<CwiseNullaryOp<internal::scalar_zero_op<float>, Vector4f>>)),
+                   int(sizeof(evaluator<CwiseUnaryOp<internal::scalar_opposite_op<float>, Vector4f>>))};
+    out[0] = int(sizeof(sizes) / sizeof(int));
+    for (int j = 0; j < out[0]; ++j) out[1 + j] = sizes[j];
+  }
+};
+
 EIGEN_DECLARE_TEST(gpu_basic) {
   ei_test_init_gpu();
 
@@ -1116,6 +1141,9 @@ EIGEN_DECLARE_TEST(gpu_basic) {
   cfin.setRandom(data_size);
   cfout.setConstant(data_size, -1);
 #endif
+
+  Eigen::VectorXi sizes_in = Eigen::VectorXi::Zero(32), sizes_out = Eigen::VectorXi::Zero(32);
+  CALL_SUBTEST(run_and_compare_to_gpu(type_sizes(), 1, sizes_in, sizes_out));
 
   CALL_SUBTEST(run_and_compare_to_gpu(coeff_wise<Vector3f>(), nthreads, in, out));
   CALL_SUBTEST(run_and_compare_to_gpu(coeff_wise<Array44f>(), nthreads, in, out));

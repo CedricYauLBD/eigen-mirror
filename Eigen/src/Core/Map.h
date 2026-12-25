@@ -94,11 +94,10 @@ struct traits<Map<PlainObjectType, MapOptions, StrideType> > : public traits<Pla
  * \sa PlainObjectBase::Map(), \ref TopicStorageOrders
  */
 template <typename PlainObjectType, int MapOptions, typename StrideType>
-class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
-            private internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
-                                                        StrideType::InnerStrideAtCompileTime> {
-  // Tag 1: distinct from MapBase's dimensions.
-  using StrideStorage = internal::variable_if_dynamic_array<Index, 1, StrideType::OuterStrideAtCompileTime,
+class Map : public internal::variable_if_dynamic_array<MapBase<Map<PlainObjectType, MapOptions, StrideType>>, Index,
+                                                       StrideType::OuterStrideAtCompileTime,
+                                                       StrideType::InnerStrideAtCompileTime> {
+  using StrideStorage = internal::variable_if_dynamic_array<MapBase<Map>, Index, StrideType::OuterStrideAtCompileTime,
                                                             StrideType::InnerStrideAtCompileTime>;
 
  public:
@@ -128,7 +127,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr explicit inline Map(PointerArgType dataPtr, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr)), StrideStorage(stride.outer(), stride.inner()) {
+      : StrideStorage(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr)) {
     checkStrideExtent();
   }
 
@@ -139,7 +138,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index size, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), size), StrideStorage(stride.outer(), stride.inner()) {
+      : StrideStorage(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr), size) {
     checkStrideExtent();
   }
 
@@ -152,7 +151,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType>>,
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index rows, Index cols,
                                          const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), rows, cols), StrideStorage(stride.outer(), stride.inner()) {
+      : StrideStorage(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr), rows, cols) {
     checkStrideExtent();
   }
 
