@@ -624,7 +624,7 @@ bool UmfPackLU<MatrixType>::_solve_impl(const MatrixBase<BDerived> &b, MatrixBas
   Matrix<Scalar, Dynamic, 1> b_tmp;
   for (int j = 0; j < rhsCols; ++j) {
     if (!copy_x) x_ptr = &x.col(j).coeffRef(0);
-    const Scalar *b_ptr;
+    const Scalar* b_ptr;
     if (copy_b) {
       b_tmp = b.col(j);
       b_ptr = b_tmp.data();
