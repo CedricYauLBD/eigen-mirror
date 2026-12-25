@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "MovableScalar.h"
 
 template <typename MatrixType>
 bool equalsIdentity(const MatrixType& A) {
@@ -608,6 +609,44 @@ void complex_constant_fill_dynamic() {
   check(3);
 }
 
+// Reading the constant of an expression must not copy it where a copy is not trivial, which leaves the one copy per
+// coefficient that assigns the result.
+template <int>
+void constant_is_not_copied_per_coefficient() {
+  using Scalar = MovableScalar<double>;
+  using ArrayType = Array<Scalar, Dynamic, 1>;
+  using Counters = MovableScalarCounters;
+  STATIC_CHECK((std::is_same<decltype(internal::scalar_constant_op<double>(1.0)()), double>::value));
+  STATIC_CHECK((std::is_same<decltype(internal::scalar_constant_op<Scalar>(Scalar(1.0))()), const Scalar&>::value));
+
+  Scalar s(3.0);
+  Index product_copies[2], fill_copies[2];
+  const Index sizes[2] = {5, 50};
+  for (int k = 0; k < 2; ++k) {
+    const Index n = sizes[k];
+    ArrayType a(n), b(n);
+    for (Index i = 0; i < n; ++i) b(i) = Scalar(double(i));
+
+    Counters::reset();
+    a = s * b;
+    product_copies[k] = Counters::get().copies;
+    for (Index i = 0; i < n; ++i) VERIFY_IS_EQUAL(double(a(i)), 3.0 * double(i));
+
+    Counters::reset();
+    a.setConstant(s);
+    fill_copies[k] = Counters::get().copies;
+    for (Index i = 0; i < n; ++i) VERIFY_IS_EQUAL(double(a(i)), 3.0);
+  }
+  VERIFY_IS_EQUAL(product_copies[1] - product_copies[0], sizes[1] - sizes[0]);
+  VERIFY_IS_EQUAL(fill_copies[1] - fill_copies[0], sizes[1] - sizes[0]);
+
+  // A stored expression owns its constant.
+  ArrayType b = ArrayType::Constant(4, Scalar(2.0));
+  auto expr = b * Scalar(5.0);
+  ArrayType c = expr;
+  for (Index i = 0; i < 4; ++i) VERIFY_IS_EQUAL(double(c(i)), 10.0);
+}
+
 EIGEN_DECLARE_TEST(nullary) {
   CALL_SUBTEST_1(testMatrixType(Matrix2d()));
   CALL_SUBTEST_2(testMatrixType(MatrixXcf(internal::random<int>(1, 300), internal::random<int>(1, 300))));
@@ -662,4 +701,6 @@ EIGEN_DECLARE_TEST(nullary) {
     CALL_SUBTEST_13((complex_constant_fill_dynamic<MatrixXcd, 2>()));
     CALL_SUBTEST_13((complex_constant_fill_dynamic<MatrixXcd, 4>()));
   }
+
+  CALL_SUBTEST_14(constant_is_not_copied_per_coefficient<0>());
 }
