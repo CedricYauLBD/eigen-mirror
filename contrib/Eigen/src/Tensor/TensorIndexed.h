@@ -129,7 +129,7 @@ constexpr auto sorted_indices_merge(
 // Transforms any T const& to T& and leaves anything else unchanged.
 template <typename T>
 using const_ref_to_ref_t =
-    std::conditional_t<std::is_lvalue_reference<T>::value && std::is_const<std::remove_reference_t<T>>::value,
+    std::conditional_t<std::is_lvalue_reference_v<T> && std::is_const_v<std::remove_reference_t<T>>,
                        std::remove_const_t<std::remove_reference_t<T>>&, T>;
 }  // namespace internal
 
@@ -155,7 +155,7 @@ class IndexedTensor {
  public:
   // A const TensorExpr is held by const reference.
   using ExpressionType =
-      std::conditional_t<std::is_const<TensorExpr>::value, typename TensorExpr::Nested,
+      std::conditional_t<std::is_const_v<TensorExpr>, typename TensorExpr::Nested,
                          internal::const_ref_to_ref_t<std::remove_const_t<typename TensorExpr::Nested>>>;
 
   const ExpressionType& expression() const { return m_tensor_expr; }
@@ -169,8 +169,6 @@ class IndexedTensor {
   void operator=(const IndexedTensor& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
   void operator=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
-  template <typename OtherTensorExpr, typename... OtherBoundIndices>
-  void operator=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const&& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
   void operator+=(IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other);
   template <typename OtherTensorExpr, typename... OtherBoundIndices>
@@ -266,7 +264,7 @@ indexed_range indexed_memory(const T& t) {
   const DefaultDevice device;
   const TensorEvaluator<const T, DefaultDevice> e(t, device);
   const void* begin = e.data();
-  return {begin, begin ? static_cast<const void*>(e.data() + e.dimensions().TotalSize()) : begin};
+  return {begin, begin ? static_cast<const void*>(e.data() + array_prod(e.dimensions())) : begin};
 }
 // A chip that is not contiguous: the memory it is a chip of.
 template <DenseIndex DimId, typename Arg>
@@ -319,7 +317,7 @@ struct indexed_may_alias {
 template <typename DestExpr, typename... DestIndices, typename Expr, typename... Indices, typename F>
 void indexed_without_alias(const IndexedTensor<DestExpr, DestIndices...>& dest,
                            const IndexedTensor<Expr, Indices...>& other, const F& f) {
-  constexpr bool in_order = std::is_same<std::tuple<DestIndices...>, std::tuple<Indices...>>::value;
+  constexpr bool in_order = std::is_same_v<std::tuple<DestIndices...>, std::tuple<Indices...>>;
   if (indexed_may_alias<remove_all_t<DestExpr>>{indexed_memory(dest.expression())}(other.expression(), in_order)) {
     using Plain = Tensor<std::remove_const_t<typename remove_all_t<Expr>::Scalar>, sizeof...(Indices),
                          traits<remove_all_t<Expr>>::Layout, typename remove_all_t<Expr>::Index>;
@@ -354,12 +352,6 @@ void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDi
 
 template <typename TensorExpr, typename... BoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(const IndexedTensor& other) {
-  internal::indexed_assign(this, other);
-}
-template <typename TensorExpr, typename... BoundIndices>
-template <typename OtherTensorExpr, typename... OtherBoundIndices>
-void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
-    IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const&& other) {
   internal::indexed_assign(this, other);
 }
 template <typename TensorExpr, typename... BoundIndices>
@@ -510,9 +502,8 @@ struct TensorIndexInterval {
 // out = r, the dimensions of out in id order.
 template <typename Out, typename Expr, int... IndexIds, DimensionIndex... BoundDims>
 void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<IndexIds, BoundDims>...>& r) {
-  using InOrder = std::is_same<std::integer_sequence<DimensionIndex, BoundDims...>,
-                               std::make_integer_sequence<DimensionIndex, sizeof...(BoundDims)>>;
-  if constexpr (InOrder::value) {
+  if constexpr (std::is_same_v<std::integer_sequence<DimensionIndex, BoundDims...>,
+                               std::make_integer_sequence<DimensionIndex, sizeof...(BoundDims)>>) {
     out = r.expression();
   } else {
     out = r.expression().shuffle(IndexList<type2index<BoundDims>...>{});
@@ -706,17 +697,17 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
   // s scales the first factor that has the scalar of the product, which keeps its bracketing.
   // A product that converts to an arithmetic type is left to the built-in operator*.
   template <typename S = typename internal::indexed_scalar<Base>::type,
-            std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
+            std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
   friend auto operator*(const Scalar& s, const IndexedProduct& p) {
     using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
-    if constexpr (std::is_same<ScalarA, Scalar>::value) {
+    if constexpr (std::is_same_v<ScalarA, Scalar>) {
       return (s * p.m_a) * p.m_b;
     } else {
       return p.m_a * (s * p.m_b);
     }
   }
   template <typename S = typename internal::indexed_scalar<Base>::type,
-            std::enable_if_t<!std::is_arithmetic<S>::value, int> = 0>
+            std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
   friend auto operator*(const IndexedProduct& p, const Scalar& s) {
     return s * p;
   }
