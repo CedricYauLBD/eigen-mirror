@@ -223,6 +223,74 @@ void check_one_column_extreme_factors(const ViewOf& viewOf, const MatrixXd& a, c
   VERIFY_IS_APPROX(z / alpha, right);
 }
 
+// sum_j a(i, j) * x(j) overflows for 91 terms or more while alpha times it does not. A matrix kernel scales the partial
+// sum of one kc block, which stays in range if the block is shorter than that, and the products must then be correct
+// too. The last coefficient of the operand is infinite, but it is outside the trapezoid.
+template <typename Scalar>
+void check_one_column_overflowing_sum() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  const Index n = 256;
+  const RealScalar value = NumTraits<RealScalar>::highest() / RealScalar(90);
+  const Scalar alpha(RealScalar(1e-10));
+  const RealScalar scale = RealScalar(1) / (RealScalar(1e-10) * value);
+  const Mat a = Mat::Ones(n, n + 1), at = a.transpose();
+  Mat x = Mat::Constant(n + 1, 1, Scalar(value));
+  x(n, 0) = Scalar(std::numeric_limits<RealScalar>::infinity());
+  const Mat w = x.transpose();
+  const auto check = [&](const Mat& product, const Mat& reference) {
+    for (Index i = 0; i < n; ++i)
+      if (internal::is_finite_by_bits(reference.data()[i]))
+        VERIFY_IS_APPROX(product.data()[i] * scale, Scalar(RealScalar(i + 1)));
+  };
+  Mat y(n, 1), z(1, n), reference = Mat::Zero(n, 1);
+  y.noalias() = alpha * (a.template triangularView<Lower>() * x);
+  internal::triangular_product_impl<Lower, true, Mat, false, Mat, false>::run(reference, a, x, alpha);
+  check(y, reference);
+  z.noalias() = alpha * (w * at.template triangularView<Upper>());
+  reference = Mat::Zero(1, n);
+  internal::triangular_product_impl<Upper, false, Mat, false, Mat, false>::run(reference, w, at, alpha);
+  check(z, reference);
+}
+
+// For sums of terms 0, highest() and -highest(), which overflow in some orders and give NaN in others, a product is
+// finite wherever the matrix kernel's result is.
+template <typename Scalar>
+void check_one_column_finite_like_matrix_kernel() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using RealMat = Matrix<RealScalar, Dynamic, Dynamic>;
+  // Every component is 0, scale or -scale.
+  const auto random = [](Index rows, Index cols, RealScalar scale) {
+    Mat m(rows, cols);
+    m.realView() = RealMat::NullaryExpr(m.realView().rows(), m.realView().cols(),
+                                        [scale] { return scale * RealScalar(internal::random<int>(-1, 1)); });
+    return m;
+  };
+  const auto check = [](const Mat& product, const Mat& reference) {
+    for (Index i = 0; i < product.size(); ++i)
+      VERIFY(internal::is_finite_by_bits(product.data()[i]) || !internal::is_finite_by_bits(reference.data()[i]));
+  };
+  const Scalar alpha(RealScalar(1e-10));
+  for (int k = 0; k < 200; ++k) {
+    const Index n = internal::random<Index>(12, 50);
+    const Mat a = random(n, n, RealScalar(1));
+    const Mat x = random(n, 1, NumTraits<RealScalar>::highest()), w = x.transpose();
+    Mat y(n, 1), z(1, n), reference = Mat::Zero(n, 1);
+    y.noalias() = alpha * (a.template triangularView<Lower>() * x);
+    internal::triangular_product_impl<Lower, true, Mat, false, Mat, false>::run(reference, a, x, alpha);
+    check(y, reference);
+    y.noalias() = alpha * (a.template selfadjointView<Lower>() * x);
+    reference.setZero();
+    internal::selfadjoint_product_impl<Mat, Lower | SelfAdjoint, false, Mat, 0, false>::run(reference, a, x, alpha);
+    check(y, reference);
+    z.noalias() = alpha * (w * a.template triangularView<Lower>());
+    reference = Mat::Zero(1, n);
+    internal::triangular_product_impl<Lower, false, Mat, false, Mat, false>::run(reference, w, a, alpha);
+    check(z, reference);
+  }
+}
+
 template <typename View, typename Scalar>
 void check_one_column_products(const View& view, const Matrix<Scalar, Dynamic, Dynamic>& dense) {
   check_one_column_block_operands(view, dense);

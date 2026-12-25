@@ -10,17 +10,6 @@
 
 #include "main.h"
 #include "product_one_column_helpers.h"
-#include "AnnoyingScalar.h"
-
-// Lets AnnoyingScalar take the vector kernels, which reorder scalar products.
-namespace Eigen {
-template <>
-struct ScalarBinaryOpTraits<AnnoyingScalar, AnnoyingScalar,
-                            internal::scalar_product_op<AnnoyingScalar, AnnoyingScalar>> {
-  using ReturnType = AnnoyingScalar;
-  static constexpr bool IsCommutative = true;
-};
-}  // namespace Eigen
 
 template <typename MatrixType>
 void trmv(const MatrixType& m) {
@@ -213,6 +202,12 @@ constexpr bool uses_vector_kernel() {
   return internal::may_use_vector_product<Direction, Lhs, Rhs, Dest>::value;
 }
 
+template <typename Scalar>
+constexpr bool uses_vector_kernel_for() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  return uses_vector_kernel<Vertical, Mat, Mat, Mat>();
+}
+
 template <int Mode, typename Triangle>
 void trmv_one_column_plain(const Triangle& a) {
   check_one_column_products(a.template triangularView<Mode>(), densify_triangle<Mode>(a));
@@ -308,15 +303,41 @@ void trmv_one_column_noncommutative() {
   }
 }
 
-// sum_j a(i, j) * x(j) overflows while alpha times it does not. The column-major matrix kernel scales partial sums of
-// at most one panel, which stay in range, so the product must fall back to it.
-void trmv_one_column_overflowing_sum() {
+// The products cancel in the sum, but the first one overflows if it is added to the destination alone.
+void trmv_one_column_cancelling_sum() {
   const Index n = 64;
-  const MatrixXd a = MatrixXd::Ones(n, n), x = MatrixXd::Constant(n, 1, 5e306);
-  const double alpha = 1e-10;
-  MatrixXd y(n, 1);
-  y.noalias() = alpha * (a.triangularView<Lower>() * x);
-  VERIFY_IS_APPROX(y / (alpha * 5e306), VectorXd::LinSpaced(n, 1, double(n)));
+  const MatrixXd x = MatrixXd::Ones(n, 1), initial = MatrixXd::Constant(n, 1, 1e308);
+  MatrixXd a = MatrixXd::Zero(n, n), y = initial;
+  a(3, 0) = 1e308;
+  a(3, 2) = -1e308;
+  y.noalias() += a.triangularView<Lower>() * x;
+  VERIFY_IS_EQUAL(y, initial);
+  y.noalias() -= a.selfadjointView<Lower>() * x;
+  VERIFY_IS_EQUAL(y(3, 0), 1e308);
+}
+
+// 0 - 0 * lowest() is 0, but -1 * lowest() overflows.
+void trmv_one_column_lowest_integer() {
+  const Index n = 64;
+  const MatrixXi a = MatrixXi::Zero(n, n);
+  MatrixXi x = MatrixXi::Zero(n, 1), y = MatrixXi::Zero(n, 1);
+  x(0, 0) = NumTraits<int>::lowest();
+  y.noalias() -= a.triangularView<Lower>() * x;
+  y.noalias() -= a.selfadjointView<Lower>() * x;
+  VERIFY_IS_EQUAL(y, MatrixXi(MatrixXi::Zero(n, 1)));
+}
+
+// The operand expression has no maximal sizes, but the matrix that the row-major kernel would copy to the stack has
+// one, which is above the stack limit.
+void trmv_one_column_extracted_operand_bound() {
+  using RowMajorMatrixXd = Matrix<double, Dynamic, Dynamic, RowMajor>;
+  using Bounded = Matrix<double, Dynamic, Dynamic, RowMajor, 20000, Dynamic>;
+  const RowMajorMatrixXd a = RowMajorMatrixXd::Random(32, 32);
+  const Bounded x = Bounded::Random(32, 1);
+  const MatrixXd dense = densify_triangle<Lower>(a), twice = 2.0 * x;
+  MatrixXd y;
+  y.noalias() = a.triangularView<Lower>() * RowMajorMatrixXd::Constant(32, 1, 2.0).cwiseProduct(x);
+  VERIFY(verifyProduct(y, dense.lazyProduct(twice).eval(), dense, twice));
 }
 
 // The compile-time conditions for the vector kernel; the column count decides at run time.
@@ -335,6 +356,12 @@ void trmv_one_column_dispatch_conditions() {
 
   STATIC_CHECK((!uses_vector_kernel<Vertical, NoncommutativeMatrix, NoncommutativeMatrix, NoncommutativeMatrix>()));
   STATIC_CHECK((!uses_vector_kernel<Horizontal, NoncommutativeMatrix, NoncommutativeMatrix, NoncommutativeMatrix>()));
+
+  STATIC_CHECK((uses_vector_kernel_for<float>()));
+  STATIC_CHECK((uses_vector_kernel_for<std::complex<float>>()));
+  STATIC_CHECK((!uses_vector_kernel_for<int>()));
+  STATIC_CHECK((!uses_vector_kernel_for<half>()));
+  STATIC_CHECK((!uses_vector_kernel_for<bfloat16>()));
 
   using Strided = Map<MatrixXcd, 0, Stride<Dynamic, Dynamic>>;
   using StridedRealView = decltype(std::declval<Strided&>().realView());
@@ -355,42 +382,6 @@ void trmv_one_column_dispatch_conditions() {
   STATIC_CHECK((!uses_vector_kernel<Horizontal, TooWide, MatrixXd, MatrixXd>()));
   STATIC_CHECK((!uses_vector_kernel<Horizontal, MatrixXd, MatrixXd, TooWide>()));
 #endif
-}
-
-// A scalar with no packet type and a non-trivial destructor. Its small integer values keep every product exact.
-void trmv_one_column_custom_scalar() {
-  using Mat = Matrix<AnnoyingScalar, Dynamic, Dynamic>;
-  STATIC_CHECK((uses_vector_kernel<Vertical, Mat, Mat, Mat>()));
-  AnnoyingScalar::dont_throw = true;
-  {
-    const Index n = 30;
-    Mat a(n, n), x(n, 1), y(n, 1), w(1, n), z(1, n);
-    for (Index j = 0; j < n; ++j) {
-      x(j, 0) = AnnoyingScalar(int(j % 7));
-      w(0, j) = AnnoyingScalar(int(j % 5));
-      for (Index i = 0; i < n; ++i) a(i, j) = AnnoyingScalar(int((i * 7 + j) % 5));
-    }
-    const Mat upper = a.triangularView<UnitUpper>().toDenseMatrix();
-    Mat symmetric = a.triangularView<Lower>().toDenseMatrix();
-    for (Index j = 0; j < n; ++j)
-      for (Index i = 0; i < j; ++i) symmetric(i, j) = symmetric(j, i);
-
-    y.noalias() = a.triangularView<UnitUpper>() * x;
-    VERIFY_IS_EQUAL(y, Mat(upper.lazyProduct(x)));
-    z.noalias() = w * a.triangularView<UnitUpper>();
-    VERIFY_IS_EQUAL(z, Mat(w.lazyProduct(upper)));
-    y.noalias() = a.selfadjointView<Lower>() * x;
-    VERIFY_IS_EQUAL(y, Mat(symmetric.lazyProduct(x)));
-    z.noalias() = w * a.selfadjointView<Lower>();
-    VERIFY_IS_EQUAL(z, Mat(w.lazyProduct(symmetric)));
-    // A factor other than 1 and -1 sums into a temporary.
-    const AnnoyingScalar three(3);
-    y.noalias() = a.triangularView<UnitUpper>() * (three * x);
-    VERIFY_IS_EQUAL(y, Mat(upper.lazyProduct(three * x)));
-    z.noalias() = (three * w) * a.selfadjointView<Lower>();
-    VERIFY_IS_EQUAL(z, Mat((three * w).lazyProduct(symmetric)));
-  }
-  VERIFY(AnnoyingScalar::instances == 0 && "memory leak");
 }
 
 EIGEN_DECLARE_TEST(product_trmv) {
@@ -425,11 +416,18 @@ EIGEN_DECLARE_TEST(product_trmv) {
   CALL_SUBTEST_7(trmv_negative_stride_destination_all<std::complex<float>>());
   CALL_SUBTEST_7(trmv_negative_stride_destination_all<std::complex<double>>());
   CALL_SUBTEST_9(trmv_one_column_fixed_dimensions());
-  CALL_SUBTEST_9(trmv_one_column_custom_scalar());
   CALL_SUBTEST_9(trmv_one_column_real_view_destination());
   CALL_SUBTEST_9(trmv_one_column_noncommutative());
   CALL_SUBTEST_9(trmv_one_column_extreme_factors());
-  CALL_SUBTEST_9(trmv_one_column_overflowing_sum());
+  CALL_SUBTEST_9(check_one_column_overflowing_sum<float>());
+  CALL_SUBTEST_9(check_one_column_overflowing_sum<double>());
+  CALL_SUBTEST_9(check_one_column_overflowing_sum<std::complex<float>>());
+  CALL_SUBTEST_9(check_one_column_overflowing_sum<std::complex<double>>());
+  CALL_SUBTEST_9(check_one_column_finite_like_matrix_kernel<double>());
+  CALL_SUBTEST_9(check_one_column_finite_like_matrix_kernel<std::complex<float>>());
+  CALL_SUBTEST_9(trmv_one_column_cancelling_sum());
+  CALL_SUBTEST_9(trmv_one_column_lowest_integer());
+  CALL_SUBTEST_9(trmv_one_column_extracted_operand_bound());
   CALL_SUBTEST_9(trmv_one_column_dispatch_conditions());
   CALL_SUBTEST_10((trmv_one_column_sizes<float, ColMajor, 0>()));
   CALL_SUBTEST_11((trmv_one_column_sizes<float, ColMajor, 1>()));

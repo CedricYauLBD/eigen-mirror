@@ -1671,33 +1671,36 @@ struct fits_gemv_static_vector {
 // Whether a product can have one column (Vertical, dense rhs) or row (Horizontal, dense lhs) at run time only, and the
 // vector kernels support it: they write through the destination's data pointer, reorder the scalar products, and keep
 // temporaries of bounded size on the stack. The destination's own count must be Dynamic or 1.
+// Only for float and double, real or complex, whose bits tell whether a result is finite. The kernels scale the
+// vector's coefficients first, which overflows in integers where the product does not. They also add one column at a
+// time, which stops growing much earlier in half and bfloat16 than the blocked sums of the matrix kernels.
 template <DirectionType Direction, typename Lhs, typename Rhs, typename Dest>
 struct may_use_vector_product {
   static constexpr bool IsColumn = Direction == Vertical;
   using Factor = std::conditional_t<IsColumn, Rhs, Lhs>;
+  // The kernels copy the operand that blas_traits extracts, whose maximal sizes can differ from those of Factor.
+  using ExtractedFactor = remove_all_t<typename blas_traits<Factor>::DirectLinearAccessType>;
   static constexpr int Count = IsColumn ? Factor::ColsAtCompileTime : Factor::RowsAtCompileTime;
   static constexpr int DstCount = IsColumn ? Dest::ColsAtCompileTime : Dest::RowsAtCompileTime;
-  static constexpr int FactorMaxSize = IsColumn ? Factor::MaxRowsAtCompileTime : Factor::MaxColsAtCompileTime;
+  static constexpr int FactorMaxSize =
+      IsColumn ? ExtractedFactor::MaxRowsAtCompileTime : ExtractedFactor::MaxColsAtCompileTime;
   static constexpr int DstMaxSize = IsColumn ? Dest::MaxRowsAtCompileTime : Dest::MaxColsAtCompileTime;
   static constexpr bool value = Count == Dynamic && (DstCount == Dynamic || DstCount == 1) &&
+                                has_iec559_binary_encoding<typename NumTraits<typename Dest::Scalar>::Real>::value &&
                                 has_direct_access<Dest>::value &&
                                 blas_product_is_commutative<typename Lhs::Scalar, typename Rhs::Scalar>::value &&
                                 fits_gemv_static_vector<typename Factor::Scalar, FactorMaxSize>::value &&
                                 fits_gemv_static_vector<typename Dest::Scalar, DstMaxSize>::value;
 };
 
-template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_one_or_minus_one(const Scalar& factor) {
-  return numext::is_exactly_one(factor) || numext::equal_strict(factor, Scalar(-1));
-}
-
-// dst += factor * sum with sum = lhs * rhs free of scalar factors, where the matrix kernels add factor * (partial sum).
+// dst += factor * sum, where sum = lhs * rhs without scalar factors is computed first: the kernels would multiply the
+// vector's coefficients by the factor, and add each column to dst, where the matrix kernels add factor * (partial sum).
 // Returns false, leaving dst untouched, if factor * sum is not finite: the partial sums may then stay in range.
 // Not inlined, to release the stack temporary on return.
 template <DirectionType Direction, bool HasUnitDiag, template <typename, typename> class Kernel, typename Dest,
           typename Lhs, typename Rhs, typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE bool run_scaled_vector_product(Dest& dst, const Lhs& lhs, const Rhs& rhs,
-                                                                   const Scalar& alpha) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE bool add_vector_product(Dest& dst, const Lhs& lhs, const Rhs& rhs,
+                                                            const Scalar& alpha) {
   // The factor of a scaled unit-triangular view does not apply to its diagonal. Keep that on the matrix path.
   const bool viewIsScaled = Direction == Vertical ? !numext::is_exactly_one(blas_traits<Lhs>::extractScalarFactor(lhs))
                                                   : !numext::is_exactly_one(blas_traits<Rhs>::extractScalarFactor(rhs));
@@ -1709,13 +1712,22 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE bool run_scaled_vector_product(Dest& dst, co
   const auto& a = extractedLhs.template conjugateIf<bool(blas_traits<Lhs>::NeedToConjugate)>();
   const auto& b = extractedRhs.template conjugateIf<bool(blas_traits<Rhs>::NeedToConjugate)>();
   using ResScalar = typename Dest::Scalar;
-  ei_declare_aligned_stack_constructed_variable(ResScalar, sumData, dst.size(), 0);
+  plain_copy_buffer<Dest> buffer;
+  ei_declare_aligned_stack_constructed_variable(ResScalar, sumData, dst.size(), buffer.data());
   Map<typename Dest::PlainObject> sum(sumData, dst.rows(), dst.cols());
   sum.setZero();
   Kernel<remove_all_t<decltype(a)>, remove_all_t<decltype(b)>>::run(sum, a, b, Scalar(1));
   const Scalar factor = combine_scalar_factors(alpha, lhs, rhs);
-  if (!(factor * sum).allFinite()) return false;
-  dst += factor * sum;
+  if (!numext::is_exactly_one(factor)) sum *= factor;
+  bool finite = true;
+#if (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
+  // Fast-math lets the compiler assume that allFinite() is true.
+  for (Index i = 0; i < sum.size(); ++i) finite &= is_finite_by_bits(sumData[i]);
+#else
+  finite = sum.allFinite();
+#endif
+  if (!finite) return false;
+  dst += sum;
   return true;
 }
 
@@ -1739,14 +1751,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool run_vector_product(Dest& dst, const L
       blas_traits<Rhs>::hasZeroScalarFactor(rhs))
     return false;
   auto&& dstVector = as_vector<Direction>(dst);
-  // The kernels multiply the vector's coefficients by the factors, where the matrix kernels multiply sums. That is
-  // exact for 1 and -1 only; otherwise sum first.
-  if (is_one_or_minus_one(alpha) && is_one_or_minus_one(blas_traits<Lhs>::extractScalarFactor(lhs)) &&
-      is_one_or_minus_one(blas_traits<Rhs>::extractScalarFactor(rhs))) {
-    Kernel<Lhs, Rhs>::run(dstVector, lhs, rhs, alpha);
-    return true;
-  }
-  return run_scaled_vector_product<Direction, HasUnitDiag, Kernel>(dstVector, lhs, rhs, alpha);
+  return add_vector_product<Direction, HasUnitDiag, Kernel>(dstVector, lhs, rhs, alpha);
 }
 
 template <int ProductOrder>
