@@ -78,7 +78,7 @@ template <typename... Indices>
 struct sorted_indices_t {
   template <typename Index>
   constexpr auto insert(Index index) {
-    return sorted_indices_insert(sorted_indices_t<>{}, *this, index);
+    return sorted_indices_insert(*this, index);
   }
 };
 }  // namespace internal
@@ -86,44 +86,29 @@ struct sorted_indices_t {
 #if (EIGEN_MAX_CPP_VER >= 17 && EIGEN_COMP_CXXVER >= 17) || defined(EIGEN_PARSED_BY_DOXYGEN)
 namespace internal {
 
-// Linear insert a new BoundTensorIndex.
-template <int... SmallerIndexIds, int IndexId, int... IndexIds, DimensionIndex... PrevBoundDims,
-          DimensionIndex BoundDim, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim>
-constexpr auto sorted_indices_insert(
-    sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...>,
-    sorted_indices_t<BoundTensorIndex<IndexId, BoundDim>, BoundTensorIndex<IndexIds, BoundDims>...>,
-    BoundTensorIndex<NewIndexId, NewBoundDim>) {
-  if constexpr (NewIndexId <= IndexId) {
-    EIGEN_STATIC_ASSERT(NewIndexId != IndexId, "sorted_indices_t cannot have duplicates");
-    return sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...,
-                            BoundTensorIndex<NewIndexId, NewBoundDim>, BoundTensorIndex<IndexId, BoundDim>,
-                            BoundTensorIndex<IndexIds, BoundDims>...>{};
-  } else {
-    return sorted_indices_insert(
-        sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>..., BoundTensorIndex<IndexId, BoundDim>>{},
-        sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>{}, BoundTensorIndex<NewIndexId, NewBoundDim>{});
-  }
+// All, a sorted list followed by a new index, with the new index moved to Pos.
+template <size_t Pos, typename All, size_t... Is>
+constexpr auto indexed_insert_at(std::index_sequence<Is...>) {
+  constexpr size_t last = sizeof...(Is) - 1;
+  return sorted_indices_t<std::tuple_element_t<(Is < Pos ? Is : Is == Pos ? last : Is - 1), All>...>{};
 }
-template <int... SmallerIndexIds, DimensionIndex... PrevBoundDims, int NewIndexId, DimensionIndex NewBoundDim>
-constexpr auto sorted_indices_insert(sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...>,
-                                     sorted_indices_t<>, BoundTensorIndex<NewIndexId, NewBoundDim>) {
-  return sorted_indices_t<BoundTensorIndex<SmallerIndexIds, PrevBoundDims>...,
-                          BoundTensorIndex<NewIndexId, NewBoundDim>>{};
+// Insert a new BoundTensorIndex after the indices of smaller id.
+template <int... IndexIds, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim>
+constexpr auto sorted_indices_insert(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>,
+                                     BoundTensorIndex<NewIndexId, NewBoundDim>) {
+  EIGEN_STATIC_ASSERT(((NewIndexId != IndexIds) && ...), "sorted_indices_t cannot have duplicates");
+  constexpr size_t pos = (size_t(0) + ... + size_t(IndexIds < NewIndexId));
+  using All = std::tuple<BoundTensorIndex<IndexIds, BoundDims>..., BoundTensorIndex<NewIndexId, NewBoundDim>>;
+  return indexed_insert_at<pos, All>(std::make_index_sequence<sizeof...(IndexIds) + 1>{});
 }
-
-// Merge two sorted_indices_t.
-template <int... IndexIds2, DimensionIndex... BoundDims2>
-constexpr auto sorted_indices_merge(sorted_indices_t<>,
-                                    sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...> b) {
-  return b;
+// list + index inserts the index; list + others, both sorted, merges them.
+template <typename... Indices, typename Index>
+constexpr auto operator+(sorted_indices_t<Indices...> list, Index index) {
+  return list.insert(index);
 }
-template <int IndexId, DimensionIndex BoundDim, int... IndexIds1, DimensionIndex... BoundDims1, int... IndexIds2,
-          DimensionIndex... BoundDims2>
-constexpr auto sorted_indices_merge(
-    sorted_indices_t<BoundTensorIndex<IndexId, BoundDim>, BoundTensorIndex<IndexIds1, BoundDims1>...>,
-    sorted_indices_t<BoundTensorIndex<IndexIds2, BoundDims2>...> b) {
-  return sorted_indices_merge(sorted_indices_t<BoundTensorIndex<IndexIds1, BoundDims1>...>{},
-                              b.insert(BoundTensorIndex<IndexId, BoundDim>{}));
+template <typename... Indices, typename... Others>
+constexpr auto operator+(sorted_indices_t<Indices...> list, sorted_indices_t<Others...>) {
+  return (list + ... + Others{});
 }
 
 // Transforms any T const& to T& and leaves anything else unchanged.
@@ -420,7 +405,7 @@ auto make_contraction_indices(sorted_indices_t<BoundTensorIndex<IndexIds1, Bound
       indexed_keep_if<
           !indexed_has(List1{}, IndexIds2),
           BoundTensorIndex<IndexIds2, num_uncontracted1 + update_dim_index(List2{}, List1{}, BoundDims2)>>{}...)));
-  return std::make_pair(Contracted{}, sorted_indices_merge(Uncontracted1{}, Uncontracted2{}));
+  return std::make_pair(Contracted{}, Uncontracted1{} + Uncontracted2{});
 }
 
 /** \brief This is the operator* between two indexed tensors.
@@ -469,25 +454,24 @@ struct indexed_scalar<IndexedTensor<Expr>> {
   using type = typename Expr::Scalar;
 };
 
-// The scalar of a contraction of tensors of these scalars.
-template <typename Scalars>
-struct indexed_product_scalar;
 template <typename Scalar>
-struct indexed_product_scalar<std::tuple<Scalar>> {
+struct indexed_scalar_tag {
   using type = Scalar;
 };
-template <typename Scalar1, typename Scalar2, typename... Scalars>
-struct indexed_product_scalar<std::tuple<Scalar1, Scalar2, Scalars...>>
-    : indexed_product_scalar<std::tuple<typename gebp_traits<Scalar1, Scalar2>::ResScalar, Scalars...>> {};
+template <typename Scalar1, typename Scalar2>
+indexed_scalar_tag<typename gebp_traits<Scalar1, Scalar2>::ResScalar> operator*(indexed_scalar_tag<Scalar1>,
+                                                                                indexed_scalar_tag<Scalar2>);
+// The scalar of a contraction of tensors of these scalars.
+template <typename... Scalars>
+auto indexed_product_scalar(std::tuple<Scalars...>) -> typename decltype((... * indexed_scalar_tag<Scalars>{}))::type;
 
 template <typename... Indices>
 constexpr int indexed_size(sorted_indices_t<Indices...>) {
   return sizeof...(Indices);
 }
-inline sorted_indices_t<> indexed_merge() { return {}; }
-template <typename List, typename... Lists>
-auto indexed_merge(List list, Lists... lists) {
-  return sorted_indices_merge(list, indexed_merge(lists...));
+template <typename... Lists>
+auto indexed_merge(Lists... lists) {
+  return (sorted_indices_t<>{} + ... + lists);
 }
 // T indexed by the ids of the list, in id order.
 template <typename T, int... IndexIds, DimensionIndex... BoundDims, size_t... Is>
@@ -603,9 +587,8 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   using First = indexed_list<typename std::tuple_element<0, std::tuple<Factors...>>::type>;
   template <int L, int R>
   static auto make_interval() -> TensorIndexInterval<
-      typename indexed_product_scalar<decltype(std::tuple_cat(
-          std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...))>::
-          type,
+      decltype(indexed_product_scalar(std::tuple_cat(
+          std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...))),
       First::DataLayout, std::common_type_t<typename indexed_list<Factors>::Index...>,
       decltype(indexed_merge(uncontracted_of<Fs, L, R>(typename indexed_list<Factors>::Indices{})...))>;
   template <int L, int R>
@@ -785,14 +768,14 @@ auto operator*(const A& a, const B& b) {
       return internal::indexed_operand(a) * internal::indexed_operand(b);
     }
   } else {
-    return IndexedProduct<A, B>(a, b);
+    return IndexedProduct(a, b);
   }
 }
 
 /** \brief This is the operator* between an indexed tensors and a real number an vice versa.
  */
 template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims,
-          typename Scalar = typename Expr::Scalar, std::enable_if_t<(sizeof...(IndexIds) > 0), int> = 0>
+          std::enable_if_t<(sizeof...(IndexIds) > 0), int> = 0>
 auto operator*(const typename Expr::Scalar& a,
                IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& b) {
   return internal::make_indexed_tensor(
@@ -802,8 +785,7 @@ template <typename Expr, int... IndexIds, internal::DimensionIndex... BoundDims,
           std::enable_if_t<(sizeof...(IndexIds) > 0), int> = 0>
 auto operator*(IndexedTensor<Expr, internal::BoundTensorIndex<IndexIds, BoundDims>...> const& a,
                const typename Expr::Scalar& b) {
-  return internal::make_indexed_tensor(
-      b * a.expression(), internal::sorted_indices_t<internal::BoundTensorIndex<IndexIds, BoundDims>...>{});
+  return b * a;
 }
 
 namespace internal {
