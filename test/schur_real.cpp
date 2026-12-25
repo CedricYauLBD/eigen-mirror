@@ -611,9 +611,9 @@ void schur_reorder_nearly_defective() {
   using Limits = std::numeric_limits<Scalar>;
   const Scalar low = std::ldexp(Scalar(1), -2 * Limits::digits), eps = NumTraits<Scalar>::epsilon();
   Matrix<Scalar, 4, 4> t;
-  t << low, Scalar(-0.875), Scalar(0.0385), Scalar(-0.705),  //
+  t << low, Scalar(-0.875), Scalar(0.0385), Scalar(-0.705),              //
       0, low * (1 + Scalar(0.0234375)), Scalar(-0.757), Scalar(-0.095),  //
-      0, 0, low, Scalar(-0.494),  //
+      0, 0, low, Scalar(-0.494),                                         //
       0, 0, eps, low;
   for (int margin : {Limits::digits, Limits::digits - 1, 8, 1})
     verify_schur_reorder_scale_invariance(t, Limits::max_exponent - margin);
