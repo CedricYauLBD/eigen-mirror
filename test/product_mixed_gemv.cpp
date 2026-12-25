@@ -774,7 +774,11 @@ void rotated_stored_products() {
   const Matrix<Real, 2, 2> rot_2 = rot.template bottomRightCorner<2, 2>();
   const Matrix<Real, 2, 2> re = p.real() * q.real().transpose() - p.imag() * q.imag().transpose();
   const Matrix<Real, 2, 2> im = p.real() * q.imag().transpose() + p.imag() * q.real().transpose();
-  for (const auto& rotate : {rotate_rows<Real>, rotate_row_major_columns<Real>}) {
+  // GCC 10 cannot deduce the element type of a braced list of function templates.
+  using Rotate = Matrix<Complex, 2, 2> (*)(const Matrix<Complex, 2, 1>&, const Matrix<Complex, 2, 1>&,
+                                           const JacobiRotation<Real>&);
+  const Rotate rotations[] = {rotate_rows<Real>, rotate_row_major_columns<Real>};
+  for (const Rotate rotate : rotations) {
     const Matrix<Complex, 2, 2> strided = rotate(p, q, JacobiRotation<Real>(c, s));
     VERIFY_IS_CWISE_EQUAL(strided.real().eval(), (rot_2 * re).eval());
     VERIFY_IS_CWISE_EQUAL(strided.imag().eval(), (rot_2 * im).eval());
