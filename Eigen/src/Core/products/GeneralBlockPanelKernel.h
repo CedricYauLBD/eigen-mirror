@@ -1170,8 +1170,9 @@ template <typename LhsScalar, typename RhsScalar, typename Index, typename DataM
           bool ConjugateLhs, bool ConjugateRhs>
 struct gebp_kernel {
   // Callers need no padding: the x86 kernels read nothing past the packed data of blockA and blockB, and access res
-  // only inside rows x cols. blockA must be aligned like the packed-block allocations, because its packets are loaded
-  // with pload. gebp_guard_page_tail in test/product_large.cpp checks this.
+  // only inside rows x cols, which gebp_guard_page_tail in test/product_large.cpp checks. Both blocks must be aligned
+  // like the packed-block allocations: the kernels read blockA with pload, and SSE without AVX also reads blockB with
+  // it, in pbroadcast4.
   using Traits = gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target>;
   using HalfTraits =
       gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target, GEBPPacketHalf>;

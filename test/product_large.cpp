@@ -102,8 +102,13 @@ void gebp_guard_page_tail() {
         for (Index inc : {1, 2}) {
           if (ResIncr == 1 && inc != 1) continue;
           for (Scalar alpha : {Scalar(1), Scalar(2)}) {
-            Index ldc = m * inc;
-            Scalar* C = arenaC.place_at_end<Scalar>(ldc * n);
+            // The last coefficient touches the guard page also when C is strided, and the scalars in between must keep
+            // their value.
+            const Index ldc = m * inc;
+            const Index span = m > 0 && n > 0 ? (n - 1) * ldc + (m - 1) * inc + 1 : 0;
+            const Scalar unused(-7);
+            Scalar* C = arenaC.place_at_end<Scalar>(span);
+            std::fill_n(C, span, unused);
             for (Index j = 0; j < n; ++j) {
               for (Index i = 0; i < m; ++i) {
                 C[j * ldc + i * inc] = C0(i, j);
@@ -119,6 +124,7 @@ void gebp_guard_page_tail() {
               Map<const Matrix<Scalar, Dynamic, Dynamic, ColMajor>, 0, InnerStride<Dynamic>> Cmap(
                   C, m, n, InnerStride<Dynamic>(inc));
               VERIFY_IS_APPROX(Cmap, Cref);
+              for (Index i = 0; i < span; ++i) VERIFY(i % inc == 0 || C[i] == unused);
             }
           }
         }
