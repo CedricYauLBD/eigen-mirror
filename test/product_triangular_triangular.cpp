@@ -467,6 +467,24 @@ void triangular_product_noncommutative(Index n) {
   const Mat atb = dense_triangle<UpLo>(Mat(a.lazyProduct(Mat(t * b))));
   dst = (a * (t * b)).template triangularView<UpLo>() * b.template triangularView<UpLo>();
   VERIFY(equal(dst, atb.lazyProduct(tb)));
+
+  // Fixed-size vectors, large enough for the blocked kernel.
+  constexpr int Size = 12;
+  const Matrix<Scalar, 1, Size> row = Matrix<Scalar, 1, Size>::NullaryExpr(integer);
+  const Matrix<Scalar, Size, 1> col = Matrix<Scalar, Size, 1>::NullaryExpr(integer);
+  const Mat storage = Mat::NullaryExpr(Size, Size, integer);
+  const Map<const Matrix<Scalar, Size, Size>> square(storage.data());
+  const Mat trow = dense_triangle<UpLo>(Mat(row)), tcol = dense_triangle<UpLo>(Mat(col)),
+            tsquare = dense_triangle<UpLo>(Mat(square));
+  Matrix<Scalar, 1, Size> rowDst;
+  rowDst.noalias() = row.template triangularView<UpLo>() * square.template triangularView<UpLo>();
+  VERIFY(equal(rowDst, trow.lazyProduct(tsquare)));
+  Matrix<Scalar, Size, 1> colDst;
+  colDst.noalias() = square.template triangularView<UpLo>() * col.template triangularView<UpLo>();
+  VERIFY(equal(colDst, tsquare.lazyProduct(tcol)));
+  Matrix<Scalar, 1, 1> innerDst;
+  innerDst.noalias() = row.template triangularView<UpLo>() * col.template triangularView<UpLo>();
+  VERIFY(equal(innerDst, trow.lazyProduct(tcol)));
 }
 
 // Exact results that a scalar factor applied too late, or a sum in the precision of Scalar, would lose.
