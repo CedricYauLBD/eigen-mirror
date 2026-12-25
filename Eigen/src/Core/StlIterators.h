@@ -353,8 +353,8 @@ class pointer_based_stl_iterator
 
   pointer_based_stl_iterator& operator=(const non_const_iterator& other) noexcept {
     m_ptr = other.m_ptr;
-    IndexIncr::template setHeld<0>(other.index());
-    IndexIncr::template setHeld<1>(other.incr());
+    IndexIncr::template setHeldValue<0>(other.index());
+    IndexIncr::template setHeldValue<1>(other.incr());
     return *this;
   }
 
@@ -401,7 +401,7 @@ class pointer_based_stl_iterator
     EIGEN_IF_CONSTEXPR (is_contiguous) {
       if (b != 0) m_ptr += b;
     } else {
-      IndexIncr::template setHeld<0>(index() + b);
+      IndexIncr::template setHeldValue<0>(index() + b);
     }
     return *this;
   }
@@ -409,7 +409,7 @@ class pointer_based_stl_iterator
     EIGEN_IF_CONSTEXPR (is_contiguous) {
       if (b != 0) m_ptr -= b;
     } else {
-      IndexIncr::template setHeld<0>(index() - b);
+      IndexIncr::template setHeldValue<0>(index() - b);
     }
     return *this;
   }
@@ -451,8 +451,8 @@ class pointer_based_stl_iterator
   bool operator>=(const other_iterator& other) const { return !(*this < other); }
 
  protected:
-  Index index() const noexcept { return IndexIncr::template held<0>(); }
-  Index incr() const noexcept { return IndexIncr::template held<1>(); }
+  Index index() const noexcept { return IndexIncr::template heldValue<0>(); }
+  Index incr() const noexcept { return IndexIncr::template heldValue<1>(); }
 
   pointer m_ptr = nullptr;
 };

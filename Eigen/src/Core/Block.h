@@ -205,12 +205,10 @@ struct block_vector_start {
  * check of Block, which uses eigen_assert. */
 template <typename XprType, int BlockRows, int BlockCols>
 struct block_held_start {
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index row(Index startRow) {
-    return block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows) == 0 ? 0 : startRow;
-  }
-  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index col(Index startCol) {
-    return block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols) == 0 ? 0 : startCol;
-  }
+  static constexpr bool FullRows = block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows) == 0;
+  static constexpr bool FullCols = block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols) == 0;
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index row(Index startRow) { return FullRows ? 0 : startRow; }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index col(Index startCol) { return FullCols ? 0 : startCol; }
 };
 
 /** \internal The start row and column, and the rows and columns, of a block without direct access. */
@@ -260,8 +258,8 @@ class BlockImpl_dense : public block_region<XprType, BlockRows, BlockCols, Inner
                                               Index blockCols)
       : Region(HeldStart::row(startRow), HeldStart::col(startCol), blockRows, blockCols), m_xpr(xpr) {}
 
-  EIGEN_DEVICE_FUNC constexpr Index rows() const { return Region::template held<2>(); }
-  EIGEN_DEVICE_FUNC constexpr Index cols() const { return Region::template held<3>(); }
+  EIGEN_DEVICE_FUNC constexpr Index rows() const { return Region::template heldValue<2>(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const { return Region::template heldValue<3>(); }
 
 #ifdef EIGEN_PARSED_BY_DOXYGEN
   /** \sa MapBase::data() */
@@ -276,9 +274,9 @@ class BlockImpl_dense : public block_region<XprType, BlockRows, BlockCols, Inner
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE XprType& nestedExpression() { return m_xpr; }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept { return Region::template held<0>(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept { return Region::template heldValue<0>(); }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept { return Region::template held<1>(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept { return Region::template heldValue<1>(); }
 
  protected:
   XprTypeNested m_xpr;
@@ -307,10 +305,8 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 #endif
       return data;
     }
-    constexpr bool fullRows = block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows) == 0;
-    constexpr bool fullCols = block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols) == 0;
-    EIGEN_IF_CONSTEXPR (!fullRows) data += startRow * xpr.rowStride();
-    EIGEN_IF_CONSTEXPR (!fullCols) data += startCol * xpr.colStride();
+    EIGEN_IF_CONSTEXPR (!HeldStart::FullRows) data += startRow * xpr.rowStride();
+    EIGEN_IF_CONSTEXPR (!HeldStart::FullCols) data += startCol * xpr.colStride();
     return data;
   }
 
@@ -358,14 +354,14 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
   }
 
   /** \sa MapBase::outerStride() */
-  EIGEN_DEVICE_FUNC constexpr Index outerStride() const noexcept { return StartAndStride::template held<2>(); }
+  EIGEN_DEVICE_FUNC constexpr Index outerStride() const noexcept { return StartAndStride::template heldValue<2>(); }
 
   EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept {
-    return StorageIndex(StartAndStride::template held<0>());
+    return StorageIndex(StartAndStride::template heldValue<0>());
   }
 
   EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept {
-    return StorageIndex(StartAndStride::template held<1>());
+    return StorageIndex(StartAndStride::template heldValue<1>());
   }
 
  protected:

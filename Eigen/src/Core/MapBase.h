@@ -43,9 +43,9 @@ class MapBase<Derived, ReadOnlyAccessors>
     : public internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
                                                  internal::traits<Derived>::RowsAtCompileTime,
                                                  internal::traits<Derived>::ColsAtCompileTime> {
-  using Dims = internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
-                                                   internal::traits<Derived>::RowsAtCompileTime,
-                                                   internal::traits<Derived>::ColsAtCompileTime>;
+  using HeldSizes = internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
+                                                        internal::traits<Derived>::RowsAtCompileTime,
+                                                        internal::traits<Derived>::ColsAtCompileTime>;
 
  public:
   using Base = typename internal::dense_xpr_base<Derived>::type;
@@ -91,9 +91,9 @@ class MapBase<Derived, ReadOnlyAccessors>
   using CoeffReturnType = typename Base::CoeffReturnType;
 
   /** \copydoc DenseBase::rows() */
-  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return Dims::template held<0>(); }
+  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return HeldSizes::template heldValue<0>(); }
   /** \copydoc DenseBase::cols() */
-  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return Dims::template held<1>(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return HeldSizes::template heldValue<1>(); }
 
   /** Returns a pointer to the first coefficient of the matrix or vector.
    *
@@ -140,15 +140,15 @@ class MapBase<Derived, ReadOnlyAccessors>
 
   /** \internal Constructor for fixed size matrices or vectors */
   EIGEN_DEVICE_FUNC constexpr explicit inline MapBase(PointerType dataPtr)
-      : Dims(RowsAtCompileTime, ColsAtCompileTime), m_data(dataPtr) {
+      : HeldSizes(RowsAtCompileTime, ColsAtCompileTime), m_data(dataPtr) {
     EIGEN_STATIC_ASSERT_FIXED_SIZE(Derived)
     checkSanity<Derived>();
   }
 
   /** \internal Constructor for dynamically sized vectors */
   EIGEN_DEVICE_FUNC constexpr inline MapBase(PointerType dataPtr, Index vecSize)
-      : Dims(RowsAtCompileTime == Dynamic ? vecSize : Index(RowsAtCompileTime),
-             ColsAtCompileTime == Dynamic ? vecSize : Index(ColsAtCompileTime)),
+      : HeldSizes(RowsAtCompileTime == Dynamic ? vecSize : Index(RowsAtCompileTime),
+                  ColsAtCompileTime == Dynamic ? vecSize : Index(ColsAtCompileTime)),
         m_data(dataPtr) {
     EIGEN_STATIC_ASSERT_VECTOR_ONLY(Derived)
     eigen_assert(vecSize >= 0);
@@ -160,7 +160,7 @@ class MapBase<Derived, ReadOnlyAccessors>
 
   /** \internal Constructor for dynamically sized matrices */
   EIGEN_DEVICE_FUNC constexpr inline MapBase(PointerType dataPtr, Index rows, Index cols)
-      : Dims(rows, cols), m_data(dataPtr) {
+      : HeldSizes(rows, cols), m_data(dataPtr) {
     eigen_assert((dataPtr == 0) || (rows >= 0 && (RowsAtCompileTime == Dynamic || RowsAtCompileTime == rows) &&
                                     cols >= 0 && (ColsAtCompileTime == Dynamic || ColsAtCompileTime == cols)));
     // As in PlainObjectBase::resize(): kernels size fixed buffers from the compile-time bounds of the type.

@@ -258,7 +258,7 @@ struct held_value {
   using type = T;
 };
 
-/** \internal Values, each fixed at compile time or Dynamic, as with variable_if_dynamic, read with held<Pos>().
+/** \internal Values, each fixed at compile time or Dynamic, as with variable_if_dynamic, read with heldValue<Pos>().
  * Only the Dynamic values are stored, in an array. A data member of empty class type still occupies at least one byte,
  * so a class that holds compile-time values without paying for them inherits this instead. It derives from Base, the
  * base class the owner would otherwise have, and passes the constructor arguments after the values on to it. This chain
@@ -269,7 +269,7 @@ struct held_value {
  */
 template <typename Base, typename T, int DynamicCount, int... Values>
 class variable_if_dynamic_array_impl : public Base {
-  using List = dynamic_value_list<Values...>;
+  using HeldValueList = dynamic_value_list<Values...>;
   T m_heldValues[DynamicCount];
 
   template <int... Ks, typename... BaseArgs>
@@ -277,7 +277,7 @@ class variable_if_dynamic_array_impl : public Base {
       std::integer_sequence<int, Ks...>, typename held_value<T, Values>::type... values,
       BaseArgs&&... baseArgs) noexcept(std::is_nothrow_constructible<Base, BaseArgs...>::value)
       : Base(static_cast<BaseArgs&&>(baseArgs)...),
-        m_heldValues{nth_argument<T, List::positionOfDynamic(Ks)>(values...)...} {
+        m_heldValues{nth_argument<T, HeldValueList::positionOfDynamic(Ks)>(values...)...} {
     const int checks[] = {
         (EIGEN_UNUSED_VARIABLE(values), eigen_plain_assert(Values == Dynamic || values == T(Values)), 0)...};
     EIGEN_UNUSED_VARIABLE(checks);
@@ -291,28 +291,30 @@ class variable_if_dynamic_array_impl : public Base {
       : variable_if_dynamic_array_impl(std::make_integer_sequence<int, DynamicCount>(), values...,
                                        static_cast<BaseArgs&&>(baseArgs)...) {}
 
-  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+  template <int Pos, int Value = HeldValueList::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T heldValue() const {
     return T(Value);
   }
-  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+  template <int Pos, int Slot = HeldValueList::dynamicBefore(Pos),
+            std::enable_if_t<HeldValueList::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T heldValue() const {
     return m_heldValues[Slot];
   }
-  template <int Pos, int Value = List::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+  template <int Pos, int Value = HeldValueList::value(Pos), std::enable_if_t<Value != Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeldValue(T v) const {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
     eigen_assert(v == T(Value));
   }
-  template <int Pos, int Slot = List::dynamicBefore(Pos), std::enable_if_t<List::value(Pos) == Dynamic, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) {
+  template <int Pos, int Slot = HeldValueList::dynamicBefore(Pos),
+            std::enable_if_t<HeldValueList::value(Pos) == Dynamic, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeldValue(T v) {
     m_heldValues[Slot] = v;
   }
 };
 
 template <typename Base, typename T, int... Values>
 class variable_if_dynamic_array_impl<Base, T, 0, Values...> : public Base {
-  using List = dynamic_value_list<Values...>;
+  using HeldValueList = dynamic_value_list<Values...>;
 
  protected:
   template <typename... BaseArgs>
@@ -324,12 +326,12 @@ class variable_if_dynamic_array_impl<Base, T, 0, Values...> : public Base {
     EIGEN_UNUSED_VARIABLE(checks);
   }
 
-  template <int Pos, int Value = List::value(Pos)>
-  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T held() const {
+  template <int Pos, int Value = HeldValueList::value(Pos)>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE T heldValue() const {
     return T(Value);
   }
-  template <int Pos, int Value = List::value(Pos)>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeld(T v) const {
+  template <int Pos, int Value = HeldValueList::value(Pos)>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void setHeldValue(T v) const {
     EIGEN_ONLY_USED_FOR_DEBUG(v);
     eigen_assert(v == T(Value));
   }

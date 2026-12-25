@@ -64,32 +64,31 @@ class RefBase
                                                  internal::traits<Derived>::StrideType::InnerStrideAtCompileTime> {
   using PlainObjectType = typename internal::traits<Derived>::PlainObjectType;
   using StrideType = typename internal::traits<Derived>::StrideType;
-  using StrideStorage =
-      internal::variable_if_dynamic_array<MapBase<Derived>, Index, StrideType::OuterStrideAtCompileTime,
-                                          StrideType::InnerStrideAtCompileTime>;
+  using HeldStrides = internal::variable_if_dynamic_array<MapBase<Derived>, Index, StrideType::OuterStrideAtCompileTime,
+                                                          StrideType::InnerStrideAtCompileTime>;
 
  public:
   using Base = MapBase<Derived>;
   EIGEN_DENSE_PUBLIC_INTERFACE(RefBase)
 
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const {
-    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return StrideStorage::template held<1>();
+    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return HeldStrides::template heldValue<1>();
     return StrideType::InnerStrideAtCompileTime == 0 ? 1 : Index(StrideType::InnerStrideAtCompileTime);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
     EIGEN_IF_CONSTEXPR (Base::OuterStrideAtCompileTime != Dynamic) return Base::OuterStrideAtCompileTime;
-    return StrideType::OuterStrideAtCompileTime != 0 ? StrideStorage::template held<0>()
+    return StrideType::OuterStrideAtCompileTime != 0 ? HeldStrides::template heldValue<0>()
            : IsVectorAtCompileTime                   ? this->size() * innerStride()
            : int(Flags) & RowMajorBit                ? this->cols() * innerStride()
                                                      : this->rows() * innerStride();
   }
 
   EIGEN_DEVICE_FUNC RefBase()
-      : StrideStorage(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
-                      StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime,
-                      typename Base::PointerType(nullptr), RowsAtCompileTime == Dynamic ? 0 : Index(RowsAtCompileTime),
-                      ColsAtCompileTime == Dynamic ? 0 : Index(ColsAtCompileTime)) {}
+      : HeldStrides(StrideType::OuterStrideAtCompileTime == Dynamic ? 0 : StrideType::OuterStrideAtCompileTime,
+                    StrideType::InnerStrideAtCompileTime == Dynamic ? 0 : StrideType::InnerStrideAtCompileTime,
+                    typename Base::PointerType(nullptr), RowsAtCompileTime == Dynamic ? 0 : Index(RowsAtCompileTime),
+                    ColsAtCompileTime == Dynamic ? 0 : Index(ColsAtCompileTime)) {}
 
   EIGEN_INHERIT_ASSIGNMENT_OPERATORS(RefBase)
 
@@ -205,8 +204,8 @@ class RefBase
     }
 
     internal::construct_at<Base>(this, expr.data(), rows, cols);
-    StrideStorage::template setHeld<0>((StrideType::OuterStrideAtCompileTime == 0) ? 0 : Index(outer_stride));
-    StrideStorage::template setHeld<1>((StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
+    HeldStrides::template setHeldValue<0>((StrideType::OuterStrideAtCompileTime == 0) ? 0 : Index(outer_stride));
+    HeldStrides::template setHeldValue<1>((StrideType::InnerStrideAtCompileTime == 0) ? 0 : inner_stride);
     return true;
   }
 };
