@@ -94,6 +94,7 @@ Bug fixes:
 - With the sparse direct solvers built on `SparseSolverBase` and with the iterative solvers, `solve()` into a row-major sparse matrix, and into any sparse matrix from a row-major sparse right-hand side, such as `B.sparseView()` of a row-major `B`, used to fail to compile
 - `UmfPackLU::solve()` with a row-major dense right-hand side or destination used to assert, and without assertions passed UMFPACK the wrong values
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds
+- With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `solve()` of the CHOLMOD-based decompositions returned wrong solutions for a dense right-hand side with several columns
 
 Breaking changes:
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
