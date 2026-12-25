@@ -1060,21 +1060,21 @@ void test_product_mixed_scalars() {
   using Real2 = Tensor<float, 2>;
   using Complex2 = Tensor<std::complex<float>, 2>;
   const Real2 a = random_tensor<Real2>(3, 4), b = random_tensor<Real2>(4, 5);
-  const Complex2 y = random_tensor<Complex2>(4, 5), z = random_tensor<Complex2>(5, 2);
+  const Complex2 u = random_tensor<Complex2>(4, 5), v = random_tensor<Complex2>(5, 2);
   Complex2 out(3, 2);
-  out(i, l) = a(i, j) * y(j, k) * z(k, l);
-  verify_indexed(out, contract(contract(a, y, P(1, 0)), z, P(1, 0)));
-  out(i, l) = a(i, j) * b(j, k) * z(k, l);
-  verify_indexed(out, contract(contract(a, b, P(1, 0)), z, P(1, 0)));
+  out(i, l) = a(i, j) * u(j, k) * v(k, l);
+  verify_indexed(out, contract(contract(a, u, P(1, 0)), v, P(1, 0)));
+  out(i, l) = a(i, j) * b(j, k) * v(k, l);
+  verify_indexed(out, contract(contract(a, b, P(1, 0)), v, P(1, 0)));
 
   const std::complex<float> s(2.f, 1.f);
-  Complex2 ay(3, 5);
-  ay(i, k) = s * (a(i, j) * y(j, k));
-  verify_indexed(ay, contract(a, Complex2(s * y), P(1, 0)));
-  ay(i, k) = (a(i, j) * y(j, k)) * s;
-  verify_indexed(ay, contract(a, Complex2(s * y), P(1, 0)));
-  out(i, l) = s * (a(i, j) * b(j, k) * z(k, l));
-  verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * z), P(1, 0)));
+  Complex2 au(3, 5);
+  au(i, k) = s * (a(i, j) * u(j, k));
+  verify_indexed(au, contract(a, Complex2(s * u), P(1, 0)));
+  au(i, k) = (a(i, j) * u(j, k)) * s;
+  verify_indexed(au, contract(a, Complex2(s * u), P(1, 0)));
+  out(i, l) = s * (a(i, j) * b(j, k) * v(k, l));
+  verify_indexed(out, contract(contract(a, b, P(1, 0)), Complex2(s * v), P(1, 0)));
 }
 
 // contract() compiles a real by complex product in one order only, which depends on the layout.
@@ -1085,20 +1085,20 @@ static void test_product_mixed_order() {
   using Real2 = Tensor<float, 2, DataLayout>;
   using Complex2 = Tensor<Scalar, 2, DataLayout>;
   const Real2 a = random_tensor<Real2>(3, 4), b = random_tensor<Real2>(4, 5);
-  const Complex2 y = random_tensor<Complex2>(3, 4), z = random_tensor<Complex2>(4, 5),
-                 w = random_tensor<Complex2>(5, 2);
+  const Complex2 t = random_tensor<Complex2>(3, 4), u = random_tensor<Complex2>(4, 5),
+                 v = random_tensor<Complex2>(5, 2);
   const Complex2 ca = a.template cast<Scalar>(), cb = b.template cast<Scalar>();
   Complex2 r(3, 5);
-  r(i, k) = a(i, j) * z(j, k);
-  verify_indexed(r, contract(ca, z, P(1, 0)));
-  r(i, k) = y(i, j) * b(j, k);
-  verify_indexed(r, contract(y, cb, P(1, 0)));
+  r(i, k) = a(i, j) * u(j, k);
+  verify_indexed(r, contract(ca, u, P(1, 0)));
+  r(i, k) = t(i, j) * b(j, k);
+  verify_indexed(r, contract(t, cb, P(1, 0)));
   Complex2 out(3, 2);
-  out(i, l) = y(i, j) * (b(j, k) * w(k, l));
-  verify_indexed(out, contract(contract(y, cb, P(1, 0)), w, P(1, 0)));
-  out(i, l) = a(i, j) * z(j, k) * w(k, l);
-  verify_indexed(out, contract(contract(ca, z, P(1, 0)), w, P(1, 0)));
-  const Scalar left = a(i, j) * y(i, j), right = y(i, j) * a(i, j);
+  out(i, l) = t(i, j) * (b(j, k) * v(k, l));
+  verify_indexed(out, contract(contract(t, cb, P(1, 0)), v, P(1, 0)));
+  out(i, l) = a(i, j) * u(j, k) * v(k, l);
+  verify_indexed(out, contract(contract(ca, u, P(1, 0)), v, P(1, 0)));
+  const Scalar left = a(i, j) * t(i, j), right = t(i, j) * a(i, j);
   VERIFY_IS_APPROX(left, right);
 }
 
@@ -1114,11 +1114,11 @@ static void test_scaled_full_contraction() {
   VERIFY_IS_EQUAL(a(i) * b(i) * 2, ab * 2);
   VERIFY_IS_EQUAL(2.f * (a(i) * b(i)), 2.f * ab);
 
-  const Complex1 y = random_tensor<Complex1>(5), z = random_tensor<Complex1>(5);
-  const std::complex<float> yz = y(i) * z(i);
-  const std::complex<float> left = 0.5 * (y(i) * z(i)), right = y(i) * z(i) * 2;
-  VERIFY_IS_APPROX(left, 0.5f * yz);
-  VERIFY_IS_APPROX(right, 2.f * yz);
+  const Complex1 u = random_tensor<Complex1>(5), v = random_tensor<Complex1>(5);
+  const std::complex<float> uv = u(i) * v(i);
+  const std::complex<float> left = 0.5 * (u(i) * v(i)), right = u(i) * v(i) * 2;
+  VERIFY_IS_APPROX(left, 0.5f * uv);
+  VERIFY_IS_APPROX(right, 2.f * uv);
 }
 
 template <typename Scalar, int DataLayout>
@@ -1127,10 +1127,10 @@ static void test_full_contraction_operand() {
   using Tensor2 = Tensor<Scalar, 2, DataLayout>;
   const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5), c = random_tensor<Tensor1>(4),
                 d = random_tensor<Tensor1>(4);
-  const Tensor2 m = random_tensor<Tensor2>(5, 4);
-  const Scalar ab = a(i) * b(i), cd = c(i) * d(i), amc = a(i) * m(i, j) * c(j);
+  const Tensor2 mat = random_tensor<Tensor2>(5, 4);
+  const Scalar ab = a(i) * b(i), cd = c(i) * d(i), amc = a(i) * mat(i, j) * c(j);
   const Scalar sum = a(i) * b(i) + c(i) * d(i), difference = a(i) * b(i) - c(i) * d(i), negated = -(a(i) * b(i)),
-               product = a(i) * b(i) * c(j) * d(j), chain = a(i) * m(i, j) * c(j) + a(i) * b(i);
+               product = a(i) * b(i) * c(j) * d(j), chain = a(i) * mat(i, j) * c(j) + a(i) * b(i);
   VERIFY_IS_APPROX(sum, Scalar(ab + cd));
   VERIFY_IS_APPROX(difference, Scalar(ab - cd));
   VERIFY_IS_APPROX(negated, Scalar(-ab));
@@ -1142,9 +1142,9 @@ static void test_full_contraction_operand() {
   verify_indexed(r, Tensor1(ab * c));
   r(j) = c(j) * (a(i) * b(i));
   verify_indexed(r, Tensor1(ab * c));
-  r(j) = a(i) * b(i) * (a(k) * m(k, j));
+  r(j) = a(i) * b(i) * (a(k) * mat(k, j));
   Tensor1 am(4);
-  am(j) = a(i) * m(i, j);
+  am(j) = a(i) * mat(i, j);
   verify_indexed(r, Tensor1(ab * am));
 }
 
@@ -1179,8 +1179,8 @@ static void test_aliasing() {
   using Tensor2 = Tensor<float, 2, DataLayout>;
   using Tensor3 = Tensor<float, 3, DataLayout>;
   using Order2 = std::array<int, 2>;
-  const Index n = 128;
-  const Tensor2 a0 = random_tensor<Tensor2>(n, n), b = random_tensor<Tensor2>(n, n);
+  const Index size = 128;
+  const Tensor2 a0 = random_tensor<Tensor2>(size, size), b = random_tensor<Tensor2>(size, size);
   const Tensor2 at = a0.shuffle(Order2{{1, 0}}), bt = b.shuffle(Order2{{1, 0}});
   const auto check = [&](const auto& assign, const auto& expected) {
     Tensor2 a = a0;
@@ -1212,13 +1212,13 @@ static void test_aliasing() {
   check([](Tensor2& a) { TensorMap<Tensor2>(a.data(), a.dimensions())(i, j) = a(j, i); }, at);
 
   // Two maps that overlap without being the same memory.
-  std::vector<float> buffer(n * n + n);
-  TensorMap<Tensor2> low(buffer.data(), n, n), high(buffer.data() + n, n, n);
+  std::vector<float> buffer(size * size + size);
+  TensorMap<Tensor2> low(buffer.data(), size, size), high(buffer.data() + size, size, size);
   low = a0;
   high(i, j) = low(i, j);
   verify_indexed(Tensor2(high), a0);
 
-  const Tensor3 c0 = random_tensor<Tensor3>(2, n, n);
+  const Tensor3 c0 = random_tensor<Tensor3>(2, size, size);
   Tensor3 c = c0;
   c(0, i, j) = c(0, j, i);
   const Tensor2 chip0 = c0.chip(0, 0);
@@ -1226,13 +1226,13 @@ static void test_aliasing() {
   verify_indexed(Tensor2(c.chip(1, 0)), c0.chip(1, 0));
 
   // Two chips of one tensor, along different dimensions.
-  const Tensor3 d0 = random_tensor<Tensor3>(n, n, n);
+  const Tensor3 d0 = random_tensor<Tensor3>(size, size, size);
   Tensor3 d = d0;
-  d(n - 1, i, j) = d(i, 0, j);
-  verify_indexed(Tensor2(d.chip(n - 1, 0)), d0.chip(0, 1));
+  d(size - 1, i, j) = d(i, 0, j);
+  verify_indexed(Tensor2(d.chip(size - 1, 0)), d0.chip(0, 1));
   d = d0;
-  d(i, n - 1, j) = d(i, j, 0);
-  verify_indexed(Tensor2(d.chip(n - 1, 1)), d0.chip(0, 2));
+  d(i, size - 1, j) = d(i, j, 0);
+  verify_indexed(Tensor2(d.chip(size - 1, 1)), d0.chip(0, 2));
   d = d0;
   d(i, j, 0) = 2.f * d(i, j, 0);
   verify_indexed(Tensor2(d.chip(0, 2)), 2.f * d0.chip(0, 2));
@@ -1258,7 +1258,8 @@ template <int DataLayout>
 static void test_bracketing() {
   const auto all = [](int, int, int) { return true; };
   const std::array<Index, 7> p = {{30, 35, 15, 5, 10, 20, 25}};
-  const auto split = internal::indexed_bracketing<6>(all, [&p](int l, int s, int r) { return p[l] * p[s] * p[r]; });
+  const auto split =
+      internal::indexed_bracketing<6>(all, [&p](int lo, int mid, int hi) { return p[lo] * p[mid] * p[hi]; });
   VERIFY_IS_EQUAL(split[0][6], 3);
   VERIFY_IS_EQUAL(split[0][3], 1);
   VERIFY_IS_EQUAL(split[3][6], 5);
@@ -1267,11 +1268,11 @@ static void test_bracketing() {
   VERIFY_IS_EQUAL(ties[0][4], 3);
   VERIFY_IS_EQUAL(ties[0][3], 2);
 
-  // x(i,j) * (y(j,k) * z(k,l)): n^2 m + n^2 m multiply-adds against n^3 + n^2 m from the left.
+  // t0(i,j) * (t1(j,k) * t2(k,l)): n^2 m + n^2 m multiply-adds against n^3 + n^2 m from the left.
   using Tensor2 = Tensor<float, 2, DataLayout>;
-  const Tensor2 x = random_tensor<Tensor2>(16, 16), y = random_tensor<Tensor2>(16, 16),
-                z = random_tensor<Tensor2>(16, 2);
-  const auto product = x(i, j) * y(j, k) * z(k, l);
+  const Tensor2 t0 = random_tensor<Tensor2>(16, 16), t1 = random_tensor<Tensor2>(16, 16),
+                t2 = random_tensor<Tensor2>(16, 2);
+  const auto product = t0(i, j) * t1(j, k) * t2(k, l);
   using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
   VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
   const auto plan = [](const auto& expr) {
@@ -1282,8 +1283,9 @@ static void test_bracketing() {
 
   // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
   constexpr Index top = NumTraits<Index>::highest();
-  const auto huge = internal::indexed_bracketing<3>(
-      all, [](int l, int s, int r) { return (l == 0 && s == 1 && r == 3) || (l == 1 && s == 2) ? top : Index(1); });
+  const auto huge = internal::indexed_bracketing<3>(all, [](int lo, int mid, int hi) {
+    return (lo == 0 && mid == 1 && hi == 3) || (lo == 1 && mid == 2) ? top : Index(1);
+  });
   VERIFY_IS_EQUAL(huge[0][3], 2);
   using Map1 = TensorMap<Tensor<float, 1, DataLayout>>;
   using Map2 = TensorMap<Tensor<float, 2, DataLayout>>;
