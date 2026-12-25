@@ -127,7 +127,7 @@ void test_math_function_costs() {
 }
 
 // The identity, with the cost of an expensive function. Counts its scalar evaluations.
-template <typename Scalar>
+template <typename Scalar, int Cost = 1000>
 struct expensive_identity_op {
   static int& scalar_evaluations() {
     static int count = 0;
@@ -144,9 +144,9 @@ struct expensive_identity_op {
 };
 namespace Eigen {
 namespace internal {
-template <typename Scalar>
-struct functor_traits<expensive_identity_op<Scalar>> {
-  static constexpr int Cost = 1000;
+template <typename Scalar, int Cost_>
+struct functor_traits<expensive_identity_op<Scalar, Cost_>> {
+  static constexpr int Cost = Cost_;
   static constexpr bool PacketAccess = packet_traits<Scalar>::Vectorizable;
 };
 }  // namespace internal
@@ -193,6 +193,64 @@ void test_expensive_source_is_not_peeled_in_slices() {
     if (EIGEN_UNALIGNED_VECTORIZE && Traits::Vectorized)
       VERIFY(Functor::scalar_evaluations() <= Cols * (Rows % PacketSize));
   }
+}
+
+// The products of a size and a cost that select unrolling and temporaries exceed the range of int here.
+void test_large_fixed_size_costs() {
+  using Functor = expensive_identity_op<float>;
+  {
+    using Plain = Array<float, 32768, 32768>;
+    using Destination = Map<Plain>;
+    using Source = CwiseUnaryOp<Functor, const Map<const Plain>>;
+    using SourceEvaluator = internal::evaluator<Source>;
+    using Assignment = internal::copy_using_evaluator_traits<internal::evaluator<Destination>, SourceEvaluator,
+                                                             internal::assign_op<float, float>>;
+    STATIC_CHECK(!Assignment::MayUnrollCompletely);
+    STATIC_CHECK(int(Assignment::Unrolling) == int(NoUnrolling));
+    using Reduction = internal::redux_traits<internal::scalar_sum_op<float>, internal::redux_evaluator<Source>>;
+    STATIC_CHECK(int(Reduction::Unrolling) == int(NoUnrolling));
+    STATIC_CHECK((!internal::visit_impl<Source, internal::count_visitor<float>, false>::Unroll));
+    STATIC_CHECK((!internal::triangular_assignment_unrolls<internal::evaluator<Destination>, SourceEvaluator>::value));
+  }
+  {
+    // The inner or the outer size alone.
+    constexpr int Size = 1 << 22;
+    using Plain = Array<float, Size, Dynamic>;
+    using Source = CwiseUnaryOp<Functor, const Map<const Plain>>;
+    using Assignment =
+        internal::copy_using_evaluator_traits<internal::evaluator<Map<Plain>>, internal::evaluator<Source>,
+                                              internal::assign_op<float, float>>;
+    STATIC_CHECK(int(Assignment::Unrolling) == int(NoUnrolling));
+    using Wide = CwiseUnaryOp<Functor, const Map<const Array<float, Dynamic, Size>>>;
+    using Panel = Block<const Wide, 4, Size>;
+    using PanelReduction =
+        internal::packetwise_redux_traits<internal::scalar_sum_op<float>, internal::redux_evaluator<Panel>>;
+    STATIC_CHECK(int(PanelReduction::Unrolling) == int(NoUnrolling));
+  }
+  {
+    using Source = CwiseUnaryOp<expensive_identity_op<float, 300000>, const ArrayXXf>;
+    STATIC_CHECK((internal::nested_eval<Source, Dynamic>::Evaluate));
+  }
+
+  // A column of 2^20 coefficients costs more than an evaluator may report, and 3 * colwise().sum() reports more still.
+  constexpr int Rows = 1 << 20;
+  using Plain = Array<float, Rows, 2>;
+  using Column = Matrix<float, Rows, 1>;
+  using RowVector = Array<float, 1, 2>;
+  const ArrayXXf data = ArrayXXf::Constant(Rows, 2, 0.5f);
+  const Map<const Plain> x(data.data());
+  const Map<const Column> column(data.data());
+  STATIC_CHECK(internal::evaluator<decltype(x.unaryExpr(Functor()).colwise().sum())>::CoeffReadCost == HugeCost);
+  const RowVector sums = 3 * x.unaryExpr(Functor()).colwise().sum();
+  VERIFY_IS_CWISE_EQUAL(sums, RowVector::Constant(1.5f * Rows));
+  const Matrix<float, 1, 1> product = column.unaryExpr(Functor()).transpose().lazyProduct(column);
+  VERIFY_IS_EQUAL(product.value(), 0.25f * Rows);
+
+  ArrayXXf result = ArrayXXf::Zero(Rows, 2);
+  Map<Plain> y(result.data());
+  y = x.unaryExpr(Functor());
+  VERIFY_IS_CWISE_EQUAL(result, data);
+  VERIFY_IS_EQUAL(x.unaryExpr(Functor()).count(), Index(2 * Rows));
 }
 
 using namespace std;
@@ -629,6 +687,7 @@ EIGEN_DECLARE_TEST(evaluators) {
   test_expensive_source_is_not_peeled_in_slices<float, 5, 2>();
   test_expensive_source_is_not_peeled_in_slices<float, 17, 2>();
   test_expensive_source_is_not_peeled_in_slices<double, 9, 2>();
+  test_large_fixed_size_costs();
 
   // regression test for PR 544 and bug 1622 (introduced in #71609c4)
   {
