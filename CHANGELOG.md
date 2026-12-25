@@ -92,6 +92,7 @@ Bug fixes:
 - `SparseLU::solve()`, also through `transpose()` and `adjoint()`, into a row-major dense destination, which every `MatrixXd` is under `EIGEN_DEFAULT_TO_ROW_MAJOR`, used to fail to compile
 - `KLU::solve()` into a row-major dense destination, which every `MatrixXd` is under `EIGEN_DEFAULT_TO_ROW_MAJOR`, used to fail to compile
 - With the sparse direct solvers built on `SparseSolverBase` and with the iterative solvers, `solve()` into a row-major sparse matrix, and into any sparse matrix from a row-major sparse right-hand side, such as `B.sparseView()` of a row-major `B`, used to fail to compile
+- `UmfPackLU::solve()` with a row-major dense right-hand side or destination used to assert, and without assertions passed UMFPACK the wrong values
 - With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds
 
 Breaking changes:
