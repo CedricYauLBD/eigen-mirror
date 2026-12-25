@@ -207,57 +207,6 @@ static void test_slicing2() {
 }
 
 template <int DataLayout>
-static void test_slicing_index_type() {
-  const Index one = 1, zero = 0;
-  {
-    TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> mat1;
-    mat1.setRandom();
-    TensorFixedSize<float, Sizes<3, 4>, DataLayout> result;
-    result(i, j) = mat1(one, i, j, zero);
-    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
-    TensorMap<TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout>> map(mat1.data(), 2, 3, 4, 1);
-    result(i, j) = map(one, i, j, zero);
-    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
-
-    const auto& const_mat1 = mat1;
-    result.setZero();
-    result(i, j) = const_mat1(one, i, j, zero);
-    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
-    const auto& const_map = map;
-    result.setZero();
-    result(i, j) = const_map(one, i, j, zero);
-    VERIFY_IS_APPROX(result(2, 3), mat1(1, 2, 3, 0));
-  }
-  {
-    Tensor<float, 3, DataLayout> mat1(2, 3, 4);
-    mat1.setRandom();
-    Tensor<float, 1, DataLayout> result(4);
-    result(k) = mat1(one, zero, k);
-    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
-
-    const auto& const_mat1 = mat1;
-    result.setZero();
-    result(k) = const_mat1(one, zero, k);
-    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
-  }
-  // Index is int: the literals need no conversion.
-  {
-    Tensor<float, 3, DataLayout, int> mat1(2, 3, 4);
-    mat1.setRandom();
-    Tensor<float, 1, DataLayout, int> result(4);
-    result(k) = mat1(1, 0, k);
-    VERIFY_IS_APPROX(result(3), mat1(1, 0, 3));
-  }
-}
-
-void test_chip_offset() {
-  float data[8] = {};
-  TensorMap<Tensor<float, 2>> map(data, 2, 4);
-  const Index offset = NumTraits<Index>::highest();
-  VERIFY_IS_EQUAL(map(i, offset).expression().offset(), offset);
-}
-
-template <int DataLayout>
 static void test_addition() {
   // fixed size
   {
@@ -884,19 +833,59 @@ static auto contract(const Lhs& lhs, const Rhs& rhs, Pairs... pairs) {
   return lhs.contract(rhs, std::array<IndexPair<int>, sizeof...(Pairs)>{{pairs...}});
 }
 
-template <typename Scalar, int Rank, int DataLayout, typename Expected>
-static void verify_indexed(const Tensor<Scalar, Rank, DataLayout>& actual, const Expected& expected_expr) {
+// The scalar of an expression of rank 0: by hand, what a product whose indices are all summed converts to.
+template <typename Expr>
+static auto number(const Expr& expr) {
+  return Tensor<std::remove_const_t<typename Expr::Scalar>, 0, internal::traits<Expr>::Layout>(expr)();
+}
+
+// actual, an indexed result, against expected, its contract() and shuffle() by hand.
+template <typename Actual, typename Expected>
+static void verify_indexed(const Actual& actual_expr, const Expected& expected_expr) {
+  using Scalar = std::remove_const_t<typename Actual::Scalar>;
+  using Plain = Tensor<Scalar, internal::traits<Actual>::NumDimensions, internal::traits<Actual>::Layout,
+                       typename internal::traits<Actual>::Index>;
   using Vector = Matrix<Scalar, Dynamic, 1>;
-  const Tensor<Scalar, Rank, DataLayout> expected = expected_expr;
+  const Plain actual = actual_expr, expected = expected_expr;
   VERIFY_IS_EQUAL(actual.dimensions(), expected.dimensions());
   VERIFY_IS_APPROX(Map<const Vector>(actual.data(), actual.size()),
                    Map<const Vector>(expected.data(), expected.size()));
 }
 
-template <typename Scalar, typename Expected>
-static void verify_indexed(const Scalar& actual, const Expected& expected_expr) {
-  const Tensor<Scalar, 0, internal::traits<Expected>::Layout> expected = expected_expr;
-  VERIFY_IS_APPROX(actual, expected());
+template <int DataLayout>
+static void test_slicing_index_type() {
+  const Index one = 1, zero = 0;
+  TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout> fixed;
+  fixed.setRandom();
+  TensorMap<TensorFixedSize<float, Sizes<2, 3, 4, 1>, DataLayout>> map(fixed.data(), 2, 3, 4, 1);
+  TensorFixedSize<float, Sizes<3, 4>, DataLayout> result;
+  const auto check = [&](auto&& t) {
+    result.setZero();
+    result(i, j) = t(one, i, j, zero);
+    verify_indexed(result, fixed.chip(0, 3).chip(1, 0));
+  };
+  check(fixed);
+  check(map);
+  check(std::as_const(fixed));
+  check(std::as_const(map));
+
+  Tensor<float, 3, DataLayout> dynamic = random_tensor<Tensor<float, 3, DataLayout>>(2, 3, 4);
+  Tensor<float, 1, DataLayout> row(4);
+  row(k) = dynamic(one, zero, k);
+  verify_indexed(row, dynamic.chip(1, 0).chip(0, 0));
+  row(k) = std::as_const(dynamic)(one, zero, k);
+  verify_indexed(row, dynamic.chip(1, 0).chip(0, 0));
+  // Index is int: the literals need no conversion.
+  const auto small = random_tensor<Tensor<float, 3, DataLayout, int>>(2, 3, 4);
+  Tensor<float, 1, DataLayout, int> small_row(4);
+  small_row(k) = small(1, 0, k);
+  verify_indexed(small_row, small.chip(1, 0).chip(0, 0));
+}
+void test_chip_offset() {
+  float data[8] = {};
+  TensorMap<Tensor<float, 2>> map(data, 2, 4);
+  const Index offset = NumTraits<Index>::highest();
+  VERIFY_IS_EQUAL(map(i, offset).expression().offset(), offset);
 }
 
 // Each * is one contract() over the indices its two operands share, left to right, and = shuffles the result into the
@@ -908,8 +897,6 @@ static void test_products() {
   using Tensor3 = Tensor<Scalar, 3, DataLayout>;
   using Tensor4 = Tensor<Scalar, 4, DataLayout>;
   using P = IndexPair<int>;
-  using Order2 = std::array<int, 2>;
-  using Order3 = std::array<int, 3>;
   const Tensor1 v = random_tensor<Tensor1>(6), v2 = random_tensor<Tensor1>(6), v4 = random_tensor<Tensor1>(4);
   const Tensor2 a = random_tensor<Tensor2>(3, 4), at = random_tensor<Tensor2>(4, 3), b = random_tensor<Tensor2>(4, 5),
                 bt = random_tensor<Tensor2>(5, 4), c = random_tensor<Tensor2>(5, 2), ct = random_tensor<Tensor2>(2, 3),
@@ -926,25 +913,24 @@ static void test_products() {
   r35(i, k) = a(i, j) * b(j, k);
   verify_indexed(r35, contract(a, b, P(1, 0)));
   r53(k, i) = a(i, j) * b(j, k);
-  verify_indexed(r53, contract(a, b, P(1, 0)).shuffle(Order2{{1, 0}}));
+  verify_indexed(r53, contract(a, b, P(1, 0)).shuffle(std::array{1, 0}));
   r35(i, k) = at(j, i) * b(j, k);
   verify_indexed(r35, contract(at, b, P(0, 0)));
   r35(i, k) = a(i, j) * bt(k, j);
   verify_indexed(r35, contract(a, bt, P(1, 1)));
   r53(k, i) = at(j, i) * bt(k, j);
-  verify_indexed(r53, contract(at, bt, P(0, 1)).shuffle(Order2{{1, 0}}));
+  verify_indexed(r53, contract(at, bt, P(0, 1)).shuffle(std::array{1, 0}));
   r63(m, i) = t(i, j, k) * u(k, m, j);
-  verify_indexed(r63, contract(t, u, P(1, 2), P(2, 0)).shuffle(Order2{{1, 0}}));
+  verify_indexed(r63, contract(t, u, P(1, 2), P(2, 0)).shuffle(std::array{1, 0}));
   r365(i, m, k) = a(i, j) * u(k, m, j);
-  verify_indexed(r365, contract(a, u, P(1, 2)).shuffle(Order3{{0, 2, 1}}));
+  verify_indexed(r365, contract(a, u, P(1, 2)).shuffle(std::array{0, 2, 1}));
   r3(i) = a(i, j) * v4(j);
   verify_indexed(r3, contract(a, v4, P(1, 0)));
   r643(m, j, i) = a(i, j) * v(m);
-  verify_indexed(r643, contract(a, v).shuffle(Order3{{2, 1, 0}}));
-  const Scalar dot = v(m) * v2(m);
-  verify_indexed(dot, contract(v, v2, P(0, 0)));
-  const Scalar full = t(i, j, k) * p(k, i, j);
-  verify_indexed(full, contract(t, p, P(0, 1), P(1, 2), P(2, 0)));
+  verify_indexed(r643, contract(a, v).shuffle(std::array{2, 1, 0}));
+  const Scalar dot = v(m) * v2(m), full = t(i, j, k) * p(k, i, j);
+  VERIFY_IS_APPROX(dot, number(contract(v, v2, P(0, 0))));
+  VERIFY_IS_APPROX(full, number(contract(t, p, P(0, 1), P(1, 2), P(2, 0))));
 
   // Three to five factors.
   const Tensor2 abc = contract(contract(a, b, P(1, 0)), c, P(1, 0));
@@ -954,18 +940,19 @@ static void test_products() {
   r32(i, l) = c(k, l) * a(i, j) * b(j, k);
   verify_indexed(r32, abc);
   r23(l, i) = (a(i, j) * b(j, k)) * c(k, l);
-  verify_indexed(r23, abc.shuffle(Order2{{1, 0}}));
+  verify_indexed(r23, abc.shuffle(std::array{1, 0}));
   Tensor3 r762(7, 6, 2), r262(2, 6, 2);
   r762(n, m, l) = t(i, j, k) * u(k, m, j) * s(l, i, n);
-  verify_indexed(r762, contract(contract(t, u, P(1, 2), P(2, 0)), s, P(0, 1)).shuffle(Order3{{2, 0, 1}}));
+  verify_indexed(r762, contract(contract(t, u, P(1, 2), P(2, 0)), s, P(0, 1)).shuffle(std::array{2, 0, 1}));
   r63(m, i) = a(i, j) * b(j, k) * c(k, l) * d(m, l);
-  verify_indexed(r63, contract(abc, d, P(1, 1)).shuffle(Order2{{1, 0}}));
+  verify_indexed(r63, contract(abc, d, P(1, 1)).shuffle(std::array{1, 0}));
   r262(n, m, l) = q(l, i, j, k) * a(i, j) * c(k, n) * v(m);
-  verify_indexed(r262, contract(contract(contract(q, a, P(1, 0), P(2, 1)), c, P(1, 0)), v).shuffle(Order3{{1, 2, 0}}));
+  verify_indexed(r262,
+                 contract(contract(contract(q, a, P(1, 0), P(2, 1)), c, P(1, 0)), v).shuffle(std::array{1, 2, 0}));
   r3(i) = a(i, j) * b(j, k) * c(k, l) * d(m, l) * v(m);
   verify_indexed(r3, contract(contract(abc, d, P(1, 1)), v, P(1, 0)));
   const Scalar trace = a(i, j) * b(j, k) * c(k, l) * ct(l, i);
-  verify_indexed(trace, contract(abc, ct, P(0, 1), P(1, 0)));
+  VERIFY_IS_APPROX(trace, number(contract(abc, ct, P(0, 1), P(1, 0))));
 
   // Scalars, sums, expression and chipped factors.
   r32(i, l) = Scalar(2) * a(i, j) * b(j, k) * c(k, l);
@@ -1002,7 +989,7 @@ static void test_products() {
   lhs.setRandom();
   expected = contract(lhs, s1, P(1, 0));
   dest(i, k) = lhs(i, j) * s1(j, k);
-  verify_indexed(Tensor2(dest), expected);
+  verify_indexed(dest, expected);
 
   // Bound in the same order and apart in memory: written into the destination without a temporary.
   internal::set_is_malloc_allowed(false);
@@ -1014,7 +1001,7 @@ static void test_products() {
   Tensor2 r43(4, 3);
   Tensor1 row(4);
   r43(j, i) = a(i, j);
-  verify_indexed(r43, a.shuffle(Order2{{1, 0}}));
+  verify_indexed(r43, a.shuffle(std::array{1, 0}));
   row(j) = a(1, j);
   verify_indexed(row, a.chip(1, 0));
 
@@ -1046,7 +1033,7 @@ static void test_product_index_type() {
   const Tensor2 expected = contract(contract(a, b, P(1, 0)), c, P(1, 0));
   IntTensor2 r(3, 2);
   r(i, l) = a(i, j) * b(j, k) * c(k, l);
-  verify_indexed(Tensor2(TensorMap<Tensor2>(r.data(), 3, 2)), expected);
+  verify_indexed(TensorMap<Tensor2>(r.data(), 3, 2), expected);
 
   const Tensor2 b_long = b;
   Tensor2 r_long(3, 2);
@@ -1107,28 +1094,31 @@ static void test_scaled_full_contraction() {
   using Tensor1 = Tensor<float, 1, DataLayout>;
   using Complex1 = Tensor<std::complex<float>, 1, DataLayout>;
   const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5);
-  const float ab = a(i) * b(i);
-  VERIFY((std::is_same<decltype(0.5 * (a(i) * b(i))), double>::value));
-  VERIFY((std::is_same<decltype(a(i) * b(i) * 0.5), double>::value));
-  VERIFY_IS_EQUAL(2 * (a(i) * b(i)), 2 * ab);
-  VERIFY_IS_EQUAL(a(i) * b(i) * 2, ab * 2);
-  VERIFY_IS_EQUAL(2.f * (a(i) * b(i)), 2.f * ab);
+  const float ab = number(contract(a, b, IndexPair<int>(0, 0)));
+  VERIFY((std::is_same_v<decltype(0.5 * (a(i) * b(i))), double>));
+  VERIFY((std::is_same_v<decltype(a(i) * b(i) * 0.5), double>));
+  VERIFY_IS_APPROX(float(2 * (a(i) * b(i))), 2 * ab);
+  VERIFY_IS_APPROX(float(a(i) * b(i) * 2), ab * 2);
+  VERIFY_IS_APPROX(float(2.f * (a(i) * b(i))), 2.f * ab);
 
   const Complex1 u = random_tensor<Complex1>(5), v = random_tensor<Complex1>(5);
-  const std::complex<float> uv = u(i) * v(i);
+  const std::complex<float> uv = number(contract(u, v, IndexPair<int>(0, 0)));
   const std::complex<float> left = 0.5 * (u(i) * v(i)), right = u(i) * v(i) * 2;
   VERIFY_IS_APPROX(left, 0.5f * uv);
   VERIFY_IS_APPROX(right, 2.f * uv);
 }
-
+// A product whose indices are all summed is a number: by hand, the scalar of a contraction of rank 0.
 template <typename Scalar, int DataLayout>
-static void test_full_contraction_operand() {
+static void test_numbers() {
+  using P = IndexPair<int>;
   using Tensor1 = Tensor<Scalar, 1, DataLayout>;
   using Tensor2 = Tensor<Scalar, 2, DataLayout>;
   const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5), c = random_tensor<Tensor1>(4),
                 d = random_tensor<Tensor1>(4);
   const Tensor2 mat = random_tensor<Tensor2>(5, 4);
-  const Scalar ab = a(i) * b(i), cd = c(i) * d(i), amc = a(i) * mat(i, j) * c(j);
+  const Scalar ab = number(contract(a, b, P(0, 0))), aa = number(contract(a, a, P(0, 0))),
+               cd = number(contract(c, d, P(0, 0))), amc = number(contract(contract(a, mat, P(0, 0)), c, P(0, 0)));
+  const Scalar s = internal::random<Scalar>() + Scalar(2);
   const Scalar sum = a(i) * b(i) + c(i) * d(i), difference = a(i) * b(i) - c(i) * d(i), negated = -(a(i) * b(i)),
                product = a(i) * b(i) * c(j) * d(j), chain = a(i) * mat(i, j) * c(j) + a(i) * b(i);
   VERIFY_IS_APPROX(sum, Scalar(ab + cd));
@@ -1136,29 +1126,49 @@ static void test_full_contraction_operand() {
   VERIFY_IS_APPROX(negated, Scalar(-ab));
   VERIFY_IS_APPROX(product, Scalar(ab * cd));
   VERIFY_IS_APPROX(chain, Scalar(amc + ab));
+  VERIFY_IS_APPROX(Scalar(a(i) * b(i) + s), Scalar(ab + s));
+  VERIFY_IS_APPROX(Scalar(s - a(i) * b(i)), Scalar(s - ab));
+  VERIFY_IS_APPROX(Scalar(s / (a(i) * a(i))), Scalar(s / aa));
+  VERIFY_IS_APPROX(Scalar(a(i) * b(i) / (a(i) * a(i))), Scalar(ab / aa));
+  Scalar total = s;
+  total += a(i) * b(i);
+  total -= a(i) * a(i);
+  VERIFY_IS_APPROX(total, Scalar(s + ab - aa));
 
-  Tensor1 r(4);
+  // An operand; scaled, it is still a number, so its index may be used again.
+  Tensor1 r(4), r5(5);
   r(j) = a(i) * b(i) * c(j);
-  verify_indexed(r, Tensor1(ab * c));
+  verify_indexed(r, ab * c);
   r(j) = c(j) * (a(i) * b(i));
-  verify_indexed(r, Tensor1(ab * c));
+  verify_indexed(r, ab * c);
   r(j) = a(i) * b(i) * (a(k) * mat(k, j));
-  Tensor1 am(4);
-  am(j) = a(i) * mat(i, j);
-  verify_indexed(r, Tensor1(ab * am));
+  verify_indexed(r, ab * contract(a, mat, P(0, 0)));
+  r5(i) = a(i) * b(i) * s * a(i);
+  verify_indexed(r5, Scalar(s * ab) * a);
+  r5(i) = s * (a(i) * b(i)) * a(i);
+  verify_indexed(r5, Scalar(s * ab) * a);
 }
 
-// The scaled product is a number, so its index may be used again.
+// A complex number and a real operand, or a real number and a complex operand: by hand, the real side is cast.
 template <int DataLayout>
-static void test_scaled_number_operand() {
-  using Tensor1 = Tensor<float, 1, DataLayout>;
-  const Tensor1 a = random_tensor<Tensor1>(5), b = random_tensor<Tensor1>(5), c = random_tensor<Tensor1>(5);
-  const float ab = a(i) * b(i);
-  Tensor1 r(5);
-  r(i) = a(i) * b(i) * 2.f * c(i);
-  verify_indexed(r, Tensor1((2.f * ab) * c));
+static void test_mixed_number_operand() {
+  using P = IndexPair<int>;
+  using Scalar = std::complex<float>;
+  using Real1 = Tensor<float, 1, DataLayout>;
+  using Complex1 = Tensor<Scalar, 1, DataLayout>;
+  const Real1 a = random_tensor<Real1>(5);
+  const Tensor<float, 2, DataLayout> mat = random_tensor<Tensor<float, 2, DataLayout>>(5, 4);
+  const Complex1 u = random_tensor<Complex1>(5), v = random_tensor<Complex1>(5), c = random_tensor<Complex1>(4);
+  const Scalar uv = number(contract(u, v, P(0, 0)));
+  const float aa = number(contract(a, a, P(0, 0)));
+  Complex1 r(5), r4(4);
+  r(j) = a(j) * (u(i) * v(i));
+  verify_indexed(r, uv * a.template cast<Scalar>());
+  r4(j) = u(i) * v(i) * (a(k) * mat(k, j));
+  verify_indexed(r4, uv * contract(a, mat, P(0, 0)).template cast<Scalar>());
+  r4(j) = a(i) * a(i) * c(j);
+  verify_indexed(r4, Scalar(aa) * c);
 }
-
 // Dimensions given as an array, which reshape and slice keep as such.
 template <int DataLayout>
 static void test_array_dimensions() {
@@ -1179,25 +1189,21 @@ static void test_array_dimensions() {
 template <int DataLayout>
 static void test_scaled_parentheses() {
   using P = IndexPair<int>;
-  using Tensor1 = Tensor<float, 1, DataLayout>;
   using Tensor2 = Tensor<float, 2, DataLayout>;
   const Tensor2 a = random_tensor<Tensor2>(3, 4), b = random_tensor<Tensor2>(3, 4);
-  const Tensor1 v = random_tensor<Tensor1>(5);
-  const Tensor<float, 0, DataLayout> ab = a.contract(b, Eigen::array<P, 2>{{P(0, 0), P(1, 1)}});
-  Tensor1 r(5);
+  const Tensor<float, 1, DataLayout> v = random_tensor<Tensor<float, 1, DataLayout>>(5);
+  Tensor<float, 1, DataLayout> r(5);
   r(k) = 2.f * (a(i, j) * (b(i, j) * v(k)));
-  verify_indexed(r, Tensor1((2.f * ab()) * v));
+  verify_indexed(r, (2.f * number(contract(a, b, P(0, 0), P(1, 1)))) * v);
 }
-
 // The destination on the right-hand side, in another index order.
 template <int DataLayout>
 static void test_aliasing() {
   using Tensor2 = Tensor<float, 2, DataLayout>;
   using Tensor3 = Tensor<float, 3, DataLayout>;
-  using Order2 = std::array<int, 2>;
   const Index size = 128;
   const Tensor2 a0 = random_tensor<Tensor2>(size, size), b = random_tensor<Tensor2>(size, size);
-  const Tensor2 at = a0.shuffle(Order2{{1, 0}}), bt = b.shuffle(Order2{{1, 0}});
+  const Tensor2 at = a0.shuffle(std::array{1, 0}), bt = b.shuffle(std::array{1, 0});
   const auto check = [&](const auto& assign, const auto& expected) {
     Tensor2 a = a0;
     assign(a);
@@ -1218,7 +1224,7 @@ static void test_aliasing() {
 
   // The destination as a factor: the contraction must be evaluated before the destination is written.
   const Tensor2 ab = contract(a0, b, IndexPair<int>(1, 0));
-  const Tensor2 abt = ab.shuffle(Order2{{1, 0}});
+  const Tensor2 abt = ab.shuffle(std::array{1, 0});
   check([&](Tensor2& a) { a(k, i) = a(i, j) * b(j, k); }, abt);
   check([&](Tensor2& a) { a(i, k) += a(i, j) * b(j, k); }, a0 + ab);
   check([&](Tensor2& a) { a(k, i) -= a(i, j) * b(j, k); }, a0 - abt);
@@ -1232,26 +1238,25 @@ static void test_aliasing() {
   TensorMap<Tensor2> low(buffer.data(), size, size), high(buffer.data() + size, size, size);
   low = a0;
   high(i, j) = low(i, j);
-  verify_indexed(Tensor2(high), a0);
+  verify_indexed(high, a0);
 
   const Tensor3 c0 = random_tensor<Tensor3>(2, size, size);
   Tensor3 c = c0;
   c(0, i, j) = c(0, j, i);
-  const Tensor2 chip0 = c0.chip(0, 0);
-  verify_indexed(Tensor2(c.chip(0, 0)), chip0.shuffle(Order2{{1, 0}}));
-  verify_indexed(Tensor2(c.chip(1, 0)), c0.chip(1, 0));
+  verify_indexed(c.chip(0, 0), c0.chip(0, 0).shuffle(std::array{1, 0}));
+  verify_indexed(c.chip(1, 0), c0.chip(1, 0));
 
   // Two chips of one tensor, along different dimensions.
   const Tensor3 d0 = random_tensor<Tensor3>(size, size, size);
   Tensor3 d = d0;
   d(size - 1, i, j) = d(i, 0, j);
-  verify_indexed(Tensor2(d.chip(size - 1, 0)), d0.chip(0, 1));
+  verify_indexed(d.chip(size - 1, 0), d0.chip(0, 1));
   d = d0;
   d(i, size - 1, j) = d(i, j, 0);
-  verify_indexed(Tensor2(d.chip(size - 1, 1)), d0.chip(0, 2));
+  verify_indexed(d.chip(size - 1, 1), d0.chip(0, 2));
   d = d0;
   d(i, j, 0) = 2.f * d(i, j, 0);
-  verify_indexed(Tensor2(d.chip(0, 2)), 2.f * d0.chip(0, 2));
+  verify_indexed(d.chip(0, 2), 2.f * d0.chip(0, 2));
 }
 
 template <int DataLayout>
@@ -1355,14 +1360,16 @@ EIGEN_DECLARE_TEST(tensor_indexed) {
   CALL_SUBTEST_16(test_product_mixed_order<RowMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<ColMajor>());
   CALL_SUBTEST_16(test_scaled_full_contraction<RowMajor>());
-  CALL_SUBTEST_16((test_full_contraction_operand<float, ColMajor>()));
-  CALL_SUBTEST_16((test_full_contraction_operand<float, RowMajor>()));
-  CALL_SUBTEST_16((test_full_contraction_operand<std::complex<float>, ColMajor>()));
-  CALL_SUBTEST_16((test_full_contraction_operand<std::complex<float>, RowMajor>()));
-  CALL_SUBTEST_16(test_scaled_number_operand<ColMajor>());
-  CALL_SUBTEST_16(test_scaled_number_operand<RowMajor>());
-  CALL_SUBTEST_16(test_array_dimensions<ColMajor>());
-  CALL_SUBTEST_16(test_array_dimensions<RowMajor>());
+  CALL_SUBTEST_18((test_numbers<float, ColMajor>()));
+  CALL_SUBTEST_18((test_numbers<float, RowMajor>()));
+  CALL_SUBTEST_18((test_numbers<std::complex<float>, ColMajor>()));
+  CALL_SUBTEST_18((test_numbers<std::complex<float>, RowMajor>()));
+  CALL_SUBTEST_18((test_numbers<half, ColMajor>()));
+  CALL_SUBTEST_18((test_numbers<half, RowMajor>()));
+  CALL_SUBTEST_18(test_mixed_number_operand<ColMajor>());
+  CALL_SUBTEST_18(test_mixed_number_operand<RowMajor>());
+  CALL_SUBTEST_18(test_array_dimensions<ColMajor>());
+  CALL_SUBTEST_18(test_array_dimensions<RowMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<ColMajor>());
   CALL_SUBTEST_16(test_scaled_parentheses<RowMajor>());
   CALL_SUBTEST_16(test_product_mixed_scalars());
