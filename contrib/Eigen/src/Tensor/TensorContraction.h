@@ -74,9 +74,10 @@ struct TensorContractionBlockMemAllocator {
     eigen_assert(lhs_block);
     eigen_assert(rhs_block);
     BlockSizes sz = ComputeLhsRhsBlockSizes(bm, bk, bn);
-    char* block_mem = static_cast<char*>(d.allocate(combinedBytes(sz.lhs_size, sz.rhs_size)));
-    *lhs_block = reinterpret_cast<LhsScalar*>(block_mem);
-    *rhs_block = reinterpret_cast<RhsScalar*>(block_mem + sz.lhs_size);
+    void* block_mem = d.allocate(combinedBytes(sz.lhs_size, sz.rhs_size));
+    void* rhs_mem = static_cast<char*>(block_mem) + sz.lhs_size;
+    *lhs_block = static_cast<LhsScalar*>(block_mem);
+    *rhs_block = static_cast<RhsScalar*>(rhs_mem);
     return block_mem;
   }
 
@@ -95,21 +96,21 @@ struct TensorContractionBlockMemAllocator {
     const auto bytes = checked_extent_product<std::size_t>(combinedBytes(lhs_bytes, rhs_bytes), num_slices);
     void* block_mem = d.allocate(allocation_bytes<char>(bytes));
     eigen_assert(block_mem);
-    char* mem = static_cast<char*>(block_mem);
+    void* mem = block_mem;
 
     for (Index x = 0; x < num_slices; x++) {
       if (num_lhs > 0) {
         lhs_blocks[x].resize(static_cast<std::size_t>(num_lhs));
         for (auto& block : lhs_blocks[x]) {
-          block = reinterpret_cast<LhsScalar*>(mem);
-          mem += sz.lhs_size;
+          block = static_cast<LhsScalar*>(mem);
+          mem = static_cast<char*>(mem) + sz.lhs_size;
         }
       }
       if (num_rhs > 0) {
         rhs_blocks[x].resize(static_cast<std::size_t>(num_rhs));
         for (auto& block : rhs_blocks[x]) {
-          block = reinterpret_cast<RhsScalar*>(mem);
-          mem += sz.rhs_size;
+          block = static_cast<RhsScalar*>(mem);
+          mem = static_cast<char*>(mem) + sz.rhs_size;
         }
       }
     }
@@ -816,7 +817,7 @@ struct TensorContractionEvaluatorBase {
     constexpr bool types_match = std::is_same<typename EvalLeftArgType::Scalar, Scalar>::value &&
                                  std::is_same<typename EvalRightArgType::Scalar, Scalar>::value;
     if (this->m_j_size == 1) {
-      if (lhs_inner_dim_contiguous) {
+      EIGEN_IF_CONSTEXPR (lhs_inner_dim_contiguous) {
         this->template evalGemv<lhs_inner_dim_contiguous, rhs_inner_dim_contiguous, rhs_inner_dim_reordered, Alignment>(
             buffer);
         return;
@@ -972,7 +973,7 @@ struct TensorContractionEvaluatorBase {
     if (m == 0 || n == 0) return;
     if (k_slice == 0) {
       this->m_device.fill(buffer, buffer + m * n, Scalar(0));
-      if (use_output_kernel) {
+      EIGEN_IF_CONSTEXPR (use_output_kernel) {
         using OutputMapper = internal::blas_data_mapper<Scalar, Index, ColMajor>;
         m_output_kernel(OutputMapper(buffer, m), m_tensor_contraction_params, static_cast<Index>(0),
                         static_cast<Index>(0), m, n);
