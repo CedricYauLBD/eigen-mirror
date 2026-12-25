@@ -96,7 +96,7 @@ constexpr auto indexed_insert_at(std::index_sequence<Is...>) {
 template <int... IndexIds, DimensionIndex... BoundDims, int NewIndexId, DimensionIndex NewBoundDim>
 constexpr auto sorted_indices_insert(sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>,
                                      BoundTensorIndex<NewIndexId, NewBoundDim>) {
-  EIGEN_STATIC_ASSERT(((NewIndexId != IndexIds) && ...), "sorted_indices_t cannot have duplicates");
+  EIGEN_STATIC_ASSERT(((NewIndexId != IndexIds) && ...), AN_INDEX_MAY_APPEAR_ONLY_ONCE_IN_AN_INDEXED_TENSOR);
   constexpr size_t pos = (size_t(0) + ... + size_t(IndexIds < NewIndexId));
   using All = std::tuple<BoundTensorIndex<IndexIds, BoundDims>..., BoundTensorIndex<NewIndexId, NewBoundDim>>;
   return indexed_insert_at<pos, All>(std::make_index_sequence<sizeof...(IndexIds) + 1>{});
@@ -202,29 +202,33 @@ namespace internal {
 template <typename TensorExpr, int... IndexIds, DimensionIndex... BoundDims>
 auto make_indexed_tensor(TensorExpr&& tensor_expr,
                          internal::sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...>) {
-  return IndexedTensor<typename std::remove_reference<TensorExpr>::type, BoundTensorIndex<IndexIds, BoundDims>...>(
+  return IndexedTensor<std::remove_reference_t<TensorExpr>, BoundTensorIndex<IndexIds, BoundDims>...>(
       std::forward<TensorExpr>(tensor_expr));
 }
-/** Some dimensions remain to be chipped or linked to a TensorIndex. If the
- * current_index is a number, we chip the tensor_expr immediately, and
- * continue to iterate over the remaining dimensions.
- */
-template <typename TensorExpr, typename... PrevIndices, typename... Indices>
-inline auto make_indexed_tensor(TensorExpr&& tensor_expr, internal::sorted_indices_t<PrevIndices...> prev_indices,
-                                typename std::remove_reference_t<TensorExpr>::Index current_index, Indices... indices) {
-  return make_indexed_tensor(tensor_expr.template chip<sizeof...(PrevIndices)>(current_index), prev_indices,
-                             indices...);
+template <DimensionIndex Dim, int id>
+constexpr BoundTensorIndex<id, Dim> indexed_bind(TensorIndex<id>) {
+  return {};
 }
-/** Some dimensions remain to be chipped or linked to a TensorIndex. If the
- * current_index is a TensorIndex, we link it to the current dimension and
- * continue to iterate over the remaining dimensions.
- */
-template <typename TensorExpr, typename... PrevIndices, typename... Indices, int id>
-inline auto make_indexed_tensor(TensorExpr&& tensor_expr, internal::sorted_indices_t<PrevIndices...> prev_indices,
-                                TensorIndex<id>, Indices... indices) {
-  return make_indexed_tensor(std::forward<TensorExpr>(tensor_expr),
-                             prev_indices.insert(BoundTensorIndex<id, sizeof...(PrevIndices)>{}), indices...);
+/** Some dimensions remain: the current one is chipped if current_index is a number, else linked to the TensorIndex. */
+template <typename TensorExpr, typename... PrevIndices, typename Current, typename... Indices>
+auto make_indexed_tensor(TensorExpr&& tensor_expr, sorted_indices_t<PrevIndices...> prev_indices, Current current_index,
+                         Indices... indices) {
+  constexpr auto dim = DimensionIndex(sizeof...(PrevIndices));
+  if constexpr (std::is_base_of_v<TensorIndexBase, Current>) {
+    return make_indexed_tensor(std::forward<TensorExpr>(tensor_expr),
+                               prev_indices.insert(indexed_bind<dim>(current_index)), indices...);
+  } else {
+    using Index = typename std::remove_reference_t<TensorExpr>::Index;
+    return make_indexed_tensor(tensor_expr.template chip<dim>(Index(current_index)), prev_indices, indices...);
+  }
 }
+
+// Whether two sorted lists have the same ids.
+template <typename List1, typename List2>
+constexpr bool indexed_same_ids_v = false;
+template <int... IndexIds, DimensionIndex... BoundDims1, DimensionIndex... BoundDims2>
+constexpr bool indexed_same_ids_v<sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims1>...>,
+                                  sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims2>...>> = true;
 
 // transposing, assignment - done with the operator=
 
@@ -260,11 +264,11 @@ indexed_range indexed_memory(const TensorChippingOp<DimId, Arg>& t) {
 
 // Whether T owns its memory, so that two objects of such types overlap only if they are the same object.
 template <typename T>
-struct indexed_owns_memory : std::false_type {};
+constexpr bool indexed_owns_memory_v = false;
 template <typename Scalar, int NumIndices, int Options, typename IndexType>
-struct indexed_owns_memory<Tensor<Scalar, NumIndices, Options, IndexType>> : std::true_type {};
+constexpr bool indexed_owns_memory_v<Tensor<Scalar, NumIndices, Options, IndexType>> = true;
 template <typename Scalar, typename Dimensions, int Options, typename IndexType>
-struct indexed_owns_memory<TensorFixedSize<Scalar, Dimensions, Options, IndexType>> : std::true_type {};
+constexpr bool indexed_owns_memory_v<TensorFixedSize<Scalar, Dimensions, Options, IndexType>> = true;
 
 // Whether evaluating an expression may read memory in dest that is already written; true for an expression that is
 // not one of those below. in_order: it is read in the order dest is written, so that dest itself is not such memory.
@@ -274,7 +278,7 @@ struct indexed_may_alias {
   template <typename T>
   bool operator()(const T& t, bool in_order) const {
     const indexed_range m = indexed_memory(t);
-    if (indexed_owns_memory<T>::value && indexed_owns_memory<Dest>::value) return !in_order && m.first == dest.first;
+    if (indexed_owns_memory_v<T> && indexed_owns_memory_v<Dest>) return !in_order && m.first == dest.first;
     const std::less<const void*> before;
     if (in_order && TensorEvaluator<const T, DefaultDevice>::RawAccess && m == dest) return false;
     return !m.first || !dest.first || (before(m.first, dest.second) && before(dest.first, m.second));
@@ -303,7 +307,9 @@ template <typename DestExpr, typename... DestIndices, typename Expr, typename...
 void indexed_without_alias(const IndexedTensor<DestExpr, DestIndices...>& dest,
                            const IndexedTensor<Expr, Indices...>& other, const F& f) {
   constexpr bool in_order = std::is_same_v<std::tuple<DestIndices...>, std::tuple<Indices...>>;
-  if (indexed_may_alias<remove_all_t<DestExpr>>{indexed_memory(dest.expression())}(other.expression(), in_order)) {
+  const bool may_alias =
+      indexed_may_alias<remove_all_t<DestExpr>>{indexed_memory(dest.expression())}(other.expression(), in_order);
+  if (may_alias) {
     using Plain = Tensor<std::remove_const_t<typename remove_all_t<Expr>::Scalar>, sizeof...(Indices),
                          traits<remove_all_t<Expr>>::Layout, typename remove_all_t<Expr>::Index>;
     const Plain copy = other.expression();
@@ -324,8 +330,8 @@ template <typename TensorExpr, int... IndexIds, DimensionIndex... BoundDims, typ
 void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDims>...>* this_,
                     IndexedTensor<const TensorContractionOp<Dims, Lhs, Rhs, Kernel>,
                                   BoundTensorIndex<IndexIds, BoundDims>...> const& other) {
-  const indexed_may_alias<remove_all_t<TensorExpr>> alias{indexed_memory(this_->expression())};
-  if (!alias(other.expression().lhsExpression(), false) && !alias(other.expression().rhsExpression(), false)) {
+  const indexed_may_alias<remove_all_t<TensorExpr>> may_alias{indexed_memory(this_->expression())};
+  if (!may_alias(other.expression().lhsExpression(), false) && !may_alias(other.expression().rhsExpression(), false)) {
     // Not operator=: that of a Tensor resizes it.
     this_->expression().device(DefaultDevice()) = other.expression();
   } else {
@@ -337,12 +343,17 @@ void indexed_assign(IndexedTensor<TensorExpr, BoundTensorIndex<IndexIds, BoundDi
 
 template <typename TensorExpr, typename... BoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(const IndexedTensor& other) {
+  EIGEN_STATIC_ASSERT_LVALUE(TensorExpr)
   internal::indexed_assign(this, other);
 }
 template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
+  EIGEN_STATIC_ASSERT_LVALUE(TensorExpr)
+  EIGEN_STATIC_ASSERT((internal::indexed_same_ids_v<internal::sorted_indices_t<BoundIndices...>,
+                                                    internal::sorted_indices_t<OtherBoundIndices...>>),
+                      BOTH_SIDES_OF_AN_INDEXED_ASSIGNMENT_MUST_HAVE_THE_SAME_INDICES)
   internal::indexed_assign(this, other);
 }
 
@@ -498,20 +509,24 @@ void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<IndexIds, 
  *
  * The matrix-chain dynamic program (Cormen et al., Introduction to Algorithms, "Matrix-chain multiplication"):
  *   cost(l,l+1) = 0,  cost(l,r) = min over allowed(l,s,r) of cost(l,s) + cost(s,r) + cost_of_split(l,s,r).
- * Of equal costs the largest s wins, so that ties give left to right. split[l][r] is 0 if [l,r) has no bracketing.
+ * Of equal costs the largest s wins, so that ties give left to right. split[l][r] is 0, and cost(l,r) infinite, if
+ * [l,r) has no bracketing.
  */
 template <int N, typename Allowed, typename Cost>
 std::array<std::array<int, N + 1>, N + 1> indexed_bracketing(const Allowed& allowed, const Cost& cost_of_split) {
-  std::array<std::array<double, N + 1>, N + 1> cost{};
+  const double none = NumTraits<double>::infinity();
+  std::array<std::array<double, N + 1>, N + 1> cost;
   std::array<std::array<int, N + 1>, N + 1> split{};
-  const auto none = [](double c) { return c < 0; };
+  for (int l = 0; l < N; ++l) {
+    cost[l].fill(none);
+    cost[l][l + 1] = 0;
+  }
   for (int length = 2; length <= N; ++length) {
-    for (int l = 0, r = length; r <= N; ++l, ++r) {
-      cost[l][r] = -1;
+    for (int l = 0; l + length <= N; ++l) {
+      const int r = l + length;
       for (int s = r - 1; s > l; --s) {
-        if (!allowed(l, s, r) || none(cost[l][s]) || none(cost[s][r])) continue;
-        const double c = cost[l][s] + cost[s][r] + cost_of_split(l, s, r);
-        if (none(cost[l][r]) || c < cost[l][r]) {
+        const double c = allowed(l, s, r) ? cost[l][s] + cost[s][r] + cost_of_split(l, s, r) : none;
+        if (c < cost[l][r]) {
           cost[l][r] = c;
           split[l][r] = s;
         }
@@ -527,7 +542,7 @@ std::array<std::array<int, N + 1>, N + 1> indexed_bracketing(const Allowed& allo
  * contracting [l,s) with [s,r) costs the product of the extents of the indices of either. A side of a split must keep
  * an index: an indexed scalar is not an operand.
  */
-template <typename Factors, typename Seq = std::make_index_sequence<std::tuple_size<Factors>::value>>
+template <typename Factors, typename Seq = std::make_index_sequence<std::tuple_size_v<Factors>>>
 struct indexed_chain;
 template <typename... Factors, size_t... Fs>
 struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
@@ -584,7 +599,7 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
       std::tuple_cat(indexed_keep_if<(int(F) >= L && int(F) < R && factors_with(IndexIds, L, R) == 1),
                                      BoundTensorIndex<IndexIds, 0>>{}...)));
 
-  using First = indexed_list<typename std::tuple_element<0, std::tuple<Factors...>>::type>;
+  using First = indexed_list<std::tuple_element_t<0, std::tuple<Factors...>>>;
   template <int L, int R>
   static auto make_interval() -> TensorIndexInterval<
       decltype(indexed_product_scalar(std::tuple_cat(
@@ -619,10 +634,8 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   template <int L, int R, typename Sink, size_t... Is>
   static void contract_into(const std::tuple<Factors...>& factors, const Split& split, const Sink& sink,
                             std::index_sequence<Is...>) {
-    using At = void (*)(const std::tuple<Factors...>&, const Split&, const Sink&);
-    static constexpr At at[] = {&contract_at<L, L + 1 + int(Is), R, Sink>...};
     eigen_assert(split[L][R] > L);
-    at[split[L][R] - L - 1](factors, split, sink);
+    ((split[L][R] == L + 1 + int(Is) ? contract_at<L, L + 1 + int(Is), R>(factors, split, sink) : void()), ...);
   }
 };
 
@@ -660,6 +673,7 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
 
  public:
   using Scalar = typename internal::indexed_list<Base>::Scalar;
+  using Number = typename internal::indexed_scalar<Base>::type;
   using Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
                                           internal::indexed_factors(std::declval<const B&>())));
   EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
@@ -682,8 +696,8 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
     }
   }
 
-  operator typename internal::indexed_scalar<Base>::type() const {
-    typename internal::indexed_scalar<Base>::type result{};
+  operator Number() const {
+    Number result{};
     evaluate_into(result);
     return result;
   }
@@ -696,8 +710,7 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
 
   // s scales the first factor that has the scalar of the product, which keeps its bracketing.
   // A product that converts to an arithmetic type is left to the built-in operator*.
-  template <typename S = typename internal::indexed_scalar<Base>::type,
-            std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
+  template <typename S = Number, std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
   friend auto operator*(const Scalar& s, const IndexedProduct& p) {
     using ScalarA = std::remove_const_t<typename internal::remove_all_t<typename A::ExpressionType>::Scalar>;
     if constexpr (std::is_same_v<S, Scalar>) {
@@ -709,8 +722,7 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
       return p.m_a * (s * p.m_b);
     }
   }
-  template <typename S = typename internal::indexed_scalar<Base>::type,
-            std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
+  template <typename S = Number, std::enable_if_t<!std::is_arithmetic_v<S>, int> = 0>
   friend auto operator*(const IndexedProduct& p, const Scalar& s) {
     return s * p;
   }
@@ -723,14 +735,14 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
 namespace internal {
 // Whether T is a product whose indices are all summed, which is a number as an operand.
 template <typename T>
-struct indexed_is_number : std::false_type {};
+constexpr bool indexed_is_number_v = false;
 template <typename A, typename B>
-struct indexed_is_number<IndexedProduct<A, B>>
-    : std::is_convertible<IndexedProduct<A, B>, typename IndexedProduct<A, B>::Scalar> {};
+constexpr bool indexed_is_number_v<IndexedProduct<A, B>> =
+    std::is_convertible_v<IndexedProduct<A, B>, typename IndexedProduct<A, B>::Scalar>;
 // The scalar of t if it is a number, else t.
 template <typename T>
 decltype(auto) indexed_operand(const T& t) {
-  if constexpr (indexed_is_number<T>::value) {
+  if constexpr (indexed_is_number_v<T>) {
     typename T::Scalar number = t;
     return number;
   } else {
@@ -757,12 +769,12 @@ template <typename A, typename B,
           typename Factors = decltype(std::tuple_cat(internal::indexed_factors(std::declval<const A&>()),
                                                      internal::indexed_factors(std::declval<const B&>())))>
 auto operator*(const A& a, const B& b) {
-  if constexpr (internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value) {
+  if constexpr (internal::indexed_is_number_v<A> || internal::indexed_is_number_v<B>) {
     EIGEN_STATIC_ASSERT(internal::indexed_chain<Factors>::in_at_most_two(),
                         AN_INDEX_MAY_BE_IN_AT_MOST_TWO_FACTORS_OF_A_PRODUCT)
-    if constexpr (!internal::indexed_is_number<B>::value) {
+    if constexpr (!internal::indexed_is_number_v<B>) {
       return internal::indexed_scale(internal::indexed_operand(a), b);
-    } else if constexpr (!internal::indexed_is_number<A>::value) {
+    } else if constexpr (!internal::indexed_is_number_v<A>) {
       return internal::indexed_scale(internal::indexed_operand(b), a);
     } else {
       return internal::indexed_operand(a) * internal::indexed_operand(b);
@@ -815,6 +827,9 @@ auto indexed_tensor_add(IndexedTensor<Expr1, BoundTensorIndex<IndexIds, BoundDim
 template <typename Expr1, typename Expr2, typename... BoundTensorIndices1, typename... BoundTensorIndices2>
 auto operator+(IndexedTensor<Expr1, BoundTensorIndices1...> const& a,
                IndexedTensor<Expr2, BoundTensorIndices2...> const& b) {
+  EIGEN_STATIC_ASSERT((internal::indexed_same_ids_v<internal::sorted_indices_t<BoundTensorIndices1...>,
+                                                    internal::sorted_indices_t<BoundTensorIndices2...>>),
+                      THE_TERMS_OF_AN_INDEXED_SUM_MUST_HAVE_THE_SAME_INDICES)
   return internal::indexed_tensor_add(a, b, std::make_index_sequence<sizeof...(BoundTensorIndices1)>{});
 }
 
@@ -828,30 +843,30 @@ auto operator-(IndexedTensor<Expr1, internal::BoundTensorIndex<IndexIds, BoundDi
 }
 
 /** Arithmetic on products whose indices are all summed, which are numbers. */
-template <typename A, std::enable_if_t<internal::indexed_is_number<A>::value, int> = 0>
+template <typename A, std::enable_if_t<internal::indexed_is_number_v<A>, int> = 0>
 auto operator-(const A& a) {
   return -internal::indexed_operand(a);
 }
 template <typename A, typename B,
-          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+          std::enable_if_t<internal::indexed_is_number_v<A> || internal::indexed_is_number_v<B>, int> = 0>
 auto operator+(const A& a, const B& b) -> decltype(internal::indexed_operand(a) + internal::indexed_operand(b)) {
   return internal::indexed_operand(a) + internal::indexed_operand(b);
 }
 template <typename A, typename B,
-          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+          std::enable_if_t<internal::indexed_is_number_v<A> || internal::indexed_is_number_v<B>, int> = 0>
 auto operator-(const A& a, const B& b) -> decltype(internal::indexed_operand(a) - internal::indexed_operand(b)) {
   return internal::indexed_operand(a) - internal::indexed_operand(b);
 }
 template <typename A, typename B,
-          std::enable_if_t<internal::indexed_is_number<A>::value || internal::indexed_is_number<B>::value, int> = 0>
+          std::enable_if_t<internal::indexed_is_number_v<A> || internal::indexed_is_number_v<B>, int> = 0>
 auto operator/(const A& a, const B& b) -> decltype(internal::indexed_operand(a) / internal::indexed_operand(b)) {
   return internal::indexed_operand(a) / internal::indexed_operand(b);
 }
-template <typename A, typename B, std::enable_if_t<internal::indexed_is_number<B>::value, int> = 0>
+template <typename A, typename B, std::enable_if_t<internal::indexed_is_number_v<B>, int> = 0>
 auto operator+=(A& a, const B& b) -> decltype(a += internal::indexed_operand(b)) {
   return a += internal::indexed_operand(b);
 }
-template <typename A, typename B, std::enable_if_t<internal::indexed_is_number<B>::value, int> = 0>
+template <typename A, typename B, std::enable_if_t<internal::indexed_is_number_v<B>, int> = 0>
 auto operator-=(A& a, const B& b) -> decltype(a -= internal::indexed_operand(b)) {
   return a -= internal::indexed_operand(b);
 }
@@ -868,6 +883,7 @@ template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator+=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
+  EIGEN_STATIC_ASSERT_LVALUE(TensorExpr)
   internal::indexed_without_alias(*this, other,
                                   [this](const auto& o) { internal::indexed_tensor_assign(this, *this + o); });
 }
@@ -875,6 +891,7 @@ template <typename TensorExpr, typename... BoundIndices>
 template <typename OtherTensorExpr, typename... OtherBoundIndices>
 void IndexedTensor<TensorExpr, BoundIndices...>::operator-=(
     IndexedTensor<OtherTensorExpr, OtherBoundIndices...> const& other) {
+  EIGEN_STATIC_ASSERT_LVALUE(TensorExpr)
   internal::indexed_without_alias(*this, other,
                                   [this](const auto& o) { internal::indexed_tensor_assign(this, *this - o); });
 }
