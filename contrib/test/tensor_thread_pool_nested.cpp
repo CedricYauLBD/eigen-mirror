@@ -520,13 +520,13 @@ static void test_contraction_uses_pool() {
 #endif
 
 #ifdef EIGEN_TEST_ALLOCATION_FAILURE
-// The allocation of this thread that throws, counted from zero, or a negative number for none.
-static thread_local int failing_allocation = -1;
+// The number of allocations of this thread up to and including the one that throws, or 0 if none does.
+static thread_local int allocations_until_failure = 0;
 
 EIGEN_DONT_INLINE void* operator new(std::size_t size) {
-  if (failing_allocation >= 0) {
-    --failing_allocation;
-    if (failing_allocation < 0) throw std::bad_alloc();
+  if (allocations_until_failure > 0) {
+    --allocations_until_failure;
+    if (allocations_until_failure == 0) throw std::bad_alloc();
   }
   void* result = std::malloc(size > 0 ? size : 1);
   if (result == nullptr) throw std::bad_alloc();
@@ -543,7 +543,7 @@ EIGEN_DONT_INLINE void operator delete[](void* ptr, std::size_t) noexcept { std:
 static void test_contraction_allocation_failure() {
   struct PackingAllocator : Eigen::Allocator {
     void* allocate(std::size_t num_bytes) const override {
-      failing_allocation = -1;
+      allocations_until_failure = 0;
       return Eigen::internal::aligned_malloc(num_bytes);
     }
     void deallocate(void* buffer) const override { Eigen::internal::aligned_free(buffer); }
@@ -557,13 +557,13 @@ static void test_contraction_allocation_failure() {
     failed = false;
     Eigen::Notification done;
     pool.Schedule([&]() {
-      failing_allocation = failures;
+      allocations_until_failure = failures + 1;
       try {
         contraction.evaluate(device);
       } catch (const std::bad_alloc&) {
         failed = true;
       }
-      failing_allocation = -1;
+      allocations_until_failure = 0;
       done.Notify();
     });
     done.Wait();
