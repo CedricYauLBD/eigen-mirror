@@ -36,7 +36,8 @@ static const ProductDims kDims{{Eigen::IndexPair<Index>(1, 0)}};
 // Small integers, so that all sums are exact.
 static FloatMatrix integers(Index rows, Index cols, int modulus) {
   FloatMatrix m(rows, cols);
-  for (Index i = 0; i < m.size(); ++i) m.data()[i] = static_cast<float>(i % modulus - modulus / 2);
+  Index offset = modulus / 2;
+  for (Index i = 0; i < m.size(); ++i) m.data()[i] = static_cast<float>(i % modulus - offset);
   return m;
 }
 
@@ -90,7 +91,7 @@ static const char* run_operation(const Data& data, HostilePool& pool, const Sett
                                  thread_pool_stress::Random& random, bool on_pool, int depth) {
   ThreadPoolDevice device(&pool, settings.num_device_threads);
   // A thread of the pool must not wait for an asynchronous operation, which may need that thread.
-  switch (random_int(random, 0, on_pool ? 7 : 10)) {
+  switch (random_int(random, 0, on_pool ? 7 : 11)) {
     case 0: {
       std::vector<std::atomic<int>> visits(static_cast<std::size_t>(random_int(random, 1, 300)));
       for (auto& v : visits) v = 0;
@@ -134,14 +135,13 @@ static const char* run_operation(const Data& data, HostilePool& pool, const Sett
     case 6:
       return contract(device, data.single_slice[static_cast<std::size_t>(random_int(random, 0, 2))]);
     case 7:
-      // From outside the pool, and asynchronously, a task that runs inside Schedule() can overwrite the memory of its
-      // thread: https://gitlab.com/libeigen/eigen/-/work_items/3436.
-      if (!on_pool) return nullptr;
       return contract(device, data.slices[static_cast<std::size_t>(random_int(random, 0, 2))]);
     case 8:
       return contract_async(device, data.single_slice[static_cast<std::size_t>(random_int(random, 0, 2))]);
     case 9:
       return contract_async(device, data.inner);
+    case 10:
+      return contract_async(device, data.slices[static_cast<std::size_t>(random_int(random, 0, 2))]);
     default: {
       std::vector<std::atomic<int>> visits(static_cast<std::size_t>(random_int(random, 1, 300)));
       for (auto& v : visits) v = 0;
