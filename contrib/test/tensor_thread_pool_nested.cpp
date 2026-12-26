@@ -524,7 +524,10 @@ static void test_contraction_uses_pool() {
 static thread_local int failing_allocation = -1;
 
 EIGEN_DONT_INLINE void* operator new(std::size_t size) {
-  if (failing_allocation >= 0 && failing_allocation-- == 0) throw std::bad_alloc();
+  if (failing_allocation >= 0) {
+    --failing_allocation;
+    if (failing_allocation < 0) throw std::bad_alloc();
+  }
   void* result = std::malloc(size > 0 ? size : 1);
   if (result == nullptr) throw std::bad_alloc();
   return result;
