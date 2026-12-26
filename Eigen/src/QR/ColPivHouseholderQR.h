@@ -49,6 +49,8 @@ struct traits<ColPivHouseholderQR<MatrixType_, PermutationIndex_>> : traits<Matr
  *
  * Matrices with a dynamic number of columns, and more than 32 rows and columns, are factored in blocks, which makes
  * about half of the work matrix products. The workspace for this has the size of 32 rows and one column of the matrix.
+ * The constructor with a size preallocates it. The products can still allocate memory of their own if the matrix is
+ * large.
  *
  * This class supports the \link InplaceDecomposition inplace decomposition \endlink mechanism.
  *

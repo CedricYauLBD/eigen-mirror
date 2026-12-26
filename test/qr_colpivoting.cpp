@@ -347,6 +347,15 @@ void qr_blocked() {
     // Each pivot makes the norm of its near-duplicate inaccurate, so that it is recomputed within a block.
     MatrixType duplicates = a;
     for (Index j = 0; j + 1 < cols; j += 2) duplicates.col(j + 1) = a.col(j) + Scalar(RealScalar(1e-3)) * a.col(j + 1);
+    // Here the norm of the duplicate is lost completely, which ends the block after one column.
+    MatrixType close_duplicates = a, exact_duplicates = a;
+    for (Index j = 0; j + 1 < cols; j += 2) {
+      close_duplicates.col(j + 1) = a.col(j) + Scalar(RealScalar(1e-9)) * a.col(j + 1);
+      exact_duplicates.col(j + 1) = a.col(j);
+    }
+    check_column_pivoting(close_duplicates);
+    check_column_pivoting(exact_duplicates);
+    VERIFY_IS_EQUAL(ColPivHouseholderQR<MatrixType>(exact_duplicates).rank(), numext::mini(rows, (cols + 1) / 2));
 
     // The squares of the entries overflow at the largest scale, and underflow at the smallest.
     for (RealScalar scale :
@@ -398,6 +407,26 @@ void qr_blocked() {
     for (Index k = 0; k < size; ++k) d.col(k) *= RealScalar(1) + RealScalar(k % 7) / RealScalar(16);
     VERIFY_IS_APPROX(ColPivHouseholderQR<MatrixType>(d).signDeterminant(), Scalar(sign));
   }
+}
+
+// Decompositions in place, with a bounded or a fixed number of rows, and of NaN go through the blocks as well.
+template <typename Scalar>
+void qr_blocked_types() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixType a = MatrixType::Random(80, 70), copy = a;
+  ColPivHouseholderQR<MatrixType> expected(a);
+
+  ColPivHouseholderQR<Ref<MatrixType>> in_place(copy);
+  VERIFY_IS_APPROX(copy, expected.matrixQR());
+  VERIFY_IS_APPROX(in_place.colsPermutation().toDenseMatrix(), expected.colsPermutation().toDenseMatrix());
+
+  check_column_pivoting(Matrix<Scalar, Dynamic, Dynamic, ColMajor, 90, Dynamic>(a));
+  check_column_pivoting(Matrix<Scalar, 80, Dynamic>(a));
+
+  a(40, 50) = Scalar(std::numeric_limits<typename MatrixType::RealScalar>::quiet_NaN());
+  ColPivHouseholderQR<MatrixType> nan(a);
+  VERIFY(!(numext::isfinite)(nan.matrixQR().cwiseAbs().sum()));
+  VERIFY_IS_APPROX(MatrixType(nan.colsPermutation() * nan.colsPermutation().inverse()), MatrixType::Identity(70, 70));
 }
 
 // The constructor with a size allocates the workspace of the blocks too. At this size the products need only the stack.
@@ -786,8 +815,10 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_12(qr_blocked<MatrixXf>());
   CALL_SUBTEST_12(qr_blocked<MatrixXd>());
   CALL_SUBTEST_12(qr_blocked_preallocated<MatrixXd>());
+  CALL_SUBTEST_12(qr_blocked_types<double>());
   CALL_SUBTEST_13(qr_blocked<MatrixXcf>());
   CALL_SUBTEST_13(qr_blocked_preallocated<MatrixXcf>());
+  CALL_SUBTEST_13(qr_blocked_types<std::complex<float>>());
   CALL_SUBTEST_13((qr_blocked<Matrix<double, Dynamic, Dynamic, RowMajor>>()));
 
   // Test problem size constructors
