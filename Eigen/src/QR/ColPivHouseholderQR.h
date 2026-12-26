@@ -47,8 +47,8 @@ struct traits<ColPivHouseholderQR<MatrixType_, PermutationIndex_>> : traits<Matr
  * This decomposition performs column pivoting in order to be rank-revealing and improve
  * numerical stability. It is slower than HouseholderQR, and faster than FullPivHouseholderQR.
  *
- * Dynamic-size matrices with more than 32 rows and columns are factored in blocks, which makes about half of the work
- * matrix products. This allocates a workspace of 32 columns, also when the decomposition was constructed with a size.
+ * Matrices with a dynamic number of columns, and more than 32 rows and columns, are factored in blocks, which makes
+ * about half of the work matrix products. The workspace for this has the size of 32 rows and one column of the matrix.
  *
  * This class supports the \link InplaceDecomposition inplace decomposition \endlink mechanism.
  *
@@ -89,12 +89,21 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
   using PlainObject = typename MatrixType::PlainObject;
 
  private:
+  static constexpr Index BlockSize = 32;
+  // Blocks need a workspace of dynamic size, for which m_temp must have room.
+  using UsesBlocks = internal::bool_constant<MaxColsAtCompileTime == Dynamic>;
+
+  static Index workspaceSize(Index rows, Index cols) {
+    bool blocked = UsesBlocks::value && numext::mini(rows, cols) > BlockSize;
+    return blocked ? cols * (BlockSize + 1) + rows : cols;
+  }
+
   void init(Index rows, Index cols) {
     Index diag = numext::mini(rows, cols);
     m_hCoeffs.resize(diag);
     m_colsPermutation.resize(cols);
     m_colsTranspositions.resize(cols);
-    m_temp.resize(cols);
+    m_temp.resize(workspaceSize(rows, cols));
     m_colNormsUpdated.resize(cols);
     m_colNormsDirect.resize(cols);
     m_isInitialized = false;
@@ -316,7 +325,8 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
   void computeInPlaceNative();
   Index pivotColumn(Index k, RealScalar threshold_helper);
   Index computeBlocked(RealScalar threshold_helper, RealScalar norm_downdate_threshold, bool stable_norms,
-                       Index& number_of_transpositions);
+                       Index& number_of_transpositions, std::true_type);
+  Index computeBlocked(RealScalar, RealScalar, bool, Index&, std::false_type) { return 0; }
 
   MatrixType m_qr;
   HCoeffsType m_hCoeffs;
@@ -414,25 +424,33 @@ Index ColPivHouseholderQR<MatrixType, PermutationIndex>::pivotColumn(Index k, Re
 // columns and rows of the matrix are kept up to date. The other coefficients A lack the update A - V * F^*, where V
 // holds the Householder vectors of the block and F.col(j) = conj(tau_j) * (A - V.leftCols(j) * F.leftCols(j)^*)^* *
 // v_j. See Quintana-Orti, Sun, Bischof, "A BLAS-3 version of the QR factorization with column pivoting", SIAM J. Sci.
-// Comput. 19(5), 1998. Unlike there, a column norm that has to be recomputed does not end the block: near-duplicate
-// columns would end every block after one column.
+// Comput. 19(5), 1998.
+//
+// The delayed update leaves an error of about epsilon * |A.col(c).tail(rows - b)| in column c. A norm that has to be
+// recomputed ends the block, as it does there, only if this error matters. Otherwise near-duplicate columns would end
+// every block after one column.
 template <typename MatrixType, typename PermutationIndex>
 Index ColPivHouseholderQR<MatrixType, PermutationIndex>::computeBlocked(RealScalar threshold_helper,
                                                                         RealScalar norm_downdate_threshold,
                                                                         bool stable_norms,
-                                                                        Index& number_of_transpositions) {
-  constexpr Index BlockSize = 32;
+                                                                        Index& number_of_transpositions,
+                                                                        std::true_type) {
   Index rows = m_qr.rows();
   Index cols = m_qr.cols();
   Index size = m_qr.diagonalSize();
   if (size <= BlockSize) return 0;
 
-  Matrix<Scalar, Dynamic, Dynamic> f(cols, +BlockSize);
-  Matrix<Scalar, Dynamic, 1> updated_col(rows);
+  // m_temp starts with the coefficients that the unblocked algorithm uses.
+  Map<Matrix<Scalar, Dynamic, Dynamic>> f(m_temp.data() + cols, cols, +BlockSize);
+  Map<Matrix<Scalar, Dynamic, 1>> updated_col(m_temp.data() + cols * (BlockSize + 1), rows);
+  // Leaves the recomputed norms a relative error of at most 1/16 of the square root of epsilon.
+  RealScalar inaccurate_norm = RealScalar(16) * numext::sqrt(NumTraits<RealScalar>::epsilon());
 
   Index b = 0;
-  for (; size - b > BlockSize; b += BlockSize) {
-    for (Index j = 0; j < BlockSize; ++j) {
+  while (size - b > BlockSize) {
+    bool end_block = false;
+    Index j = 0;
+    for (; j < BlockSize && !end_block; ++j) {
       Index k = b + j;
       Index tail_rows = rows - k - 1;
       Index tail_cols = cols - k - 1;
@@ -464,20 +482,35 @@ Index ColPivHouseholderQR<MatrixType, PermutationIndex>::computeBlocked(RealScal
       v.coeffRef(0) = beta;
 
       for (Index c = k + 1; c < cols; ++c) {
+        auto recompute_norm = [&]() -> RealScalar {
+          auto tail = updated_col.head(tail_rows);
+          tail = m_qr.col(c).tail(tail_rows);
+          tail.noalias() -= m_qr.block(k + 1, b, tail_rows, j + 1) * f.row(c).head(j + 1).adjoint();
+          RealScalar norm = stable_norms ? tail.stableNorm() : tail.norm();
+          // The norm at the start of the block was the root of the sum of the squares of norm and removed.
+          auto finished_rows = m_qr.col(c).segment(b, j + 1);
+          RealScalar removed = stable_norms ? finished_rows.stableNorm() : finished_rows.norm();
+          if (norm > inaccurate_norm * removed) return norm;
+          end_block = true;
+          return RealScalar(0);  // Marks the column.
+        };
         internal::lawn176_norm_downdate(m_colNormsUpdated.coeffRef(c), m_colNormsDirect.coeffRef(c), m_qr.coeff(k, c),
-                                        norm_downdate_threshold, [&]() -> RealScalar {
-                                          auto tail = updated_col.head(tail_rows);
-                                          tail = m_qr.col(c).tail(tail_rows);
-                                          tail.noalias() -=
-                                              m_qr.block(k + 1, b, tail_rows, j + 1) * f.row(c).head(j + 1).adjoint();
-                                          return stable_norms ? tail.stableNorm() : tail.norm();
-                                        });
+                                        norm_downdate_threshold, recompute_norm);
       }
     }
 
-    Index next = b + BlockSize;
+    Index next = b + j;
     m_qr.bottomRightCorner(rows - next, cols - next).noalias() -=
-        m_qr.block(next, b, rows - next, +BlockSize) * f.bottomRows(cols - next).adjoint();
+        m_qr.block(next, b, rows - next, j) * f.block(next, 0, cols - next, j).adjoint();
+    if (end_block) {
+      for (Index c = next; c < cols; ++c) {
+        if (!numext::is_exactly_zero(m_colNormsUpdated.coeff(c))) continue;
+        auto tail = m_qr.col(c).tail(rows - next);
+        m_colNormsDirect.coeffRef(c) = stable_norms ? tail.stableNorm() : tail.norm();
+        m_colNormsUpdated.coeffRef(c) = m_colNormsDirect.coeff(c);
+      }
+    }
+    b = next;
   }
   return b;
 }
@@ -492,7 +525,7 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 
   m_hCoeffs.resize(size);
 
-  m_temp.resize(cols);
+  m_temp.resize(workspaceSize(rows, cols));
 
   m_colsTranspositions.resize(m_qr.cols());
   Index number_of_transpositions = 0;
@@ -513,11 +546,8 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   this->m_nonzero_pivots = size;  // the generic case is that in which all pivots are nonzero (invertible case)
   this->m_maxpivot = RealScalar(0);
 
-  Index first_unblocked = 0;
-  // The blocked factorization allocates its workspace on the heap.
-  EIGEN_IF_CONSTEXPR (MatrixType::MaxSizeAtCompileTime == Dynamic) {
-    first_unblocked = computeBlocked(threshold_helper, norm_downdate_threshold, stable_norms, number_of_transpositions);
-  }
+  Index first_unblocked =
+      computeBlocked(threshold_helper, norm_downdate_threshold, stable_norms, number_of_transpositions, UsesBlocks());
 
   for (Index k = first_unblocked; k < size; ++k) {
     if (pivotColumn(k, threshold_helper) != k) ++number_of_transpositions;

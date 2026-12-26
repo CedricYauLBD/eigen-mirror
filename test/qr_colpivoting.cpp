@@ -9,6 +9,7 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
+#define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
 #include <Eigen/QR>
 #include <Eigen/SVD>
@@ -326,6 +327,11 @@ void check_column_pivoting(const MatrixType& a) {
     VERIFY(largest <= numext::abs(r(k, k)) * pivot_tolerance + bound * scaled_a.norm());
   }
   VERIFY_IS_EQUAL(qr.maxPivot(), qr.matrixQR().diagonal().cwiseAbs().maxCoeff());
+
+  // The norm of a column that counts as a nonzero pivot is above this bound, up to its error.
+  RealScalar negligible = qr.maxPivot() * NumTraits<RealScalar>::epsilon() / numext::sqrt(RealScalar(rows));
+  for (Index k = 0; k < qr.nonzeroPivots(); ++k)
+    VERIFY(numext::abs(qr.matrixQR()(k, k)) * RealScalar(2) >= negligible * numext::sqrt(RealScalar(rows - k)));
 }
 
 // Sizes on both sides of the block size, 32, and of its multiples.
@@ -333,7 +339,7 @@ template <typename MatrixType>
 void qr_blocked() {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename MatrixType::RealScalar;
-  const Index sizes[][2] = {{32, 32}, {33, 33}, {64, 64}, {65, 65}, {150, 150}, {300, 70}, {70, 300}, {33, 200}};
+  Index sizes[][2] = {{32, 32}, {33, 33}, {64, 64}, {65, 65}, {150, 150}, {300, 70}, {70, 300}, {33, 200}};
   for (const auto& sz : sizes) {
     Index rows = sz[0], cols = sz[1], size = (std::min)(rows, cols);
     MatrixType a = MatrixType::Random(rows, cols);
@@ -354,6 +360,18 @@ void qr_blocked() {
     for (Index j = 0; j < cols; ++j)
       graded.col(j) *= numext::pow(NumTraits<RealScalar>::epsilon(), RealScalar(j) / RealScalar(cols));
     check_column_pivoting(graded);
+
+    // The norms of the remaining columns fall by many orders of magnitude within a block.
+    MatrixType hilbert(rows, cols), powers(rows, cols), rank_one(rows, cols);
+    for (Index j = 0; j < cols; ++j)
+      for (Index i = 0; i < rows; ++i) {
+        hilbert(i, j) = Scalar(RealScalar(1) / RealScalar(i + j + 1));
+        powers(i, j) = Scalar(numext::pow(RealScalar(i + 1) / RealScalar(rows), RealScalar(j)));
+      }
+    rank_one.noalias() = a.col(0) * a.row(0);
+    check_column_pivoting(hilbert);
+    check_column_pivoting(powers);
+    check_column_pivoting(rank_one);
 
     MatrixType zero_columns = a;
     for (Index j = 0; j < cols; j += 3) zero_columns.col(j).setZero();
@@ -380,6 +398,18 @@ void qr_blocked() {
     for (Index k = 0; k < size; ++k) d.col(k) *= RealScalar(1) + RealScalar(k % 7) / RealScalar(16);
     VERIFY_IS_APPROX(ColPivHouseholderQR<MatrixType>(d).signDeterminant(), Scalar(sign));
   }
+}
+
+// The constructor with a size allocates the workspace of the blocks too. At this size the products need only the stack.
+template <typename MatrixType>
+void qr_blocked_preallocated() {
+  MatrixType a = MatrixType::Random(70, 60);
+  ColPivHouseholderQR<MatrixType> qr(a.rows(), a.cols());
+  internal::set_is_malloc_allowed(false);
+  qr.compute(a);
+  internal::set_is_malloc_allowed(true);
+  VERIFY_IS_APPROX(MatrixType(qr.householderQ() * MatrixType(qr.matrixQR().template triangularView<Upper>())),
+                   a * qr.colsPermutation());
 }
 
 template <typename MatrixType>
@@ -755,7 +785,9 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
 
   CALL_SUBTEST_12(qr_blocked<MatrixXf>());
   CALL_SUBTEST_12(qr_blocked<MatrixXd>());
+  CALL_SUBTEST_12(qr_blocked_preallocated<MatrixXd>());
   CALL_SUBTEST_13(qr_blocked<MatrixXcf>());
+  CALL_SUBTEST_13(qr_blocked_preallocated<MatrixXcf>());
   CALL_SUBTEST_13((qr_blocked<Matrix<double, Dynamic, Dynamic, RowMajor>>()));
 
   // Test problem size constructors
