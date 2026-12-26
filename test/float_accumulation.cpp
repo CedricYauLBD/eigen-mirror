@@ -176,8 +176,40 @@ void matrix_reductions(Index rows, Index cols) {
   const Mat P = random_factors<Mat>(rows, cols, /*by_row=*/false), Q = random_factors<Mat>(rows, cols, /*by_row=*/true);
   check_exact("partial prod", P.colwise().prod(), P.template cast<double>().colwise().prod());
   check_exact("partial prod", Q.rowwise().prod(), Q.template cast<double>().rowwise().prod());
+
+  // Strides known only at run time, with contiguous and with strided columns and rows.
+  using StridedMap = Map<const Mat, 0, Stride<Dynamic, Dynamic>>;
+  for (Index inner : {1, 2}) {
+    const Index inner_size = 1 + (A.innerSize() - 1) / inner;
+    const Index map_rows = Mat::IsRowMajor ? rows : inner_size, map_cols = Mat::IsRowMajor ? inner_size : cols;
+    const Stride<Dynamic, Dynamic> stride(A.outerStride(), inner);
+    const StridedMap A_map(A.data(), map_rows, map_cols, stride);
+    const StridedMap P_map(P.data(), map_rows, map_cols, stride);
+    const StridedMap Q_map(Q.data(), map_rows, map_cols, stride);
+    const MatD A_strided = A_map.template cast<double>();
+    check_exact("partial sum, inner stride", A_map.colwise().sum(), A_strided.colwise().sum());
+    check_exact("partial sum, inner stride", A_map.rowwise().sum(), A_strided.rowwise().sum());
+    check_rounded("partial mean, inner stride", A_map.colwise().mean(), A_strided.colwise().mean());
+    check_rounded("partial mean, inner stride", A_map.rowwise().mean(), A_strided.rowwise().mean());
+    check_exact("partial prod, inner stride", P_map.colwise().prod(), P_map.template cast<double>().colwise().prod());
+    check_exact("partial prod, inner stride", Q_map.rowwise().prod(), Q_map.template cast<double>().rowwise().prod());
+  }
+
   check_exact("prod", as_matrix(P.col(0).prod()), as_matrix(P.col(0).template cast<double>().prod()));
   check_exact("prod", as_matrix(Q.row(0).prod()), as_matrix(Q.row(0).template cast<double>().prod()));
+}
+
+// The reduction of a column whose inner stride is known only at run time checks whether the column is contiguous.
+template <typename T>
+void partial_reductions_check_contiguity() {
+  using StridedMap = Map<const Matrix<T, Dynamic, Dynamic>, 0, Stride<Dynamic, Dynamic>>;
+  using Cast = internal::cast_expression_t<StridedMap, T, float>;
+  using Column = decltype(internal::partial_redux_sub_vector<Cast, Vertical>::run(std::declval<const Cast&>(), 0));
+  using Path =
+      internal::redux_has_runtime_unit_stride_path<internal::scalar_sum_op<float>, internal::redux_evaluator<Column>>;
+  constexpr bool Vectorizable =
+      bool(internal::packet_traits<T>::Vectorizable) && bool(internal::packet_traits<float>::Vectorizable);
+  STATIC_CHECK(Path::value == Vectorizable);
 }
 
 template <typename T, int Size>
@@ -375,6 +407,8 @@ EIGEN_DECLARE_TEST(float_accumulation) {
     CALL_SUBTEST_3(all_products<half>());
     CALL_SUBTEST_4(all_products<bfloat16>());
   }
+  CALL_SUBTEST_1(partial_reductions_check_contiguity<half>());
+  CALL_SUBTEST_2(partial_reductions_check_contiguity<bfloat16>());
   CALL_SUBTEST_1(overflowing_partial_results<half>());
   CALL_SUBTEST_2(overflowing_partial_results<bfloat16>());
   CALL_SUBTEST_1(special_values<half>());

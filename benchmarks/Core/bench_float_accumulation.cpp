@@ -88,6 +88,23 @@ static void BM_ColwiseSum(benchmark::State& state) {
   }
 }
 
+// The columns are contiguous, but known to be so only at run time.
+template <typename Scalar>
+static void BM_StridedColwiseSum(benchmark::State& state) {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  const MatrixType a = positive_random<MatrixType>(state.range(0), state.range(0));
+  Index stride = 1;
+  benchmark::DoNotOptimize(stride);
+  const Map<const MatrixType, 0, Stride<Dynamic, Dynamic>> map(a.data(), a.rows(), a.cols(),
+                                                               Stride<Dynamic, Dynamic>(a.outerStride(), stride));
+  Matrix<Scalar, 1, Dynamic> sums(a.cols());
+  for (auto _ : state) {
+    sums.noalias() = map.colwise().sum();
+    benchmark::DoNotOptimize(sums.data());
+    benchmark::ClobberMemory();
+  }
+}
+
 template <typename Scalar>
 static void BM_RowwiseSum(benchmark::State& state) {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
@@ -116,6 +133,7 @@ static void BM_RowwiseSum(benchmark::State& state) {
   BENCHMARK(BM_FixedDot<SCALAR, 4>); \
   BENCHMARK(BM_FixedDot<SCALAR, 8>); \
   BENCHMARK(BM_ColwiseSum<SCALAR>) MATRIX_SIZES; \
+  BENCHMARK(BM_StridedColwiseSum<SCALAR>) MATRIX_SIZES; \
   BENCHMARK(BM_RowwiseSum<SCALAR>) MATRIX_SIZES;
 // clang-format on
 
