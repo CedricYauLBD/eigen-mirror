@@ -342,12 +342,12 @@ EIGEN_STRONG_INLINE Packet8l pset1<Packet8l>(const int64_t& from) {
 
 template <>
 EIGEN_STRONG_INLINE Packet16f pset1frombits<Packet16f>(unsigned int from) {
-  return _mm512_castsi512_ps(_mm512_set1_epi32(from));
+  return _mm512_castsi512_ps(_mm512_set1_epi32(numext::bit_cast<int32_t>(from)));
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8d pset1frombits<Packet8d>(const numext::uint64_t from) {
-  return _mm512_castsi512_pd(_mm512_set1_epi64(from));
+  return _mm512_castsi512_pd(_mm512_set1_epi64(numext::bit_cast<int64_t>(from)));
 }
 
 template <>
@@ -2129,7 +2129,7 @@ EIGEN_DEVICE_FUNC inline void ptranspose(PacketBlock<Packet16i, 4>& kernel) {
   PACK_OUTPUT_I32_2(kernel.packet, tmp.packet, 3, 1);
 }
 
-// The 256-bit forms of the helpers in arch/AVX/PacketMath.h that compare half and bfloat16 as integers.
+// The 256-bit forms of the helpers in arch/AVX/PacketMath.h that order half and bfloat16 as integers.
 EIGEN_STRONG_INLINE __m256i pmaptosigned(const __m256i& a) {
   constexpr uint16_t kAbsMask = (1 << 15) - 1;
   return _mm256_sign_epi16(_mm256_and_si256(a, _mm256_set1_epi16(kAbsMask)), a);
@@ -2143,11 +2143,52 @@ EIGEN_STRONG_INLINE __m256i pisordered_helper(const __m256i& a, const __m256i& b
   return _mm256_cmpgt_epi16(_mm256_set1_epi16(kInf + 1), _mm256_max_epu16(abs_a, abs_b));
 }
 
+// All ones where a or b is NaN.
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m256i pisunordered_helper(const __m256i& a, const __m256i& b) {
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  __m256i abs_a = _mm256_and_si256(a, _mm256_set1_epi16(kAbsMask));
+  __m256i abs_b = _mm256_and_si256(b, _mm256_set1_epi16(kAbsMask));
+  return _mm256_cmpgt_epi16(_mm256_max_epi16(abs_a, abs_b), _mm256_set1_epi16(kInf));
+}
+
+EIGEN_STRONG_INLINE __m256i pmin_float16(const __m256i& a, const __m256i& b) {
+  __m256i lo = _mm256_min_epi16(a, b);
+  __m256i hi = _mm256_max_epi16(a, b);
+  return _mm256_xor_si256(lo, _mm256_and_si256(_mm256_srai_epi16(hi, 15), _mm256_xor_si256(lo, hi)));
+}
+
+EIGEN_STRONG_INLINE __m256i pmax_float16(const __m256i& a, const __m256i& b) {
+  __m256i lo = _mm256_min_epi16(a, b);
+  __m256i hi = _mm256_max_epi16(a, b);
+  return _mm256_xor_si256(hi, _mm256_and_si256(_mm256_srai_epi16(hi, 15), _mm256_xor_si256(lo, hi)));
+}
+
+EIGEN_STRONG_INLINE __m256i pflip_negative(const __m256i& a) {
+  return _mm256_xor_si256(a, _mm256_srli_epi16(_mm256_srai_epi16(a, 15), 1));
+}
+
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m256i pmin_float16_numbers(const __m256i& a, const __m256i& b) {
+  __m256i shift = _mm256_set1_epi16(0x7fff - kInf);
+  __m256i x = _mm256_sub_epi16(pflip_negative(a), shift);
+  __m256i y = _mm256_sub_epi16(pflip_negative(b), shift);
+  return pflip_negative(_mm256_add_epi16(_mm256_min_epi16(x, y), shift));
+}
+
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m256i pmax_float16_numbers(const __m256i& a, const __m256i& b) {
+  __m256i shift = _mm256_set1_epi16(0x7fff - kInf);
+  __m256i x = _mm256_add_epi16(pflip_negative(a), shift);
+  __m256i y = _mm256_add_epi16(pflip_negative(b), shift);
+  return pflip_negative(_mm256_sub_epi16(_mm256_max_epi16(x, y), shift));
+}
+
 // Packet math for Eigen::half
 #ifndef EIGEN_VECTORIZE_AVX512FP16
 template <>
 EIGEN_STRONG_INLINE Packet16h pset1<Packet16h>(const Eigen::half& from) {
-  return _mm256_set1_epi16(from.x);
+  return _mm256_set1_epi16(numext::bit_cast<short>(from.x));
 }
 
 template <>
@@ -2183,23 +2224,23 @@ EIGEN_STRONG_INLINE void pstoreu<half>(Eigen::half* to, const Packet16h& from) {
 
 template <>
 EIGEN_STRONG_INLINE Packet16h ploaddup<Packet16h>(const Eigen::half* from) {
-  unsigned short a = from[0].x;
-  unsigned short b = from[1].x;
-  unsigned short c = from[2].x;
-  unsigned short d = from[3].x;
-  unsigned short e = from[4].x;
-  unsigned short f = from[5].x;
-  unsigned short g = from[6].x;
-  unsigned short h = from[7].x;
+  const short a = numext::bit_cast<short>(from[0].x);
+  const short b = numext::bit_cast<short>(from[1].x);
+  const short c = numext::bit_cast<short>(from[2].x);
+  const short d = numext::bit_cast<short>(from[3].x);
+  const short e = numext::bit_cast<short>(from[4].x);
+  const short f = numext::bit_cast<short>(from[5].x);
+  const short g = numext::bit_cast<short>(from[6].x);
+  const short h = numext::bit_cast<short>(from[7].x);
   return _mm256_set_epi16(h, h, g, g, f, f, e, e, d, d, c, c, b, b, a, a);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16h ploadquad(const Eigen::half* from) {
-  unsigned short a = from[0].x;
-  unsigned short b = from[1].x;
-  unsigned short c = from[2].x;
-  unsigned short d = from[3].x;
+  const short a = numext::bit_cast<short>(from[0].x);
+  const short b = numext::bit_cast<short>(from[1].x);
+  const short c = numext::bit_cast<short>(from[2].x);
+  const short d = numext::bit_cast<short>(from[3].x);
   return _mm256_set_epi16(d, d, d, d, c, c, c, c, b, b, b, b, a, a, a, a);
 }
 
@@ -2222,12 +2263,32 @@ EIGEN_STRONG_INLINE Packet16h pabs(const Packet16h& a) {
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pmin<Packet16h>(const Packet16h& a, const Packet16h& b) {
-  return float2half(pmin<Packet16f>(half2float(a), half2float(b)));
+  return pmin_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet16h pmin<PropagateNaN, Packet16h>(const Packet16h& a, const Packet16h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return _mm256_or_si256(pmin_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet16h pmin<PropagateNumbers, Packet16h>(const Packet16h& a, const Packet16h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return pmin_float16_numbers<kInf>(a, b);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pmax<Packet16h>(const Packet16h& a, const Packet16h& b) {
-  return float2half(pmax<Packet16f>(half2float(a), half2float(b)));
+  return pmax_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet16h pmax<PropagateNaN, Packet16h>(const Packet16h& a, const Packet16h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return _mm256_or_si256(pmax_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet16h pmax<PropagateNumbers, Packet16h>(const Packet16h& a, const Packet16h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return pmax_float16_numbers<kInf>(a, b);
 }
 
 template <>
@@ -2399,10 +2460,14 @@ EIGEN_STRONG_INLINE Packet16h preverse(const Packet16h& a) {
 
 template <>
 EIGEN_STRONG_INLINE Packet16h pgather<Eigen::half, Packet16h>(const Eigen::half* from, Index stride) {
-  return _mm256_set_epi16(from[15 * stride].x, from[14 * stride].x, from[13 * stride].x, from[12 * stride].x,
-                          from[11 * stride].x, from[10 * stride].x, from[9 * stride].x, from[8 * stride].x,
-                          from[7 * stride].x, from[6 * stride].x, from[5 * stride].x, from[4 * stride].x,
-                          from[3 * stride].x, from[2 * stride].x, from[1 * stride].x, from[0 * stride].x);
+  return _mm256_set_epi16(numext::bit_cast<short>(from[15 * stride].x), numext::bit_cast<short>(from[14 * stride].x),
+                          numext::bit_cast<short>(from[13 * stride].x), numext::bit_cast<short>(from[12 * stride].x),
+                          numext::bit_cast<short>(from[11 * stride].x), numext::bit_cast<short>(from[10 * stride].x),
+                          numext::bit_cast<short>(from[9 * stride].x), numext::bit_cast<short>(from[8 * stride].x),
+                          numext::bit_cast<short>(from[7 * stride].x), numext::bit_cast<short>(from[6 * stride].x),
+                          numext::bit_cast<short>(from[5 * stride].x), numext::bit_cast<short>(from[4 * stride].x),
+                          numext::bit_cast<short>(from[3 * stride].x), numext::bit_cast<short>(from[2 * stride].x),
+                          numext::bit_cast<short>(from[1 * stride].x), numext::bit_cast<short>(from[0 * stride].x));
 }
 
 template <>
@@ -2644,7 +2709,7 @@ struct unpacket_traits<Packet16bf> {
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pset1<Packet16bf>(const bfloat16& from) {
-  return _mm256_set1_epi16(from.value);
+  return _mm256_set1_epi16(numext::bit_cast<short>(from.value));
 }
 
 template <>
@@ -2678,23 +2743,23 @@ EIGEN_STRONG_INLINE void pstoreu<bfloat16>(bfloat16* to, const Packet16bf& from)
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf ploaddup<Packet16bf>(const bfloat16* from) {
-  unsigned short a = from[0].value;
-  unsigned short b = from[1].value;
-  unsigned short c = from[2].value;
-  unsigned short d = from[3].value;
-  unsigned short e = from[4].value;
-  unsigned short f = from[5].value;
-  unsigned short g = from[6].value;
-  unsigned short h = from[7].value;
+  const short a = numext::bit_cast<short>(from[0].value);
+  const short b = numext::bit_cast<short>(from[1].value);
+  const short c = numext::bit_cast<short>(from[2].value);
+  const short d = numext::bit_cast<short>(from[3].value);
+  const short e = numext::bit_cast<short>(from[4].value);
+  const short f = numext::bit_cast<short>(from[5].value);
+  const short g = numext::bit_cast<short>(from[6].value);
+  const short h = numext::bit_cast<short>(from[7].value);
   return _mm256_set_epi16(h, h, g, g, f, f, e, e, d, d, c, c, b, b, a, a);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf ploadquad(const bfloat16* from) {
-  unsigned short a = from[0].value;
-  unsigned short b = from[1].value;
-  unsigned short c = from[2].value;
-  unsigned short d = from[3].value;
+  const short a = numext::bit_cast<short>(from[0].value);
+  const short b = numext::bit_cast<short>(from[1].value);
+  const short c = numext::bit_cast<short>(from[2].value);
+  const short d = numext::bit_cast<short>(from[3].value);
   return _mm256_set_epi16(d, d, d, d, c, c, c, c, b, b, b, b, a, a, a, a);
 }
 
@@ -2914,12 +2979,32 @@ EIGEN_STRONG_INLINE Packet16bf pdiv<Packet16bf>(const Packet16bf& a, const Packe
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pmin<Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
-  return F32ToBf16Truncate(pmin<Packet16f>(Bf16ToF32(a), Bf16ToF32(b)));
+  return pmin_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet16bf pmin<PropagateNaN, Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return _mm256_or_si256(pmin_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet16bf pmin<PropagateNumbers, Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return pmin_float16_numbers<kInf>(a, b);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet16bf pmax<Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
-  return F32ToBf16Truncate(pmax<Packet16f>(Bf16ToF32(a), Bf16ToF32(b)));
+  return pmax_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet16bf pmax<PropagateNaN, Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return _mm256_or_si256(pmax_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet16bf pmax<PropagateNumbers, Packet16bf>(const Packet16bf& a, const Packet16bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return pmax_float16_numbers<kInf>(a, b);
 }
 
 template <>
@@ -2949,10 +3034,14 @@ EIGEN_STRONG_INLINE Packet16bf preverse(const Packet16bf& a) {
 template <>
 EIGEN_STRONG_INLINE Packet16bf pgather<bfloat16, Packet16bf>(const bfloat16* from, Index stride) {
   return _mm256_set_epi16(
-      from[15 * stride].value, from[14 * stride].value, from[13 * stride].value, from[12 * stride].value,
-      from[11 * stride].value, from[10 * stride].value, from[9 * stride].value, from[8 * stride].value,
-      from[7 * stride].value, from[6 * stride].value, from[5 * stride].value, from[4 * stride].value,
-      from[3 * stride].value, from[2 * stride].value, from[1 * stride].value, from[0 * stride].value);
+      numext::bit_cast<short>(from[15 * stride].value), numext::bit_cast<short>(from[14 * stride].value),
+      numext::bit_cast<short>(from[13 * stride].value), numext::bit_cast<short>(from[12 * stride].value),
+      numext::bit_cast<short>(from[11 * stride].value), numext::bit_cast<short>(from[10 * stride].value),
+      numext::bit_cast<short>(from[9 * stride].value), numext::bit_cast<short>(from[8 * stride].value),
+      numext::bit_cast<short>(from[7 * stride].value), numext::bit_cast<short>(from[6 * stride].value),
+      numext::bit_cast<short>(from[5 * stride].value), numext::bit_cast<short>(from[4 * stride].value),
+      numext::bit_cast<short>(from[3 * stride].value), numext::bit_cast<short>(from[2 * stride].value),
+      numext::bit_cast<short>(from[1 * stride].value), numext::bit_cast<short>(from[0 * stride].value));
 }
 
 template <>

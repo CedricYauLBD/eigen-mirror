@@ -408,7 +408,7 @@ EIGEN_STRONG_INLINE Packet4l pset1<Packet4l>(const int64_t& from) {
 }
 template <>
 EIGEN_STRONG_INLINE Packet4ul pset1<Packet4ul>(const uint64_t& from) {
-  return _mm256_set1_epi64x(numext::bit_cast<uint64_t>(from));
+  return _mm256_set1_epi64x(numext::bit_cast<int64_t>(from));
 }
 template <>
 EIGEN_STRONG_INLINE Packet4l pzero(const Packet4l& /*a*/) {
@@ -432,7 +432,7 @@ EIGEN_STRONG_INLINE Packet4l pload1<Packet4l>(const int64_t* from) {
 }
 template <>
 EIGEN_STRONG_INLINE Packet4ul pload1<Packet4ul>(const uint64_t* from) {
-  return _mm256_set1_epi64x(*from);
+  return _mm256_set1_epi64x(numext::bit_cast<int64_t>(*from));
 }
 template <>
 EIGEN_STRONG_INLINE Packet4l padd<Packet4l>(const Packet4l& a, const Packet4l& b) {
@@ -617,7 +617,8 @@ EIGEN_DEVICE_FUNC inline Packet4l pgather<int64_t, Packet4l>(const int64_t* from
 }
 template <>
 EIGEN_DEVICE_FUNC inline Packet4ul pgather<uint64_t, Packet4ul>(const uint64_t* from, Index stride) {
-  return _mm256_set_epi64x(from[3 * stride], from[2 * stride], from[1 * stride], from[0 * stride]);
+  return _mm256_set_epi64x(numext::bit_cast<int64_t>(from[3 * stride]), numext::bit_cast<int64_t>(from[2 * stride]),
+                           numext::bit_cast<int64_t>(from[1 * stride]), numext::bit_cast<int64_t>(from[0 * stride]));
 }
 template <>
 EIGEN_DEVICE_FUNC inline void pscatter<int64_t, Packet4l>(int64_t* to, const Packet4l& from, Index stride) {
@@ -632,12 +633,12 @@ EIGEN_DEVICE_FUNC inline void pscatter<int64_t, Packet4l>(int64_t* to, const Pac
 template <>
 EIGEN_DEVICE_FUNC inline void pscatter<uint64_t, Packet4ul>(uint64_t* to, const Packet4ul& from, Index stride) {
   __m128i low = _mm256_extractf128_si256(from, 0);
-  to[stride * 0] = _mm_extract_epi64_0(low);
-  to[stride * 1] = _mm_extract_epi64_1(low);
+  to[stride * 0] = static_cast<uint64_t>(_mm_extract_epi64_0(low));
+  to[stride * 1] = static_cast<uint64_t>(_mm_extract_epi64_1(low));
 
   __m128i high = _mm256_extractf128_si256(from, 1);
-  to[stride * 2] = _mm_extract_epi64_0(high);
-  to[stride * 3] = _mm_extract_epi64_1(high);
+  to[stride * 2] = static_cast<uint64_t>(_mm_extract_epi64_0(high));
+  to[stride * 3] = static_cast<uint64_t>(_mm_extract_epi64_1(high));
 }
 template <>
 EIGEN_STRONG_INLINE void pstore1<Packet4l>(int64_t* to, const int64_t& a) {
@@ -655,7 +656,7 @@ EIGEN_STRONG_INLINE int64_t pfirst<Packet4l>(const Packet4l& a) {
 }
 template <>
 EIGEN_STRONG_INLINE uint64_t pfirst<Packet4ul>(const Packet4ul& a) {
-  return _mm_extract_epi64_0(_mm256_castsi256_si128(a));
+  return static_cast<uint64_t>(_mm_extract_epi64_0(_mm256_castsi256_si128(a)));
 }
 
 #define MM256_SHUFFLE_EPI64(A, B, M) _mm256_shuffle_pd(_mm256_castsi256_pd(A), _mm256_castsi256_pd(B), M)
@@ -740,16 +741,16 @@ EIGEN_STRONG_INLINE Packet8i pset1<Packet8i>(const int& from) {
 }
 template <>
 EIGEN_STRONG_INLINE Packet8ui pset1<Packet8ui>(const uint32_t& from) {
-  return _mm256_set1_epi32(from);
+  return _mm256_set1_epi32(numext::bit_cast<int>(from));
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8f pset1frombits<Packet8f>(unsigned int from) {
-  return _mm256_castsi256_ps(pset1<Packet8i>(from));
+  return _mm256_castsi256_ps(pset1<Packet8i>(numext::bit_cast<int>(from)));
 }
 template <>
 EIGEN_STRONG_INLINE Packet4d pset1frombits<Packet4d>(uint64_t from) {
-  return _mm256_castsi256_pd(_mm256_set1_epi64x(from));
+  return _mm256_castsi256_pd(_mm256_set1_epi64x(numext::bit_cast<int64_t>(from)));
 }
 
 template <>
@@ -1512,10 +1513,10 @@ EIGEN_STRONG_INLINE Packet8f ploadu<Packet8f>(const float* from, uint8_t umask) 
   EIGEN_DEBUG_UNALIGNED_LOAD return _mm512_castps512_ps256(_mm512_maskz_loadu_ps(mask, from));
 #else
   Packet8i mask = _mm256_set1_epi8(static_cast<char>(umask));
-  const Packet8i bit_mask =
-      _mm256_set_epi32(0xffffff7f, 0xffffffbf, 0xffffffdf, 0xffffffef, 0xfffffff7, 0xfffffffb, 0xfffffffd, 0xfffffffe);
+  const Packet8i bit_mask = _mm256_set_epi32(~0x00000080, ~0x00000040, ~0x00000020, ~0x00000010, ~0x00000008,
+                                             ~0x00000004, ~0x00000002, ~0x00000001);
   mask = por<Packet8i>(mask, bit_mask);
-  mask = pcmp_eq<Packet8i>(mask, _mm256_set1_epi32(0xffffffff));
+  mask = pcmp_eq<Packet8i>(mask, _mm256_set1_epi32(-1));
   EIGEN_DEBUG_UNALIGNED_LOAD return _mm256_maskload_ps(from, mask);
 #endif
 }
@@ -1590,7 +1591,8 @@ EIGEN_STRONG_INLINE Packet8i ploadquad<Packet8i>(const int* from) {
 }
 template <>
 EIGEN_STRONG_INLINE Packet8ui ploadquad<Packet8ui>(const uint32_t* from) {
-  return _mm256_insertf128_si256(_mm256_set1_epi32(*from), _mm_set1_epi32(*(from + 1)), 1);
+  return _mm256_insertf128_si256(_mm256_set1_epi32(numext::bit_cast<int>(*from)),
+                                 _mm_set1_epi32(numext::bit_cast<int>(*(from + 1))), 1);
 }
 
 template <>
@@ -1634,10 +1636,10 @@ EIGEN_STRONG_INLINE void pstoreu<float>(float* to, const Packet8f& from, uint8_t
   EIGEN_DEBUG_UNALIGNED_STORE _mm512_mask_storeu_ps(to, mask, _mm512_castps256_ps512(from));
 #else
   Packet8i mask = _mm256_set1_epi8(static_cast<char>(umask));
-  const Packet8i bit_mask =
-      _mm256_set_epi32(0x7f7f7f7f, 0xbfbfbfbf, 0xdfdfdfdf, 0xefefefef, 0xf7f7f7f7, 0xfbfbfbfb, 0xfdfdfdfd, 0xfefefefe);
+  const Packet8i bit_mask = _mm256_set_epi32(0x7f7f7f7f, ~0x40404040, ~0x20202020, ~0x10101010, ~0x08080808,
+                                             ~0x04040404, ~0x02020202, ~0x01010101);
   mask = por<Packet8i>(mask, bit_mask);
-  mask = pcmp_eq<Packet8i>(mask, _mm256_set1_epi32(0xffffffff));
+  mask = pcmp_eq<Packet8i>(mask, _mm256_set1_epi32(-1));
 #if EIGEN_COMP_MSVC
   // MSVC sometimes seems to use a bogus mask with maskstore.
   const __m256i ifrom = _mm256_castps_si256(from);
@@ -2131,6 +2133,53 @@ EIGEN_STRONG_INLINE __m128i pisordered_helper(const __m128i& a, const __m128i& b
   return _mm_cmplt_epi16(_mm_max_epu16(abs_a, abs_b), _mm_set1_epi16(kInf + 1));
 }
 
+// All ones where a or b is NaN.
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m128i pisunordered_helper(const __m128i& a, const __m128i& b) {
+  constexpr uint16_t kAbsMask = (1 << 15) - 1;
+  __m128i abs_a = _mm_and_si128(a, _mm_set1_epi16(kAbsMask));
+  __m128i abs_b = _mm_and_si128(b, _mm_set1_epi16(kAbsMask));
+  return _mm_cmpgt_epi16(_mm_max_epi16(abs_a, abs_b), _mm_set1_epi16(kInf));
+}
+
+// min and max of 16-bit floats as integers. The encodings order like signed integers, except that two negative numbers
+// order backwards; hi < 0 exactly when both are negative. -0 orders below +0.
+// Bitwise select: _mm_blendv_epi8 is slow on Intel E-cores.
+EIGEN_STRONG_INLINE __m128i pmin_float16(const __m128i& a, const __m128i& b) {
+  __m128i lo = _mm_min_epi16(a, b);
+  __m128i hi = _mm_max_epi16(a, b);
+  return _mm_xor_si128(lo, _mm_and_si128(_mm_srai_epi16(hi, 15), _mm_xor_si128(lo, hi)));
+}
+
+EIGEN_STRONG_INLINE __m128i pmax_float16(const __m128i& a, const __m128i& b) {
+  __m128i lo = _mm_min_epi16(a, b);
+  __m128i hi = _mm_max_epi16(a, b);
+  return _mm_xor_si128(hi, _mm_and_si128(_mm_srai_epi16(hi, 15), _mm_xor_si128(lo, hi)));
+}
+
+// Sign-magnitude to two's complement with -0 -> -1, which makes the map its own inverse.
+EIGEN_STRONG_INLINE __m128i pflip_negative(const __m128i& a) {
+  return _mm_xor_si128(a, _mm_srli_epi16(_mm_srai_epi16(a, 15), 1));
+}
+
+// The variants that ignore NaN. Two's complement puts NaNs below -inf and above +inf. Rotating the order by
+// 0x7fff - kInf brings both groups to the end that loses.
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m128i pmin_float16_numbers(const __m128i& a, const __m128i& b) {
+  __m128i shift = _mm_set1_epi16(0x7fff - kInf);
+  __m128i x = _mm_sub_epi16(pflip_negative(a), shift);
+  __m128i y = _mm_sub_epi16(pflip_negative(b), shift);
+  return pflip_negative(_mm_add_epi16(_mm_min_epi16(x, y), shift));
+}
+
+template <uint16_t kInf>
+EIGEN_STRONG_INLINE __m128i pmax_float16_numbers(const __m128i& a, const __m128i& b) {
+  __m128i shift = _mm_set1_epi16(0x7fff - kInf);
+  __m128i x = _mm_add_epi16(pflip_negative(a), shift);
+  __m128i y = _mm_add_epi16(pflip_negative(b), shift);
+  return pflip_negative(_mm_sub_epi16(_mm_max_epi16(x, y), shift));
+}
+
 template <typename Packet>
 EIGEN_STRONG_INLINE void ptranspose_epi16(PacketBlock<Packet, 4>& kernel) {
   __m128i a = kernel.packet[0];
@@ -2166,7 +2215,7 @@ struct unpacket_traits<Packet8h> {
 
 template <>
 EIGEN_STRONG_INLINE Packet8h pset1<Packet8h>(const Eigen::half& from) {
-  return _mm_set1_epi16(numext::bit_cast<numext::uint16_t>(from));
+  return _mm_set1_epi16(numext::bit_cast<numext::int16_t>(from));
 }
 
 template <>
@@ -2196,17 +2245,17 @@ EIGEN_STRONG_INLINE void pstoreu<Eigen::half>(Eigen::half* to, const Packet8h& f
 
 template <>
 EIGEN_STRONG_INLINE Packet8h ploaddup<Packet8h>(const Eigen::half* from) {
-  const numext::uint16_t a = numext::bit_cast<numext::uint16_t>(from[0]);
-  const numext::uint16_t b = numext::bit_cast<numext::uint16_t>(from[1]);
-  const numext::uint16_t c = numext::bit_cast<numext::uint16_t>(from[2]);
-  const numext::uint16_t d = numext::bit_cast<numext::uint16_t>(from[3]);
+  const numext::int16_t a = numext::bit_cast<numext::int16_t>(from[0]);
+  const numext::int16_t b = numext::bit_cast<numext::int16_t>(from[1]);
+  const numext::int16_t c = numext::bit_cast<numext::int16_t>(from[2]);
+  const numext::int16_t d = numext::bit_cast<numext::int16_t>(from[3]);
   return _mm_set_epi16(d, d, c, c, b, b, a, a);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8h ploadquad<Packet8h>(const Eigen::half* from) {
-  const numext::uint16_t a = numext::bit_cast<numext::uint16_t>(from[0]);
-  const numext::uint16_t b = numext::bit_cast<numext::uint16_t>(from[1]);
+  const numext::int16_t a = numext::bit_cast<numext::int16_t>(from[0]);
+  const numext::int16_t b = numext::bit_cast<numext::int16_t>(from[1]);
   return _mm_set_epi16(b, b, b, b, a, a, a, a);
 }
 
@@ -2242,13 +2291,42 @@ EIGEN_STRONG_INLINE Packet8h float2half(const Packet8f& a) {
 }
 
 template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmin<half>(const half& a, const half& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE half pmax<half>(const half& a, const half& b) {
+  return pmax_float16_scalar(a, b);
+}
+
+template <>
 EIGEN_STRONG_INLINE Packet8h pmin<Packet8h>(const Packet8h& a, const Packet8h& b) {
-  return float2half(pmin<Packet8f>(half2float(a), half2float(b)));
+  return pmin_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet8h pmin<PropagateNaN, Packet8h>(const Packet8h& a, const Packet8h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return _mm_or_si128(pmin_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet8h pmin<PropagateNumbers, Packet8h>(const Packet8h& a, const Packet8h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return pmin_float16_numbers<kInf>(a, b);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8h pmax<Packet8h>(const Packet8h& a, const Packet8h& b) {
-  return float2half(pmax<Packet8f>(half2float(a), half2float(b)));
+  return pmax_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet8h pmax<PropagateNaN, Packet8h>(const Packet8h& a, const Packet8h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return _mm_or_si128(pmax_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet8h pmax<PropagateNumbers, Packet8h>(const Packet8h& a, const Packet8h& b) {
+  constexpr uint16_t kInf = ((1 << 5) - 1) << 10;
+  return pmax_float16_numbers<kInf>(a, b);
 }
 
 template <>
@@ -2415,14 +2493,14 @@ EIGEN_STRONG_INLINE Packet8h pdiv<Packet8h>(const Packet8h& a, const Packet8h& b
 
 template <>
 EIGEN_STRONG_INLINE Packet8h pgather<Eigen::half, Packet8h>(const Eigen::half* from, Index stride) {
-  const numext::uint16_t s0 = numext::bit_cast<numext::uint16_t>(from[0 * stride]);
-  const numext::uint16_t s1 = numext::bit_cast<numext::uint16_t>(from[1 * stride]);
-  const numext::uint16_t s2 = numext::bit_cast<numext::uint16_t>(from[2 * stride]);
-  const numext::uint16_t s3 = numext::bit_cast<numext::uint16_t>(from[3 * stride]);
-  const numext::uint16_t s4 = numext::bit_cast<numext::uint16_t>(from[4 * stride]);
-  const numext::uint16_t s5 = numext::bit_cast<numext::uint16_t>(from[5 * stride]);
-  const numext::uint16_t s6 = numext::bit_cast<numext::uint16_t>(from[6 * stride]);
-  const numext::uint16_t s7 = numext::bit_cast<numext::uint16_t>(from[7 * stride]);
+  const numext::int16_t s0 = numext::bit_cast<numext::int16_t>(from[0 * stride]);
+  const numext::int16_t s1 = numext::bit_cast<numext::int16_t>(from[1 * stride]);
+  const numext::int16_t s2 = numext::bit_cast<numext::int16_t>(from[2 * stride]);
+  const numext::int16_t s3 = numext::bit_cast<numext::int16_t>(from[3 * stride]);
+  const numext::int16_t s4 = numext::bit_cast<numext::int16_t>(from[4 * stride]);
+  const numext::int16_t s5 = numext::bit_cast<numext::int16_t>(from[5 * stride]);
+  const numext::int16_t s6 = numext::bit_cast<numext::int16_t>(from[6 * stride]);
+  const numext::int16_t s7 = numext::bit_cast<numext::int16_t>(from[7 * stride]);
   return _mm_set_epi16(s7, s6, s5, s4, s3, s2, s1, s0);
 }
 
@@ -2565,7 +2643,7 @@ EIGEN_STRONG_INLINE Packet8bf F32ToBf16(const Packet8f& a) {
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pset1<Packet8bf>(const bfloat16& from) {
-  return _mm_set1_epi16(numext::bit_cast<numext::uint16_t>(from));
+  return _mm_set1_epi16(numext::bit_cast<numext::int16_t>(from));
 }
 
 template <>
@@ -2595,17 +2673,17 @@ EIGEN_STRONG_INLINE void pstoreu<bfloat16>(bfloat16* to, const Packet8bf& from) 
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf ploaddup<Packet8bf>(const bfloat16* from) {
-  const numext::uint16_t a = numext::bit_cast<numext::uint16_t>(from[0]);
-  const numext::uint16_t b = numext::bit_cast<numext::uint16_t>(from[1]);
-  const numext::uint16_t c = numext::bit_cast<numext::uint16_t>(from[2]);
-  const numext::uint16_t d = numext::bit_cast<numext::uint16_t>(from[3]);
+  const numext::int16_t a = numext::bit_cast<numext::int16_t>(from[0]);
+  const numext::int16_t b = numext::bit_cast<numext::int16_t>(from[1]);
+  const numext::int16_t c = numext::bit_cast<numext::int16_t>(from[2]);
+  const numext::int16_t d = numext::bit_cast<numext::int16_t>(from[3]);
   return _mm_set_epi16(d, d, c, c, b, b, a, a);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf ploadquad<Packet8bf>(const bfloat16* from) {
-  const numext::uint16_t a = numext::bit_cast<numext::uint16_t>(from[0]);
-  const numext::uint16_t b = numext::bit_cast<numext::uint16_t>(from[1]);
+  const numext::int16_t a = numext::bit_cast<numext::int16_t>(from[0]);
+  const numext::int16_t b = numext::bit_cast<numext::int16_t>(from[1]);
   return _mm_set_epi16(b, b, b, b, a, a, a, a);
 }
 
@@ -2636,13 +2714,42 @@ EIGEN_STRONG_INLINE Packet8bf pabs(const Packet8bf& a) {
 }
 
 template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmin<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmin_float16_scalar(a, b);
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bfloat16 pmax<bfloat16>(const bfloat16& a, const bfloat16& b) {
+  return pmax_float16_scalar(a, b);
+}
+
+template <>
 EIGEN_STRONG_INLINE Packet8bf pmin<Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
-  return F32ToBf16Truncate(pmin<Packet8f>(Bf16ToF32(a), Bf16ToF32(b)));
+  return pmin_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet8bf pmin<PropagateNaN, Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return _mm_or_si128(pmin_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet8bf pmin<PropagateNumbers, Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return pmin_float16_numbers<kInf>(a, b);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pmax<Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
-  return F32ToBf16Truncate(pmax<Packet8f>(Bf16ToF32(a), Bf16ToF32(b)));
+  return pmax_float16(a, b);
+}
+template <>
+EIGEN_STRONG_INLINE Packet8bf pmax<PropagateNaN, Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return _mm_or_si128(pmax_float16(a, b), pisunordered_helper<kInf>(a, b));
+}
+template <>
+EIGEN_STRONG_INLINE Packet8bf pmax<PropagateNumbers, Packet8bf>(const Packet8bf& a, const Packet8bf& b) {
+  constexpr uint16_t kInf = ((1 << 8) - 1) << 7;
+  return pmax_float16_numbers<kInf>(a, b);
 }
 
 template <>
@@ -2810,14 +2917,14 @@ EIGEN_STRONG_INLINE Packet8bf pdiv<Packet8bf>(const Packet8bf& a, const Packet8b
 
 template <>
 EIGEN_STRONG_INLINE Packet8bf pgather<bfloat16, Packet8bf>(const bfloat16* from, Index stride) {
-  const numext::uint16_t s0 = numext::bit_cast<numext::uint16_t>(from[0 * stride]);
-  const numext::uint16_t s1 = numext::bit_cast<numext::uint16_t>(from[1 * stride]);
-  const numext::uint16_t s2 = numext::bit_cast<numext::uint16_t>(from[2 * stride]);
-  const numext::uint16_t s3 = numext::bit_cast<numext::uint16_t>(from[3 * stride]);
-  const numext::uint16_t s4 = numext::bit_cast<numext::uint16_t>(from[4 * stride]);
-  const numext::uint16_t s5 = numext::bit_cast<numext::uint16_t>(from[5 * stride]);
-  const numext::uint16_t s6 = numext::bit_cast<numext::uint16_t>(from[6 * stride]);
-  const numext::uint16_t s7 = numext::bit_cast<numext::uint16_t>(from[7 * stride]);
+  const numext::int16_t s0 = numext::bit_cast<numext::int16_t>(from[0 * stride]);
+  const numext::int16_t s1 = numext::bit_cast<numext::int16_t>(from[1 * stride]);
+  const numext::int16_t s2 = numext::bit_cast<numext::int16_t>(from[2 * stride]);
+  const numext::int16_t s3 = numext::bit_cast<numext::int16_t>(from[3 * stride]);
+  const numext::int16_t s4 = numext::bit_cast<numext::int16_t>(from[4 * stride]);
+  const numext::int16_t s5 = numext::bit_cast<numext::int16_t>(from[5 * stride]);
+  const numext::int16_t s6 = numext::bit_cast<numext::int16_t>(from[6 * stride]);
+  const numext::int16_t s7 = numext::bit_cast<numext::int16_t>(from[7 * stride]);
   return _mm_set_epi16(s7, s6, s5, s4, s3, s2, s1, s0);
 }
 
@@ -2948,7 +3055,7 @@ inline __m128i segment_mask_8x8(Index begin, Index count) {
 #if !EIGEN_ARCH_x86_64
   return _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&mask));
 #else
-  return _mm_cvtsi64_si128(mask);
+  return _mm_cvtsi64_si128(numext::bit_cast<int64_t>(mask));
 #endif
 }
 
