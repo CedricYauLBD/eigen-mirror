@@ -73,13 +73,20 @@ struct BoundTensorIndex {};
 template <typename... Types>
 struct has_tensor_index : bool_constant<!all(!std::is_base_of<TensorIndexBase, Types>::value...)> {};
 
-// A tool to keep a list of indices sorted at compile time
+template <int... Ids>
+constexpr bool indexed_ids_increasing() {
+  const int ids[] = {Ids..., 0};
+  for (size_t n = 1; n < sizeof...(Ids); ++n)
+    if (ids[n - 1] >= ids[n]) return false;
+  return true;
+}
+
+// A list of BoundTensorIndex's with strictly increasing ids.
 template <typename... Indices>
-struct sorted_indices_t {
-  template <typename Index>
-  constexpr auto insert(Index index) {
-    return sorted_indices_insert(*this, index);
-  }
+struct sorted_indices_t;
+template <int... IndexIds, DimensionIndex... BoundDims>
+struct sorted_indices_t<BoundTensorIndex<IndexIds, BoundDims>...> {
+  EIGEN_STATIC_ASSERT(indexed_ids_increasing<IndexIds...>(), INDICES_MUST_BE_SORTED_BY_ID);
 };
 }  // namespace internal
 
@@ -104,7 +111,7 @@ constexpr auto sorted_indices_insert(sorted_indices_t<BoundTensorIndex<IndexIds,
 // list + index inserts the index; list + others, both sorted, merges them.
 template <typename... Indices, typename Index>
 constexpr auto operator+(sorted_indices_t<Indices...> list, Index index) {
-  return list.insert(index);
+  return sorted_indices_insert(list, index);
 }
 template <typename... Indices, typename... Others>
 constexpr auto operator+(sorted_indices_t<Indices...> list, sorted_indices_t<Others...>) {
@@ -215,8 +222,8 @@ auto make_indexed_tensor(TensorExpr&& tensor_expr, sorted_indices_t<PrevIndices.
                          Indices... indices) {
   constexpr auto dim = DimensionIndex(sizeof...(PrevIndices));
   if constexpr (std::is_base_of_v<TensorIndexBase, Current>) {
-    return make_indexed_tensor(std::forward<TensorExpr>(tensor_expr),
-                               prev_indices.insert(indexed_bind<dim>(current_index)), indices...);
+    return make_indexed_tensor(std::forward<TensorExpr>(tensor_expr), prev_indices + indexed_bind<dim>(current_index),
+                               indices...);
   } else {
     using Index = typename std::remove_reference_t<TensorExpr>::Index;
     return make_indexed_tensor(tensor_expr.template chip<dim>(Index(current_index)), prev_indices, indices...);

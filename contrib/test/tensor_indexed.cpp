@@ -1279,8 +1279,8 @@ using Bound = internal::BoundTensorIndex<Id, Dim>;
 // Inserts and merges keep the indices sorted by id, each with its dimension.
 void test_sorted_indices() {
   using internal::sorted_indices_t;
-  using A = decltype(sorted_indices_t<>{}.insert(Bound<7, 0>{}).insert(Bound<2, 1>{}).insert(Bound<5, 2>{}));
-  using B = decltype(sorted_indices_t<>{}.insert(Bound<6, 0>{}).insert(Bound<1, 1>{}));
+  using A = decltype(sorted_indices_t<>{} + Bound<7, 0>{} + Bound<2, 1>{} + Bound<5, 2>{});
+  using B = decltype(sorted_indices_t<>{} + Bound<6, 0>{} + Bound<1, 1>{});
   static_assert(std::is_same_v<A, sorted_indices_t<Bound<2, 1>, Bound<5, 2>, Bound<7, 0>>>);
   static_assert(std::is_same_v<decltype(A{} + B{}),
                                sorted_indices_t<Bound<1, 1>, Bound<2, 1>, Bound<5, 2>, Bound<6, 0>, Bound<7, 0>>>);
