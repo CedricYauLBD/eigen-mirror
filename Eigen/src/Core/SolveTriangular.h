@@ -70,9 +70,10 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, RhsVectors,
         const Index i = Forward ? step : size - 1 - step;
         const Index end = Forward ? i : size;
         Scalar x = OnLeft ? rhs.coeff(i, j) : rhs.coeff(j, i);
+        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
         for (Index k = Forward ? 0 : i + 1; k < end; ++k)
-          x -= OnLeft ? triangle.coeff(i, k) * rhs.coeff(k, j) : rhs.coeff(j, k) * triangle.coeff(k, i);
-        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) x /= triangle.coeff(i, i);
+          x = x - (OnLeft ? triangle.coeff(i, k) * rhs.coeff(k, j) : rhs.coeff(j, k) * triangle.coeff(k, i));
+        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) x = x / triangle.coeff(i, i);
         (OnLeft ? rhs.coeffRef(i, j) : rhs.coeffRef(j, i)) = x;
       }
     }
@@ -175,14 +176,18 @@ struct triangular_solver_unroller<Lhs, Rhs, Mode, LoopIndex, Size, false> {
     StartIndex = IsLower ? 0 : DiagIndex + 1
   };
   static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
-    EIGEN_IF_CONSTEXPR (LoopIndex > 0)
-      rhs.coeffRef(DiagIndex) -= lhs.row(DiagIndex)
-                                     .template segment<LoopIndex>(StartIndex)
-                                     .transpose()
-                                     .cwiseProduct(rhs.template segment<LoopIndex>(StartIndex))
-                                     .sum();
+    // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
+    EIGEN_IF_CONSTEXPR (LoopIndex > 0) {
+      const typename Rhs::Scalar sum = lhs.row(DiagIndex)
+                                           .template segment<LoopIndex>(StartIndex)
+                                           .transpose()
+                                           .cwiseProduct(rhs.template segment<LoopIndex>(StartIndex))
+                                           .sum();
+      rhs.coeffRef(DiagIndex) = rhs.coeff(DiagIndex) - sum;
+    }
 
-    EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) rhs.coeffRef(DiagIndex) /= lhs.coeff(DiagIndex, DiagIndex);
+    EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag))
+      rhs.coeffRef(DiagIndex) = rhs.coeff(DiagIndex) / lhs.coeff(DiagIndex, DiagIndex);
 
     triangular_solver_unroller<Lhs, Rhs, Mode, LoopIndex + 1, Size>::run(lhs, rhs);
   }
