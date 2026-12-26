@@ -121,6 +121,11 @@ void reductions(Index n) {
     check_exact("dot, inner stride", as_matrix(x_map.dot(y_map)), as_matrix(x_strided.dot(y_strided)));
     check_exact("dot, inner stride", x_map.transpose() * y_map, as_matrix(x_strided.dot(y_strided)));
     check_exact("squaredNorm", as_matrix(x_map.squaredNorm()), as_matrix(x_strided.squaredNorm()));
+    check_rounded("normalize, inner stride", x_map.normalized(), x_strided.normalized());
+    Vec z = x;
+    Map<Vec, 0, InnerStride<>> z_map(z.data(), m, InnerStride<>(stride));
+    z_map.normalize();
+    check_rounded("normalize, inner stride", z_map, x_strided.normalized());
   }
 }
 
@@ -172,6 +177,14 @@ void matrix_reductions(Index rows, Index cols) {
   check_exact("partial squaredNorm", B.rowwise().squaredNorm(), Bd.rowwise().squaredNorm());
   check_rounded("partial norm", B.colwise().norm(), Bd.colwise().norm());
   check_rounded("partial norm", B.rowwise().norm(), Bd.rowwise().norm());
+  check_rounded("partial normalize", B.colwise().normalized(), Bd.colwise().normalized());
+  check_rounded("partial normalize", B.rowwise().normalized(), Bd.rowwise().normalized());
+  Mat N = B;
+  N.colwise().normalize();
+  check_rounded("partial normalize", N, Bd.colwise().normalized());
+  N = B;
+  N.rowwise().normalize();
+  check_rounded("partial normalize", N, Bd.rowwise().normalized());
 
   const Mat P = random_factors<Mat>(rows, cols, /*by_row=*/false), Q = random_factors<Mat>(rows, cols, /*by_row=*/true);
   check_exact("partial prod", P.colwise().prod(), P.template cast<double>().colwise().prod());
