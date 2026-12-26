@@ -53,7 +53,7 @@ std::vector<Scalar> log_uniform_bases(int lo, int hi, int count) {
 template <typename ArrayType, typename Exponent>
 int pow_exceptions(const ArrayType& x, const Exponent& n, ArrayType& y) {
   using Packet = typename internal::packet_traits<typename ArrayType::Scalar>::type;
-  if (!internal::unary_pow::flushes_subnormals<Packet>::value) {
+  EIGEN_IF_CONSTEXPR (!internal::unary_pow::flushes_subnormals<Packet>::value) {
     y = x.pow(n);
     return 0;
   }
@@ -116,7 +116,7 @@ void real_pow_test() {
 #if !defined(EIGEN_VECTORIZE_MSA) && !defined(EIGEN_VECTORIZE_HVX)
   VERIFY(has_double_word);
 #endif
-  if (has_double_word) {
+  EIGEN_IF_CONSTEXPR (has_double_word) {
     for (long n : exponents) {
       int limit = numext::mini((max_exponent - 2) / int(numext::abs(n)), max_exponent - 2);
       const std::vector<Scalar> bases = log_uniform_bases<Scalar>(-limit, limit, 64);
@@ -527,8 +527,10 @@ void narrow_pow_test() {
   Index size = 2 * internal::packet_traits<Scalar>::size + 1;
   ArrayX<Scalar> x(size), y(size);
   for (long n : {1L, 2L, 3L, 5L, 7L, 8L, 16L, 100L, 4097L, -1L, -2L, -3L, -8L, -100L}) {
-    // Powers within the normal range of the type: |x|^n in 2^(+-(max_exponent - 2)).
-    double limit = double(std::numeric_limits<Scalar>::max_exponent - 2) / double(numext::abs(n));
+    // Keep repeated squaring in the normal range even on flush-to-zero hardware. Rounding the base,
+    // its optional reciprocal and the products each costs at most epsilon in log2 per factor.
+    const double margin = (n < 0 ? 3.0 : 2.0) * double(NumTraits<Scalar>::epsilon());
+    const double limit = double(std::numeric_limits<Scalar>::max_exponent - 2) / double(numext::abs(n)) - margin;
     for (int i = 0; i < 32; ++i) {
       float base = float(std::exp2(internal::random<double>(-limit, limit)));
       x.setConstant(Scalar(i % 2 ? -base : base));
@@ -553,7 +555,7 @@ void narrow_pow_test() {
 void complex_long_double_range_test() {
   using Complex = std::complex<long double>;
   constexpr int max_exponent = std::numeric_limits<long double>::max_exponent;
-  if (max_exponent <= std::numeric_limits<double>::max_exponent) return;
+  EIGEN_IF_CONSTEXPR (max_exponent <= std::numeric_limits<double>::max_exponent) return;
   ArrayX<Complex> z(9), y(9);
   auto close = [](const Complex& a, const Complex& b, long double ulps) {
     return std::abs(a - b) <= ulps * std::numeric_limits<long double>::epsilon() * std::abs(b);

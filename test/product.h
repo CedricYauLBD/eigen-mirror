@@ -87,7 +87,7 @@ void product(const MatrixType& m) {
   ColVectorType vc2 = ColVectorType::Random(cols), vcres(cols);
 
   // Prevent overflows for integer types.
-  if (Eigen::NumTraits<Scalar>::IsInteger) {
+  EIGEN_IF_CONSTEXPR (Eigen::NumTraits<Scalar>::IsInteger) {
     Scalar kMaxVal = Scalar(8);
     m1.array() = m1.array() - kMaxVal * (m1.array() / kMaxVal);
     m2.array() = m2.array() - kMaxVal * (m2.array() / kMaxVal);
@@ -102,7 +102,7 @@ void product(const MatrixType& m) {
   OtherMajorMatrixType tm1 = m1;
 
   Scalar s1 = internal::random<Scalar>();
-  if (Eigen::NumTraits<Scalar>::IsInteger) {
+  EIGEN_IF_CONSTEXPR (Eigen::NumTraits<Scalar>::IsInteger) {
     Scalar kMaxVal = Scalar(8);
     s1 = s1 - kMaxVal * (s1 / kMaxVal);
   }
@@ -281,14 +281,26 @@ void product(const MatrixType& m) {
     RowSquareMatrixType ref(square);
     ColSquareMatrixType ref2(square2);
     ref = res = square;
-    VERIFY_IS_APPROX(res.block(0, 0, 1, rows).noalias() = m1.col(0).transpose() * square.transpose(),
-                     (ref.row(0) = m1.col(0).transpose() * square.transpose()));
-    VERIFY_IS_APPROX(res.block(0, 0, 1, rows).noalias() = m1.block(0, 0, rows, 1).transpose() * square.transpose(),
-                     (ref.row(0) = m1.col(0).transpose() * square.transpose()));
-    VERIFY_IS_APPROX(res.block(0, 0, 1, rows).noalias() = m1.col(0).transpose() * square,
-                     (ref.row(0) = m1.col(0).transpose() * square));
-    VERIFY_IS_APPROX(res.block(0, 0, 1, rows).noalias() = m1.block(0, 0, rows, 1).transpose() * square,
-                     (ref.row(0) = m1.col(0).transpose() * square));
+    const auto check_runtime_row = [&](const auto& rhs) {
+      ref.row(0) = m1.col(0).transpose() * rhs;
+      VERIFY_IS_APPROX(res.block(0, 0, 1, rows).noalias() = m1.col(0).transpose() * rhs, ref.row(0));
+      res.block(0, 0, 1, rows).noalias() = m1.block(0, 0, rows, 1).transpose() * rhs;
+      EIGEN_IF_CONSTEXPR (MatrixType::RowsAtCompileTime != Dynamic && !NumTraits<Scalar>::IsComplex) {
+        // The fixed column and dynamic block can sum in different orders. Bound each short real
+        // dot product by twice gamma_k, with unit roundoff epsilon/2, even under cancellation.
+        const double ku = 0.5 * double(rows) * eps;
+        const double factor = 2 * ku / (1 - ku);
+        for (Index j = 0; j < rows; ++j) {
+          const double bound = factor * abs_inner_product(m1.col(0).transpose(), rhs, 0, j);
+          VERIFY((numext::isfinite)(bound));
+          VERIFY(double(numext::abs(res(0, j) - ref(0, j))) <= bound);
+        }
+      } else {
+        VERIFY_IS_APPROX(res.row(0), ref.row(0));
+      }
+    };
+    check_runtime_row(square.transpose());
+    check_runtime_row(square);
     ref2 = res2 = square2;
     VERIFY_IS_APPROX(res2.block(0, 0, 1, cols).noalias() = m1.row(0) * square2.transpose(),
                      (ref2.row(0) = m1.row(0) * square2.transpose()));
@@ -381,7 +393,7 @@ void product(const MatrixType& m) {
 
   // destination with a non-default inner-stride
   // see bug 1741
-  if (!MatrixType::IsRowMajor) {
+  EIGEN_IF_CONSTEXPR (!MatrixType::IsRowMajor) {
     using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
     MatrixX buffer(2 * rows, 2 * rows);
     Map<RowSquareMatrixType, 0, Stride<Dynamic, 2> > map1(buffer.data(), rows, rows, Stride<Dynamic, 2>(2 * rows, 2));
