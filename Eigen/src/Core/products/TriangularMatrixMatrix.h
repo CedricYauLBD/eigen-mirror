@@ -366,14 +366,20 @@ namespace internal {
 template <int Mode, bool LhsIsTriangular, typename Lhs, typename Rhs>
 struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
   template <typename Dest>
-  static void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
     using Scalar = typename Dest::Scalar;
 
     if (a_lhs.rows() == 0 || a_lhs.cols() == 0 || a_rhs.cols() == 0) return;
     if (is_identically_zero(alpha)) return;
     if (triangular_product_zero_scale<Mode, LhsIsTriangular>(dst, a_lhs, a_rhs, alpha)) return;
+#ifdef EIGEN_GPU_COMPILE_PHASE
+    // The packed kernel is host-only.
+    constexpr bool coeffBased = true;
+#else
     // Reuse GEMM's generic crossover: below it, packing costs more than a coefficient-based product.
-    if (a_lhs.rows() + a_lhs.cols() + a_rhs.cols() < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD) {
+    const bool coeffBased = a_lhs.rows() + a_lhs.cols() + a_rhs.cols() < EIGEN_GEMM_TO_COEFFBASED_THRESHOLD;
+#endif
+    if (coeffBased) {
       constexpr bool lower = (Mode & Lower) != 0;
       constexpr bool implicitDiag = (Mode & (UnitDiag | ZeroDiag)) != 0;
       evaluator<Lhs> lhs(a_lhs);
@@ -395,7 +401,9 @@ struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
       }
       return;
     }
+#ifndef EIGEN_GPU_COMPILE_PHASE
     run_packed(dst, a_lhs, a_rhs, alpha);
+#endif
   }
 
  private:

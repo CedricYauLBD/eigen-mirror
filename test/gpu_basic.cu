@@ -175,6 +175,69 @@ struct scaled_selfadjoint_diagonal_product {
   }
 };
 
+// The device multiplies coefficient by coefficient at every size, where the host packs for Size = 9.
+template <typename Scalar, int Order, int Size = 9>
+struct triangular_products {
+  EIGEN_DEVICE_FUNC void operator()(int i, const Scalar* in, Scalar* out) const {
+    using namespace Eigen;
+    using Mat = Matrix<Scalar, Size, Size, Order>;
+    using Vec = Matrix<Scalar, Size, 1>;
+    using DynamicMat = Matrix<Scalar, Dynamic, Dynamic, Order>;
+    using DynamicVec = Matrix<Scalar, Dynamic, 1>;
+    const Map<const Mat> a(in + i), b(in + i + 1);
+    const Map<const Vec> x(in + i + 2);
+    const Scalar s = in[i];
+    Map<Mat> r0(out + 512 * i), r1(r0.data() + a.size()), r2(r1.data() + a.size());
+    Map<Vec> v0(r2.data() + a.size()), v1(v0.data() + Size), v2(v1.data() + Size), v3(v2.data() + Size);
+
+    r0.noalias() = a.template triangularView<Lower>() * b;
+    r0 -= (a.adjoint().template triangularView<StrictlyLower>() * b.conjugate()) * s;
+    r1.noalias() = b * (s * a).template triangularView<UnitUpper>();
+    r1.noalias() += Map<const DynamicMat>(b.data(), Size, Size) *
+                    Map<const DynamicMat>(a.data(), Size, Size).template triangularView<Upper>();
+    r2 = a.template triangularView<Lower>() * b.template triangularView<Upper>();
+    r2 += a.template triangularView<UnitLower>() * b.template selfadjointView<Upper>();
+    r2 += b.template selfadjointView<Lower>() * a.template triangularView<Upper>();
+
+    v0.noalias() = a.template triangularView<Upper>() * x;
+    v1.noalias() = (s * a).template triangularView<UnitLower>() * b.row(1).adjoint();
+    v2.transpose().noalias() = x.adjoint() * a.template triangularView<Lower>();
+    Map<DynamicVec>(v3.data(), Size).noalias() =
+        Map<const DynamicMat>(a.data(), Size, Size).template triangularView<Lower>() *
+        Map<const DynamicVec>(x.data(), Size);
+  }
+};
+
+template <typename Scalar, int Order, int Size = 9>
+struct selfadjoint_products {
+  EIGEN_DEVICE_FUNC void operator()(int i, const Scalar* in, Scalar* out) const {
+    using namespace Eigen;
+    using Mat = Matrix<Scalar, Size, Size, Order>;
+    using Vec = Matrix<Scalar, Size, 1>;
+    using DynamicMat = Matrix<Scalar, Dynamic, Dynamic, Order>;
+    using DynamicVec = Matrix<Scalar, Dynamic, 1>;
+    const Map<const Mat> a(in + i), b(in + i + 1);
+    const Map<const Vec> x(in + i + 2);
+    const Scalar s = in[i];
+    Map<Mat> r0(out + 512 * i), r1(r0.data() + a.size()), r2(r1.data() + a.size());
+    Map<Vec> v0(r2.data() + a.size()), v1(v0.data() + Size), v2(v1.data() + Size), v3(v2.data() + Size);
+
+    r0.noalias() = a.template selfadjointView<Lower>() * b;
+    r0 -= (a.adjoint().template selfadjointView<Lower>() * b.conjugate()) * s;
+    r1.noalias() = b * (s * a).template selfadjointView<Upper>();
+    r1.noalias() += Map<const DynamicMat>(b.data(), Size, Size) *
+                    Map<const DynamicMat>(a.data(), Size, Size).template selfadjointView<Lower>();
+    r2 = a.template selfadjointView<Lower>() * b.template selfadjointView<Upper>();
+
+    v0.noalias() = a.template selfadjointView<Upper>() * x;
+    v1.noalias() = (s * a).template selfadjointView<Lower>() * b.row(1).adjoint();
+    v2.transpose().noalias() = x.adjoint() * a.template selfadjointView<Lower>();
+    Map<Matrix<Scalar, 1, Dynamic>>(v3.data(), Size).noalias() =
+        Map<const DynamicVec>(x.data(), Size).transpose() *
+        Map<const DynamicMat>(a.data(), Size, Size).template selfadjointView<Upper>();
+  }
+};
+
 struct make_householder_small_tail {
   EIGEN_DEVICE_FUNC void operator()(int i, const float* /*in*/, float* out) const {
     Eigen::Vector3f vector;
@@ -1161,6 +1224,11 @@ EIGEN_DECLARE_TEST(gpu_basic) {
   CALL_SUBTEST(run_and_compare_to_gpu(mixed_outer_product<ColMajor>(), nthreads, cfin, cfout));
   CALL_SUBTEST(run_and_compare_to_gpu(scaled_selfadjoint_diagonal_product<RowMajor>(), nthreads, cfin, cfout));
   CALL_SUBTEST(run_and_compare_to_gpu(scaled_selfadjoint_diagonal_product<ColMajor>(), nthreads, cfin, cfout));
+
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_products<float, ColMajor>(), nthreads, in, out)));
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_products<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
+  CALL_SUBTEST((run_and_compare_to_gpu(selfadjoint_products<float, ColMajor>(), nthreads, in, out)));
+  CALL_SUBTEST((run_and_compare_to_gpu(selfadjoint_products<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
 
   CALL_SUBTEST(run_and_compare_to_gpu(diagonal<Matrix3f, Vector3f>(), nthreads, in, out));
   CALL_SUBTEST(run_and_compare_to_gpu(diagonal<Matrix4f, Vector4f>(), nthreads, in, out));
