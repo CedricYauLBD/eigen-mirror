@@ -358,6 +358,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
   // Synchronous evaluation notification that blocks caller thread in Wait().
   // A thread of the pool runs tasks while it waits. If all of them only
   // waited, none would be left to run the tasks.
+  //
+  // Any other thread only waits. If all threads of two pools evaluate on each
+  // other's pool, no thread is left to run the tasks, and they deadlock.
   template <typename Context>
   class EvalParallelNotification<NoCallback, Context> {
    public:
