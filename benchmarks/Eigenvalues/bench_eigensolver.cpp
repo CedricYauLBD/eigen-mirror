@@ -29,7 +29,7 @@ static void BM_SelfAdjointEigenSolver(benchmark::State& state) {
     benchmark::DoNotOptimize(acc);
   }
 }
-BENCHMARK(BM_SelfAdjointEigenSolver)->RangeMultiplier(2)->Range(4, 512);
+BENCHMARK(BM_SelfAdjointEigenSolver)->RangeMultiplier(2)->Range(4, 512)->Arg(1024);
 
 static void BM_EigenSolver(benchmark::State& state) {
   int n = state.range(0);

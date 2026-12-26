@@ -122,6 +122,7 @@ Other changes:
 - The same switch enables unpacked products of small `std::complex<float>` and `std::complex<double>` matrices whose operands each fit the L1 data cache, with conjugated factors included. A column-major result needs at least 4 columns, and on x86-64 at least 2 rows for `std::complex<float>`. With AVX-512, a complex packet multiply-add now fuses both of its multiplications as it does with AVX2 and FMA, so complex matrix-vector and matrix-matrix products built for AVX-512 round differently than before [!3739]
 - The column-major SME matrix-vector product sizes its row blocks and accumulator sets to the row count and takes matrices from 16 KiB; on Apple M4 Pro it is 1.2x faster on average over the existing `bench_gemv` layout cases, and 2.2x on average, up to 7.5x, over the 38 short, wide and small cases it adds [!3730]
 - With AVX-512 and GCC, consecutive strided packet loads (`pgather`) no longer wait for the result computed from the previous packet [!3864]
+- `SelfAdjointEigenSolver` computes the eigenvectors of large matrices faster: it forms the orthogonal matrix of the tridiagonalization by blocks from 96 rows on, and applies the rotations of the QR iteration in batches once the eigenvectors exceed the L2 cache. The eigenvalues do not change, and the eigenvectors can differ by rounding errors. For such sizes, `computeFromTridiagonal()` now allocates memory [!3889]
 
 ## [5.0.1] - 2025-11-11
 
