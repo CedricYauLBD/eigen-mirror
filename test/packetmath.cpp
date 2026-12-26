@@ -1542,8 +1542,10 @@ template <
 void packetmath_rcbrt_float_error() {
   const test::packet_helper<true, Packet> h;
   const int PacketSize = internal::unpacket_traits<Packet>::size;
-  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) float input[PacketSize];
-  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) float output[PacketSize];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment)
+  float input[static_cast<std::size_t>(PacketSize)];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment)
+  float output[static_cast<std::size_t>(PacketSize)];
   // The roots are in (1, 2], where one ulp is epsilon.
   const double bound = (internal::is_fused_madd<Packet>::value ? 0.54 : 0.85) * double(NumTraits<float>::epsilon());
   const numext::uint32_t last = numext::bit_cast<numext::uint32_t>(1.0f);
@@ -1568,8 +1570,10 @@ template <typename Scalar, typename Packet,
 void packetmath_rcbrt_exhaustive() {
   const test::packet_helper<true, Packet> h;
   const int PacketSize = internal::unpacket_traits<Packet>::size;
-  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) Scalar input[PacketSize];
-  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment) Scalar output[PacketSize];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment)
+  Scalar input[static_cast<std::size_t>(PacketSize)];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<Packet>::alignment)
+  Scalar output[static_cast<std::size_t>(PacketSize)];
   for (int first = 0; first < 65536; first += PacketSize) {
     for (int i = 0; i < PacketSize; ++i) {
       input[i] = numext::bit_cast<Scalar>(static_cast<numext::uint16_t>(first + i));

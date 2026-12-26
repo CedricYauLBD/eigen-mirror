@@ -221,7 +221,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet rcbrt_scale_and_speci
 //
 // Largest error measured on [1/8, 1), over every float and 4e6 doubles: 0.54 and 0.501 ULP where pmadd is fused, 0.85
 // and 0.83 ULP elsewhere.
-template <int Bits, typename Packet, typename Scalar, int N>
+template <int Bits, typename Packet, typename Scalar, std::size_t N>
 EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet rcbrt_impl(const Packet& x, const Scalar (&seed)[N],
                                                                       const Scalar (&w)[3]) {
   using ScalarUI = std::make_unsigned_t<typename make_integer<Scalar>::type>;
@@ -238,8 +238,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet rcbrt_impl(const Pack
 
   // The offset, half a unit in the last place kept, turns the truncation into a rounding to nearest.
   constexpr Scalar offset = Scalar(1) / Scalar(ScalarUI(1) << Bits);
-  Packet r =
-      pmadd(ppolevl<Packet, 2>::run(e_mod3, pow2_rcbrt), ppolevl<Packet, N - 1>::run(s, seed), pset1<Packet>(offset));
+  Packet r = pmadd(ppolevl<Packet, 2>::run(e_mod3, pow2_rcbrt), ppolevl<Packet, int(N) - 1>::run(s, seed),
+                   pset1<Packet>(offset));
   r = pand(r, pset1frombits<Packet>(static_cast<ScalarUI>(~ScalarUI(0) << (kDigits - Bits))));
 
   const Packet h = pnmadd(y, pmul(pmul(r, r), r), pset1<Packet>(Scalar(1)));
