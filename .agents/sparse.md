@@ -168,6 +168,8 @@ re-analysis is a performance regression even when results match.
   `IterativeSolverBase`, not of `SparseSolverBase`. Check it after `compute()`/`factorize()` and again after `solve()`
   where the solver documents doing so. A test that ignores `info()` can pass on a matrix the solver rejected.
 - `solve()` asserts that the solver was initialized, so a missing `compute()` surfaces only in a debug build.
+- A call that throws must not leave the status of the previous one. See
+  [`numerics.md`](numerics.md#solver-state-and-exceptions).
 - Reordering is part of the result: a solver's permutation affects fill-in and the achievable accuracy. For an ordering
   change, provide the fill-in or timing evidence [`benchmarking.md`](benchmarking.md) asks for, not only a residual
   check.

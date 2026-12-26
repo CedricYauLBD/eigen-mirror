@@ -72,6 +72,36 @@ and test-category coverage. Do not require identical internal steps, pivot order
 roundoff-level output. Higham's *Accuracy and Stability of Numerical Algorithms* and Golub and Van Loan's *Matrix
 Computations* are standard references for choosing error measures and adversarial inputs.
 
+## Solver State And Exceptions
+
+Any allocation can throw, and so can any operation of a custom scalar. Until `test/solver_torture.h` was added, a
+`compute()` that threw left almost every dense decomposition marked as computed. `solve()` then returned garbage from
+half-overwritten factors.
+
+- At the start of `compute()`, end the previous result: set `m_isInitialized = false` before the first statement that
+  resizes or writes a member. The copy of the input is such a statement.
+- Set `m_isInitialized = true` as the last statement on each path that returns a result. A step that scales back,
+  sorts, or transforms the factors belongs before it.
+- When a decomposition delegates to another one, do not take the inner object's flag for its own. The inner
+  `compute()` sets that flag before the outer work is done. `CompleteOrthogonalDecomposition` made this mistake.
+- In a sparse solver, also set `m_info` to a failure before the first call that can throw. `info()` of a sparse solver
+  can be queried after a failed call, and a stale `Success` makes the caller use the factors.
+- When you replace the storage of a container, allocate the new storage before you release or resize anything. The
+  container then keeps its value when the allocation throws, as `SparseMatrix::resize()` does.
+- Hold a temporary buffer in an object that releases it, such as the one `ei_declare_aligned_stack_constructed_variable`
+  declares. Manual cleanup after the computation leaks when the computation throws.
+
+When you add a dense decomposition, call the checks of `test/solver_torture.h` from its test. When you change the
+`compute()` or `solve()` of an existing one, run the test parts that call them. The header covers:
+
+- inputs in the other storage order, with strides, and as expressions;
+- decomposition in place through a `Ref` with an inner stride;
+- `solve()`, `transpose().solve()` and `adjoint().solve()` with strided, aliased and empty right-hand sides;
+- the assertions of `solve()`, and the reuse, copy and move of a decomposition object;
+- exceptions at the first, the last and random operations of the constructor and of `compute()`.
+
+For a sparse solver, use `verify_status_after_failed_allocation` in `test/failing_allocation.h`.
+
 ## Packet Accuracy
 
 - Test the scalar path, generic packet fallback, and every affected backend specialization that is available. Build
