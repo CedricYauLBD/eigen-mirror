@@ -311,7 +311,7 @@ class Quaternion : public QuaternionBase<Quaternion<Scalar_, Options_> > {
   using AngleAxisType = typename Base::AngleAxisType;
 
   /** Default constructor leaving the quaternion uninitialized. */
-  EIGEN_DEVICE_FUNC inline Quaternion() {}
+  EIGEN_DEVICE_FUNC Quaternion() = default;
 
   /** Constructs and initializes the quaternion \f$ w+xi+yj+zk \f$ from
    * its four coefficients \a w, \a x, \a y and \a z.
@@ -361,8 +361,7 @@ class Quaternion : public QuaternionBase<Quaternion<Scalar_, Options_> > {
 
   // We define a copy constructor, which means we don't get an implicit move constructor or assignment operator.
   /** Default move constructor */
-  EIGEN_DEVICE_FUNC inline Quaternion(Quaternion&& other) noexcept(std::is_nothrow_move_constructible<Scalar>::value)
-      : m_coeffs(std::move(other.coeffs())) {}
+  EIGEN_DEVICE_FUNC Quaternion(Quaternion&&) = default;
 
   /** Default move assignment operator */
   EIGEN_DEVICE_FUNC Quaternion& operator=(Quaternion&& other) noexcept(std::is_nothrow_move_assignable<Scalar>::value) {
