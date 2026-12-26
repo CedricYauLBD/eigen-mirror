@@ -49,7 +49,8 @@ std::enable_if_t<Rhs::ColsAtCompileTime != 1 && Dest::ColsAtCompileTime != 1 && 
 solve_sparse_through_dense_panels(const Decomposition& dec, const Rhs& rhs, Dest& dest) {
   SparseMatrix<typename Dest::Scalar, ColMajor, typename Dest::StorageIndex> colMajorDest(dest.rows(), dest.cols());
   solve_sparse_through_dense_panels(dec, rhs, colMajorDest);
-  dest = colMajorDest;
+  // Dest can be a SparseMatrixBase, whose operator=, unlike SparseMatrix's, does not convert between storage orders.
+  dest.derived() = colMajorDest;
 }
 
 // Overload for vector as rhs
