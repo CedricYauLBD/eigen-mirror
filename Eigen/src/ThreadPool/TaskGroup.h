@@ -16,6 +16,26 @@
 namespace Eigen {
 namespace internal {
 
+// A mutex for short sections, in which a thread that waits should not go to sleep. The threads that share one should
+// have the same priority.
+class SpinMutex {
+ public:
+  void lock() {
+    unsigned num_loads = 0;
+    while (locked_.exchange(true, std::memory_order_acquire)) {
+      while (locked_.load(std::memory_order_relaxed)) {
+        // The owner may not be running if there are more threads than cores.
+        if (++num_loads % kLoadsPerYield == 0) EIGEN_THREAD_YIELD();
+      }
+    }
+  }
+  void unlock() { locked_.store(false, std::memory_order_release); }
+
+ private:
+  static constexpr int kLoadsPerYield = 64;
+  std::atomic<bool> locked_{false};
+};
+
 // Tasks that can add further tasks to their group. The thread that waits for the group runs its tasks meanwhile, so it
 // sleeps only while every unfinished task is running on another thread. If no task waits for another one, all threads
 // of a pool can wait like this at once.
@@ -27,7 +47,7 @@ class TaskGroup : public std::enable_shared_from_this<TaskGroup> {
   // Called by the waiting thread before wait(), and by tasks of the group.
   void run(std::function<void()> f) {
     {
-      EIGEN_MUTEX_LOCK lock(mutex_);
+      std::unique_lock<SpinMutex> lock(mutex_);
       ready_.push_back(std::move(f));
       ++unfinished_;
       if (sleeping_) wake_.notify_one();
@@ -38,7 +58,7 @@ class TaskGroup : public std::enable_shared_from_this<TaskGroup> {
     QueuedHelper queued;
     if (!queued) {
       // The waiting thread, or a helper that has started, will find f.
-      EIGEN_MUTEX_LOCK lock(mutex_);
+      std::unique_lock<SpinMutex> lock(mutex_);
       --num_helpers_;
       return;
     }
@@ -52,17 +72,14 @@ class TaskGroup : public std::enable_shared_from_this<TaskGroup> {
   // Returns when all tasks have returned, so none of them is using the pool or its operands any more.
   void wait() {
     int num_yields = 0;
+    bool ran_task = false;
     std::function<void()> task;
     while (true) {
       {
-        EIGEN_MUTEX_LOCK lock(mutex_);
-        if (task) {
-          task = nullptr;
-          --unfinished_;
-          num_yields = 0;
-        }
+        std::unique_lock<SpinMutex> lock(mutex_);
+        if (std::exchange(ran_task, false)) --unfinished_;
         if (!ready_.empty()) {
-          task = take_newest();
+          task = take_oldest();
         } else if (unfinished_ == 0) {
           return;
         } else if (num_yields == kMaxYields) {
@@ -74,6 +91,9 @@ class TaskGroup : public std::enable_shared_from_this<TaskGroup> {
       }
       if (task) {
         task();
+        task = nullptr;
+        ran_task = true;
+        num_yields = 0;
       } else {
         ++num_yields;
         EIGEN_THREAD_YIELD();
@@ -89,36 +109,38 @@ class TaskGroup : public std::enable_shared_from_this<TaskGroup> {
   void help(std::thread::id scheduler) {
     // A pool runs what it cannot queue inside Schedule(). The waiting thread will run the tasks in that case.
     bool in_place = std::this_thread::get_id() == scheduler;
+    bool ran_task = false;
     std::function<void()> task;
     while (true) {
       {
-        EIGEN_MUTEX_LOCK lock(mutex_);
-        if (task) {
-          task = nullptr;
-          if (--unfinished_ == 0 && sleeping_) wake_.notify_one();
-        }
+        std::unique_lock<SpinMutex> lock(mutex_);
+        if (ran_task && --unfinished_ == 0 && sleeping_) wake_.notify_one();
         if (in_place || ready_.empty()) {
           --num_helpers_;
           return;
         }
-        task = take_newest();
+        task = take_oldest();
       }
       task();
+      task = nullptr;
+      ran_task = true;
     }
   }
 
-  // Newest first, as a thread of the pool does with its own tasks: their operands are the most likely to be in cache.
-  std::function<void()> take_newest() {
-    std::function<void()> task = std::move(ready_.back());
-    ready_.pop_back();
+  // Contractions on 16 or more threads were up to 1.2 times as slow with the newest first.
+  std::function<void()> take_oldest() {
+    std::function<void()> task = std::move(ready_.front());
+    ready_.pop_front();
     return task;
   }
 
   ThreadPoolInterface* const pool_;
   const int max_helpers_;
-  EIGEN_MUTEX mutex_;
-  EIGEN_CONDVAR wake_;
-  std::vector<std::function<void()>> ready_;
+  // All threads that work on the group take this once or twice per task. With EIGEN_MUTEX, contractions on 16 or more
+  // threads were up to 1.5 times as slow.
+  SpinMutex mutex_;
+  std::condition_variable_any wake_;
+  std::deque<std::function<void()>> ready_;
   // Tasks that have not returned.
   Index unfinished_ = 0;
   int num_helpers_ = 0;
