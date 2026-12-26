@@ -354,12 +354,10 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
   dst.topRows(rank) = matrixT().topLeftCorner(rank, rank).template triangularView<Upper>().solve(c.topRows(rank));
 
   const Index cols = this->cols();
-  if (rank < cols) {
-    // Compute y = Z^* * [ z ]
-    //                   [ 0 ]
-    dst.bottomRows(cols - rank).setZero();
-    applyZAdjointOnTheLeftInPlace(dst);
-  }
+  if (rank < cols) dst.bottomRows(cols - rank).setZero();
+  // Compute y = Z^* * [ z ]
+  //                   [ 0 ]
+  if (this->rank() < cols) applyZAdjointOnTheLeftInPlace(dst);
 
   // Undo permutation to get x = P^{-1} * y.
   dst = colsPermutation() * dst;
@@ -378,7 +376,7 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
 
   typename RhsType::PlainObject c(colsPermutation().transpose() * rhs);
 
-  if (rank < cols()) {
+  if (this->rank() < cols()) {
     applyZOnTheLeftInPlace<!Conjugate>(c);
   }
 

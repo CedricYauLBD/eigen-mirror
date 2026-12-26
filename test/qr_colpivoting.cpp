@@ -688,9 +688,10 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_3(qr_subnormal_tests<RandColPivHouseholderQR<MatrixXcd>>());
   CALL_SUBTEST_1(qr_subnormal_tests<RandCompleteOrthogonalDecomposition<MatrixXf>>());
   CALL_SUBTEST_2(qr_subnormal_tests<RandCompleteOrthogonalDecomposition<MatrixXd>>());
+  CALL_SUBTEST_3(qr_subnormal_tests<RandCompleteOrthogonalDecomposition<MatrixXcd>>());
 
+// The LAPACKE path of ColPivHouseholderQR omits Eigen's underflow scaling.
 #ifndef EIGEN_USE_LAPACKE
-  // Standard COD uses ColPivHouseholderQR, whose LAPACKE path omits Eigen's underflow scaling.
   CALL_SUBTEST_1(qr_subnormal_tests<ColPivHouseholderQR<MatrixXf>>());
   CALL_SUBTEST_2(qr_subnormal_tests<ColPivHouseholderQR<MatrixXd>>());
   CALL_SUBTEST_3(qr_subnormal_tests<ColPivHouseholderQR<MatrixXcd>>());

@@ -81,6 +81,11 @@ class pivoted_qr_scaling {
    * entry is subnormal, so that its results do not flush. \returns whether \a x was scaled */
   template <typename Block>
   bool apply_upper(Block&& x) {
+    // Skip scanning ordinary matrices, where |x_00| <= reference.
+    if (x.size() == 0 || NumTraits<RealScalar>::epsilon() * component_magnitude(x.coeff(0, 0)) >=
+                             (std::numeric_limits<RealScalar>::min)())
+      return false;
+
     RealScalar reference(0);
     for (Index j = 0; j < x.cols(); ++j) {
       const RealScalar column =
@@ -123,14 +128,14 @@ class pivoted_qr_scaling {
 
  private:
   template <typename Block>
-  void undo_upper_impl(Block& x, true_type) const {
+  void undo_upper_impl(Block& x, /*use_subnormal_preserving_scaling=*/true_type) const {
     // The entry threshold, eps max_j ||a_j|| / sqrt(rows), can be below eps times the largest entry, so that a counted
     // pivot can be subnormal even where that entry is above the recovery threshold of safe_scaling.
     x.template triangularView<Upper>() = x.unaryExpr(scale_by_power_of_two_op<RealScalar>(m_factors.scale));
   }
 
   template <typename Block>
-  void undo_upper_impl(Block& x, false_type) const {
+  void undo_upper_impl(Block& x, /*use_subnormal_preserving_scaling=*/false_type) const {
     safe_scaling<RealScalar>::unscale_to(x.template triangularView<Upper>(), x, m_factors);
   }
 
@@ -175,9 +180,9 @@ Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
   return pivoted_qr_solve_pivots(qr, nonzero_pivots, use_subnormal_preserving_scaling<RealScalar, Scalar>());
 }
 
-/** \internal Whether rank() counts a pivot. Anything that selects those pivots must use it too. Where max pivot *
- * relative threshold is subnormal, output flushing would make it zero, so the comparison runs at the max pivot's
- * scale.
+/** \internal Whether rank() counts a pivot or treats it as negligible. Anything that selects those pivots must use it
+ * too. Where max pivot * relative threshold is subnormal, output flushing would make it zero, so the comparison runs at
+ * the max pivot's scale.
  */
 template <typename RealScalar>
 class rank_pivot_test {

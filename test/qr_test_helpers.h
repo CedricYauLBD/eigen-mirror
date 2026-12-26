@@ -264,19 +264,24 @@ void qr_solve_in_flush_to_zero_modes() {
   ScopedFlushToZero gradual_underflow(FlushToZeroMode::None);
   if (!gradual_underflow.isSupported() || packet_path_flushes_subnormals<RealScalar>()) return;
   const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
+  // Each matrix is factored under gradual underflow and solved in every flush mode.
+  QRType qr;
+
   for (const Index size : {1, 2}) {
     MatrixType a = MatrixType::Zero(size, size);
     a(0, 0) = Scalar(normal_min / RealScalar(2));
     if (size == 2) a(1, 1) = Scalar(normal_min * RealScalar(8));
     const VectorType rhs = VectorType::Constant(size, Scalar(normal_min));
+    // A rank-deficient matrix first, so that a complete orthogonal decomposition holds Z coefficients that the
+    // factorization of a does not use.
+    qr.compute(MatrixType::Ones(size, size));
+    qr.compute(a);
+    VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
+    VERIFY_IS_EQUAL(qr.rank(), size);
     forEachFlushToZeroMode([&](FlushToZeroMode mode) {
       VectorType expected(size);
       expected(0) = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs) ? Scalar(0) : Scalar(2);
       if (size == 2) expected(1) = Scalar(RealScalar(1) / RealScalar(8));
-
-      const QRType qr(a);
-      VERIFY_IS_EQUAL(qr.nonzeroPivots(), size);
-      if (!flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) VERIFY_IS_EQUAL(qr.rank(), size);
       VERIFY_IS_APPROX(VectorType(qr.solve(rhs)), expected);
       VERIFY_IS_APPROX(VectorType(qr.transpose().solve(rhs)), expected);
       VERIFY_IS_APPROX(VectorType(qr.adjoint().solve(rhs)), expected);
@@ -284,7 +289,7 @@ void qr_solve_in_flush_to_zero_modes() {
   }
 
   // The first column has the largest entry but a subnormal norm; the second has smaller entries but a normal norm.
-  // Full pivoting picks the first, so flushing can make the first pivot unusable while the second counts in rank().
+  // Full pivoting picks the first, so input flushing can make the first pivot unusable while the second is not.
   MatrixType a = MatrixType::Zero(3, 2);
   a(0, 0) = Scalar(RealScalar(0.9));
   a.col(1).tail(2).setConstant(Scalar(RealScalar(0.8)));
@@ -292,9 +297,10 @@ void qr_solve_in_flush_to_zero_modes() {
   VectorType rhs = VectorType::Zero(a.rows());
   rhs(0) = Scalar(normal_min);
   const VectorType transposed_rhs = rhs.head(a.cols());
+  qr.compute(a);
+  VERIFY_IS_EQUAL(qr.nonzeroPivots(), a.cols());
+  VERIFY_IS_EQUAL(qr.rank(), a.cols());
   forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-    const QRType qr(a);
-    VERIFY_IS_EQUAL(qr.nonzeroPivots(), a.cols());
     const auto check_solution = [&](const auto& solution) {
       const VectorType x = solution;
       VERIFY(x.allFinite());
@@ -310,6 +316,52 @@ void qr_solve_in_flush_to_zero_modes() {
     check_solution(qr.solve(rhs));
     check_solution(qr.transpose().solve(transposed_rhs));
     check_solution(qr.adjoint().solve(transposed_rhs));
+  });
+
+  // A generalized permutation matrix g(p(k), q(k)) = d_k, with |d_k| = normal_min 2^(digits/4 - k step) straddling
+  // normal_min and zero columns where rank < cols. For right-hand sides +-normal_min 2^(digits/4), the factorization
+  // and every solve are exact: only the pivots are subnormal, and the solutions are powers of two. Input flushing
+  // zeroes the solution from the first subnormal pivot on, in pivot order.
+  const int digits = std::numeric_limits<RealScalar>::digits;
+  const RealScalar unit = std::ldexp(normal_min, digits / 4);
+  const Index rows = internal::random<Index>(2, 12);
+  const Index cols = internal::random<Index>(2, 12);
+  const Index rank = internal::random<Index>(1, (std::min)(rows, cols));
+  const int step = (std::max)(1, digits / 2 / (std::max)(1, int(rank) - 1));
+  Matrix<Index, Dynamic, 1> p, q;
+  randomPermutationVector(p, rows);
+  randomPermutationVector(q, cols);
+  MatrixType g = MatrixType::Zero(rows, cols);
+  VectorType b = VectorType::Zero(rows), c = VectorType::Zero(cols);
+  VectorType x_expected = VectorType::Zero(cols), y_expected = VectorType::Zero(rows);
+  for (Index k = 0; k < rank; ++k) {
+    const Scalar d =
+        Scalar(std::ldexp(internal::random<bool>() ? normal_min : -normal_min, digits / 4 - int(k) * step));
+    g(p(k), q(k)) = d;
+    b(p(k)) = Scalar(internal::random<bool>() ? unit : -unit);
+    c(q(k)) = Scalar(internal::random<bool>() ? unit : -unit);
+    x_expected(q(k)) = b(p(k)) / d;
+    y_expected(p(k)) = c(q(k)) / d;
+  }
+  qr_randomize_block_size(qr, rows, cols);
+  qr.compute(g);
+  VERIFY_IS_EQUAL(qr.rank(), rank);
+  Matrix<Index, Dynamic, 1> position(cols);
+  for (Index j = 0; j < cols; ++j) position(Index(qr.colsPermutation().indices()(j))) = j;
+  Index first_subnormal = cols;
+  for (Index k = 0; k < rank; ++k)
+    if (digits / 4 - int(k) * step < 0) first_subnormal = (std::min)(first_subnormal, position(q(k)));
+  VectorType x_flushed = x_expected, y_flushed = y_expected;
+  for (Index k = 0; k < rank; ++k) {
+    if (position(q(k)) < first_subnormal) continue;
+    x_flushed(q(k)) = Scalar(0);
+    y_flushed(p(k)) = Scalar(0);
+  }
+  forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+    const bool flush_inputs = flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs);
+    VERIFY_IS_CWISE_EQUAL(VectorType(qr.solve(b)), flush_inputs ? x_flushed : x_expected);
+    VERIFY_IS_CWISE_EQUAL(VectorType(qr.transpose().solve(c)), flush_inputs ? y_flushed : y_expected);
+    VERIFY_IS_CWISE_EQUAL(VectorType(qr.adjoint().solve(c)), flush_inputs ? y_flushed : y_expected);
   });
 }
 
