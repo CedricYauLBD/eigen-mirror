@@ -1772,8 +1772,8 @@ void check_rcbrt_real() {
   VERIFY_IS_EQUAL(numext::rcbrt(T(-8)), T(-0.5));
   VERIFY_IS_EQUAL(numext::rcbrt(zero), inf);
   VERIFY_IS_EQUAL(numext::rcbrt(-zero), -inf);
-  VERIFY(numext::rcbrt(inf) == zero && !(numext::signbit)(numext::rcbrt(inf)));
-  VERIFY(numext::rcbrt(-inf) == zero && (numext::signbit)(numext::rcbrt(-inf)));
+  VERIFY(numext::rcbrt(inf) == zero && numext::signbit(numext::rcbrt(inf)) == zero);
+  VERIFY(numext::rcbrt(-inf) == zero && numext::signbit(numext::rcbrt(-inf)) != zero);
   VERIFY((numext::isnan)(numext::rcbrt(NumTraits<T>::quiet_NaN())));
 }
 
