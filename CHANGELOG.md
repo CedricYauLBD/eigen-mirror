@@ -91,6 +91,14 @@ Bug fixes:
 - In HIP device code, `expm1` of `-0` returned `+0`, and `log1p` of a `double` returned `+0` for `-0` and for the smallest subnormal of either sign, as the device math library of ROCm 7.2 does. Both now return these arguments unchanged, in `numext` and in the GPU packet operations [!3817]
 - `lpNorm<p>()` for `p >= 3` returned `inf` or 0 for finite input when the sum of the `p`-th powers overflowed or underflowed, as `Vector2f(1e4, 1e4).lpNorm<10>()` did; it now rescales such input [#3428, !3857]
 - With AVX but not AVX2, clang 19 and later under `-ffast-math` turned ordinary values into NaN in packet conversions from `float` to `bfloat16`, and so in the vectorized `bfloat16` operations that round their result back, such as `+`, `*`, `/` and the math functions [!3872]
+- `JacobiSVD`, `BDCSVD` and `SelfAdjointEigenSolver` reported `Success` when a singular value or eigenvalue of a finite matrix overflowed to infinity; they now report `NumericalIssue`, with the singular vectors, eigenvectors and finite values as before. `computeFromTridiagonal()` reports the same instead of `NoConvergence`, and `BartelsStewart` passes the status on and returns NaN [#3232, !3859]
+- `SparseLU::solve()`, also through `transpose()` and `adjoint()`, into a row-major dense destination, which every `MatrixXd` is under `EIGEN_DEFAULT_TO_ROW_MAJOR`, used to fail to compile [!3888]
+- `KLU::solve()` into a row-major dense destination, which every `MatrixXd` is under `EIGEN_DEFAULT_TO_ROW_MAJOR`, used to fail to compile [!3888]
+- With the sparse direct solvers built on `SparseSolverBase` and with the iterative solvers, `solve()` into a row-major sparse matrix, and into any sparse matrix from a row-major sparse right-hand side, such as `B.sparseView()` of a row-major `B`, used to fail to compile [!3888]
+- `UmfPackLU::solve()` with a row-major dense right-hand side or destination used to assert, and without assertions passed UMFPACK the wrong values [!3888]
+- With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `isApprox()` and `isMuchSmallerThan()` read the wrong coefficients of operands with an inner stride other than one, also out of bounds [!3888]
+- With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `solve()` of the CHOLMOD-based decompositions returned wrong solutions for a dense right-hand side with several columns [!3888]
+- With `EIGEN_DEFAULT_TO_ROW_MAJOR`, `SPQR::matrixQ()` and its transpose, applied to a dense matrix with several columns, returned wrong values [!3888]
 
 Breaking changes:
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
@@ -125,6 +133,7 @@ Other changes:
 - The same switch enables unpacked products of small `std::complex<float>` and `std::complex<double>` matrices whose operands each fit the L1 data cache, with conjugated factors included. A column-major result needs at least 4 columns, and on x86-64 at least 2 rows for `std::complex<float>`. With AVX-512, a complex packet multiply-add now fuses both of its multiplications as it does with AVX2 and FMA, so complex matrix-vector and matrix-matrix products built for AVX-512 round differently than before [!3739]
 - The column-major SME matrix-vector product sizes its row blocks and accumulator sets to the row count and takes matrices from 16 KiB; on Apple M4 Pro it is 1.2x faster on average over the existing `bench_gemv` layout cases, and 2.2x on average, up to 7.5x, over the 38 short, wide and small cases it adds [!3730]
 - With AVX-512 and GCC, consecutive strided packet loads (`pgather`) no longer wait for the result computed from the previous packet [!3864]
+- `cwiseMin`, `cwiseMax`, `minCoeff` and `maxCoeff` of `half` and `bfloat16` compare the encodings as integers on AVX, AVX-512 and NEON without native `half` arithmetic. With the default `PropagateFast`, a NaN operand may now give a different result: in `cwiseMin` and `cwiseMax`, a NaN with a clear sign bit orders above infinity, and one with the sign bit set below negative infinity. On a tie of signed zeros, `cwiseMin` returns -0 and `cwiseMax` returns +0, whatever the operand order; `minCoeff` and `maxCoeff` can return either. With AVX512-FP16, plain min and max of `half` now return the first operand for NaN and for a tie of zeros, not the second [!3853]
 
 ## [5.0.1] - 2025-11-11
 

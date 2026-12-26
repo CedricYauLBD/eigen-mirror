@@ -2034,14 +2034,16 @@ void test_sparse_product_add_assign_selection() {
   using Scaled = std::decay_t<decltype(2.0 * (a * a))>;
   using ScaledRight = std::decay_t<decltype((a * a) * 2.0)>;
   STATIC_CHECK((std::is_same<std::decay_t<decltype(a * a)>, Prod>::value));
-  STATIC_CHECK((std::is_same<Scaled, CwiseBinaryOp<internal::scalar_product_op<double, double>,
-                                                   const CwiseNullaryOp<internal::scalar_constant_op<double>,
-                                                                        const Matrix<double, Dynamic, Dynamic>>,
-                                                   const Prod>>::value));
   STATIC_CHECK(
-      (std::is_same<ScaledRight, CwiseBinaryOp<internal::scalar_product_op<double, double>, const Prod,
-                                               const CwiseNullaryOp<internal::scalar_constant_op<double>,
-                                                                    const Matrix<double, Dynamic, Dynamic>>>>::value));
+      (std::is_same<Scaled, CwiseBinaryOp<internal::scalar_product_op<double, double>,
+                                          const CwiseNullaryOp<internal::scalar_constant_op<double>,
+                                                               const Matrix<double, Dynamic, Dynamic, ColMajor>>,
+                                          const Prod>>::value));
+  STATIC_CHECK(
+      (std::is_same<ScaledRight,
+                    CwiseBinaryOp<internal::scalar_product_op<double, double>, const Prod,
+                                  const CwiseNullaryOp<internal::scalar_constant_op<double>,
+                                                       const Matrix<double, Dynamic, Dynamic, ColMajor>>>>::value));
 }
 
 template <typename = void>
@@ -2882,7 +2884,7 @@ template <int Order, int Mode>
 void check_sparse_triangular_view_products(Index n) {
   using SM = SparseMatrix<double, Order>;
   using DenseMat = Matrix<double, Dynamic, Dynamic>;
-  using View = TriangularView<const SM, Mode>;
+  using View = TriangularView<const SM, static_cast<unsigned int>(Mode)>;
   DenseMat D = random_sparse_dense<DenseMat>(n, n, 0.5);
   SM A = D.sparseView();
   A.makeCompressed();
