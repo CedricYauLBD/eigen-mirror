@@ -101,6 +101,8 @@ struct traits<SelfAdjointView<MatrixType, UpLo>> : traits<MatrixType> {
 
 template <typename MatrixType_, unsigned int UpLo>
 class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo> > {
+  static constexpr int CholeskyUpLo = static_cast<int>(UpLo);
+
  public:
   EIGEN_STATIC_ASSERT(UpLo == Lower || UpLo == Upper, SELFADJOINTVIEW_ACCEPTS_UPPER_AND_LOWER_MODE_ONLY)
 
@@ -285,6 +287,7 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
    *
    * Note that to perform \f$ this = this + \alpha ( u^* u ) \f$ you can simply
    * call this function with u.adjoint().
+   * A row vector \a u with as many coefficients as \c *this has rows is treated as a column vector.
    * For built-in floating-point and complex scalars, zero \a alpha leaves the matrix unchanged without
    * reading coefficients of \a u, even if those coefficients are nonfinite.
    *
@@ -341,9 +344,9 @@ class SelfAdjointView : public TriangularBase<SelfAdjointView<MatrixType_, UpLo>
 
   /////////// Cholesky module ///////////
 
-  LLT<PlainObject, UpLo> llt() const;
-  LDLT<PlainObject, UpLo> ldlt() const;
-  BunchKaufman<PlainObject, UpLo> bunchKaufman() const;
+  LLT<PlainObject, CholeskyUpLo> llt() const;
+  LDLT<PlainObject, CholeskyUpLo> ldlt() const;
+  BunchKaufman<PlainObject, CholeskyUpLo> bunchKaufman() const;
 
   /////////// Eigenvalue module ///////////
 
@@ -416,7 +419,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void selfadjoint_mirror_barrier<true, doub
 }
 #endif
 
-template <int UpLo, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
+template <unsigned int UpLo, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
           int Version>
 class triangular_dense_assignment_kernel<UpLo, SelfAdjoint, SetOpposite, DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor,
                                          Version>

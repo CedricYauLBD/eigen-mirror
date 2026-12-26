@@ -792,8 +792,8 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
   static constexpr int SizeB = plain_enum_max(int(ActualCols) * MaxDepth, 1) + PacketSlack;
 
 #if EIGEN_MAX_STATIC_ALIGN_BYTES >= EIGEN_DEFAULT_ALIGN_BYTES
-  EIGEN_ALIGN_MAX LhsScalar m_staticA[SizeA > 0 ? SizeA : 1];
-  EIGEN_ALIGN_MAX RhsScalar m_staticB[SizeB > 0 ? SizeB : 1];
+  EIGEN_ALIGN_MAX LhsScalar m_staticA[static_cast<std::size_t>(SizeA > 0 ? SizeA : 1)];
+  EIGEN_ALIGN_MAX RhsScalar m_staticB[static_cast<std::size_t>(SizeB > 0 ? SizeB : 1)];
 #else
   EIGEN_ALIGN_MAX char m_staticA[(SizeA > 0 ? SizeA : 1) * sizeof(LhsScalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
   EIGEN_ALIGN_MAX char m_staticB[(SizeB > 0 ? SizeB : 1) * sizeof(RhsScalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
@@ -903,12 +903,14 @@ namespace internal {
 // to 11 or 8 significand bits (#3158).
 template <typename LhsScalar, typename RhsScalar>
 struct gemm_accumulates_in_float : std::false_type {};
-template <>
-struct gemm_accumulates_in_float<half, half> : std::true_type {};
+template <typename Scalar>
+struct gemm_accumulates_in_float<Scalar, Scalar>
+    : bool_constant<!std::is_same<Scalar, float>::value &&
+                    std::is_same<typename scalar_accumulator<Scalar>::type, float>::value> {};
 // OpenBLAS's sbgemm already accumulates bfloat16 in float; Eigen/Core reaches it only under EIGEN_USE_BLAS.
-#if !(defined(EIGEN_USE_BLAS) && defined(EIGEN_USE_OPENBLAS_BFLOAT16) && EIGEN_USE_OPENBLAS_BFLOAT16)
+#if defined(EIGEN_USE_BLAS) && defined(EIGEN_USE_OPENBLAS_BFLOAT16) && EIGEN_USE_OPENBLAS_BFLOAT16
 template <>
-struct gemm_accumulates_in_float<bfloat16, bfloat16> : std::true_type {};
+struct gemm_accumulates_in_float<bfloat16, bfloat16> : std::false_type {};
 #endif
 
 // blas_traits of a GEMM operand, which also sees through a cast of a real operand with direct access: the packers then

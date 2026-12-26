@@ -1261,7 +1261,7 @@ struct bitwise_unary_impl {
   using uint_t = typename numext::get_integer_by_size<Size>::unsigned_type;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar run_not(const Scalar& a) {
     uint_t a_as_uint = numext::bit_cast<uint_t, Scalar>(a);
-    uint_t result = ~a_as_uint;
+    uint_t result = static_cast<uint_t>(~a_as_uint);
     return numext::bit_cast<Scalar, uint_t>(result);
   }
 };
@@ -1511,11 +1511,11 @@ struct is_floating_exactly_representable {
 template <typename Scalar, typename ExponentScalar>
 struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, false, false> {
   template <bool IsExactlyRepresentable = is_floating_exactly_representable<ExponentScalar, Scalar>::value>
-  std::enable_if_t<IsExactlyRepresentable, void> check_is_representable() const {}
+  EIGEN_DEVICE_FUNC std::enable_if_t<IsExactlyRepresentable, void> check_is_representable() const {}
 
   // Issue a deprecation warning if we do a narrowing conversion on the exponent.
   template <bool IsExactlyRepresentable = is_floating_exactly_representable<ExponentScalar, Scalar>::value>
-  EIGEN_DEPRECATED std::enable_if_t<!IsExactlyRepresentable, void> check_is_representable() const {}
+  EIGEN_DEPRECATED EIGEN_DEVICE_FUNC std::enable_if_t<!IsExactlyRepresentable, void> check_is_representable() const {}
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE scalar_unary_pow_op(const ExponentScalar& exponent)
       : m_exponent(static_cast<Scalar>(exponent)) {
