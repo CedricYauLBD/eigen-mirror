@@ -168,6 +168,37 @@ static void BM_AutoDiffScalar_Eval(benchmark::State& state) {
   }
 }
 
+// --- Array expressions with a constant, whose copy allocates ---
+using ADArray = Array<AutoDiffScalar<VectorXd>, Dynamic, 1>;
+
+struct ConstantTimesArray {
+  void operator()(ADArray& a, const ADArray& b, const ADArray::Scalar& s) const { a = s * b; }
+};
+struct ConstantPlusArray {
+  void operator()(ADArray& a, const ADArray& b, const ADArray::Scalar& s) const { a = b + s; }
+};
+struct ConstantFill {
+  void operator()(ADArray& a, const ADArray&, const ADArray::Scalar& s) const { a.setConstant(s); }
+};
+
+// The argument is the number of derivatives.
+template <typename Op>
+static void BM_AutoDiffScalar_Constant(benchmark::State& state) {
+  const Index size = 256;
+  const Index derivatives = state.range(0);
+  ADArray a(size), b(size);
+  for (Index i = 0; i < size; ++i) {
+    a(i) = b(i) = ADArray::Scalar(1.0 + double(i), derivatives, i % derivatives);
+  }
+  ADArray::Scalar s(0.5, derivatives, 0);
+  for (auto _ : state) {
+    Op()(a, b, s);
+    benchmark::DoNotOptimize(a.data());
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations() * size);
+}
+
 BENCHMARK_CAPTURE(BM_AutoDiffJacobian, Small, SmallFunctor());
 BENCHMARK_CAPTURE(BM_AutoDiffJacobian, Medium, MediumFunctor());
 BENCHMARK(BM_AutoDiffJacobian_Dynamic)->Arg(2)->Arg(6)->Arg(20)->Arg(50)->Arg(100);
@@ -177,3 +208,6 @@ BENCHMARK_CAPTURE(BM_NumericalDiffJacobian, Medium, MediumFunctorND());
 
 BENCHMARK(BM_HandCoded_Small);
 BENCHMARK(BM_AutoDiffScalar_Eval)->Arg(2)->Arg(6)->Arg(20)->Arg(50)->Arg(100);
+BENCHMARK(BM_AutoDiffScalar_Constant<ConstantTimesArray>)->Arg(2)->Arg(8)->Arg(32);
+BENCHMARK(BM_AutoDiffScalar_Constant<ConstantPlusArray>)->Arg(2)->Arg(8)->Arg(32);
+BENCHMARK(BM_AutoDiffScalar_Constant<ConstantFill>)->Arg(2)->Arg(8)->Arg(32);

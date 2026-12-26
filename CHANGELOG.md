@@ -122,6 +122,7 @@ Other changes:
 - The same switch enables unpacked products of small `std::complex<float>` and `std::complex<double>` matrices whose operands each fit the L1 data cache, with conjugated factors included. A column-major result needs at least 4 columns, and on x86-64 at least 2 rows for `std::complex<float>`. With AVX-512, a complex packet multiply-add now fuses both of its multiplications as it does with AVX2 and FMA, so complex matrix-vector and matrix-matrix products built for AVX-512 round differently than before [!3739]
 - The column-major SME matrix-vector product sizes its row blocks and accumulator sets to the row count and takes matrices from 16 KiB; on Apple M4 Pro it is 1.2x faster on average over the existing `bench_gemv` layout cases, and 2.2x on average, up to 7.5x, over the 38 short, wide and small cases it adds [!3730]
 - With AVX-512 and GCC, consecutive strided packet loads (`pgather`) no longer wait for the result computed from the previous packet [!3864]
+- Array expressions with a constant, such as `s * b`, `b + s` and `Constant(n, s)`, no longer copy the constant for every coefficient if a copy of the scalar is not trivial; with `mpreal` or an `AutoDiffScalar` with dynamic derivatives each copy allocated [!3884]
 
 ## [5.0.1] - 2025-11-11
 
