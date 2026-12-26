@@ -1358,7 +1358,7 @@ EIGEN_DECLARE_TEST(gpu_basic) {
   CALL_SUBTEST(run_and_compare_to_gpu(eigenvalues_direct<Matrix2f>(), nthreads, in, out));
 #if EIGEN_COMP_NVCC && !EIGEN_COMP_MSVC
   // The solver instantiates a call to a host function that it never reaches, which other device compilers reject. MSVC
-  // rejects the operator += between complex values in the self-adjoint product.
+  // rejects the operator += between complex values in the rank-2 update.
   CALL_SUBTEST(run_and_compare_to_gpu(eigenvalues<Matrix3cf>(), nthreads, cfin, cfout));
 #endif
 
