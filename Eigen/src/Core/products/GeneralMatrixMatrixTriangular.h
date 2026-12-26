@@ -376,8 +376,10 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
-  // The rank-k and rank-1 kernels below update a square triangle.
-  if (derived().rows() != derived().cols()) {
+  // The rank-k and rank-1 kernels below update a square triangle and reorder scalar products.
+  constexpr bool Commutative = internal::blas_product_is_commutative<typename ProductType::Lhs::Scalar,
+                                                                     typename ProductType::Rhs::Scalar>::value;
+  if (!Commutative || derived().rows() != derived().cols()) {
     const typename internal::gemm_product_workspace<ProductType>::type tmp(alpha * prod);
     if (beta)
       derived() += tmp;
