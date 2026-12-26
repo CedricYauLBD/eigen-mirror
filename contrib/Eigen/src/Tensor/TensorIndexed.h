@@ -593,11 +593,13 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
 
   using First = indexed_list<std::tuple_element_t<0, std::tuple<Factors...>>>;
   template <int L, int R>
-  static auto make_interval() -> TensorIndexInterval<
-      decltype(indexed_product_scalar(std::tuple_cat(
-          std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...))),
-      First::DataLayout, std::common_type_t<typename indexed_list<Factors>::Index...>,
-      decltype(indexed_merge(uncontracted_of<Fs, L, R>(typename indexed_list<Factors>::Indices{})...))>;
+  static auto make_interval() {
+    using Scalar = decltype(indexed_product_scalar(std::tuple_cat(
+        std::declval<indexed_keep_if<(int(Fs) >= L && int(Fs) < R), typename indexed_list<Factors>::Scalar>>()...)));
+    using Index = std::common_type_t<typename indexed_list<Factors>::Index...>;
+    using Indices = decltype(indexed_merge(uncontracted_of<Fs, L, R>(typename indexed_list<Factors>::Indices{})...));
+    return TensorIndexInterval<Scalar, First::DataLayout, Index, Indices>{};
+  }
   template <int L, int R>
   using Interval = decltype(make_interval<L, R>());
 
