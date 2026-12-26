@@ -202,6 +202,146 @@ static void test_helper_run_in_place() {
   VERIFY(in_place.calls_inside > 0);
 }
 
+// A pool whose tasks never start.
+class DroppingPool : public Eigen::ThreadPoolInterface {
+ public:
+  void Schedule(std::function<void()>) override { ++calls; }
+  int NumThreads() const override { return 8; }
+  int CurrentThreadId() const override { return -1; }
+  int calls = 0;
+};
+
+// Helpers that are destroyed without a start do not count as queued.
+static void test_dropped_helpers() {
+  DroppingPool pool;
+  const ThreadPoolDevice device(&pool, 8);
+  for (int repeat = 0; repeat < 1000; ++repeat) {
+    pool.calls = 0;
+    device.parallelFor(8, kExpensive, [](Index, Index) {});
+    VERIFY(pool.calls > 0);
+  }
+}
+
+// Evaluates `repeats` times on one thread of a pool whose other threads are busy, so that no helper starts. The queues
+// must keep room for other tasks, which would run inside Schedule() otherwise.
+template <typename Evaluate>
+static void check_room_in_queues(int repeats, const Evaluate& evaluate) {
+  const int num_threads = 8;
+  Eigen::ThreadPool pool(num_threads);
+  const ThreadPoolDevice device(&pool, num_threads);
+  Eigen::Barrier busy(num_threads - 1), done(num_threads);
+  Eigen::Notification release;
+  for (int i = 1; i < num_threads; ++i) {
+    pool.Schedule([&]() {
+      busy.Notify();
+      release.Wait();
+      done.Notify();
+    });
+  }
+  busy.Wait();
+  bool inside = false, ran_inside = false;
+  pool.Schedule([&]() {
+    for (int repeat = 0; repeat < repeats; ++repeat) evaluate(device);
+    const std::thread::id scheduler = std::this_thread::get_id();
+    Eigen::Notification ran;
+    inside = true;
+    pool.Schedule([&]() {
+      if (std::this_thread::get_id() == scheduler) ran_inside = inside;
+      ran.Notify();
+    });
+    inside = false;
+    release.Notify();
+    ran.Wait();
+    done.Notify();
+  });
+  done.Wait();
+  VERIFY(!ran_inside);
+}
+
+static void test_room_in_queues() {
+  check_room_in_queues(2000, [](const ThreadPoolDevice& device) {
+    device.parallelFor(device.numThreads(), kExpensive, [](Index, Index) {});
+  });
+  const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
+  Tensor<float, 2> a(300, 300), c(300, 300);
+  a.setConstant(1.0f);
+  check_room_in_queues(400, [&](const ThreadPoolDevice& device) { c.device(device) = a.contract(a, dims); });
+}
+
+// The body of a fork-join loop can evaluate on the pool that runs the loop.
+static void test_evaluation_in_fork_join_loop() {
+  const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
+  Tensor<float, 2> a(300, 300);
+  a.setConstant(1.0f);
+  Eigen::ThreadPool pool(4);
+  const ThreadPoolDevice device(&pool, 4);
+  Eigen::ForkJoinScheduler::ParallelFor(
+      0, 32, 1,
+      [&](Index first, Index last) {
+        for (Index i = first; i < last; ++i) {
+          Tensor<float, 2> c(300, 300), d(300, 300);
+          c.device(device) = a.contract(a, dims);
+          d.device(device) = c + a;
+          for (Index j = 0; j < d.size(); ++j) VERIFY_IS_EQUAL(d.data()[j], 301.0f);
+        }
+      },
+      &pool);
+}
+
+// Helpers refused at the start of a call are scheduled once the other threads have become free.
+static void test_refused_helpers() {
+  const int num_threads = 4;
+  Eigen::Barrier busy(num_threads - 1);
+  Eigen::Notification release, done;
+  std::atomic<bool> helped(false);
+  bool released = false;
+  Eigen::ThreadPool pool(num_threads);
+  const ThreadPoolDevice device(&pool, num_threads);
+  for (int i = 1; i < num_threads; ++i) {
+    pool.Schedule([&]() {
+      busy.Notify();
+      release.Wait();
+    });
+  }
+  busy.Wait();
+  pool.Schedule([&]() {
+    for (int repeat = 0; repeat < 200; ++repeat) device.parallelFor(num_threads, kExpensive, [](Index, Index) {});
+    const std::thread::id caller = std::this_thread::get_id();
+    // The first block frees the other threads, and the caller waits in each later one for a thread to help.
+    device.parallelFor(1000, kExpensive, [&](Index, Index) {
+      if (std::this_thread::get_id() != caller) {
+        helped = true;
+        return;
+      }
+      if (!released) {
+        released = true;
+        release.Notify();
+        return;
+      }
+      for (int wait = 0; wait < 200 && !helped; ++wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    done.Notify();
+  });
+  done.Wait();
+  VERIFY(helped);
+}
+
+// A task of a group never runs inside a call to Schedule().
+static void test_task_group_in_place() {
+  Eigen::ThreadPool pool(2);
+  FirstInPlacePool in_place(pool);
+  auto group = std::make_shared<Eigen::internal::TaskGroup>(&in_place, 1);
+  bool ran_inside = false;
+  std::atomic<int> runs(0);
+  group->run([&]() {
+    ran_inside = in_place.inside;
+    ++runs;
+  });
+  group->wait();
+  VERIFY_IS_EQUAL(runs.load(), 1);
+  VERIFY(!ran_inside);
+}
+
 static void test_memcpy() {
   const std::vector<int> src(1 << 22, 3);
   run_on_all_threads("memcpy", [&src](const ThreadPoolDevice& device) {
@@ -436,6 +576,11 @@ EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_unused_after_return());
   CALL_SUBTEST(test_helper_run_in_place());
+  CALL_SUBTEST(test_dropped_helpers());
+  CALL_SUBTEST(test_room_in_queues());
+  CALL_SUBTEST(test_refused_helpers());
+  CALL_SUBTEST(test_task_group_in_place());
+  CALL_SUBTEST(test_evaluation_in_fork_join_loop());
   CALL_SUBTEST(test_memcpy());
   CALL_SUBTEST(test_assignment());
   CALL_SUBTEST(test_full_reduction());

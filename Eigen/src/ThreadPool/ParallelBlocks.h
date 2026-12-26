@@ -20,30 +20,36 @@ namespace internal {
 // touches only this state. `f` and `pool` may be gone by then, so a helper uses them only while its thread
 // holds a claimed block that has not finished, which the caller waits for.
 template <typename BlockFn>
-class claimed_blocks {
+class ClaimedBlocks : public std::enable_shared_from_this<ClaimedBlocks<BlockFn>> {
  public:
-  claimed_blocks(Index count, const BlockFn& f)
-      : f_(f), count_(count), next_(1), barrier_(convert_index<unsigned int>(count)) {}
+  ClaimedBlocks(ThreadPoolInterface* pool, Index count, const BlockFn& f)
+      : pool_(pool), f_(f), count_(count), next_(1), refused_(0), barrier_(convert_index<unsigned int>(count)) {}
 
   // Schedules `helpers` helpers by halves, so that they share the cost of waking each other.
-  static void spawn(const std::shared_ptr<claimed_blocks>& blocks, ThreadPoolInterface* pool, Index helpers) {
+  void spawn(Index helpers) {
     // The blocks can finish without a helper that could not be scheduled.
     EIGEN_TRY {
-      while (helpers > 0 && blocks->next_.load(std::memory_order_relaxed) < blocks->count_) {
+      while (helpers > 0 && next_.load(std::memory_order_relaxed) < count_) {
+        QueuedHelper queued;
+        if (!queued) {
+          refused_.fetch_add(helpers, std::memory_order_relaxed);
+          return;
+        }
         Index half = (helpers + 1) / 2;
         std::thread::id scheduler = std::this_thread::get_id();
-        pool->Schedule([blocks, pool, half, scheduler]() {
+        pool_->Schedule([self = this->shared_from_this(), half, scheduler, queued]() mutable {
+          queued.started();
           // A pool with a full queue runs this inside Schedule(). Running blocks there would delay the helpers that are
           // not scheduled yet, and the scheduling thread runs every block that is left anyway.
           if (std::this_thread::get_id() == scheduler) {
-            spawn(blocks, pool, half - 1);
+            self->spawn(half - 1);
             return;
           }
-          Index i = blocks->next_.fetch_add(1, std::memory_order_relaxed);
-          if (i >= blocks->count_) return;
-          spawn(blocks, pool, half - 1);
-          blocks->run(i);
-          blocks->work();
+          Index i = self->next_.fetch_add(1, std::memory_order_relaxed);
+          if (i >= self->count_) return;
+          self->spawn(half - 1);
+          self->run(i);
+          self->work();
         });
         helpers -= half;
       }
@@ -60,7 +66,11 @@ class claimed_blocks {
 
  private:
   void work() {
-    for (Index i; (i = next_.fetch_add(1, std::memory_order_relaxed)) < count_;) run(i);
+    for (Index i; (i = next_.fetch_add(1, std::memory_order_relaxed)) < count_;) {
+      // Threads may have become free since QueuedHelper refused these.
+      if (refused_.load(std::memory_order_relaxed) > 0) spawn(refused_.exchange(0, std::memory_order_relaxed));
+      run(i);
+    }
   }
 
   // Other threads may be using the caller's frame, so a throw cannot unwind.
@@ -69,9 +79,12 @@ class claimed_blocks {
     barrier_.Notify();
   }
 
+  ThreadPoolInterface* const pool_;
   const BlockFn& f_;
   const Index count_;
   std::atomic<Index> next_;
+  // Helpers that are yet to be scheduled.
+  std::atomic<Index> refused_;
   Barrier barrier_;
 };
 
@@ -84,8 +97,8 @@ class claimed_blocks {
 template <typename BlockFn>
 void parallel_blocks(ThreadPoolInterface* pool, Index count, int max_threads, const BlockFn& f) {
   if (count <= 0) return;
-  auto blocks = std::make_shared<claimed_blocks<BlockFn>>(count, f);
-  claimed_blocks<BlockFn>::spawn(blocks, pool, numext::mini<Index>(count, max_threads) - 1);
+  auto blocks = std::make_shared<ClaimedBlocks<BlockFn>>(pool, count, f);
+  blocks->spawn(numext::mini<Index>(count, max_threads) - 1);
   blocks->work_and_wait();
 }
 
