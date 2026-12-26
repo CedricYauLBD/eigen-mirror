@@ -149,6 +149,27 @@ void product_selfadjoint(const MatrixType& m) {
                              .toDenseMatrix());
   }
 
+  // rank2 update with one column of a matrix, whose coefficients are an outer stride apart in a row-major matrix
+  {
+    Matrix<Scalar, Dynamic, Dynamic, ColMajor> colMajor = Matrix<Scalar, Dynamic, Dynamic>::Random(rows, 3);
+    colMajor.col(0) = v1;
+    colMajor.col(1) = v2;
+    const Matrix<Scalar, Dynamic, Dynamic, RowMajor> rowMajor = colMajor;
+    const Matrix<Scalar, Dynamic, Dynamic> updated = m1 + s1 * v1 * v2.adjoint() + numext::conj(s1) * v2 * v1.adjoint();
+    m2 = m1.template triangularView<Lower>();
+    m2.template selfadjointView<Lower>().rankUpdate(rowMajor.leftCols(1), rowMajor.middleCols(1, 1), s1);
+    VERIFY_IS_APPROX(m2, updated.template triangularView<Lower>().toDenseMatrix());
+    m2 = m1.template triangularView<Upper>();
+    m2.template selfadjointView<Upper>().rankUpdate(colMajor.leftCols(1), rowMajor.middleCols(1, 1), s1);
+    VERIFY_IS_APPROX(m2, updated.template triangularView<Upper>().toDenseMatrix());
+    // One row of a column-major matrix, transposed.
+    colMajor.transposeInPlace();
+    m2 = m1.template triangularView<Lower>();
+    m2.template selfadjointView<Lower>().rankUpdate(colMajor.topRows(1).transpose(),
+                                                    colMajor.middleRows(1, 1).transpose(), s1);
+    VERIFY_IS_APPROX(m2, updated.template triangularView<Lower>().toDenseMatrix());
+  }
+
   m2 = m1.template triangularView<Upper>();
   m2.template selfadjointView<Upper>().rankUpdate(-v1, s2 * v2, s3);
   VERIFY_IS_APPROX(m2, (m1 + (s3 * (-v1) * (s2 * v2).adjoint() + numext::conj(s3) * (s2 * v2) * (-v1).adjoint()))

@@ -149,7 +149,8 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, true> {
     const Scalar otherFactor = OtherBlasTraits::extractScalarFactor(other.derived());
     if (OtherBlasTraits::hasZeroScalarFactor(other.derived())) return;
     // A row vector u updates a 1x1 matrix by u u^*, and a larger matrix as the column u^T.
-    if (OtherType::RowsAtCompileTime == 1 && mat.rows() == 1) {
+    // A single coefficient is left to the code below, which applies alpha first: |u|^2 alone can overflow or underflow.
+    if (OtherType::RowsAtCompileTime == 1 && mat.rows() == 1 && other.size() != 1) {
       mat.coeffRef(0, 0) += alpha * Scalar(other.squaredNorm());
       return;
     }
