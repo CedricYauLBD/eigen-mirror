@@ -350,7 +350,7 @@ class triangular_product_base : public dense_product_base<Lhs, Rhs, Option> {
    * \a Side == OnTheRight. All factors must be square. They are solved with in turn, without forming any product.
    * \sa TriangularView::solve() */
   template <int Side, typename Other>
-  const triangular_solve_retval<Side, Derived, Other> solve(const MatrixBase<Other>& b) const {
+  EIGEN_DEVICE_FUNC const triangular_solve_retval<Side, Derived, Other> solve(const MatrixBase<Other>& b) const {
     return triangular_solve_retval<Side, Derived, Other>(derived(), b.derived());
   }
   template <typename Other>

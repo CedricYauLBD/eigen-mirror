@@ -270,9 +270,17 @@ struct triangular_triangular_product_impl
   }
 };
 
+// The kernel above is host-only. Device code evaluates the product as for two views of different parts.
+#ifdef EIGEN_GPU_COMPILE_PHASE
+static constexpr bool kHasTriangularTriangularKernel = false;
+#else
+static constexpr bool kHasTriangularTriangularKernel = true;
+#endif
+
 template <typename Lhs, typename Rhs, int ProductTag>
 struct generic_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag>
-    : std::conditional_t<triangular_product_side<Lhs, Rhs>::value != 0, triangular_triangular_product_impl<Lhs, Rhs>,
+    : std::conditional_t<kHasTriangularTriangularKernel && triangular_product_side<Lhs, Rhs>::value != 0,
+                         triangular_triangular_product_impl<Lhs, Rhs>,
                          structured_view_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag, true>> {};
 
 }  // end namespace internal
