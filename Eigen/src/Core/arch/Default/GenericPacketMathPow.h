@@ -218,11 +218,11 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_split(const Packet& x, Packet& 
 }
 
 // even(x^2) + x odd(x^2), with the coefficients of the highest degree first as for ppolevl.
-template <typename Packet, int NumEven, int NumOdd>
+template <typename Packet, std::size_t NumEven, std::size_t NumOdd>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_polynomial(const Packet& x, const double (&even)[NumEven],
                                                             const double (&odd)[NumOdd]) {
   const Packet x2 = pmul(x, x);
-  return pmadd(x, ppolevl<Packet, NumOdd - 1>::run(x2, odd), ppolevl<Packet, NumEven - 1>::run(x2, even));
+  return pmadd(x, ppolevl<Packet, int(NumOdd) - 1>::run(x2, odd), ppolevl<Packet, int(NumEven) - 1>::run(x2, even));
 }
 
 // The low bits of shifted contain n + 1023. For float inputs n can lie far outside the double range.
@@ -442,14 +442,14 @@ struct pow_kernel<Packet, float> {
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x, const Packet& y,
                                                           std::integral_constant<int, 0>) {
-    EIGEN_ALIGN_MAX float xf[kSize], yf[kSize];
+    EIGEN_ALIGN_MAX float xf[static_cast<std::size_t>(kSize)], yf[static_cast<std::size_t>(kSize)];
     pstoreu(xf, x);
     pstoreu(yf, y);
     EIGEN_IF_CONSTEXPR (kSizeD == 1) {
       for (int i = 0; i < kSize; ++i) xf[i] = numext::pow(xf[i], yf[i]);
       return ploadu<Packet>(xf);
     }
-    EIGEN_ALIGN_MAX double xd[kSize], yd[kSize];
+    EIGEN_ALIGN_MAX double xd[static_cast<std::size_t>(kSize)], yd[static_cast<std::size_t>(kSize)];
     for (int i = 0; i < kSize; ++i) xd[i] = double(xf[i]);
     for (int i = 0; i < kSize; ++i) yd[i] = double(yf[i]);
     for (int i = 0; i < kSize; i += kSizeD)

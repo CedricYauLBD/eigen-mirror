@@ -560,8 +560,9 @@ void verify_pow_fastmath() {
       {Scalar(0), Scalar(0.5), 0}, {Scalar(2), inf, inf},     {Scalar(0.5), inf, 0},    {Scalar(-2), Scalar(0.5), nan},
       {Scalar(-2), Scalar(3), -8}};
   const auto is_nan = [&](Bits bits) { return Bits(bits << 1) > Bits(infinity << 1); };
-  Scalar x[n], y[n], output[n];
-  Bits expected_bits[n];
+  constexpr std::size_t kLength = static_cast<std::size_t>(n);
+  Scalar x[kLength], y[kLength], output[kLength];
+  Bits expected_bits[kLength];
   for (const auto& c : cases) {
     // One special lane beside ordinary ones, then all lanes.
     for (Index special = 0; special <= n; ++special) {

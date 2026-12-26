@@ -650,7 +650,7 @@ void pow_exceptions_test() {
   using Packet = typename internal::packet_traits<Scalar>::type;
   static constexpr int kSize = internal::packet_traits<Scalar>::size;
   const auto raised = [](Scalar x, Scalar y, Scalar expected, int flags) {
-    Scalar in[2 * kSize], out[kSize];
+    Scalar in[static_cast<std::size_t>(2 * kSize)], out[static_cast<std::size_t>(kSize)];
     std::fill_n(in, kSize, x);
     std::fill_n(in + kSize, kSize, y);
     const int result = fp_exceptions_raised_by_staged<2 * kSize, kSize>(flags, in, out, [](const Scalar* a, Scalar* b) {
