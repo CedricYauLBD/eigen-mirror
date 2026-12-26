@@ -986,19 +986,23 @@ EIGEN_STRONG_INLINE Packet2Xh pcast<Packet4Xf, Packet2Xh>(const Packet4Xf& a) {
 template <>
 EIGEN_STRONG_INLINE Packet1Xh ploaduSegment<Packet1Xh>(const Eigen::half* from, Index begin, Index count) {
   eigen_assert(begin >= 0 && count >= 0 && begin + count <= unpacket_traits<Packet1Xh>::size);
+  const size_t offset = static_cast<size_t>(begin);
+  const size_t vl = static_cast<size_t>(count);
   const Packet1Xh zero = __riscv_vfmv_v_f_f16m1(static_cast<_Float16>(0), unpacket_traits<Packet1Xh>::size);
   const _Float16* data = reinterpret_cast<const _Float16*>(from);
-  if (begin == 0 || count == 0) return __riscv_vle16_v_f16m1_tu(zero, data, count);
-  return __riscv_vslideup_vx_f16m1_tu(zero, __riscv_vle16_v_f16m1(data + begin, count), begin, begin + count);
+  if (begin == 0 || count == 0) return __riscv_vle16_v_f16m1_tu(zero, data, vl);
+  return __riscv_vslideup_vx_f16m1_tu(zero, __riscv_vle16_v_f16m1(data + begin, vl), offset, offset + vl);
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet2Xh ploaduSegment<Packet2Xh>(const Eigen::half* from, Index begin, Index count) {
   eigen_assert(begin >= 0 && count >= 0 && begin + count <= unpacket_traits<Packet2Xh>::size);
+  const size_t offset = static_cast<size_t>(begin);
+  const size_t vl = static_cast<size_t>(count);
   const Packet2Xh zero = __riscv_vfmv_v_f_f16m2(static_cast<_Float16>(0), unpacket_traits<Packet2Xh>::size);
   const _Float16* data = reinterpret_cast<const _Float16*>(from);
-  if (begin == 0 || count == 0) return __riscv_vle16_v_f16m2_tu(zero, data, count);
-  return __riscv_vslideup_vx_f16m2_tu(zero, __riscv_vle16_v_f16m2(data + begin, count), begin, begin + count);
+  if (begin == 0 || count == 0) return __riscv_vle16_v_f16m2_tu(zero, data, vl);
+  return __riscv_vslideup_vx_f16m2_tu(zero, __riscv_vle16_v_f16m2(data + begin, vl), offset, offset + vl);
 }
 
 }  // namespace internal

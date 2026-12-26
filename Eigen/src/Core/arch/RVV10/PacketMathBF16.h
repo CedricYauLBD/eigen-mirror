@@ -970,23 +970,25 @@ EIGEN_STRONG_INLINE Packet2Xbf pcast<Packet4Xf, Packet2Xbf>(const Packet4Xf& a) 
 template <>
 EIGEN_STRONG_INLINE Packet1Xbf ploaduSegment<Packet1Xbf>(const bfloat16* from, Index begin, Index count) {
   eigen_assert(begin >= 0 && count >= 0 && begin + count <= unpacket_traits<Packet1Xbf>::size);
+  const size_t offset = static_cast<size_t>(begin);
+  const size_t vl = static_cast<size_t>(count);
   const vuint16m1_t zero = __riscv_vmv_v_x_u16m1(0, unpacket_traits<Packet1Xbf>::size);
   const __bf16* data = reinterpret_cast<const __bf16*>(from);
-  if (begin == 0 || count == 0)
-    return __riscv_vle16_v_bf16m1_tu(__riscv_vreinterpret_v_u16m1_bf16m1(zero), data, count);
-  const vuint16m1_t low = __riscv_vreinterpret_v_bf16m1_u16m1(__riscv_vle16_v_bf16m1(data + begin, count));
-  return __riscv_vreinterpret_v_u16m1_bf16m1(__riscv_vslideup_vx_u16m1_tu(zero, low, begin, begin + count));
+  if (begin == 0 || count == 0) return __riscv_vle16_v_bf16m1_tu(__riscv_vreinterpret_v_u16m1_bf16m1(zero), data, vl);
+  const vuint16m1_t low = __riscv_vreinterpret_v_bf16m1_u16m1(__riscv_vle16_v_bf16m1(data + begin, vl));
+  return __riscv_vreinterpret_v_u16m1_bf16m1(__riscv_vslideup_vx_u16m1_tu(zero, low, offset, offset + vl));
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet2Xbf ploaduSegment<Packet2Xbf>(const bfloat16* from, Index begin, Index count) {
   eigen_assert(begin >= 0 && count >= 0 && begin + count <= unpacket_traits<Packet2Xbf>::size);
+  const size_t offset = static_cast<size_t>(begin);
+  const size_t vl = static_cast<size_t>(count);
   const vuint16m2_t zero = __riscv_vmv_v_x_u16m2(0, unpacket_traits<Packet2Xbf>::size);
   const __bf16* data = reinterpret_cast<const __bf16*>(from);
-  if (begin == 0 || count == 0)
-    return __riscv_vle16_v_bf16m2_tu(__riscv_vreinterpret_v_u16m2_bf16m2(zero), data, count);
-  const vuint16m2_t low = __riscv_vreinterpret_v_bf16m2_u16m2(__riscv_vle16_v_bf16m2(data + begin, count));
-  return __riscv_vreinterpret_v_u16m2_bf16m2(__riscv_vslideup_vx_u16m2_tu(zero, low, begin, begin + count));
+  if (begin == 0 || count == 0) return __riscv_vle16_v_bf16m2_tu(__riscv_vreinterpret_v_u16m2_bf16m2(zero), data, vl);
+  const vuint16m2_t low = __riscv_vreinterpret_v_bf16m2_u16m2(__riscv_vle16_v_bf16m2(data + begin, vl));
+  return __riscv_vreinterpret_v_u16m2_bf16m2(__riscv_vslideup_vx_u16m2_tu(zero, low, offset, offset + vl));
 }
 
 }  // namespace internal
