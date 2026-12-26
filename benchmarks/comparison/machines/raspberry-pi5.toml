@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: The Eigen Authors
+# SPDX-License-Identifier: MPL-2.0
+
+# Raspberry Pi 5 Model B (Arm Cortex-A76, 4 cores), Raspberry Pi OS (Debian 12) with a
+# 64-bit userland. Read off the machine on 2026-10-25; every arm below was configured,
+# built and smoke-run there. raspberry-pi5-arm32.toml is the same board in AArch32 state.
+
+id = "raspberry-pi5"
+display_name = "Raspberry Pi 5 (Arm Cortex-A76, 4 cores), Raspberry Pi OS 64-bit"
+cpu_model = "Cortex-A76"
+max_load_avg = 1.0
+default_isa = "aarch64-neon"
+
+notes = """
+Broadcom BCM2712: four Cortex-A76 r4p1 cores at 2.4 GHz with the performance governor,
+each with a 64 KiB L1d and a private 512 KiB L2, sharing a 2 MiB L3; 8 GiB LPDDR4X.
+Armv8.2-A with NEON, fp16 arithmetic and dotprod; no SVE. Active cooler, not throttled
+(vcgencmd get_throttled = 0x0). Kernel with 4 KiB pages. The run is pinned to CPU 3.
+GCC 12.2 (Debian), the compiler's default Armv8-A target, so every kernel is Eigen's
+NEON code.
+"""
+
+[pinning]
+cpu_list = "3"
+
+[isa."aarch64-neon"]
+flags = []
+
+# OpenBLAS 0.3.34 from the release tarball: make TARGET=CORTEXA76 NOFORTRAN=1
+# USE_OPENMP=0 NUM_THREADS=4 with GCC 12.2 (pthread build; with no Fortran compiler
+# installed, LAPACK is OpenBLAS's bundled C translation of reference LAPACK), installed
+# with PREFIX=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64. CORTEXA76 is the
+# target OpenBLAS's own CPU detection selects here.
+[arms.openblas]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=openblas", "-DBLAS_LIBRARIES=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so", "-DLAPACK_LIBRARIES=$HOME/eigen-bench/pi5/openblas-0.3.34-aarch64/lib/libopenblas.so"]
+thread_env = { OPENBLAS_NUM_THREADS = "{threads}" }
+
+# The sequential LP64 library of the official deb installer (GCC build), installed
+# without root with its --install-to option under $HOME/eigen-bench/pi5/armpl.
+[arms.armpl]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=armpl", "-DBLAS_LIBRARIES=$HOME/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so", "-DLAPACK_LIBRARIES=$HOME/eigen-bench/pi5/armpl/armpl_26.07_gcc/lib/libarmpl_lp64.so"]
+thread_env = { ARMPL_NUM_THREADS = "{threads}" }

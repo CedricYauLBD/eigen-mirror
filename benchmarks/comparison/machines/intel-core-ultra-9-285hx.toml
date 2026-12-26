@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: The Eigen Authors
+# SPDX-License-Identifier: MPL-2.0
+
+# Intel Core Ultra 9 285HX (8 performance + 16 efficiency cores, no SMT), bare-metal Ubuntu 26.04.
+# Read off the machine on 2026-12-09; every arm below was configured, built and smoke-run there.
+
+id = "intel-core-ultra-9-285hx"
+display_name = "Intel Core Ultra 9 285HX (8P + 16E cores), Ubuntu 26.04"
+cpu_model = "Intel(R) Core(TM) Ultra 9 285HX"
+max_load_avg = 1.0
+default_isa = "x86-64-avx2"
+
+notes = """
+Hybrid part: CPUs 0-7 are the performance cores (/sys/devices/cpu_core/cpus), CPUs 8-23 the
+efficiency cores; one thread per core. AVX2, FMA and AVX-VNNI; no AVX-512. The performance
+governor is set and turbo is enabled, so clock speed follows load and temperature. The run is
+pinned to performance core 2, away from CPU 0's interrupts. GCC 15.2, whose Ubuntu build
+targets x86-64-v3 by default.
+"""
+
+[pinning]
+cpu_list = "2"
+
+[isa."x86-64"]
+flags = []
+
+[isa."x86-64-avx2"]
+flags = ["-mavx2", "-mfma"]
+
+# Ubuntu 26.04 libopenblas-dev 0.3.32; the result records the run-time library's
+# openblas_get_config() string.
+[arms.openblas]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=openblas"]
+thread_env = { OPENBLAS_NUM_THREADS = "{threads}" }
+
+# oneMKL 2026.2.2 from Intel's apt repository (intel-oneapi-mkl-core-devel-2026.2), sequential
+# LP64. FindBLAS wants MKLROOT in the environment.
+[arms.mkl]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=mkl", "-DCMAKE_LIBRARY_PATH=/opt/intel/oneapi/mkl/2026.2/lib"]
+thread_env = { MKL_NUM_THREADS = "{threads}", MKL_DYNAMIC = "FALSE" }
+
+# Upstream BLIS 2.1 from the release tarball: ./configure -t no auto (single-threaded;
+# auto selects the haswell configuration here), installed under $HOME/eigen-bench/opt/blis-2.1.
+# BLAS only.
+[arms.blis]
+cmake_options = ["-DEIGEN_BENCH_REFERENCE=blis", "-DBLAS_LIBRARIES=$HOME/eigen-bench/opt/blis-2.1/lib/libblis.so"]
+thread_env = { BLIS_NUM_THREADS = "{threads}" }
