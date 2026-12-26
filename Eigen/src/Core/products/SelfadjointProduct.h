@@ -157,9 +157,11 @@ struct selfadjoint_product_selector {
       const Index end = (UpLo & Lower) ? size : j + 1;
       for (Index i = (UpLo & Lower) ? j : 0; i < end; ++i) {
         Scalar sum(0);
+        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
         for (Index k = 0; k < depth; ++k)
-          sum += transposed ? u.coeff(k, i) * numext::conj(u.coeff(k, j)) : u.coeff(i, k) * numext::conj(u.coeff(j, k));
-        mat.coeffRef(i, j) += alpha * sum;
+          sum = sum + (transposed ? u.coeff(k, i) * numext::conj(u.coeff(k, j))
+                                  : u.coeff(i, k) * numext::conj(u.coeff(j, k)));
+        mat.coeffRef(i, j) = mat.coeff(i, j) + alpha * sum;
       }
     }
   }
