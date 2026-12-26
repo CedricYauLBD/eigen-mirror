@@ -14,6 +14,7 @@
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
 #include "CustomComplex.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 bool find_pivot(typename MatrixType::Scalar tol, MatrixType& diffs, Index col = 0) {
@@ -316,6 +317,16 @@ void eigensolver_overflowing_eigenvector(int n) {
   }
 }
 
+// Verifies a * v = v * diag(w).
+struct CheckEigenpairs {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    using ComplexMatrix = Matrix<std::complex<typename MatrixType::RealScalar>, Dynamic, Dynamic>;
+    ComplexMatrix v = dec.eigenvectors(), av = a.template cast<typename ComplexMatrix::Scalar>() * v;
+    solver_torture::verify_close(what, ComplexMatrix(v * dec.eigenvalues().asDiagonal()), av, 10);
+  }
+};
+
 EIGEN_DECLARE_TEST(eigensolver_complex) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -381,4 +392,10 @@ EIGEN_DECLARE_TEST(eigensolver_complex) {
   CALL_SUBTEST_5(complex_eigensolver_large_triangular<float>(5, 125));
 
   TEST_SET_BUT_UNUSED_VARIABLE(s);
+
+  CALL_SUBTEST_8((
+      solver_torture::torture_decomposition<ComplexEigenSolver, MatrixXcd, solver_torture::Square>(CheckEigenpairs())));
+  CALL_SUBTEST_9(
+      (solver_torture::torture_decomposition<ComplexEigenSolver, solver_torture::RowMajorXcf, solver_torture::Square>(
+          CheckEigenpairs())));
 }

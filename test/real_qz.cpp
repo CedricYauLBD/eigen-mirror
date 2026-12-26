@@ -13,6 +13,7 @@
 #include <limits>
 #include <Eigen/Eigenvalues>
 #include "qz_test_helpers.h"
+#include "solver_torture.h"
 
 using RowMajorXf = Matrix<float, Dynamic, Dynamic, RowMajor>;
 using RowMajorXd = Matrix<double, Dynamic, Dynamic, RowMajor>;
@@ -404,6 +405,28 @@ void real_qz_tiny_t_coupling() {
   }
 }
 
+template <typename QZ, typename MatrixType>
+void torture_qz() {
+  for (int n : {1, 7, 40}) {
+    MatrixType b = solver_torture::general_matrix<MatrixType>(n, n);
+    solver_torture::for_each_form(
+        solver_torture::general_matrix<MatrixType>(n, n),
+        [&](const std::string& form, const auto& input, const MatrixType& a) {
+          QZ qz(n);
+          qz.compute(input, b);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixS() * qz.matrixZ()), a);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixT() * qz.matrixZ()), b);
+          qz.compute(b, input);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixT() * qz.matrixZ()), a);
+        });
+  }
+}
+
+#ifdef EIGEN_EXCEPTIONS
+template <typename MatrixType>
+using RealQZWithSecondMatrix = solver_torture::WithSecondMatrix<RealQZ<MatrixType>>;
+#endif
+
 EIGEN_DECLARE_TEST(real_qz) {
   CALL_SUBTEST_2((qz_no_malloc<MatrixXd, RealQZ<MatrixXd>>()));
   CALL_SUBTEST_1((qz_extreme_scaling<MatrixXf, RealQZ<MatrixXf>>()));
@@ -459,4 +482,12 @@ EIGEN_DECLARE_TEST(real_qz) {
   }
 
   TEST_SET_BUT_UNUSED_VARIABLE(s);
+
+  CALL_SUBTEST_8((torture_qz<RealQZ<MatrixXd>, MatrixXd>()));
+  CALL_SUBTEST_9(
+      (torture_qz<RealQZ<Matrix<float, Dynamic, Dynamic, RowMajor>>, Matrix<float, Dynamic, Dynamic, RowMajor>>()));
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_10((solver_torture::torture_exceptions<RealQZWithSecondMatrix, solver_torture::Square>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixS(); }, 25)));
+#endif
 }

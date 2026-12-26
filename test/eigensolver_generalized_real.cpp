@@ -15,6 +15,7 @@
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
 #include "qz_test_helpers.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void generalized_eigensolver_real(const MatrixType& m) {
@@ -360,6 +361,22 @@ void generalized_eigensolver_no_malloc() {
   }
 }
 
+template <typename MatrixType>
+void torture_generalized_eigensolver() {
+  using ComplexMatrix = Matrix<std::complex<typename MatrixType::Scalar>, Dynamic, Dynamic>;
+  for (int n : {1, 7, 40}) {
+    MatrixType b = solver_torture::general_matrix<MatrixType>(n, n);
+    solver_torture::for_each_form(solver_torture::general_matrix<MatrixType>(n, n),
+                                  [&](const std::string& form, const auto& input, const MatrixType& a) {
+                                    GeneralizedEigenSolver<MatrixType> dec(input, b);
+                                    ComplexMatrix v = dec.eigenvectors();
+                                    ComplexMatrix av = a * v * dec.betas().asDiagonal();
+                                    ComplexMatrix bv = b * v * dec.alphas().asDiagonal();
+                                    solver_torture::verify_close(form, av, bv, 10);
+                                  });
+  }
+}
+
 EIGEN_DECLARE_TEST(eigensolver_generalized_real) {
   CALL_SUBTEST_1(generalized_eigensolver_scaled_complex_pairs<MatrixXf>());
   CALL_SUBTEST_1(generalized_eigensolver_scaled_complex_pairs<MatrixXd>());
@@ -381,4 +398,7 @@ EIGEN_DECLARE_TEST(eigensolver_generalized_real) {
     CALL_SUBTEST_5(generalized_eigensolver_assert<MatrixXd>());
     TEST_SET_BUT_UNUSED_VARIABLE(s);
   }
+
+  // No scalar that throws: std::complex<ThrowingScalar> does not compare with a double.
+  CALL_SUBTEST_6(torture_generalized_eigensolver<MatrixXd>());
 }

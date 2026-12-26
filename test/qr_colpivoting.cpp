@@ -14,6 +14,7 @@
 #include <Eigen/SVD>
 #include "solverbase.h"
 #include "fp_control.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void cod() {
@@ -625,6 +626,11 @@ void qr_empty_rhs() {
   VERIFY_IS_EQUAL(empty_dec.transpose().solve(MatrixType(0, 0)).cols(), 0);
 }
 
+template <typename MatrixType>
+using ColPivQR = ColPivHouseholderQR<MatrixType>;
+template <typename MatrixType>
+using CompleteQR = CompleteOrthogonalDecomposition<MatrixType>;
+
 EIGEN_DECLARE_TEST(qr_colpivoting) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(qr<MatrixXf>());
@@ -704,4 +710,12 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_2(qr_threshold_efficiency<MatrixXd>());
   CALL_SUBTEST_1(qr_rank_gap_test<MatrixXf>());
   CALL_SUBTEST_2(qr_rank_gap_test<MatrixXd>());
+
+  CALL_SUBTEST_12((solver_torture::torture_solver<ColPivQR, MatrixXd, solver_torture::AnyShape>()));
+  CALL_SUBTEST_13((solver_torture::torture_solver<ColPivQR, solver_torture::RowMajorXcf, solver_torture::AnyShape>()));
+  CALL_SUBTEST_14((solver_torture::torture_solver_exceptions<ColPivQR, solver_torture::AnyShape>()));
+  CALL_SUBTEST_15((solver_torture::torture_solver<CompleteQR, MatrixXd, solver_torture::AnyShape>()));
+  CALL_SUBTEST_16(
+      (solver_torture::torture_solver<CompleteQR, solver_torture::RowMajorXcf, solver_torture::AnyShape>()));
+  CALL_SUBTEST_17((solver_torture::torture_solver_exceptions<CompleteQR, solver_torture::AnyShape>()));
 }

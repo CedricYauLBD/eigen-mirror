@@ -15,6 +15,7 @@
 #include <Eigen/Cholesky>
 #include <Eigen/QR>
 #include "solverbase.h"
+#include "solver_torture.h"
 
 template <typename MatrixType, template <typename, int> class CholType>
 void test_chol_update(const MatrixType& symm) {
@@ -1288,6 +1289,15 @@ void cholesky_unspecialized_limits() {
   VERIFY_IS_EQUAL(y(0).value, 0.5);
 }
 
+template <typename MatrixType>
+using LowerLLT = LLT<MatrixType, Lower>;
+template <typename MatrixType>
+using UpperLLT = LLT<MatrixType, Upper>;
+template <typename MatrixType>
+using LowerLDLT = LDLT<MatrixType, Lower>;
+template <typename MatrixType>
+using UpperLDLT = LDLT<MatrixType, Upper>;
+
 EIGEN_DECLARE_TEST(cholesky) {
   CALL_SUBTEST_1(cholesky_unspecialized_limits<double>());
   int s = 0;
@@ -1423,4 +1433,17 @@ EIGEN_DECLARE_TEST(cholesky) {
   CALL_SUBTEST_8(llt_inverse_threshold_boundary<float>());
 
   TEST_SET_BUT_UNUSED_VARIABLE(nb_temporaries);
+
+  CALL_SUBTEST_10((solver_torture::torture_solver<LowerLLT, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_10((solver_torture::torture_solver<UpperLLT, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_10((solver_torture::torture_solver<LowerLDLT, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_10((solver_torture::torture_solver<UpperLDLT, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver<LowerLLT, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver<UpperLLT, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver<LowerLDLT, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver<UpperLDLT, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_12((solver_torture::torture_solver_exceptions<LowerLLT, solver_torture::Definite>()));
+  CALL_SUBTEST_12((solver_torture::torture_solver_exceptions<UpperLLT, solver_torture::Definite>()));
+  CALL_SUBTEST_12((solver_torture::torture_solver_exceptions<LowerLDLT, solver_torture::Definite>()));
+  CALL_SUBTEST_12((solver_torture::torture_solver_exceptions<UpperLDLT, solver_torture::Definite>()));
 }
