@@ -238,6 +238,75 @@ struct selfadjoint_products {
   }
 };
 
+// The device solves one coefficient at a time, where the host runs its kernels for Size = 9.
+template <typename Scalar, int Order, int Size = 9>
+struct triangular_solves {
+  EIGEN_DEVICE_FUNC void operator()(int i, const Scalar* in, Scalar* out) const {
+    using namespace Eigen;
+    using Mat = Matrix<Scalar, Size, Size, Order>;
+    using Vec = Matrix<Scalar, Size, 1>;
+    using DynamicMat = Matrix<Scalar, Dynamic, Dynamic, Order>;
+    using DynamicVec = Matrix<Scalar, Dynamic, 1>;
+    Mat a = Map<const Mat>(in + i);
+    a.diagonal().array() += Scalar(Size);
+    const Map<const Mat> b(in + i + 1);
+    const Map<const Vec> x(in + i + 2);
+    const Scalar s = in[i];
+    Map<Mat> r0(out + 512 * i), r1(r0.data() + a.size()), r2(r1.data() + a.size()), r3(r2.data() + a.size());
+    Map<Vec> v0(r3.data() + a.size()), v1(v0.data() + Size), v2(v1.data() + Size);
+
+    r0 = a.template triangularView<Lower>().solve(b);
+    r1 = a.adjoint().template triangularView<Lower>().template solve<OnTheRight>(b);
+    r2 = (s * a).template triangularView<UnitUpper>().solve(b);
+    r3 = b;
+    Map<const DynamicMat>(a.data(), Size, Size)
+        .template triangularView<Upper>()
+        .template solveInPlace<OnTheRight>(Map<DynamicMat>(r3.data(), Size, Size));
+
+    v0 = a.template triangularView<Upper>().solve(x);
+    v1.transpose() = x.transpose();
+    a.template triangularView<UnitLower>().template solveInPlace<OnTheRight>(v1.transpose());
+    v2 = x;
+    Map<const DynamicMat>(a.data(), Size, Size)
+        .template triangularView<Lower>()
+        .solveInPlace(Map<DynamicVec>(v2.data(), Size));
+
+    // A fixed-size vector of up to 8 coefficients is solved by the unrolled solver.
+    Map<Matrix<Scalar, 1, 4>> v3(v2.data() + Size);
+    v3 = x.template head<4>().transpose();
+    a.template topLeftCorner<4, 4>().template triangularView<Upper>().template solveInPlace<OnTheRight>(v3);
+  }
+};
+
+template <typename Scalar, int Order, int Size = 9>
+struct triangular_updates {
+  EIGEN_DEVICE_FUNC void operator()(int i, const Scalar* in, Scalar* out) const {
+    using namespace Eigen;
+    using Mat = Matrix<Scalar, Size, Size, Order>;
+    using Vec = Matrix<Scalar, Size, 1>;
+    using DynamicMat = Matrix<Scalar, Dynamic, Dynamic, Order>;
+    const Map<const Mat> a(in + i), b(in + i + 1);
+    const Map<const Vec> x(in + i + 2);
+    const Scalar s = in[i];
+    Map<Mat> r0(out + 512 * i), r1(r0.data() + a.size()), r2(r1.data() + a.size()), r3(r2.data() + a.size());
+
+    r0.setZero();
+    r0.template selfadjointView<Lower>().rankUpdate(x, s);
+    r0.template selfadjointView<Upper>().rankUpdate(s * b.row(1));
+    r1.setZero();
+    r1.template selfadjointView<Upper>().rankUpdate(a.adjoint(), s);
+    Map<DynamicMat>(r1.data(), Size, Size)
+        .template selfadjointView<Lower>()
+        .rankUpdate(Map<const DynamicMat>(b.data(), Size, Size));
+    r2.setZero();
+    r2.template triangularView<Lower>() = a * b;
+    r2.template triangularView<StrictlyUpper>() += s * a * b.adjoint();
+    r3.setZero();
+    r3.template triangularView<Upper>() = x * b.row(0);
+    r3.template triangularView<Lower>() -= x * (s * x).adjoint();
+  }
+};
+
 struct make_householder_small_tail {
   EIGEN_DEVICE_FUNC void operator()(int i, const float* /*in*/, float* out) const {
     Eigen::Vector3f vector;
@@ -1229,6 +1298,10 @@ EIGEN_DECLARE_TEST(gpu_basic) {
   CALL_SUBTEST((run_and_compare_to_gpu(triangular_products<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
   CALL_SUBTEST((run_and_compare_to_gpu(selfadjoint_products<float, ColMajor>(), nthreads, in, out)));
   CALL_SUBTEST((run_and_compare_to_gpu(selfadjoint_products<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_solves<float, ColMajor>(), nthreads, in, out)));
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_solves<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_updates<float, ColMajor>(), nthreads, in, out)));
+  CALL_SUBTEST((run_and_compare_to_gpu(triangular_updates<std::complex<float>, RowMajor>(), nthreads, cfin, cfout)));
 
   CALL_SUBTEST(run_and_compare_to_gpu(diagonal<Matrix3f, Vector3f>(), nthreads, in, out));
   CALL_SUBTEST(run_and_compare_to_gpu(diagonal<Matrix4f, Vector4f>(), nthreads, in, out));
