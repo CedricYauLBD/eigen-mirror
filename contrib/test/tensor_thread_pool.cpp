@@ -284,12 +284,12 @@ template <typename = void>
 void test_multithread_compound_assignment() {
   Tensor<float, 3> in1(2, 3, 7);
   Tensor<float, 3> in2(2, 3, 7);
-  Tensor<float, 3> out(2, 3, 7);
 
   in1.setRandom();
   in2.setRandom();
 
   PoolDevice pool(internal::random<int>(3, 11), internal::random<int>(3, 11));
+  Tensor<float, 3> out(in1.dimensions());
   out.device(pool.device) = in1;
   out.device(pool.device) += in2 * 3.14f;
 
@@ -1166,7 +1166,8 @@ static void test_multithread_contraction_require_initialization(Index m, Index k
 template <int DataLayout, bool Async>
 static void test_contraction_with_full_queues(Index m, Index k, Index n) {
   using DimPair = typename Tensor<float, 1>::DimensionPair;
-  // Small L2 and L3 caches, so that these shapes pack the sharded operand into thread-local blocks.
+  // Small L2 and L3 caches, so that these shapes pack the sharded operand into thread-local blocks. That path also
+  // needs 32 tasks along the sharded dimension: the generic packets give 31 for a size of 8000 and 52 for 16000.
   const ScopedCacheSizes cache_sizes(256 * 1024, 1024 * 1024);
 
   // Small integers, so that all sums are exact.
@@ -1255,7 +1256,7 @@ static void test_contraction_require_initialization_throws() {
     using LhsScalar = std::remove_pointer_t<decltype(lhs_tag)>;
     using BlockAllocator = internal::TensorContractionBlockMemAllocator<LhsScalar, TrackedScalar>;
     const Index bm = 3, bk = 4, bn = 5;
-    const int block_elements = lhs_constructed * bm * bk + bn * bk;
+    const Index block_elements = lhs_constructed * bm * bk + bn * bk;
     for (int count = 1; count <= block_elements; ++count) {
       LhsScalar* lhs = nullptr;
       TrackedScalar* rhs = nullptr;
@@ -1264,7 +1265,7 @@ static void test_contraction_require_initialization_throws() {
     }
 
     const Index num_lhs = 2, num_rhs = 3, num_slices = 2;
-    const int slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
+    const Index slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
     for (int count = 1; count <= slice_elements; ++count) {
       std::vector<LhsScalar*> lhs_blocks[num_slices];
       std::vector<TrackedScalar*> rhs_blocks[num_slices];
@@ -1492,9 +1493,10 @@ inline std::string make_mt_shuffle_val<std::string>(Index i) {
 }
 
 template <typename T, int N, int DataLayout, bool Async>
-void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims, const array<int, N>& perm) {
+void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims,
+                      const array<int, static_cast<std::size_t>(N)>& perm) {
   DSizes<Index, N> out_dims;
-  for (int i = 0; i < N; ++i) out_dims[i] = dims[perm[i]];
+  for (std::size_t i = 0; i < N; ++i) out_dims[i] = dims[static_cast<std::size_t>(perm[i])];
   Tensor<T, N, DataLayout> in(dims);
   Tensor<T, N, DataLayout> out(out_dims);
   for (Index i = 0; i < in.size(); ++i) in.data()[i] = make_mt_shuffle_val<T>(i);
@@ -1502,20 +1504,19 @@ void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims, const arra
 
   const auto in_strides = internal::strides<DataLayout>(dims);
   const bool rm = (DataLayout == RowMajor);
-  array<Index, N> coords;
-  for (int i = 0; i < N; ++i) coords[i] = 0;
+  array<Index, static_cast<std::size_t>(N)> coords{};
   Index s = 0;
   for (Index o = 0; o < out.size(); ++o) {
     VERIFY_IS_EQUAL(out.data()[o], in.data()[s]);
     if (o + 1 == out.size()) break;
-    for (int k = 0; k < N; ++k) {
-      const int d = rm ? (N - 1 - k) : k;
+    for (std::size_t k = 0; k < N; ++k) {
+      const std::size_t d = rm ? (N - 1 - k) : k;
       if (++coords[d] < out_dims[d]) {
-        s += in_strides[perm[d]];
+        s += in_strides[static_cast<std::size_t>(perm[d])];
         break;
       }
       coords[d] = 0;
-      s -= in_strides[perm[d]] * (out_dims[d] - 1);
+      s -= in_strides[static_cast<std::size_t>(perm[d])] * (out_dims[d] - 1);
     }
   }
 }
@@ -1552,6 +1553,8 @@ void test_multithread_shuffle_fast_path() {
   check_mt_shuffle<float, 2, DataLayout, Async>(pool, DSizes<Index, 2>(3, 262144), array<int, 2>{1, 0});
   check_mt_shuffle<uint8_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 3, 512, 512), array<int, 4>{0, 2, 3, 1});
   check_mt_shuffle<uint16_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(2, 128, 256, 32), array<int, 4>{0, 3, 1, 2});
+  check_mt_shuffle<uint8_t, 2, DataLayout, Async>(pool, DSizes<Index, 2>(1000, 1027), array<int, 2>{1, 0});
+  check_mt_shuffle<uint8_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 511, 513, 4), array<int, 4>{0, 2, 1, 3});
   // Row strips with middle axes, middle-axis splits, and large-word / sub-word splits.
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(256, 256, 8), array<int, 3>{2, 1, 0});
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 128, 256, 4), array<int, 4>{0, 3, 2, 1});
@@ -1586,7 +1589,7 @@ void test_multithread_shuffle_partitioning() {
   auto expect_parallel = [](auto dims, auto perm) {
     constexpr int N = internal::array_size<decltype(perm)>::value;
     DSizes<Index, N> out_dims;
-    for (int i = 0; i < N; ++i) out_dims[i] = dims[perm[i]];
+    for (std::size_t i = 0; i < N; ++i) out_dims[i] = dims[static_cast<std::size_t>(perm[i])];
     Tensor<float, N, RowMajor> in(dims), out(out_dims);
     in.setZero();
     CountingThreadPool pool(8);
@@ -1678,7 +1681,7 @@ void test_multithread_shuffle_partitioning() {
     const DSizes<int, 3> dims(1024, 512, 4);
     std::vector<uint8_t> in(static_cast<size_t>(dims.TotalSize()));
     std::vector<uint8_t> out(static_cast<size_t>(dims.TotalSize()), 0);
-    for (int i = 0; i < static_cast<int>(in.size()); ++i) in[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 17 + 3);
+    for (std::size_t i = 0; i < in.size(); ++i) in[i] = static_cast<uint8_t>(i * 17 + 3);
     internal::TensorTransposeExecutor<uint8_t, 3, int, Eigen::ThreadPoolDevice>::run(
         pool.device, dims, array<int, 3>{0, 2, 1}, RowMajor, in.data(), out.data());
     for (int i = 0; i < 1024; ++i)
@@ -1960,11 +1963,12 @@ void test_contraction_direct_eval_hook() {
 // A kernel that reads its operands through the mappers of the hook computes what the declined contraction does. The
 // hook runs before the evaluator chooses a path, and `path` is the one that this shape takes without it.
 template <int Layout, int LDims, int RDims, int ContractDims>
-void verify_direct_eval_matches_declined(const Eigen::array<Index, LDims>& lhs_dims,
-                                         const Eigen::array<Index, RDims>& rhs_dims,
-                                         const Eigen::array<Tensor<float, 1>::DimensionPair, ContractDims>& dims,
-                                         const Eigen::array<Index, LDims + RDims - 2 * ContractDims>& result_dims,
-                                         DeclinedPath path) {
+void verify_direct_eval_matches_declined(
+    const Eigen::array<Index, static_cast<std::size_t>(LDims)>& lhs_dims,
+    const Eigen::array<Index, static_cast<std::size_t>(RDims)>& rhs_dims,
+    const Eigen::array<Tensor<float, 1>::DimensionPair, static_cast<std::size_t>(ContractDims)>& dims,
+    const Eigen::array<Index, static_cast<std::size_t>(LDims + RDims - 2 * ContractDims)>& result_dims,
+    DeclinedPath path) {
   const ScopedCacheSizes cache_sizes;
   const PoolDevice pool(4);
   Tensor<DirectEvalScalar, LDims, Layout> lhs(lhs_dims);
@@ -2034,19 +2038,19 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_5((test_multithread_contraction_agrees_with_singlethread<RowMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<ColMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<RowMajor, false>()));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16, 700, 8000)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(8000, 700, 16)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16, 700, 8000)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(8000, 700, 16)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16000, 700, 16)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16000, 700, 16)));
 
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<RowMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<RowMajor, true>()));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16, 700, 8000)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(8000, 700, 16)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16, 700, 8000)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(8000, 700, 16)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16000, 700, 16)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16000, 700, 16)));
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<ColMajor>());
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<RowMajor>());
 

@@ -799,7 +799,7 @@ class TriangularViewImpl<MatrixType_, Mode_, Dense> : public TriangularBase<Tria
    * \sa TriangularView::solveInPlace()
    */
   template <int Side, typename Other>
-  inline const internal::triangular_solve_retval<Side, TriangularViewType, Other> solve(
+  EIGEN_DEVICE_FUNC inline const internal::triangular_solve_retval<Side, TriangularViewType, Other> solve(
       const MatrixBase<Other>& other) const;
 
   /** "in-place" version of TriangularView::solve() where the result is written in \a other
@@ -1181,8 +1181,8 @@ struct triangular_assignment_unrolls {
  * functions. \tparam UpLo must be either Lower or Upper \tparam Mode must be either 0, UnitDiag, ZeroDiag, or
  * SelfAdjoint
  */
-template <int UpLo, int Mode, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
-          int Version = Specialized>
+template <unsigned int UpLo, unsigned int Mode, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT,
+          typename Functor, int Version = Specialized>
 class triangular_dense_assignment_kernel
     : public generic_dense_assignment_kernel<DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor, Version> {
  protected:
@@ -1230,7 +1230,7 @@ class triangular_dense_assignment_kernel
   }
 };
 
-template <int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType, typename Functor>
+template <unsigned int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType, typename Functor>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXprType& dst, const SrcXprType& src,
                                                                            const Functor& func) {
   using DstEvaluatorType = evaluator<DstXprType>;
@@ -1258,7 +1258,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXp
     Loop::run(kernel);
 }
 
-template <int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType>
+template <unsigned int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXprType& dst, const SrcXprType& src) {
   call_triangular_assignment_loop<Mode, SetOpposite>(
       dst, src, internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>());
@@ -1380,8 +1380,8 @@ struct triangular_assignment_loop<Kernel, Mode, Dynamic, SetOpposite> {
   // Compile-time outer/inner to row/col mapping. These constant-fold away entirely:
   // ColMajor: row(outer,i) -> i, col(outer,i) -> outer
   // RowMajor: row(outer,i) -> outer, col(outer,i) -> i
-  static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
-  static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
+  EIGEN_DEVICE_FUNC static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
+  EIGEN_DEVICE_FUNC static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
 
   // Iterates in outer/inner order matching the storage layout for cache friendliness.
   // Unlike the old code (which always iterated outer=col, inner=row), this gives
@@ -1437,7 +1437,8 @@ namespace internal {
 template <bool UseTriangularAssignmentLoop>
 struct triangular_product_assignment_dispatcher {
   template <typename DstXprType, typename SrcXprType, typename Functor, typename Scalar>
-  static void run(DstXprType& dst, const SrcXprType& src, const Functor&, const Scalar& alpha, bool beta) {
+  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src, const Functor&, const Scalar& alpha,
+                                    bool beta) {
     if (!beta) {
       Index dstRows = src.rows();
       Index dstCols = src.cols();
@@ -1505,8 +1506,8 @@ template <typename DstXprType, typename Lhs, typename Rhs, typename Scalar>
 struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
                   internal::assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>, Dense2Triangular> {
   using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::assign_op<Scalar, typename SrcXprType::Scalar>& func) {
+  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
+                                    const internal::assign_op<Scalar, typename SrcXprType::Scalar>& func) {
     enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
     triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(1), false);
   }
@@ -1518,8 +1519,8 @@ struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
                   internal::add_assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
                   Dense2Triangular> {
   using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::add_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
+  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
+                                    const internal::add_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
     enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
     triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(1), true);
   }
@@ -1531,8 +1532,8 @@ struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
                   internal::sub_assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
                   Dense2Triangular> {
   using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::sub_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
+  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
+                                    const internal::sub_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
     enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
     triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(-1), true);
   }
