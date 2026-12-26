@@ -601,7 +601,7 @@ struct ldlt_inplace<Lower> {
     // - Skipping changes A(i, j) by at most r sqrt(a_ii a_jj) if A is semidefinite.
     // - Not skipping gives L entries of up to about 1 / r, and so an error of about eps / r in the next update.
     const RealScalar eps = NumTraits<RealScalar>::epsilon();
-    const RealScalar max_residue = numext::mini(RealScalar(size + 64) * eps, numext::sqrt(eps));
+    const RealScalar max_residue = numext::mini<RealScalar>(RealScalar(size + 64) * eps, numext::sqrt(eps));
     const RealScalar sqrt_sigma = numext::sqrt(numext::abs(sigma));
     // All pivots in [pivots_end, j) are zero.
     Index pivots_end = 0;
