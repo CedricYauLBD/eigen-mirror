@@ -366,6 +366,7 @@ template <typename InputType>
 RealSchur<MatrixType>& RealSchur<MatrixType>::compute(const EigenBase<InputType>& matrix, bool computeU) {
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
   const Index size = matrix.rows();
+  m_isInitialized = false;
   if (usePaddedWorkspace(size)) {
     WorkspaceMatrix storage(size + (MatrixType::IsRowMajor ? 0 : 1), size + (MatrixType::IsRowMajor ? 1 : 0));
     auto matT = storage.topLeftCorner(size, size);
@@ -425,11 +426,14 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeInPlace(TMatrix& matT, bool
   // Step 2. Reduce to real Schur form
   computeFromHessenbergInPlace(matT, computeU);
 
+  // The decomposition is that of the scaled matrix until T is scaled back.
+  m_isInitialized = false;
   // Keep aliasing explicit for the compiler on the in-place path.
   if (internal::is_same_dense(m_matT, matT))
     internal::safe_scaling<Scalar>::unscale_in_place(matT, maxCoeff, factors);
   else
     internal::safe_scaling<Scalar>::unscale_to(m_matT, matT, maxCoeff, factors);
+  m_isInitialized = true;
 
   return *this;
 }
@@ -438,6 +442,7 @@ template <typename HessMatrixType, typename OrthMatrixType>
 RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenberg(const HessMatrixType& matrixH,
                                                                     const OrthMatrixType& matrixQ, bool computeU) {
   const Index size = matrixH.rows();
+  m_isInitialized = false;
   m_workspaceVector.resize(size);
   if (usePaddedWorkspace(size)) {
     WorkspaceMatrix storage(size + (MatrixType::IsRowMajor ? 0 : 1), size + (MatrixType::IsRowMajor ? 1 : 0));
@@ -445,7 +450,9 @@ RealSchur<MatrixType>& RealSchur<MatrixType>::computeFromHessenberg(const HessMa
     matT = matrixH;
     if (computeU && !internal::is_same_dense(m_matU, matrixQ)) m_matU = matrixQ;
     computeFromHessenbergInPlace(matT, computeU);
+    m_isInitialized = false;
     m_matT = matT;
+    m_isInitialized = true;
   } else {
     if (!internal::is_same_dense(m_matT, matrixH)) m_matT = matrixH;
     if (computeU && !internal::is_same_dense(m_matU, matrixQ)) m_matU = matrixQ;

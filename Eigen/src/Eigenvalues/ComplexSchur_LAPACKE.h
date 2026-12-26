@@ -49,6 +49,7 @@ namespace Eigen {
   ComplexSchur<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >::compute(const EigenBase<InputType>& matrix,         \
                                                                        bool computeU) {                            \
     eigen_assert(matrix.cols() == matrix.rows());                                                                  \
+    m_isInitialized = false;                                                                                       \
                                                                                                                    \
     m_matUisUptodate = false;                                                                                      \
     if (matrix.cols() == 0) {                                                                                      \

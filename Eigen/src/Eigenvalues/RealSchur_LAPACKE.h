@@ -48,6 +48,7 @@ namespace Eigen {
   RealSchur<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >::compute(const EigenBase<InputType>& matrix,              \
                                                                     bool computeU) {                                 \
     eigen_assert(matrix.cols() == matrix.rows());                                                                    \
+    m_isInitialized = false;                                                                                         \
                                                                                                                      \
     lapack_int n = internal::convert_index<lapack_int>(matrix.cols()), sdim, info;                                   \
     if (n == 0) {                                                                                                    \

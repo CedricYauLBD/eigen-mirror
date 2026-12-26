@@ -419,6 +419,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputT
   check_template_parameters();
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
+  m_isInitialized = false;
   // Reduce to real Schur form.
   m_realSchur.compute(matrix.derived(), computeEigenvectors);
   return computeFromSchur(computeEigenvectors);

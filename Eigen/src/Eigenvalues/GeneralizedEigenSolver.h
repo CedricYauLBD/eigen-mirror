@@ -383,6 +383,7 @@ GeneralizedEigenSolver<MatrixType>& GeneralizedEigenSolver<MatrixType>::compute(
                                                                                 bool computeEigenvectors) {
   EIGEN_INTERNAL_ASSERT_SQUARE(A);
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE(A, B);
+  m_isInitialized = false;
   // Reduce to generalized real Schur form:
   // A = Q S Z and B = Q T Z
   m_realQZ.compute(A.derived(), B.derived(), computeEigenvectors);

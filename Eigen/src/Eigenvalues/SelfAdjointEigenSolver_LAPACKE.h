@@ -48,6 +48,7 @@ namespace Eigen {
   SelfAdjointEigenSolver<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >::compute(const EigenBase<InputType>& matrix, \
                                                                                  int options) {                      \
     eigen_assert(matrix.cols() == matrix.rows());                                                                    \
+    m_isInitialized = false;                                                                                         \
     eigen_assert((options & ~(EigVecMask | GenEigMask)) == 0 && (options & EigVecMask) != EigVecMask &&              \
                  "invalid option parameter");                                                                        \
     bool computeEigenvectors = (options & ComputeEigenvectors) == ComputeEigenvectors;                               \

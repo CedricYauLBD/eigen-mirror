@@ -12,6 +12,7 @@
 #include "main.h"
 #include "fp_control.h"
 #include <Eigen/Eigenvalues>
+#include "solver_torture.h"
 
 template <typename Scalar, int Size>
 void hessenberg(int size = Size) {
@@ -122,6 +123,15 @@ void hessenberg_1x1() {
   VERIFY_IS_EQUAL(MatrixXd(hess.matrixH()), A);
 }
 
+// Verifies a = q * form * q^*.
+struct CheckSimilarity {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    MatrixType q = dec.matrixQ(), form = dec.matrixH();
+    solver_torture::verify_close(what, MatrixType(q * form * q.adjoint()), a);
+  }
+};
+
 EIGEN_DECLARE_TEST(hessenberg) {
   CALL_SUBTEST_1((hessenberg<std::complex<double>, 1>()));
   CALL_SUBTEST_2((hessenberg<std::complex<double>, 2>()));
@@ -141,4 +151,11 @@ EIGEN_DECLARE_TEST(hessenberg) {
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<float>>());
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<double>>());
   CALL_SUBTEST_6(hessenberg_1x1());
+
+  CALL_SUBTEST_9((solver_torture::torture_decomposition<HessenbergDecomposition, MatrixXd, solver_torture::Square>(
+      CheckSimilarity())));
+  CALL_SUBTEST_10((solver_torture::torture_decomposition<HessenbergDecomposition, solver_torture::RowMajorXcf,
+                                                         solver_torture::Square>(CheckSimilarity())));
+  CALL_SUBTEST_11((solver_torture::torture_exceptions<HessenbergDecomposition, solver_torture::Square>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixQ(); })));
 }

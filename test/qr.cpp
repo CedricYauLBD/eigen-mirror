@@ -11,6 +11,7 @@
 #include "main.h"
 #include <Eigen/QR>
 #include "solverbase.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void qr(const MatrixType& m) {
@@ -201,6 +202,9 @@ void qr_verify_assert() {
   VERIFY_RAISES_ASSERT(qr.signDeterminant())
 }
 
+template <typename MatrixType>
+using TorturedQR = HouseholderQR<MatrixType>;
+
 EIGEN_DECLARE_TEST(qr) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(
@@ -233,4 +237,9 @@ EIGEN_DECLARE_TEST(qr) {
   CALL_SUBTEST_13(qr_blocking_shapes<0>());
   CALL_SUBTEST_13(qr_narrow_trailing_block<double>());
   CALL_SUBTEST_13(qr_narrow_trailing_block<std::complex<float>>());
+
+  CALL_SUBTEST_14((solver_torture::torture_solver<TorturedQR, MatrixXd, solver_torture::AnyShape>()));
+  CALL_SUBTEST_15(
+      (solver_torture::torture_solver<TorturedQR, solver_torture::RowMajorXcf, solver_torture::AnyShape>()));
+  CALL_SUBTEST_16((solver_torture::torture_solver_exceptions<TorturedQR, solver_torture::AnyShape>()));
 }

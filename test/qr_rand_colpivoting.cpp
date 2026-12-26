@@ -11,6 +11,7 @@
 #include <Eigen/QR>
 #include <Eigen/SVD>
 #include "solverbase.h"
+#include "solver_torture.h"
 
 // Use a small fixed block size in the tests so the blocked path actually
 // triggers on the modest matrix sizes the unit tests exercise. The sketch seed
@@ -651,6 +652,11 @@ void rqr_literature_matrices() {
   }
 }
 
+template <typename MatrixType>
+using RandColPivQR = RandColPivHouseholderQR<MatrixType>;
+template <typename MatrixType>
+using RandCompleteQR = RandCompleteOrthogonalDecomposition<MatrixType>;
+
 EIGEN_DECLARE_TEST(qr_rand_colpivoting) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(rqr<MatrixXf>());
@@ -726,4 +732,13 @@ EIGEN_DECLARE_TEST(qr_rand_colpivoting) {
   CALL_SUBTEST_3(rqr_sv_decay_classes<MatrixXcd>());
 
   CALL_SUBTEST_2(rqr_literature_matrices<MatrixXd>());
+
+  // Not in place: a Ref with an inner stride is not supported. Not with a scalar that throws: std::normal_distribution,
+  // which draws the sketch, takes only built-in types.
+  CALL_SUBTEST_12((solver_torture::torture_solver<RandColPivQR, MatrixXd, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_13(
+      (solver_torture::torture_solver<RandColPivQR, solver_torture::RowMajorXcf, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_14((solver_torture::torture_solver<RandCompleteQR, MatrixXd, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_15(
+      (solver_torture::torture_solver<RandCompleteQR, solver_torture::RowMajorXcf, solver_torture::AnyShape, false>()));
 }

@@ -125,6 +125,7 @@ class CompleteOrthogonalDecompositionImpl
 
   template <typename InputType>
   CompleteOrthogonalDecompositionImpl& compute(const EigenBase<InputType>& matrix) {
+    m_isInitialized = false;
     m_cpqr.compute(matrix);
     computeInPlace();
     return *this;
@@ -138,7 +139,7 @@ class CompleteOrthogonalDecompositionImpl
   typename MatrixType::Scalar signDeterminant() const;
 
   inline Index rank() const {
-    eigen_assert(m_cpqr.m_isInitialized && "Decomposition is not initialized.");
+    eigen_assert(m_isInitialized && "Decomposition is not initialized.");
     return m_rank;
   }
   inline Index dimensionOfKernel() const { return cols() - rank(); }
@@ -173,13 +174,13 @@ class CompleteOrthogonalDecompositionImpl
   inline RealScalar maxPivot() const { return m_cpqr.maxPivot(); }
 
   ComputationInfo info() const {
-    eigen_assert(m_cpqr.m_isInitialized && "Decomposition is not initialized.");
+    eigen_assert(m_isInitialized && "Decomposition is not initialized.");
     return Success;
   }
 
   /** \internal Asserts that compute() has been called. */
   void check_initialized() const {
-    eigen_assert(m_cpqr.m_isInitialized && "CompleteOrthogonalDecomposition is not initialized.");
+    eigen_assert(m_isInitialized && "CompleteOrthogonalDecomposition is not initialized.");
   }
 
 #ifndef EIGEN_PARSED_BY_DOXYGEN
@@ -195,7 +196,7 @@ class CompleteOrthogonalDecompositionImpl
 
   template <bool Transpose_, typename Rhs>
   void _check_solve_assertion(const Rhs& b) const {
-    eigen_assert(m_cpqr.m_isInitialized && "CompleteOrthogonalDecomposition is not initialized.");
+    eigen_assert(m_isInitialized && "CompleteOrthogonalDecomposition is not initialized.");
     EIGEN_INTERNAL_ASSERT_SOLVER_RHS_MSG(
         *this, b, Transpose_,
         "CompleteOrthogonalDecomposition::solve(): invalid number of rows of the right hand side matrix b");
@@ -214,6 +215,8 @@ class CompleteOrthogonalDecompositionImpl
   RowVectorType m_temp;
   // The rank for which Z was built by compute(). A threshold set later does not change it.
   Index m_rank = 0;
+  // Whether compute() has built Z as well.
+  bool m_isInitialized = false;
 };
 
 template <typename MatrixType, typename PermutationIndex, template <typename, typename> class RankRevealingQR_>
@@ -247,6 +250,8 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
   const Index rank = m_rank = m_cpqr.rank();
   const Index cols = m_cpqr.cols();
   const Index rows = m_cpqr.rows();
+  // Reducing R below leaves m_cpqr without a valid QR decomposition until Z is complete.
+  m_cpqr.m_isInitialized = false;
   m_zCoeffs.resize((std::min)(rows, cols));
   m_temp.resize(cols);
 
@@ -286,6 +291,8 @@ void CompleteOrthogonalDecompositionImpl<MatrixType, PermutationIndex, RankRevea
       }
     }
   }
+  m_cpqr.m_isInitialized = true;
+  m_isInitialized = true;
 }
 
 template <typename MatrixType, typename PermutationIndex, template <typename, typename> class RankRevealingQR_>

@@ -23,6 +23,7 @@
 #define SVD_FOR_MIN_NORM(M) JacobiSVD<M, ColPivHouseholderQRPreconditioner>
 #define SVD_STATIC_OPTIONS(M, O) JacobiSVD<M, O>
 #include "svd_common.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void jacobisvd_method() {
@@ -546,6 +547,9 @@ void jacobisvd_failed_reallocation() {
 #endif
 }
 
+template <typename MatrixType>
+using ThinJacobiSVD = JacobiSVD<MatrixType, ComputeThinU | ComputeThinV>;
+
 EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_60((svd_normal_equation_roundoff<float, ColMajor>()));
   CALL_SUBTEST_60((svd_normal_equation_roundoff<double, RowMajor>()));
@@ -713,4 +717,10 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_59((svd_triangular_matrix<Matrix<double, 10, 10>>()));
 
   msvc_workaround<>();
+
+  CALL_SUBTEST_76((solver_torture::torture_solver<ThinJacobiSVD, MatrixXd, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_77(
+      (solver_torture::torture_solver<ThinJacobiSVD, solver_torture::RowMajorXcf, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_78((solver_torture::torture_exceptions<ThinJacobiSVD, solver_torture::AnyShape>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixU(); }, 25)));
 }

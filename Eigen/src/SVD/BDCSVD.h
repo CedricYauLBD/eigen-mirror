@@ -449,7 +449,6 @@ BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd
   } else {
     smallSvd.compute(matrix);
   }
-  m_isInitialized = true;
   m_info = smallSvd.info();
   // JacobiSVD zeroes the values and the count for an invalid input, which must not leave stale ones here.
   m_singularValues = smallSvd.singularValues();
@@ -458,6 +457,7 @@ BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::compute_with_small_svd
     if (computeU() && !lendU) m_matrixU = smallSvd.matrixU();
     if (computeV() && !lendV) m_matrixV = smallSvd.matrixV();
   }
+  m_isInitialized = true;
   return *this;
 }
 
@@ -641,7 +641,6 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
                                                    factors);
     }
     smallSvd.compute(B);
-    m_isInitialized = true;
     m_info = smallSvd.info();
     if (m_info == Success || m_info == NoConvergence) {
       internal::safe_scaling<RealScalar>::unscale_to(m_singularValues, smallSvd.singularValues(), maxCoeff, factors);
@@ -650,6 +649,7 @@ EIGEN_DONT_INLINE BDCSVD<MatrixType, Options>& BDCSVD<MatrixType, Options>::comp
       if (computeU()) m_matrixU = smallSvd.matrixU();
       if (computeV()) m_matrixV = smallSvd.matrixV();
     }
+    m_isInitialized = true;
     return *this;
   }
 

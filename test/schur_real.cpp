@@ -12,6 +12,7 @@
 #include "fp_control.h"
 #include <limits>
 #include <Eigen/Eigenvalues>
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void verifyIsQuasiTriangular(const MatrixType& T) {
@@ -531,6 +532,15 @@ void schur_empty_hessenberg() {
   }
 }
 
+// Verifies a = q * form * q^*.
+struct CheckSimilarity {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    MatrixType q = dec.matrixU(), form = dec.matrixT();
+    solver_torture::verify_close(what, MatrixType(q * form * q.adjoint()), a);
+  }
+};
+
 EIGEN_DECLARE_TEST(schur_real) {
   // RealSchur keeps these blocks (|c| > eps*(|a|+|d|)), but tr^2 and 4*det round to the same value.
   Matrix2f small_imaginary_float;
@@ -578,4 +588,11 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_19(schur_reorder_rejected<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
+
+  CALL_SUBTEST_21(
+      (solver_torture::torture_decomposition<RealSchur, MatrixXd, solver_torture::Square>(CheckSimilarity())));
+  CALL_SUBTEST_22((solver_torture::torture_decomposition<RealSchur, Matrix<float, Dynamic, Dynamic, RowMajor>,
+                                                         solver_torture::Square>(CheckSimilarity())));
+  CALL_SUBTEST_23((solver_torture::torture_exceptions<RealSchur, solver_torture::Square>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixT(); }, 25)));
 }

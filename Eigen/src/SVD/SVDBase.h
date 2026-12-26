@@ -434,13 +434,13 @@ bool SVDBase<Derived>::allocate(Index rows, Index cols, unsigned int computation
 
   // Reset the status on every call: a recompute of the same shape must not keep the InvalidInput of a previous one.
   m_info = Success;
+  m_isInitialized = false;
   if (m_isAllocated && rows == m_rows.value() && cols == m_cols.value() && computationOptions == m_computationOptions) {
     return true;
   }
 
   m_rows.setValue(rows);
   m_cols.setValue(cols);
-  m_isInitialized = false;
   // Set by the derived allocate() once its workspace is sized, so that a retry after a throwing allocation does not
   // take the early return above with the workspace of the previous shape.
   m_isAllocated = false;

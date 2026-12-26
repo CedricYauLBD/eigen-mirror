@@ -12,6 +12,7 @@
 #include "main.h"
 #include <Eigen/QR>
 #include "solverbase.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void qr() {
@@ -206,6 +207,9 @@ void qr_tall_narrow_index() {
   VERIFY_IS_APPROX(m.adjoint() * x, c);
 }
 
+template <typename MatrixType>
+using FullPivQR = FullPivHouseholderQR<MatrixType>;
+
 EIGEN_DECLARE_TEST(qr_fullpivoting) {
   for (int i = 0; i < 1; i++) {
     CALL_SUBTEST_5(qr<Matrix3f>());
@@ -252,4 +256,8 @@ EIGEN_DECLARE_TEST(qr_fullpivoting) {
   CALL_SUBTEST_9(qr_matrixq_in_expression<MatrixXcd>(7, 4));
   CALL_SUBTEST_10(qr_tall_narrow_index<signed char>());
   CALL_SUBTEST_10(qr_tall_narrow_index<unsigned char>());
+
+  CALL_SUBTEST_11((solver_torture::torture_solver<FullPivQR, MatrixXd, solver_torture::AnyShape>()));
+  CALL_SUBTEST_12((solver_torture::torture_solver<FullPivQR, solver_torture::RowMajorXcf, solver_torture::AnyShape>()));
+  CALL_SUBTEST_13((solver_torture::torture_solver_exceptions<FullPivQR, solver_torture::AnyShape>()));
 }

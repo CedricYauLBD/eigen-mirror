@@ -13,6 +13,7 @@
 
 #include <Eigen/Eigenvalues>
 #include "qz_test_helpers.h"
+#include "solver_torture.h"
 
 using RowMajorXcf = Matrix<std::complex<float>, Dynamic, Dynamic, RowMajor>;
 using RowMajorXcd = Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>;
@@ -439,6 +440,23 @@ void complex_qz_no_malloc_resized() {
   VERIFY_IS_APPROX(resized.matrixT(), reference.matrixT());
 }
 
+template <typename QZ, typename MatrixType>
+void torture_qz() {
+  for (int n : {1, 7, 40}) {
+    MatrixType b = solver_torture::general_matrix<MatrixType>(n, n);
+    solver_torture::for_each_form(
+        solver_torture::general_matrix<MatrixType>(n, n),
+        [&](const std::string& form, const auto& input, const MatrixType& a) {
+          QZ qz(n);
+          qz.compute(input, b);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixS() * qz.matrixZ()), a);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixT() * qz.matrixZ()), b);
+          qz.compute(b, input);
+          solver_torture::verify_close(form, MatrixType(qz.matrixQ() * qz.matrixT() * qz.matrixZ()), a);
+        });
+  }
+}
+
 EIGEN_DECLARE_TEST(complex_qz) {
   CALL_SUBTEST_3((qz_no_malloc<MatrixXcf, ComplexQZ<MatrixXcf>>()));
   CALL_SUBTEST_3((complex_qz_no_malloc_resized<MatrixXcf>()));
@@ -520,4 +538,7 @@ EIGEN_DECLARE_TEST(complex_qz) {
     CALL_SUBTEST_6((complex_qz(Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>(A_double),
                                Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>(B_double))));
   }
+
+  CALL_SUBTEST_11((torture_qz<ComplexQZ<MatrixXcd>, MatrixXcd>()));
+  CALL_SUBTEST_12((torture_qz<ComplexQZ<solver_torture::RowMajorXcf>, solver_torture::RowMajorXcf>()));
 }

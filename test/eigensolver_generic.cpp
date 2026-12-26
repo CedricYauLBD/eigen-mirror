@@ -13,6 +13,7 @@
 #include "fp_control.h"
 #include <limits>
 #include <Eigen/Eigenvalues>
+#include "solver_torture.h"
 
 template <typename EigType, typename MatType>
 void check_eigensolver_for_given_mat(const EigType& eig, const MatType& a) {
@@ -417,6 +418,16 @@ void eigenvalues_of_failed_decomposition() {
   VERIFY(!(numext::isfinite)(big.operatorNorm()));
 }
 
+// Verifies a * v = v * diag(w).
+struct CheckEigenpairs {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    using ComplexMatrix = Matrix<std::complex<typename MatrixType::RealScalar>, Dynamic, Dynamic>;
+    ComplexMatrix v = dec.eigenvectors(), av = a.template cast<typename ComplexMatrix::Scalar>() * v;
+    solver_torture::verify_close(what, ComplexMatrix(v * dec.eigenvalues().asDiagonal()), av, 10);
+  }
+};
+
 EIGEN_DECLARE_TEST(eigensolver_generic) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -475,4 +486,11 @@ EIGEN_DECLARE_TEST(eigensolver_generic) {
   CALL_SUBTEST_5(eigensolver_tiny_imaginary_pair<double>());
 
   TEST_SET_BUT_UNUSED_VARIABLE(s);
+
+  CALL_SUBTEST_8(
+      (solver_torture::torture_decomposition<EigenSolver, MatrixXd, solver_torture::Square>(CheckEigenpairs())));
+  CALL_SUBTEST_9((solver_torture::torture_decomposition<EigenSolver, Matrix<float, Dynamic, Dynamic, RowMajor>,
+                                                        solver_torture::Square>(CheckEigenpairs())));
+  CALL_SUBTEST_10((solver_torture::torture_exceptions<EigenSolver, solver_torture::Square>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.pseudoEigenvectors(); }, 25)));
 }

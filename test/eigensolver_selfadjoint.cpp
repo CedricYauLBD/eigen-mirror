@@ -21,6 +21,7 @@
 #include <Eigen/Eigenvalues>
 #include <Eigen/SparseCore>
 #include <contrib/Eigen/MatrixFunctions>
+#include "solver_torture.h"
 
 template <typename Scalar>
 struct selfadjoint_eigensolver_test_rescale {
@@ -1896,6 +1897,43 @@ void tridiagonalization_1x1() {
   VERIFY_IS_EQUAL(fixed.diagonal()(0), 3.0);
 }
 
+// Verifies a = q * form * q^*.
+struct CheckTridiagonalization {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    MatrixType q = dec.matrixQ(), form = dec.matrixT().template cast<typename MatrixType::Scalar>();
+    solver_torture::verify_close(what, MatrixType(q * form * q.adjoint()), a);
+  }
+};
+
+struct CheckSelfAdjointEigen {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    MatrixType q = dec.eigenvectors(),
+               form = dec.eigenvalues().template cast<typename MatrixType::Scalar>().asDiagonal();
+    solver_torture::verify_close(what, MatrixType(q * form * q.adjoint()), a);
+  }
+};
+
+template <typename MatrixType>
+void torture_generalized_selfadjoint() {
+  for (int n : {1, 7, 40}) {
+    MatrixType b = solver_torture::definite_matrix<MatrixType>(n);
+    solver_torture::for_each_form(
+        solver_torture::definite_matrix<MatrixType>(n),
+        [&](const std::string& form, const auto& input, const MatrixType& a) {
+          GeneralizedSelfAdjointEigenSolver<MatrixType> dec(input, b);
+          MatrixType v = dec.eigenvectors();
+          solver_torture::verify_close(form, MatrixType(b * v * dec.eigenvalues().asDiagonal()), MatrixType(a * v), 10);
+        });
+  }
+}
+
+#ifdef EIGEN_EXCEPTIONS
+template <typename MatrixType>
+using GeneralizedWithSecondMatrix = solver_torture::WithSecondMatrix<GeneralizedSelfAdjointEigenSolver<MatrixType>>;
+#endif
+
 EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_iterative_scaling_rounding<>());
   CALL_SUBTEST_20((selfadjoint_overflowing_modulus<MatrixXcf>(6)));
@@ -2063,4 +2101,24 @@ EIGEN_DECLARE_TEST(eigensolver_selfadjoint) {
   CALL_SUBTEST_8(Tridiagonalization<MatrixXf> tmp2(s));
 
   TEST_SET_BUT_UNUSED_VARIABLE(s);
+
+  CALL_SUBTEST_24((solver_torture::torture_decomposition<Tridiagonalization, MatrixXd, solver_torture::Definite>(
+      CheckTridiagonalization())));
+  CALL_SUBTEST_24((solver_torture::torture_decomposition<SelfAdjointEigenSolver, MatrixXd, solver_torture::Definite>(
+      CheckSelfAdjointEigen())));
+  CALL_SUBTEST_27((torture_generalized_selfadjoint<MatrixXd>()));
+  CALL_SUBTEST_25(
+      (solver_torture::torture_decomposition<Tridiagonalization, solver_torture::RowMajorXcf, solver_torture::Definite>(
+          CheckTridiagonalization())));
+  CALL_SUBTEST_25((solver_torture::torture_decomposition<SelfAdjointEigenSolver, solver_torture::RowMajorXcf,
+                                                         solver_torture::Definite>(CheckSelfAdjointEigen())));
+  CALL_SUBTEST_28((torture_generalized_selfadjoint<solver_torture::RowMajorXcf>()));
+#ifdef EIGEN_EXCEPTIONS
+  CALL_SUBTEST_26((solver_torture::torture_exceptions<Tridiagonalization, solver_torture::Definite>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixQ(); })));
+  CALL_SUBTEST_26((solver_torture::torture_exceptions<SelfAdjointEigenSolver, solver_torture::Definite>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.eigenvectors(); })));
+  CALL_SUBTEST_26((solver_torture::torture_exceptions<GeneralizedWithSecondMatrix, solver_torture::Definite>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.eigenvectors(); })));
+#endif
 }

@@ -381,6 +381,7 @@ typename ComplexSchur<MatrixType>::ComplexScalar ComplexSchur<MatrixType>::compu
 template <typename MatrixType>
 template <typename InputType>
 ComplexSchur<MatrixType>& ComplexSchur<MatrixType>::compute(const EigenBase<InputType>& matrix, bool computeU) {
+  m_isInitialized = false;
   m_matUisUptodate = false;
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
@@ -405,8 +406,11 @@ ComplexSchur<MatrixType>& ComplexSchur<MatrixType>::compute(const EigenBase<Inpu
   const internal::safe_scaling_factors<RealScalar> factors = internal::safe_scaling<RealScalar>::with_scaled(
       matrix.derived(), maxCoeff, [&](const auto& scaled) { m_hess.run(*this, scaled, computeU); });
   computeFromHessenberg(m_matT, m_matU, computeU);
+  // The decomposition is that of the scaled matrix until T is scaled back.
+  m_isInitialized = false;
   // m_matU is unitary either way; only the triangular factor carries the scale.
   internal::safe_scaling<RealScalar>::unscale_in_place(m_matT, maxCoeff, factors);
+  m_isInitialized = true;
   return *this;
 }
 
@@ -429,7 +433,10 @@ ComplexSchur<MatrixType>& ComplexSchur<MatrixType>::computeInPlace(bool computeU
       internal::safe_scaling<RealScalar>::scale_in_place(m_matT, maxCoeff);
   m_hess.runInPlace(*this, computeU);
   computeFromHessenberg(m_matT, m_matU, computeU);
+  // The decomposition is that of the scaled matrix until T is scaled back.
+  m_isInitialized = false;
   internal::safe_scaling<RealScalar>::unscale_in_place(m_matT, maxCoeff, factors);
+  m_isInitialized = true;
   return *this;
 }
 
@@ -438,6 +445,7 @@ template <typename HessMatrixType, typename OrthMatrixType>
 ComplexSchur<MatrixType>& ComplexSchur<MatrixType>::computeFromHessenberg(const HessMatrixType& matrixH,
                                                                           const OrthMatrixType& matrixQ,
                                                                           bool computeU) {
+  m_isInitialized = false;
   if (!internal::is_same_dense(m_matT, matrixH)) m_matT = matrixH;
   if (computeU && !internal::is_same_dense(m_matU, matrixQ)) m_matU = matrixQ;
   reduceToTriangularForm(computeU);
