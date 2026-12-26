@@ -20,7 +20,10 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -69,6 +72,37 @@ static void test_parallel_for() {
       });
       for (auto& v : visits) VERIFY_IS_EQUAL(v.load(), 1);
     });
+  }
+}
+
+// The last block must end at n even if a whole block would end above the largest Index.
+static void test_parallel_for_largest_range() {
+  Index n = (std::numeric_limits<Index>::max)();
+  Eigen::ThreadPool pool(2);
+  const ThreadPoolDevice device(&pool, 2);
+  for (bool async : {false, true}) {
+    std::mutex mutex;
+    std::vector<std::pair<Index, Index>> blocks;
+    auto record = [&](Index first, Index last) {
+      std::lock_guard<std::mutex> lock(mutex);
+      blocks.emplace_back(first, last);
+    };
+    if (async) {
+      Eigen::Notification done;
+      device.parallelForAsync(n, Eigen::TensorOpCost(0, 0, 1), record, [&]() { done.Notify(); });
+      done.Wait();
+    } else {
+      device.parallelFor(n, Eigen::TensorOpCost(0, 0, 1), record);
+    }
+    std::sort(blocks.begin(), blocks.end());
+    VERIFY(blocks.size() > 1);
+    Index end = 0;
+    for (const auto& block : blocks) {
+      VERIFY_IS_EQUAL(block.first, end);
+      VERIFY(block.second > block.first);
+      end = block.second;
+    }
+    VERIFY_IS_EQUAL(end, n);
   }
 }
 
@@ -340,8 +374,65 @@ static void test_contraction_uses_pool() {
   for (Index i = 0; i < c.size(); ++i) VERIFY_IS_EQUAL(c.data()[i], 600.0f);
 }
 
+// The runtime of Clang's TSan defines operator new itself, so that the program cannot.
+#if defined(EIGEN_EXCEPTIONS) && !defined(__SANITIZE_THREAD__) && !__has_feature(thread_sanitizer)
+#define EIGEN_TEST_ALLOCATION_FAILURE
+#endif
+
+#ifdef EIGEN_TEST_ALLOCATION_FAILURE
+// The allocation of this thread that throws, counted from zero, or a negative number for none.
+static thread_local int failing_allocation = -1;
+
+EIGEN_DONT_INLINE void* operator new(std::size_t size) {
+  if (failing_allocation >= 0 && failing_allocation-- == 0) throw std::bad_alloc();
+  void* result = std::malloc(size > 0 ? size : 1);
+  if (result == nullptr) throw std::bad_alloc();
+  return result;
+}
+EIGEN_DONT_INLINE void* operator new[](std::size_t size) { return operator new(size); }
+EIGEN_DONT_INLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
+EIGEN_DONT_INLINE void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+EIGEN_DONT_INLINE void operator delete[](void* ptr) noexcept { std::free(ptr); }
+EIGEN_DONT_INLINE void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
+
+// Lets each allocation of a contraction fail in turn, up to the request for the memory of its packed blocks. The caller
+// must be able to catch the exception.
+static void test_contraction_allocation_failure() {
+  struct PackingAllocator : Eigen::Allocator {
+    void* allocate(std::size_t num_bytes) const override {
+      failing_allocation = -1;
+      return Eigen::internal::aligned_malloc(num_bytes);
+    }
+    void deallocate(void* buffer) const override { Eigen::internal::aligned_free(buffer); }
+  };
+  const ThreadLocalPacking contraction;
+  PackingAllocator allocator;
+  Eigen::ThreadPool pool(4);
+  const ThreadPoolDevice device(&pool, 4, &allocator);
+  int failures = 0;
+  for (bool failed = true; failed;) {
+    failed = false;
+    Eigen::Notification done;
+    pool.Schedule([&]() {
+      failing_allocation = failures;
+      try {
+        contraction.evaluate(device);
+      } catch (const std::bad_alloc&) {
+        failed = true;
+      }
+      failing_allocation = -1;
+      done.Notify();
+    });
+    done.Wait();
+    if (failed) ++failures;
+  }
+  VERIFY(failures > 0);
+}
+#endif
+
 EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_parallel_for());
+  CALL_SUBTEST(test_parallel_for_largest_range());
   CALL_SUBTEST(test_nested_parallel_for());
   CALL_SUBTEST(test_pool_unused_after_return());
   CALL_SUBTEST(test_helper_run_in_place());
@@ -354,4 +445,7 @@ EIGEN_DECLARE_TEST(tensor_thread_pool_nested) {
   CALL_SUBTEST(test_thread_local_packing());
   CALL_SUBTEST(test_pool_unused_after_contraction());
   CALL_SUBTEST(test_contraction_uses_pool());
+#ifdef EIGEN_TEST_ALLOCATION_FAILURE
+  CALL_SUBTEST(test_contraction_allocation_failure());
+#endif
 }

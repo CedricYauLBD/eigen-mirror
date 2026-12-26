@@ -423,7 +423,6 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
                         Index bn, Index bk, Index nm, Index nn, Index nk, Index gm, Index gn, Index nm0, Index nn0,
                         bool shard_by_col, bool parallel_pack, bool parallelize_by_sharding_dim_only, DoneCallback done)
         : created_by_thread_id_(std::this_thread::get_id()),
-          done_(this, std::move(done)),
           device_(self->m_device),
           helped_tasks_(
               std::is_same<DoneCallback, NoCallback>::value && device_.currentThreadId() != -1
@@ -463,7 +462,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
           // We will use only one of the Lhs/Rhs thread local storage depending
           // on the shard_by_col value and we parallelize by sharding dim ONLY.
           lhs_thread_local_blocks_(shard_by_col_ ? 0 : thread_local_capacity, {*this}, {*this}),
-          rhs_thread_local_blocks_(shard_by_col_ ? thread_local_capacity : 0, {*this}, {*this}) {
+          rhs_thread_local_blocks_(shard_by_col_ ? thread_local_capacity : 0, {*this}, {*this}),
+          done_(this, std::move(done)) {
       // These two options are mutually exclusive.
       eigen_assert(!(parallel_pack && parallelize_by_sharding_dim_only));
 
@@ -475,23 +475,28 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         state_switch_[x] =
             x == 0 ? 1 : (parallel_pack_ ? nn_ + nm_ : (shard_by_col_ ? nn_ : nm_)) + (x == P - 1 ? nm_ * nn_ : 0);
         state_packing_ready_[x] = parallel_pack_ ? 0 : (shard_by_col_ ? nm_ : nn_);
-        state_kernel_[x] = new std::atomic<uint8_t>*[static_cast<std::size_t>(nm_)];
-        for (Index m = 0; m < nm_; m++) {
-          state_kernel_[x][m] = new std::atomic<uint8_t>[static_cast<std::size_t>(nn_)];
-          // Kernels generally receive 3 notifications (previous kernel + 2
-          // packing), but the first slice won't get notifications from previous
-          // kernels.
-          for (Index n = 0; n < nn_; n++)
-            state_kernel_[x][m][n].store(static_cast<uint8_t>((x == 0 ? 0 : 1) + (parallel_pack_ ? 2 : 1)),
-                                         std::memory_order_relaxed);
-        }
+        state_kernel_[x] = nullptr;
       }
 
-      // Constructing the packed blocks can throw for scalars that require initialization. The destructor does not run
-      // then, so release what was allocated here, and notify a synchronous waiter so that its destructor accepts it.
+      // An allocation can throw, and so can constructing packed blocks of scalars that require initialization. The
+      // destructor does not run then, so release what was allocated here, and notify a synchronous waiter so that its
+      // destructor accepts it.
       bool packed_mem_allocated = false;
       can_use_thread_local_packed_ = nullptr;
       EIGEN_TRY {
+        for (Index x = 0; x < P; x++) {
+          state_kernel_[x] = new std::atomic<uint8_t>*[static_cast<std::size_t>(nm_)]();
+          for (Index m = 0; m < nm_; m++) {
+            state_kernel_[x][m] = new std::atomic<uint8_t>[static_cast<std::size_t>(nn_)];
+            // Kernels generally receive 3 notifications (previous kernel + 2
+            // packing), but the first slice won't get notifications from previous
+            // kernels.
+            for (Index n = 0; n < nn_; n++)
+              state_kernel_[x][m][n].store(static_cast<uint8_t>((x == 0 ? 0 : 1) + (parallel_pack_ ? 2 : 1)),
+                                           std::memory_order_relaxed);
+          }
+        }
+
         // Allocate memory for packed rhs/lhs matrices. With nk_ == 1 and sharding-dim-only parallelism, slice 0 has no
         // preceding slice to race with, so the sharded operand always packs into thread-local blocks.
         const bool skip_sharded_global_slice = parallelize_by_sharding_dim_only_ && nk_ == 1;
@@ -538,7 +543,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         if (packed_mem_allocated) kernel_.deallocate(device_, packed_mem_);
         delete[] can_use_thread_local_packed_;
         for (Index x = 0; x < P; x++) {
-          for (Index m = 0; m < nm_; m++) delete[] state_kernel_[x][m];
+          for (Index m = 0; state_kernel_[x] && m < nm_; m++) delete[] state_kernel_[x][m];
           delete[] state_kernel_[x];
         }
         EIGEN_IF_CONSTEXPR (std::is_same<DoneCallback, NoCallback>::value) done_.Notify();
@@ -583,10 +588,6 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
 
    private:
     std::thread::id created_by_thread_id_;
-
-    // This notification is specialized on the type of DoneCallback and can be
-    // blocking or non-blocking.
-    EvalParallelNotification<DoneCallback, EvalParallelContext> done_;
 
     const Device& device_;
     // Set for a synchronous evaluation on a thread of the pool.
@@ -851,6 +852,12 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     char pad_[128];
     std::atomic<Index> state_packing_ready_[P];
     std::atomic<Index> state_switch_[P];
+
+    // This notification is specialized on the type of DoneCallback and can be
+    // blocking or non-blocking. It is the last member, because its destructor
+    // expects a notification, which a throw while a later one is initialized
+    // would leave out.
+    EvalParallelNotification<DoneCallback, EvalParallelContext> done_;
 
     LhsBlock& packed_lhs(Index m, Index k, Index m1, bool use_thread_local) {
       if (use_thread_local) {

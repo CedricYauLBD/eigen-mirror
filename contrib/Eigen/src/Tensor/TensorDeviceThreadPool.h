@@ -170,7 +170,7 @@ struct ThreadPoolDevice {
 
     internal::parallel_blocks(pool_, block.count, numThreads(), [&](Index i) {
       Index first = i * block.size;
-      f(first, numext::mini(n, first + block.size));
+      f(first, first + numext::mini(n - first, block.size));
     });
   }
 
