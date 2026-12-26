@@ -514,6 +514,7 @@ ei_add_test(product_syrk_scratch)
 ei_add_test(product_syrk_scratch_heap)
 ei_add_test(product_trmv)
 ei_add_test(product_trmm)
+ei_add_test(product_triangular_triangular)
 ei_add_test(structured_product_zero_alpha)
 ei_add_test(product_trsolve)
 ei_add_test(product_mmtr)
@@ -769,6 +770,13 @@ if(EIGEN_GPU_TEST_MODE MATCHES "^(cuda|hip)")
   ei_add_test(gpu_basic)
   set_property(SOURCE gpu_basic.cu APPEND PROPERTY COMPILE_OPTIONS
                "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>")
+  ei_add_test(gpu_no_debug)
+  # Without the option, nvcc warns about every constexpr function that device code can reach (20013 and 20015).
+  set(EIGEN_GPU_TEST_WITHOUT_RELAXED_CONSTEXPR ON)
+  ei_add_test(gpu_no_relaxed_constexpr)
+  unset(EIGEN_GPU_TEST_WITHOUT_RELAXED_CONSTEXPR)
+  set_property(SOURCE gpu_no_relaxed_constexpr.cu APPEND PROPERTY COMPILE_OPTIONS
+               "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--diag-suppress=20013,20015>")
   ei_add_test(packetmath_gpu)
 
   unset(EIGEN_ADD_TEST_FILENAME_EXTENSION)

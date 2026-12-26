@@ -767,81 +767,61 @@ void test_multithreaded_reductions() {
   VERIFY_IS_APPROX(full_redux(), full_redux_tp());
 }
 
-// The identity, which a pool thread evaluates only once released. test_thread releases the pool threads when it
-// evaluates one, and throws for a negative value, so that its exception finds the pool's tasks unfinished.
-struct GatedIdentity {
-  static std::thread::id test_thread;
-  static std::atomic<bool> released;
-  static std::atomic<Index> pool_calls;
+// The identity, which throws for a negative value.
+struct ThrowingIdentity {
   float operator()(float x) const {
-    if (std::this_thread::get_id() != test_thread) {
-      while (!released.load()) std::this_thread::yield();
-      ++pool_calls;
-    } else {
-      released = true;
-      if (x < 0.0f) EIGEN_THROW_X(std::runtime_error("GatedIdentity"));
-    }
+    if (x < 0.0f) EIGEN_THROW_X(std::runtime_error("ThrowingIdentity"));
     return x;
   }
 };
-std::thread::id GatedIdentity::test_thread;
-std::atomic<bool> GatedIdentity::released(false);
-std::atomic<Index> GatedIdentity::pool_calls(0);
 
-// A pool whose fail_at-th Schedule() releases the tasks scheduled before it and throws.
+// A pool whose Schedule() throws from the fail_at-th call on.
 struct FailingSchedulePool : Eigen::ThreadPoolInterface {
   explicit FailingSchedulePool(int num_threads) : pool(num_threads) {}
   void Schedule(std::function<void()> fn) override {
-    if (++calls == fail_at) {
-      GatedIdentity::released = true;
-      EIGEN_THROW_X(std::bad_alloc());
-    }
+    if (++calls >= fail_at) EIGEN_THROW_X(std::bad_alloc());
     pool.Schedule(std::move(fn));
   }
   int NumThreads() const override { return pool.NumThreads(); }
   int CurrentThreadId() const override { return pool.CurrentThreadId(); }
 
-  Eigen::ThreadPool pool;
-  int calls = 0;
+  std::atomic<int> calls{0};
   int fail_at = 0;
+  Eigen::ThreadPool pool;
 };
 
-// The shards of a full reduction use the frame that enqueued them and the operands. An exception on the calling
-// thread, from its own part or from enqueuing a later shard, must leave only after the enqueued shards are done.
+// The coefficients that no shard of a full reduction takes are reduced on the calling thread before it schedules the
+// shards, which use its frame, so an exception from them reaches the caller. When shards cannot be scheduled, the
+// calling thread reduces them.
 template <typename = void>
 void test_multithreaded_full_reduction_throws() {
 #ifdef EIGEN_EXCEPTIONS
   constexpr int num_threads = 4;
-  constexpr Index shard_size = 1 << 18;
   FailingSchedulePool pool(num_threads);
   Eigen::ThreadPoolDevice device(&pool, num_threads);
-  GatedIdentity::test_thread = std::this_thread::get_id();
 
-  // One coefficient more than the shards take, which the calling thread reduces.
-  Tensor<float, 1> t(num_threads * shard_size + 1);
+  // One coefficient more than the shards take.
+  Tensor<float, 1> t(num_threads * (1 << 18) + 1);
   t.setConstant(1.0f);
   Tensor<float, 0> sum;
 
-  // Returns whether the reduction threw, having verified that the enqueued shards were done when it returned.
-  const auto throws = [&](Index enqueued_shards) {
-    GatedIdentity::released = false;
-    GatedIdentity::pool_calls = 0;
-    pool.calls = 0;
-    bool threw = false;
-    try {
-      sum.device(device) = t.unaryExpr(GatedIdentity()).sum();
-    } catch (const std::exception&) {
-      threw = true;
-    }
-    VERIFY_IS_EQUAL(GatedIdentity::pool_calls.load(), enqueued_shards * shard_size);
-    return threw;
-  };
-
   t(t.size() - 1) = -1.0f;
-  VERIFY(throws(num_threads));
+  pool.fail_at = num_threads + 1;
+  bool threw = false;
+  try {
+    sum.device(device) = t.unaryExpr(ThrowingIdentity()).sum();
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  VERIFY(threw);
+  VERIFY_IS_EQUAL(pool.calls.load(), 0);
 
   t(t.size() - 1) = 1.0f;
-  for (pool.fail_at = 1; pool.fail_at <= num_threads; ++pool.fail_at) VERIFY(throws(pool.fail_at - 1));
+  for (pool.fail_at = 1; pool.fail_at <= num_threads; ++pool.fail_at) {
+    pool.calls = 0;
+    sum.device(device) = t.sum();
+    VERIFY_IS_EQUAL(sum(), static_cast<float>(t.size()));
+  }
 #endif
 }
 
@@ -1186,7 +1166,8 @@ static void test_multithread_contraction_require_initialization(Index m, Index k
 template <int DataLayout, bool Async>
 static void test_contraction_with_full_queues(Index m, Index k, Index n) {
   using DimPair = typename Tensor<float, 1>::DimensionPair;
-  // Small L2 and L3 caches, so that these shapes pack the sharded operand into thread-local blocks.
+  // Small L2 and L3 caches, so that these shapes pack the sharded operand into thread-local blocks. That path also
+  // needs 32 tasks along the sharded dimension: the generic packets give 31 for a size of 8000 and 52 for 16000.
   const ScopedCacheSizes cache_sizes(256 * 1024, 1024 * 1024);
 
   // Small integers, so that all sums are exact.
@@ -2057,19 +2038,19 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_5((test_multithread_contraction_agrees_with_singlethread<RowMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<ColMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<RowMajor, false>()));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16, 700, 8000)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(8000, 700, 16)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16, 700, 8000)));
-  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(8000, 700, 16)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16000, 700, 16)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16000, 700, 16)));
 
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<RowMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<RowMajor, true>()));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16, 700, 8000)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(8000, 700, 16)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16, 700, 8000)));
-  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(8000, 700, 16)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16000, 700, 16)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16000, 700, 16)));
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<ColMajor>());
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<RowMajor>());
 

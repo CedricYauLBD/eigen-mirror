@@ -223,6 +223,10 @@ struct tribb_kernel {
 template <typename MatrixType, typename ProductType, unsigned int UpLo, bool IsOuterProduct>
 struct general_product_to_triangular_selector;
 
+// Product of two triangular views of the part it is assigned to; defined in TriangularMatrixTriangular.h.
+template <typename MatrixType, typename ProductType>
+struct triangular_product_to_triangular_selector;
+
 template <typename MatrixType, typename ProductType, unsigned int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, true> {
   static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
@@ -363,6 +367,25 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
   }
 };
 
+#ifdef EIGEN_GPU_COMPILE_PHASE
+namespace internal {
+
+// The kernels are host-only, so device code computes one coefficient at a time.
+template <typename Lhs, typename Rhs>
+EIGEN_DEVICE_FUNC auto product_for_triangle(const Product<Lhs, Rhs>& prod, DenseShape, DenseShape) {
+  return prod.lhs().lazyProduct(prod.rhs());
+}
+
+// A structured factor has no lazyProduct().
+template <typename Lhs, typename Rhs, typename LhsShape, typename RhsShape>
+EIGEN_DEVICE_FUNC typename gemm_product_workspace<Product<Lhs, Rhs>>::type product_for_triangle(
+    const Product<Lhs, Rhs>& prod, LhsShape, RhsShape) {
+  return typename gemm_product_workspace<Product<Lhs, Rhs>>::type(prod);
+}
+
+}  // namespace internal
+#endif
+
 template <typename MatrixType_, unsigned int Mode_>
 template <typename ProductType>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename TriangularViewImpl<MatrixType_, Mode_, Dense>::TriangularViewType&
@@ -376,8 +399,29 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
-  // The rank-k and rank-1 kernels below update a square triangle.
-  if (derived().rows() != derived().cols()) {
+#ifdef EIGEN_GPU_COMPILE_PHASE
+  using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
+  using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
+  using LhsShape = typename internal::evaluator_traits<Lhs>::Shape;
+  using RhsShape = typename internal::evaluator_traits<Rhs>::Shape;
+  if (internal::blas_traits<Lhs>::hasZeroScalarFactor(prod.lhs()) ||
+      internal::blas_traits<Rhs>::hasZeroScalarFactor(prod.rhs())) {
+    if (!beta) derived().setZero();
+  } else if (beta) {
+    derived() += alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
+  } else {
+    derived() = alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
+  }
+#else
+  constexpr bool IsTriangularProduct =
+      internal::triangular_product_side<typename ProductType::Lhs, typename ProductType::Rhs>::value == Mode_;
+  using Selector =
+      std::conditional_t<IsTriangularProduct, triangular_product_to_triangular_selector<MatrixType_, ProductType>,
+                         general_product_to_triangular_selector<MatrixType_, ProductType, Mode_,
+                                                                internal::traits<ProductType>::InnerSize == 1>>;
+
+  // The rank-k and rank-1 kernels update a square triangle.
+  if (!IsTriangularProduct && derived().rows() != derived().cols()) {
     const typename internal::gemm_product_workspace<ProductType>::type tmp(alpha * prod);
     if (beta)
       derived() += tmp;
@@ -386,11 +430,8 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
-  general_product_to_triangular_selector<MatrixType_, ProductType, Mode_,
-                                         internal::traits<ProductType>::InnerSize == 1>::run(derived()
-                                                                                                 .nestedExpression()
-                                                                                                 .const_cast_derived(),
-                                                                                             prod, alpha, beta);
+  Selector::run(derived().nestedExpression().const_cast_derived(), prod, alpha, beta);
+#endif
 
   return derived();
 }
