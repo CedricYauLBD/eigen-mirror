@@ -650,8 +650,8 @@ void triangular_product_reversed_destination(Index n) {
 
   Vec x(n);
   check_destination_without_direct_access<UpLo>(x.reverse(), matrixVector, ta, tv);
-  std::vector<Index> indices(n);
-  for (Index i = 0; i < n; ++i) indices[i] = (i + n / 2) % n;
+  Matrix<Index, Dynamic, 1> indices(n);
+  for (Index i = 0; i < n; ++i) indices(i) = (i + n / 2) % n;
   check_destination_without_direct_access<UpLo>(x(indices), matrixVector, ta, tv);
   // Trapezoidal factors and a unit diagonal.
   Mat m(n, n + 3);
