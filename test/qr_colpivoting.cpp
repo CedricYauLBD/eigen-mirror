@@ -296,6 +296,92 @@ void qr_invertible() {
   VERIFY_IS_APPROX(numext::sign(det), qr.signDeterminant());
 }
 
+// Checks A * P = Q * R, that Q is unitary, and that each pivot was the remaining column of largest norm:
+// |r_kk|^2 >= sum_{i=k..j} |r_ij|^2 for all j > k.
+template <typename MatrixType>
+void check_column_pivoting(const MatrixType& a) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  Index rows = a.rows(), cols = a.cols(), size = (std::min)(rows, cols);
+  ColPivHouseholderQR<MatrixType> qr(a);
+
+  // The norms are taken of a matrix scaled to 1, which cannot overflow or underflow.
+  RealScalar scale = a.cwiseAbs().maxCoeff();
+  MatrixType r = (qr.matrixQR() / scale).template triangularView<Upper>();
+  MatrixType scaled_a = a / scale;
+  RealScalar bound = RealScalar(4 * (rows + cols)) * NumTraits<RealScalar>::epsilon();
+
+  MatrixType residual = qr.householderQ() * r;
+  residual -= scaled_a * qr.colsPermutation();
+  VERIFY(residual.norm() <= bound * scaled_a.norm());
+
+  Matrix<Scalar, Dynamic, Dynamic> q = qr.householderQ();
+  VERIFY((q.adjoint() * q - Matrix<Scalar, Dynamic, Dynamic>::Identity(rows, rows)).norm() <=
+         bound * numext::sqrt(RealScalar(rows)));
+
+  // The norms used for pivoting have a relative error of about sqrt(epsilon).
+  RealScalar pivot_tolerance = RealScalar(1) + RealScalar(8) * numext::sqrt(NumTraits<RealScalar>::epsilon());
+  for (Index k = 0; k + 1 < cols && k < size; ++k) {
+    RealScalar largest = r.block(k, k + 1, size - k, cols - k - 1).colwise().norm().maxCoeff();
+    VERIFY(largest <= numext::abs(r(k, k)) * pivot_tolerance + bound * scaled_a.norm());
+  }
+  VERIFY_IS_EQUAL(qr.maxPivot(), qr.matrixQR().diagonal().cwiseAbs().maxCoeff());
+}
+
+// Sizes on both sides of the block size, 32, and of its multiples.
+template <typename MatrixType>
+void qr_blocked() {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename MatrixType::RealScalar;
+  const Index sizes[][2] = {{32, 32}, {33, 33}, {64, 64}, {65, 65}, {150, 150}, {300, 70}, {70, 300}, {33, 200}};
+  for (const auto& sz : sizes) {
+    Index rows = sz[0], cols = sz[1], size = (std::min)(rows, cols);
+    MatrixType a = MatrixType::Random(rows, cols);
+
+    // Each pivot makes the norm of its near-duplicate inaccurate, so that it is recomputed within a block.
+    MatrixType duplicates = a;
+    for (Index j = 0; j + 1 < cols; j += 2) duplicates.col(j + 1) = a.col(j) + Scalar(RealScalar(1e-3)) * a.col(j + 1);
+
+    // The squares of the entries overflow at the largest scale, and underflow at the smallest.
+    for (RealScalar scale :
+         {RealScalar(1), NumTraits<RealScalar>::highest() / RealScalar(16 * (rows + cols)),
+          (std::numeric_limits<RealScalar>::min)() / numext::abs2(NumTraits<RealScalar>::epsilon())}) {
+      check_column_pivoting<MatrixType>(a * scale);
+      check_column_pivoting<MatrixType>(duplicates * scale);
+    }
+
+    MatrixType graded = a;
+    for (Index j = 0; j < cols; ++j)
+      graded.col(j) *= numext::pow(NumTraits<RealScalar>::epsilon(), RealScalar(j) / RealScalar(cols));
+    check_column_pivoting(graded);
+
+    MatrixType zero_columns = a;
+    for (Index j = 0; j < cols; j += 3) zero_columns.col(j).setZero();
+    check_column_pivoting(zero_columns);
+
+    for (Index rank : {Index(1), size / 2, size - 1}) {
+      MatrixType deficient;
+      createRandomPIMatrixOfRank(rank, rows, cols, deficient);
+      check_column_pivoting(deficient);
+      VERIFY_IS_EQUAL(ColPivHouseholderQR<MatrixType>(deficient).rank(), rank);
+    }
+  }
+
+  // The determinant changes sign with each transposition.
+  for (int trial = 0; trial < 10; ++trial) {
+    Index size = internal::random<Index>(33, 80);
+    MatrixType d = MatrixType::Identity(size, size);
+    RealScalar sign(1);
+    for (Index k = 0; k + 1 < size; ++k) {
+      Index other = internal::random<Index>(k, size - 1);
+      d.col(k).swap(d.col(other));
+      if (other != k) sign = -sign;
+    }
+    for (Index k = 0; k < size; ++k) d.col(k) *= RealScalar(1) + RealScalar(k % 7) / RealScalar(16);
+    VERIFY_IS_APPROX(ColPivHouseholderQR<MatrixType>(d).signDeterminant(), Scalar(sign));
+  }
+}
+
 template <typename MatrixType>
 void qr_verify_assert() {
   MatrixType tmp;
@@ -666,6 +752,11 @@ EIGEN_DECLARE_TEST(qr_colpivoting) {
   CALL_SUBTEST_2(cod_verify_assert<MatrixXd>());
   CALL_SUBTEST_6(cod_verify_assert<MatrixXcf>());
   CALL_SUBTEST_3(cod_verify_assert<MatrixXcd>());
+
+  CALL_SUBTEST_12(qr_blocked<MatrixXf>());
+  CALL_SUBTEST_12(qr_blocked<MatrixXd>());
+  CALL_SUBTEST_13(qr_blocked<MatrixXcf>());
+  CALL_SUBTEST_13((qr_blocked<Matrix<double, Dynamic, Dynamic, RowMajor>>()));
 
   // Test problem size constructors
   CALL_SUBTEST_9(ColPivHouseholderQR<MatrixXf>(10, 20));
