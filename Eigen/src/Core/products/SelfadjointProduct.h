@@ -152,6 +152,7 @@ struct selfadjoint_product_selector {
     const Index size = mat.cols();
     const Index depth = transposed ? 1 : other.cols();
     eigen_assert((transposed ? other.cols() : other.rows()) == size);
+    if (depth == 0) return;  // alpha * 0 is NaN for an infinite alpha.
     const internal::evaluator<OtherType> u(other);
     for (Index j = 0; j < size; ++j) {
       const Index end = (UpLo & Lower) ? size : j + 1;

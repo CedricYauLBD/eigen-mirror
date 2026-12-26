@@ -265,12 +265,14 @@ EIGEN_DEVICE_FUNC void triangular_solve_in_place(const TriangularView<MatrixType
     IsRowMajorVector =
         (OtherFlags & RowMajorBit) && OtherDerived::IsVectorAtCompileTime && OtherDerived::SizeAtCompileTime != 1,
 #ifdef EIGEN_GPU_COMPILE_PHASE
-    // The solvers of device code read any operand one coefficient at a time.
+    // The solvers of device code read any operand one coefficient at a time, the unrolled one by linear index.
     KernelNeedsPlainOperands = false,
+    copy = OtherDerived::IsVectorAtCompileTime && OtherDerived::SizeAtCompileTime != Dynamic &&
+           ((OtherFlags & LinearAccessBit) == 0)
 #else
     KernelNeedsPlainOperands = true,
+    copy = IsRowMajorVector || ((OtherFlags & DirectAccessBit) == 0)
 #endif
-    copy = KernelNeedsPlainOperands && (IsRowMajorVector || ((OtherFlags & DirectAccessBit) == 0))
   };
   using OtherPlainObject =
       std::conditional_t<IsRowMajorVector, typename plain_matrix_type_column_major<OtherDerived>::type,

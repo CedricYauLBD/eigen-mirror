@@ -383,7 +383,7 @@ namespace internal {
 template <typename Xpr, int Mode>
 class selfadjoint_product_factor {
   using BlasTraits = blas_traits<Xpr>;
-  using ActualType = typename BlasTraits::DirectLinearAccessType;
+  using ActualType = typename BlasTraits::ExtractType;
   using Scalar = typename Xpr::Scalar;
 
  public:

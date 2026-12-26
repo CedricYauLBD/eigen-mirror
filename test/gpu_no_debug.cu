@@ -10,8 +10,10 @@
 #include "main.h"
 #include "gpu_common.h"
 
+#ifndef EIGEN_INITIALIZE_COEFFS
 static_assert(std::is_trivially_default_constructible<Eigen::Vector3f>::value,
               "This test requires a trivially default constructible Matrix.");
+#endif
 
 template <typename Scalar>
 struct matrix_constructors {

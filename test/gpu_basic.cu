@@ -275,6 +275,12 @@ struct triangular_solves {
     Map<Matrix<Scalar, 1, 4>> v3(v2.data() + Size);
     v3 = x.template head<4>().transpose();
     a.template topLeftCorner<4, 4>().template triangularView<Upper>().template solveInPlace<OnTheRight>(v3);
+    // These views have no linear access.
+    a.template topLeftCorner<4, 4>().template triangularView<Lower>().template solveInPlace<OnTheRight>(
+        v3.colwise().reverse());
+    Map<Matrix<Scalar, 4, 1>> v4(v3.data() + 4);
+    v4 = x.template tail<4>();
+    a.template topLeftCorner<4, 4>().template triangularView<Upper>().solveInPlace(v4.rowwise().reverse());
   }
 };
 
@@ -304,6 +310,10 @@ struct triangular_updates {
     r3.setZero();
     r3.template triangularView<Upper>() = x * b.row(0);
     r3.template triangularView<Lower>() -= x * (s * x).adjoint();
+    r3.template triangularView<Upper>() += a.template triangularView<Lower>() * b;
+    r3.template triangularView<StrictlyLower>() -= s * (a * b.template triangularView<UnitUpper>());
+    r3.template selfadjointView<Lower>().rankUpdate(b.template leftCols<Dynamic>(0),
+                                                    Scalar(NumTraits<Scalar>::infinity()));
   }
 };
 

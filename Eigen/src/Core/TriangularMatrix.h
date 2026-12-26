@@ -1380,8 +1380,8 @@ struct triangular_assignment_loop<Kernel, Mode, Dynamic, SetOpposite> {
   // Compile-time outer/inner to row/col mapping. These constant-fold away entirely:
   // ColMajor: row(outer,i) -> i, col(outer,i) -> outer
   // RowMajor: row(outer,i) -> outer, col(outer,i) -> i
-  static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
-  static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
+  EIGEN_DEVICE_FUNC static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
+  EIGEN_DEVICE_FUNC static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
 
   // Iterates in outer/inner order matching the storage layout for cache friendliness.
   // Unlike the old code (which always iterated outer=col, inner=row), this gives
