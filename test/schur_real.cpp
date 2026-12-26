@@ -464,6 +464,47 @@ void schur_reorder_rejected() {
   const Index selected = schur.reorder([&calls](const ComplexScalar&) { return ++calls == 2; });
   VERIFY_IS_EQUAL(selected, 0);
   VERIFY_IS_EQUAL((schur.matrixT() - a).cwiseAbs().maxCoeff(), Scalar(0));
+
+  // With another eigenvalue in between, the later block stops halfway. No block may be visited twice.
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  MatrixX b = MatrixX::Zero(5, 5);
+  b.topLeftCorner(2, 2) = a.topLeftCorner(2, 2);
+  b(2, 2) = Scalar(5);
+  b.bottomRightCorner(2, 2) = a.topLeftCorner(2, 2);
+  RealSchur<MatrixX> halfway;
+  halfway.computeFromHessenberg(b, MatrixX::Identity(5, 5), true);
+  VERIFY_IS_EQUAL(halfway.info(), Success);
+  calls = 0;
+  VERIFY_IS_EQUAL(halfway.reorder([&calls](const ComplexScalar&) { return ++calls == 3; }), 0);
+  VERIFY_IS_EQUAL(calls, 3);
+}
+
+// Swaps of two complex pairs with small imaginary parts in blocks far from normal. The vectors that span the invariant
+// subspace are nearly parallel then, and the swap must be backward stable or rejected.
+template <typename Scalar>
+void schur_reorder_stability() {
+  using MatrixType = Matrix<Scalar, 4, 4>;
+  using ComplexScalar = std::complex<Scalar>;
+  Scalar digits = numext::log10(NumTraits<Scalar>::epsilon());
+  for (int i = 0; i < 2000; ++i) {
+    MatrixType a = MatrixType::Zero();
+    a.template topRightCorner<2, 2>().setRandom();
+    for (int k = 0; k < 4; k += 2) {
+      a(k, k + 1) = Scalar(1);
+      a(k + 1, k) = -numext::pow(Scalar(10), internal::random<Scalar>(digits, Scalar(0)));
+      JacobiRotation<Scalar> rotation;
+      rotation.makeGivens(internal::random<Scalar>(), Scalar(1));
+      a.applyOnTheLeft(k, k + 1, rotation.adjoint());
+      a.applyOnTheRight(k, k + 1, rotation);
+    }
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(a, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    int calls = 0;
+    schur.reorder([&calls](const ComplexScalar&) { return ++calls == 2; });
+    const MatrixType& u = schur.matrixU();
+    VERIFY((a - u * schur.matrixT() * u.transpose()).norm() <= Scalar(100) * NumTraits<Scalar>::epsilon() * a.norm());
+  }
 }
 
 // Finite input near the scalar limits must not turn the decomposition into NaN.
@@ -576,6 +617,8 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_18(schur_reorder_repeated<double>());
   CALL_SUBTEST_19(schur_reorder_rejected<float>());
   CALL_SUBTEST_19(schur_reorder_rejected<double>());
+  CALL_SUBTEST_21(schur_reorder_stability<float>());
+  CALL_SUBTEST_21(schur_reorder_stability<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
 }

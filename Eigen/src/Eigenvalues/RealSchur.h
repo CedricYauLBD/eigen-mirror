@@ -263,9 +263,9 @@ class RealSchur {
    * few blocks move and \f$ O(n^3) \f$ in the worst case, the same order as LAPACK's \c xTRSEN. The cost of the
    * decomposition itself is unchanged.
    *
-   * Two adjacent blocks whose eigenvalues agree to working precision cannot be separated in floating point. Such a
-   * pair keeps the order the decomposition gave it, and the returned count then covers only the blocks that could be
-   * moved; the leading block still holds selected eigenvalues, just not all of them.
+   * Two adjacent blocks whose eigenvalues are too close cannot be exchanged in a backward stable way. Such a pair
+   * keeps its order, and the returned count then covers only the blocks that could be moved; the leading block still
+   * holds selected eigenvalues, just not all of them.
    *
    * Only #matrixT() is reordered when the decomposition was computed with \c computeU = \c false. This method
    * requires that #compute() or the constructor has completed successfully, that is #info() must be \c Success, but
@@ -460,28 +460,22 @@ Index RealSchur<MatrixType>::reorder(const SelectType& select) {
   eigen_assert(m_isInitialized && "RealSchur is not initialized.");
   eigen_assert(m_info == Success && "RealSchur::reorder requires a successful decomposition.");
   const Index n = m_matT.rows();
-  // Invariant at the top of each iteration: the blocks below position k are untouched, so the block at k is still the
-  // one the decomposition gave, and the first `leading` rows hold the selected blocks already moved up.
+  // Invariant at the top of each iteration: rows k,...,n-1 hold the blocks the decomposition gave, and the first
+  // `leading` rows hold the selected blocks already moved up. A block that stops on its way is not visited again.
   Index leading = 0;
   for (Index k = 0; k < n;) {
     const Index size = diagonalBlockSize(k);
-    if (!select(blockEigenvalue(k))) {
-      k += size;
-      continue;
-    }
-    Index position = k;
-    bool moved = true;
-    while (position > leading) {
-      const Index previous = diagonalBlockStart(position - 1);
-      if (!swapAdjacentBlocks(previous)) {
-        // The two blocks share an eigenvalue to working precision, so their order is not defined; leave it alone.
-        moved = false;
-        break;
+    if (select(blockEigenvalue(k))) {
+      Index position = k;
+      while (position > leading) {
+        const Index previous = diagonalBlockStart(position - 1);
+        // A refused swap means that the order of the two blocks is not defined to working precision; leave it alone.
+        if (!swapAdjacentBlocks(previous)) break;
+        position = previous;
       }
-      position = previous;
+      if (position == leading) leading += size;
     }
-    if (moved) leading = position + size;
-    k = position + size;
+    k += size;
   }
   return leading;
 }
@@ -614,7 +608,9 @@ void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, I
  * A' are the orthogonal images of B and A and keep their shape. The work is done on a copy of the small block first,
  * so a swap that fails to separate the blocks is rejected before it reaches the matrix.
  *
- * Returns false, leaving the matrix untouched, when the blocks cannot be separated numerically. */
+ * Returns false, leaving the matrix untouched, when the blocks cannot be separated numerically: the entries that become
+ * zero must be O(eps) relative to the blocks, or the swap is not backward stable (Z. Bai and J. W. Demmel, "On swapping
+ * diagonal blocks in real Schur form", Linear Algebra Appl. 186 (1993), 73-95). */
 template <typename MatrixType>
 bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   const Index p = diagonalBlockSize(k);
@@ -638,7 +634,7 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
     rotation.makeGivens(block(0, 1) / 2, difference);
     block.applyOnTheLeft(0, 1, rotation.adjoint());
     block.applyOnTheRight(0, 1, rotation);
-    if (!(numext::abs(block(1, 0)) <= numext::sqrt(NumTraits<Scalar>::epsilon()) * scale)) return false;
+    if (!(numext::abs(block(1, 0)) <= Scalar(10) * NumTraits<Scalar>::epsilon() * scale)) return false;
     m_matT.block(k, k, 2, m_matT.cols() - k).applyOnTheLeft(0, 1, rotation.adjoint());
     m_matT.block(0, k, k + 2, 2).applyOnTheRight(0, 1, rotation);
     m_matT.coeffRef(k + 1, k) = Scalar(0);
@@ -686,7 +682,7 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   if (q == 2) applyReflectorOnTheLeft(block, 0, m, secondReflector);
   applyReflectorOnTheRight(block, 0, m, firstReflector);
   if (q == 2) applyReflectorOnTheRight(block, 0, m, secondReflector);
-  if (!(block.block(q, 0, p, q).cwiseAbs().maxCoeff() <= numext::sqrt(NumTraits<Scalar>::epsilon()) * scale))
+  if (!(block.block(q, 0, p, q).cwiseAbs().maxCoeff() <= Scalar(10) * NumTraits<Scalar>::epsilon() * scale))
     return false;
 
   applyReflectorOnTheLeft(m_matT, k, m, firstReflector);
