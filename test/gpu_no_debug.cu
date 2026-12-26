@@ -39,7 +39,7 @@ template <typename Scalar>
 void test_matrix_constructors() {
   using Kernel = matrix_constructors<Scalar>;
   using Vector = Matrix<Scalar, Dynamic, 1>;
-  Vector in(5), expected(int(Kernel::kOutputs));
+  Vector in(5), expected(static_cast<int>(Kernel::kOutputs));
   in << Scalar(1), Scalar(2), Scalar(3), Scalar(4), Scalar(5);
   expected << in.head(1), in.head(2), in.head(3), in.head(4), in, in.head(3), Scalar(2) * in.head(3);
 
