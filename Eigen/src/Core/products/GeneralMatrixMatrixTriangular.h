@@ -353,20 +353,13 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
     internal::general_matrix_matrix_triangular_product<
         Index, typename Lhs::Scalar, LhsIsRowMajor ? RowMajor : ColMajor, LhsBlasTraits::NeedToConjugate,
         typename Rhs::Scalar, RhsIsRowMajor ? RowMajor : ColMajor, RhsBlasTraits::NeedToConjugate,
-        IsRowMajor ? RowMajor : ColMajor, Dest::InnerStrideAtCompileTime,
-        static_cast<int>(UpLo & (Lower | Upper))>::run(size, depth,
-                                                       &actualLhs.coeffRef(SkipDiag && (UpLo & Lower) == Lower ? 1 : 0,
-                                                                           0),
-                                                       actualLhs.outerStride(),
-                                                       &actualRhs.coeffRef(0,
-                                                                           SkipDiag && (UpLo & Upper) == Upper ? 1 : 0),
-                                                       actualRhs.outerStride(),
-                                                       mat.data() +
-                                                           (SkipDiag ? (bool(IsRowMajor) != ((UpLo & Lower) == Lower)
-                                                                            ? mat.innerStride()
-                                                                            : mat.outerStride())
-                                                                     : 0),
-                                                       mat.innerStride(), mat.outerStride(), actualAlpha, blocking);
+        IsRowMajor ? RowMajor : ColMajor, Dest::InnerStrideAtCompileTime, static_cast<int>(UpLo & (Lower | Upper))>::
+        run(size, depth, &actualLhs.coeffRef(SkipDiag && (UpLo & Lower) == Lower ? 1 : 0, 0), actualLhs.outerStride(),
+            &actualRhs.coeffRef(0, SkipDiag && (UpLo & Upper) == Upper ? 1 : 0), actualRhs.outerStride(),
+            mat.data() + (SkipDiag
+                              ? (bool(IsRowMajor) != ((UpLo & Lower) == Lower) ? mat.innerStride() : mat.outerStride())
+                              : 0),
+            mat.innerStride(), mat.outerStride(), actualAlpha, blocking);
   }
 };
 
