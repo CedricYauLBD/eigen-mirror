@@ -379,6 +379,19 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
+#ifdef EIGEN_GPU_COMPILE_PHASE
+  // The kernels are host-only.
+  using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
+  using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
+  if (internal::blas_traits<Lhs>::hasZeroScalarFactor(prod.lhs()) ||
+      internal::blas_traits<Rhs>::hasZeroScalarFactor(prod.rhs())) {
+    if (!beta) derived().setZero();
+  } else if (beta) {
+    derived() += alpha * prod.lhs().lazyProduct(prod.rhs());
+  } else {
+    derived() = alpha * prod.lhs().lazyProduct(prod.rhs());
+  }
+#else
   // The rank-k and rank-1 kernels below update a square triangle.
   if (derived().rows() != derived().cols()) {
     const typename internal::gemm_product_workspace<ProductType>::type tmp(alpha * prod);
@@ -394,6 +407,7 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
                                                                                                  .nestedExpression()
                                                                                                  .const_cast_derived(),
                                                                                              prod, alpha, beta);
+#endif
 
   return derived();
 }
