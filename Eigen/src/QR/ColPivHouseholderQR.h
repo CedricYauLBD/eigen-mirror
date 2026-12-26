@@ -47,6 +47,11 @@ struct traits<ColPivHouseholderQR<MatrixType_, PermutationIndex_>> : traits<Matr
  * This decomposition performs column pivoting in order to be rank-revealing and improve
  * numerical stability. It is slower than HouseholderQR, and faster than FullPivHouseholderQR.
  *
+ * Matrices with a dynamic number of columns, and more than 32 rows and columns, are factored in blocks, which makes
+ * about half of the work matrix products. The workspace for this has the size of 32 rows and one column of the matrix.
+ * The constructor with a size preallocates it. The products can still allocate memory of their own if the matrix is
+ * large.
+ *
  * This class supports the \link InplaceDecomposition inplace decomposition \endlink mechanism.
  *
  * \sa MatrixBase::colPivHouseholderQr()
@@ -86,12 +91,21 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
   using PlainObject = typename MatrixType::PlainObject;
 
  private:
+  static constexpr Index BlockSize = 32;
+  // Blocks need a workspace of dynamic size, for which m_temp must have room.
+  using UsesBlocks = internal::bool_constant<MaxColsAtCompileTime == Dynamic>;
+
+  static Index workspaceSize(Index rows, Index cols) {
+    bool blocked = UsesBlocks::value && numext::mini(rows, cols) > BlockSize;
+    return blocked ? cols * (BlockSize + 1) + rows : cols;
+  }
+
   void init(Index rows, Index cols) {
     Index diag = numext::mini(rows, cols);
     m_hCoeffs.resize(diag);
     m_colsPermutation.resize(cols);
     m_colsTranspositions.resize(cols);
-    m_temp.resize(cols);
+    m_temp.resize(workspaceSize(rows, cols));
     m_colNormsUpdated.resize(cols);
     m_colNormsDirect.resize(cols);
     m_isInitialized = false;
@@ -311,6 +325,10 @@ class ColPivHouseholderQR : public SolverBase<ColPivHouseholderQR<MatrixType_, P
 
   void computeInPlace();
   void computeInPlaceNative();
+  Index pivotColumn(Index k, RealScalar threshold_helper);
+  Index computeBlocked(RealScalar threshold_helper, RealScalar norm_downdate_threshold, bool stable_norms,
+                       Index& number_of_transpositions, std::true_type);
+  Index computeBlocked(RealScalar, RealScalar, bool, Index&, std::false_type) { return 0; }
 
   MatrixType m_qr;
   HCoeffsType m_hCoeffs;
@@ -380,6 +398,125 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlace() {
   computeInPlaceNative();
 }
 
+// Swaps the remaining column of largest norm into position k, and returns where it was.
+template <typename MatrixType, typename PermutationIndex>
+Index ColPivHouseholderQR<MatrixType, PermutationIndex>::pivotColumn(Index k, RealScalar threshold_helper) {
+  // first, we look up in our table m_colNormsUpdated which column has the biggest norm
+  Index biggest_col_index;
+  RealScalar biggest_col_norm = m_colNormsUpdated.tail(m_qr.cols() - k).maxCoeff(&biggest_col_index);
+  biggest_col_index += k;
+
+  // Track the number of meaningful pivots but do not stop the decomposition to make
+  // sure that the initial matrix is properly reproduced. See bug 941.
+  if (this->m_nonzero_pivots == m_qr.diagonalSize() &&
+      biggest_col_norm < threshold_helper * numext::sqrt(RealScalar(m_qr.rows() - k)))
+    this->m_nonzero_pivots = k;
+
+  // apply the transposition to the columns
+  m_colsTranspositions.coeffRef(k) = static_cast<PermutationIndex>(biggest_col_index);
+  if (k != biggest_col_index) {
+    m_qr.col(k).swap(m_qr.col(biggest_col_index));
+    std::swap(m_colNormsUpdated.coeffRef(k), m_colNormsUpdated.coeffRef(biggest_col_index));
+    std::swap(m_colNormsDirect.coeffRef(k), m_colNormsDirect.coeffRef(biggest_col_index));
+  }
+  return biggest_col_index;
+}
+
+// Factors the leading columns in blocks, and returns how many. Within a block starting at column b, only the pivot
+// columns and rows of the matrix are kept up to date. The other coefficients A lack the update A - V * F^*, where V
+// holds the Householder vectors of the block and F.col(j) = conj(tau_j) * (A - V.leftCols(j) * F.leftCols(j)^*)^* *
+// v_j. See Quintana-Orti, Sun, Bischof, "A BLAS-3 version of the QR factorization with column pivoting", SIAM J. Sci.
+// Comput. 19(5), 1998.
+//
+// The delayed update leaves an error of about epsilon * |A.col(c).tail(rows - b)| in column c. A norm that has to be
+// recomputed ends the block, as it does there, only if this error matters. Otherwise near-duplicate columns would end
+// every block after one column.
+template <typename MatrixType, typename PermutationIndex>
+Index ColPivHouseholderQR<MatrixType, PermutationIndex>::computeBlocked(RealScalar threshold_helper,
+                                                                        RealScalar norm_downdate_threshold,
+                                                                        bool stable_norms,
+                                                                        Index& number_of_transpositions,
+                                                                        std::true_type) {
+  Index rows = m_qr.rows();
+  Index cols = m_qr.cols();
+  Index size = m_qr.diagonalSize();
+  if (size <= BlockSize) return 0;
+
+  // m_temp starts with the coefficients that the unblocked algorithm uses.
+  Map<Matrix<Scalar, Dynamic, Dynamic>> f(m_temp.data() + cols, cols, +BlockSize);
+  Map<Matrix<Scalar, Dynamic, 1>> updated_col(m_temp.data() + cols * (BlockSize + 1), rows);
+  // Leaves the recomputed norms a relative error of at most 1/16 of the square root of epsilon.
+  RealScalar inaccurate_norm = RealScalar(16) * numext::sqrt(NumTraits<RealScalar>::epsilon());
+
+  Index b = 0;
+  while (size - b > BlockSize) {
+    bool end_block = false;
+    Index j = 0;
+    for (; j < BlockSize && !end_block; ++j) {
+      Index k = b + j;
+      Index tail_rows = rows - k - 1;
+      Index tail_cols = cols - k - 1;
+
+      Index pivot = pivotColumn(k, threshold_helper);
+      if (pivot != k) {
+        f.row(k).head(j).swap(f.row(pivot).head(j));
+        ++number_of_transpositions;
+      }
+
+      auto v = m_qr.col(k).tail(tail_rows + 1);
+      auto previous_v = m_qr.block(k, b, tail_rows + 1, j);
+      v.noalias() -= previous_v * f.row(k).head(j).adjoint();
+
+      RealScalar beta;
+      v.makeHouseholderInPlace(m_hCoeffs.coeffRef(k), beta);
+      if (numext::abs(beta) > this->m_maxpivot) this->m_maxpivot = numext::abs(beta);
+
+      v.coeffRef(0) = Scalar(1);
+      Scalar tau = numext::conj(m_hCoeffs.coeff(k));
+      auto previous_f = f.block(k + 1, 0, tail_cols, j);
+      auto previous_v_times_v = m_temp.head(j).transpose();
+      previous_v_times_v.noalias() = previous_v.adjoint() * v;
+      f.col(j).tail(tail_cols).noalias() = tau * m_qr.bottomRightCorner(tail_rows + 1, tail_cols).adjoint() * v;
+      f.col(j).tail(tail_cols).noalias() -= tau * previous_f * previous_v_times_v;
+
+      m_qr.row(k).tail(tail_cols).noalias() -=
+          m_qr.row(k).segment(b, j + 1) * f.block(k + 1, 0, tail_cols, j + 1).adjoint();
+      v.coeffRef(0) = beta;
+
+      for (Index c = k + 1; c < cols; ++c) {
+        auto recompute_norm = [&]() -> RealScalar {
+          auto tail = updated_col.head(tail_rows);
+          tail = m_qr.col(c).tail(tail_rows);
+          tail.noalias() -= m_qr.block(k + 1, b, tail_rows, j + 1) * f.row(c).head(j + 1).adjoint();
+          RealScalar norm = stable_norms ? tail.stableNorm() : tail.norm();
+          // The norm at the start of the block was the root of the sum of the squares of norm and removed.
+          auto finished_rows = m_qr.col(c).segment(b, j + 1);
+          RealScalar removed = stable_norms ? finished_rows.stableNorm() : finished_rows.norm();
+          if (norm > inaccurate_norm * removed) return norm;
+          end_block = true;
+          return RealScalar(0);  // Marks the column.
+        };
+        internal::lawn176_norm_downdate(m_colNormsUpdated.coeffRef(c), m_colNormsDirect.coeffRef(c), m_qr.coeff(k, c),
+                                        norm_downdate_threshold, recompute_norm);
+      }
+    }
+
+    Index next = b + j;
+    m_qr.bottomRightCorner(rows - next, cols - next).noalias() -=
+        m_qr.block(next, b, rows - next, j) * f.block(next, 0, cols - next, j).adjoint();
+    if (end_block) {
+      for (Index c = next; c < cols; ++c) {
+        if (!numext::is_exactly_zero(m_colNormsUpdated.coeff(c))) continue;
+        auto tail = m_qr.col(c).tail(rows - next);
+        m_colNormsDirect.coeffRef(c) = stable_norms ? tail.stableNorm() : tail.norm();
+        m_colNormsUpdated.coeffRef(c) = m_colNormsDirect.coeff(c);
+      }
+    }
+    b = next;
+  }
+  return b;
+}
+
 template <typename MatrixType, typename PermutationIndex>
 void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   eigen_assert(m_qr.cols() <= NumTraits<PermutationIndex>::highest());
@@ -390,7 +527,7 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
 
   m_hCoeffs.resize(size);
 
-  m_temp.resize(cols);
+  m_temp.resize(workspaceSize(rows, cols));
 
   m_colsTranspositions.resize(m_qr.cols());
   Index number_of_transpositions = 0;
@@ -411,25 +548,11 @@ void ColPivHouseholderQR<MatrixType, PermutationIndex>::computeInPlaceNative() {
   this->m_nonzero_pivots = size;  // the generic case is that in which all pivots are nonzero (invertible case)
   this->m_maxpivot = RealScalar(0);
 
-  for (Index k = 0; k < size; ++k) {
-    // first, we look up in our table m_colNormsUpdated which column has the biggest norm
-    Index biggest_col_index;
-    RealScalar biggest_col_norm = m_colNormsUpdated.tail(cols - k).maxCoeff(&biggest_col_index);
-    biggest_col_index += k;
+  Index first_unblocked =
+      computeBlocked(threshold_helper, norm_downdate_threshold, stable_norms, number_of_transpositions, UsesBlocks());
 
-    // Track the number of meaningful pivots but do not stop the decomposition to make
-    // sure that the initial matrix is properly reproduced. See bug 941.
-    if (this->m_nonzero_pivots == size && biggest_col_norm < threshold_helper * numext::sqrt(RealScalar(rows - k)))
-      this->m_nonzero_pivots = k;
-
-    // apply the transposition to the columns
-    m_colsTranspositions.coeffRef(k) = static_cast<PermutationIndex>(biggest_col_index);
-    if (k != biggest_col_index) {
-      m_qr.col(k).swap(m_qr.col(biggest_col_index));
-      std::swap(m_colNormsUpdated.coeffRef(k), m_colNormsUpdated.coeffRef(biggest_col_index));
-      std::swap(m_colNormsDirect.coeffRef(k), m_colNormsDirect.coeffRef(biggest_col_index));
-      ++number_of_transpositions;
-    }
+  for (Index k = first_unblocked; k < size; ++k) {
+    if (pivotColumn(k, threshold_helper) != k) ++number_of_transpositions;
 
     // generate the householder vector, store it below the diagonal
     RealScalar beta;

@@ -49,27 +49,6 @@ EIGEN_STRONG_INLINE std::enable_if_t<NumTraits<typename Derived::Scalar>::IsComp
     for (Index i = 0; i < mat.rows(); ++i) mat.coeffRef(i, j) = Scalar(dist(engine), dist(engine));
 }
 
-// Stable LAWN-176 column-norm downdate after a Householder reflector has
-// been applied. `pivot_entry` is the entry of the just-pivoted row above
-// column `j`; `tail_norm_fn` recomputes the trailing-column norm from
-// scratch when the running estimate has lost too much precision (see
-// http://www.netlib.org/lapack/lawnspdf/lawn176.pdf).
-template <typename RealScalar, typename Scalar, typename RecomputeFn>
-EIGEN_STRONG_INLINE void lawn176_norm_downdate(RealScalar& norm_updated, RealScalar& norm_direct, Scalar pivot_entry,
-                                               RealScalar downdate_threshold, RecomputeFn&& tail_norm_fn) {
-  if (numext::is_exactly_zero(norm_updated)) return;
-  RealScalar t = numext::abs(pivot_entry) / norm_updated;
-  t = (RealScalar(1) + t) * (RealScalar(1) - t);
-  if (t < RealScalar(0)) t = RealScalar(0);
-  RealScalar t2 = t * numext::abs2<RealScalar>(norm_updated / norm_direct);
-  if (t2 <= downdate_threshold) {
-    norm_direct = tail_norm_fn();
-    norm_updated = norm_direct;
-  } else {
-    norm_updated *= numext::sqrt(t);
-  }
-}
-
 }  // end namespace internal
 
 /** \ingroup QR_Module
