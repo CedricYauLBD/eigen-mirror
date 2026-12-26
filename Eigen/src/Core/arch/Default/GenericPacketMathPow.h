@@ -379,31 +379,54 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_tail(const Packet& hi, const Pa
   return pow_exact_sub(b, pow_exact_sub(hi, a));
 }
 
-// p_hi + p_lo = c + t (p_hi + p_lo), and p is the same sum to working precision, which shortens the dependency chain.
+// x if pmadd is fused, else its head: a factor whose product with a head has to be exact.
 template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_horner_step(const Packet& t, const Packet& t_hi, const Packet& t_lo,
-                                                           double c_hi, double c_lo, Packet& p, Packet& p_hi,
-                                                           Packet& p_lo) {
-  const Packet c = pset1<Packet>(c_hi);
-  const Packet s_hi = pmul(t_hi, p_hi);
-  const Packet s_lo = pmadd(t_hi, p_lo, pmadd(t_lo, p, pset1<Packet>(c_lo)));
-  p = pmadd(t, p, c);
-  p_hi = pow_head(p);
-  p_lo = padd(pow_tail(p_hi, c, s_hi), s_lo);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_factor(const Packet& x) {
+  EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) return x;
+  return pow_head(x);
 }
 
-// x^y for x > 0 in double.
+// s_hi + s_lo = c + t p for an exact product t p.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_horner_step(const Packet& t, const Packet& p, const Packet& c,
+                                                           Packet& s_hi, Packet& s_lo) {
+  s_hi = pow_factor(pmadd(t, p, c));
+  s_lo = pmadd(t, p, pow_exact_sub(c, s_hi));
+  pbarrier(s_lo);
+}
+
+// x y - z for a z close to x y and x from pow_factor or pow_head. Only the last operation rounds.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_residual(const Packet& x, const Packet& y, const Packet& z) {
+  EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) return pmsub(x, y, z);
+  const Packet y_hi = pow_head(y);
+  Packet s = pmsub(x, y_hi, z);
+  pbarrier(s);
+  return pmadd(x, pow_exact_sub(y, y_hi), s);
+}
+
+// x^y for x > 0 in double. The head of log2(x) alone gives y log2(x) = n + h + d up to a small d. So 2^h, which is
+// nearly the whole result, and the low part of the logarithm, which only enters d, are computed at the same time.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const Packet& y) {
-  // n = 9, formats [|DD, DD, D...|], relative error 5.6e-23. The coefficients of t^2, t and 1 follow below.
-  constexpr double kLog2Even[] = {0.1737963280310344, 0.19240897058120843, 0.26230820298013613, 0.4121985831116319};
-  constexpr double kLog2Odd[] = {0.16831778099923259, 0.22195203307248837, 0.32059889786611373};
-  // 2^f = 1 + f ln(2) + f^2 / 4 + f^2 Q(f), n = 12: fpminimax(2^x, [|2, ..., 12|], [|D...|], E, relative, floating,
-  // 1 + x * round(log(2), DD, RN) + x^2 / 4), relative error 7.9e-20. Splitting off f^2 / 4 leaves |Q| < 0.04.
-  constexpr double kExp2Even[] = {2.569040473465393e-11,  7.054921727681832e-09, 1.3215486757726552e-06,
-                                  0.00015403530393405304, 0.009618129107628486,  -0.009773493040899289};
-  constexpr double kExp2Odd[] = {4.4562207686161577e-10, 1.0178054521758571e-07, 1.5252733847232048e-05,
-                                 0.0013333558146401544, 0.05550410866482164};
+  // L(t) = q(t) + (t - t0) S(t) with q = c0 + c1 t + c2 t^2 below and t0 = kLog2Root, the largest zero of L - q in T.
+  // Relative error 6.2e-23: fpminimax(L - q, [|x - t0, (x - t0) * x, ..., (x - t0) * x^8|], [|D...|], T, absolute,
+  // floating).
+  constexpr double kLog2Root = 0.027473538710527438;
+  constexpr double kLog2[] = {0.17410654705612963, 0.17306086229965484,   0.1971657247308987,
+                              0.22736881124404246, 0.2685548298445122,    0.32797704936987077,
+                              0.4212092732737121,  -0.007130694024362199, 1.2465411361874311e-05};
+  // 2^h = g + h ln2_lo + h^2 P(h) with g = g_hi below and ln2_lo = round(ln(2) - a, D, RN), absolute error 7.9e-22:
+  // fpminimax(2^x, [|2, ..., 13|], [|D...|], E, absolute, floating, g + x * ln2_lo).
+  // P = p2 + h^4 p1 + h^8 p0, and row i has the coefficients of the cubic p_i. This is shorter than one Horner chain.
+  constexpr double kExp2Even[][2] = {{2.573511495939265e-11, 7.054893340970286e-09},
+                                     {1.3215486818507752e-06, 0.0001540353039336029},
+                                     {0.009618129107628484, -0.0018100740803279987}};
+  constexpr double kExp2Odd[][2] = {{1.372094724772654e-12, 4.44552727030357e-10},
+                                    {1.0178086029838861e-07, 1.5252733804040014e-05},
+                                    {0.0013333558146428452, -0.00015995383517842005}};
+  // (2^d - 1) / d, a Taylor polynomial.
+  constexpr double kExp2Small[] = {0.009618129107628477, 0.05550410866482158, 0.24022650695910072, 0.6931471805599453};
   constexpr double kMaxExponent = numext::numeric_limits<double>::max_exponent;
   const Packet one = pset1<Packet>(1.0);
   const Packet x_is_subnormal = pcmp_lt(x, pset1<Packet>((numext::numeric_limits<double>::min)()));
@@ -417,70 +440,93 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   const Packet m = pow_split(x, e);
   if (any_subnormal) e = psub(e, pand(x_is_subnormal, pset1<Packet>(1022.0)));
 
-  // r_hi + r_lo = z / u for z = m - 1, which is exact, and u_hi + u_lo = m + 1.
+  // r_hi + r_lo = z / (m + 1) for z = m - 1, which is exact. Here -1 / (m + 1) = (r - 1) / 2.
+  const Packet half = pset1<Packet>(0.5);
   const Packet z = pow_exact_sub(m, one);
-  const Packet u = padd(m, one);
-  const Packet u_hi = pow_head(u);
-  const Packet u_lo = pow_tail(u_hi, one, m);
-  const Packet u_inv = pdiv(one, u);
-  const Packet r = pmul(z, u_inv);
+  const Packet r = pdiv(z, padd(m, one));
   const Packet r_hi = pow_head(r);
-  const Packet r_lo = pmul(u_inv, pnmadd(r_hi, u_lo, pow_exact_sub(z, pmul(r_hi, u_hi))));
+  const Packet r_lo = pmul(pmsub(half, r, half), pow_residual(r_hi, m, pow_exact_sub(z, r_hi)));
 
-  // l_hi + l_lo = L(t_hi + t_lo) with t = r^2.
-  const Packet t = pmul(r, r);
-  const Packet t_hi = pow_head(t);
-  const Packet t_lo = pmadd(r_lo, padd(r_hi, r), pow_exact_sub(pmul(r_hi, r_hi), t_hi));
-  const Packet c5 = pset1<Packet>(0.5770780163555842);
-  const Packet l_tail = pmul(t, pow_polynomial(t, kLog2Even, kLog2Odd));
-  Packet l = padd(c5, l_tail);
-  Packet l_hi = pow_head(l);
-  Packet l_lo = pow_tail(l_hi, c5, l_tail);
-  pow_horner_step(t, t_hi, t_lo, 0.9617966939259756, 5.163287871228501e-17, l, l_hi, l_lo);
-  pow_horner_step(t, t_hi, t_lo, 2.8853900817779268, 4.0710387636175984e-17, l, l_hi, l_lo);
+  // l_hi + l_lo = q(t) for t = r_hi^2, which is exact. As the best quadratic for L and not its start, q gives nearly
+  // all of log2(x): fpminimax with n = 2, formats [|D, 26, 26|], relative error 1.2e-7.
+  const Packet c0 = pset1<Packet>(2.8853904242468884);
+  const Packet c1 = pset1<Packet>(0.9615883231163025);
+  const Packet c2 = pset1<Packet>(0.5957808196544647);
+  const Packet t = pmul(r_hi, r_hi);
+  const Packet t_hi = pow_factor(t);
+  Packet k_hi, k_lo, l_hi, l_lo;
+  pow_horner_step(t_hi, c2, c1, k_hi, k_lo);
+  pow_horner_step(t_hi, k_hi, c0, l_hi, l_lo);
 
-  // log_hi + log_lo = e + r L(r^2).
-  const Packet w = pmul(r_hi, l_hi);
-  const Packet log_hi = pow_head(pmadd(r, l, e));
-  const Packet log_lo = padd(pow_tail(log_hi, e, w), pmadd(r_hi, l_lo, pmul(r_lo, l)));
+  // Add what the cut-off bits of t, k and l contribute. The factor of r_lo in log2(x) is
+  // (r q(r^2) - r_hi l_hi) / r_lo = l_hi + (r^2 + r r_hi) (c1 + c2 (r^2 + r_hi^2)).
+  const Packet r2 = pmul(r, r);
+  const Packet r4 = pmul(r2, r2);
+  const Packet k_r = pmadd(c2, r2, k_hi);
+  const Packet r_factor = pmadd(pmadd(r, r_hi, r2), k_r, l_hi);
+  l_lo = pmadd(r2, k_lo, l_lo);
+  EIGEN_IF_CONSTEXPR (!is_fused_madd<Packet>::value) l_lo = pmadd(pow_exact_sub(t, t_hi), k_r, l_lo);
 
-  // p_hi + p_lo = y log2(x), and p_hi = n + p_frac.
-  const Packet y_hi = pow_head(y);
-  Packet p_hi = pmul(y_hi, log_hi);
-  Packet p_lo = pmadd(y, log_lo, pmul(pow_exact_sub(y, y_hi), log_hi));
-  const Packet p_abs = pabs(p_hi);
-  // Leave room for p_lo to take the exponent below -1022.
+  // log_hi + log_lo = e + r L(r^2), where log_lo follows below.
+  Packet log_hi, log_lo;
+  pow_horner_step(r_hi, l_hi, e, log_hi, log_lo);
+
+  // y log2(x) = n + h + d, where h is a multiple of 2^-14 with |h| <= 1/2. The sum rounds y log_hi to a multiple nh of
+  // 2^-14, and cutting off its 14 fraction bits gives n = floor(nh + 1/2). So h is in range in every rounding mode.
+  constexpr double kShift = 412316860416.0;  // 1.5 * 2^38
+  const Packet shift = pset1<Packet>(kShift + 0.5);
+  Packet shifted = pmadd(log_hi, pow_factor(y), shift);
+  pbarrier(shifted);
+  Packet nh = pow_exact_sub(shifted, shift);
+  const Packet p_abs = pabs(nh);
+  // Leave room for d to take the exponent below -1022.
   const bool extreme = predux_any(pcmp_lt(pset1<Packet>(kMaxExponent - 2.5), p_abs));
   if (extreme) {
-    // Beyond this range the result is zero or infinity. Keep the rounding bias at most 2^54.
+    // Beyond this range the result is zero or infinity.
     const Packet cap = pset1<Packet>(1076.0);
-    p_lo = pandnot(p_lo, pcmp_lt(cap, p_abs));
-    p_hi = pmin(pmax(p_hi, pnegate(cap)), cap);
+    shifted = pmin(pmax(shifted, psub(shift, cap)), padd(shift, cap));
+    nh = pow_exact_sub(shifted, shift);
   }
-  Packet n, p_frac;
-  const Packet biased = absolute_split(p_hi, n, p_frac);
+  const Packet n = psub(pand(shifted, pset1frombits<Packet>(~numext::uint64_t(0) << 14)), pset1<Packet>(kShift));
+  const Packet h = pow_exact_sub(nh, n);
 
-  // Round f to a multiple h of 2^-25. With a = round(ln(2) * 2^27) * 2^-27, h (a + h/4) is a multiple
-  // of 2^-52, so g_hi = 1 + h (a + h/4) is exact. The remainder uses f^2 - h^2 = (f-h)(f+h).
-  const Packet f = padd(p_frac, p_lo);
-  const Packet shift = pset1<Packet>(201326592.0);  // 1.5 * 2^27
-  Packet shifted = padd(f, shift);
-  pbarrier(shifted);
-  const Packet h = pow_exact_sub(shifted, shift);
-  const Packet d = pow_tail(h, p_frac, p_lo);
-  const Packet quarter = pset1<Packet>(0.25);
-  const Packet k = pmadd(h, quarter, pset1<Packet>(0.693147182464599609375));
-  const Packet g_hi = pmadd(h, k, one);
-  const Packet ln2_lo = pset1<Packet>(-1.904654299957768e-9);  // ln(2) - a
-  Packet g_lo = pmadd(d, pmadd(f, quarter, k), pmul(f, ln2_lo));
-  g_lo = pmadd(pmul(f, f), pow_polynomial(f, kExp2Even, kExp2Odd), g_lo);
+  // L(r^2) - q(r^2) = v w for v = r^2 - t0 and w = S(r^2), in steps of r^4. The difference is steepest at the end of T,
+  // where the rounding error of r^2 would dominate, so v starts from the exact r_hi^2.
+  const Packet v = pmadd(r_lo, padd(r, r_hi), pow_exact_sub(t, pset1<Packet>(kLog2Root)));
+  Packet w = pset1<Packet>(kLog2[0]);
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 1));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 3));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 5));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 7));
+  log_lo = pmadd(r, pmadd(v, w, l_lo), pmadd(r_lo, r_factor, log_lo));
+
+  // |d| < 2^-14 + 2.5e-7 |y log2(x)| < 4e-4, with 2^-15 in round-to-nearest.
+  Packet d = pmadd(y, log_lo, pow_residual(log_hi, y, nh));
+  if (extreme) d = pandnot(d, pcmp_lt(pset1<Packet>(1076.0), p_abs));
+
+  // 2^h = g_hi + g_lo with g_hi = 1 + h (a + h (b + h c)). Here a, b and c are multiples of 2^-38, 2^-24 and 2^-10, so
+  // g_hi is a multiple of 2^-52 and exact. The quadratic is again a best fit: fpminimax((2^x - 1) / x, 2,
+  // [|38, 24, 10|], E, absolute, fixed). So |g_lo| < 2^-12, and its rounding errors rarely change the result.
+  Packet g_hi = pmadd(h, pset1<Packet>(0.0556640625), pset1<Packet>(0.2420365810394287));
+  g_hi = pmadd(h, pmadd(h, g_hi, pset1<Packet>(0.693158514717652)), one);
+  const Packet h2 = pmul(h, h);
+  const Packet h4 = pmul(h2, h2);
+  Packet p = pow_polynomial(h, kExp2Even[0], kExp2Odd[0]);
+  p = pmadd(h4, p, pow_polynomial(h, kExp2Even[1], kExp2Odd[1]));
+  p = pmadd(h4, p, pow_polynomial(h, kExp2Even[2], kExp2Odd[2]));
+  const Packet ln2_lo = pset1<Packet>(-1.1334157706687345e-05);  // ln(2) - a
+  Packet g_lo = pmadd(h2, p, pmul(h, ln2_lo));
+
+  // 2^(h + d) = 2^h + 2^h (2^d - 1).
+  g_lo = pmadd(pmul(d, padd(g_hi, g_lo)), ppolevl<Packet, 3>::run(d, kExp2Small), g_lo);
   pbarrier(g_lo);
+  const Packet biased = padd(n, pset1<Packet>(6755399441055744.0 + 1023.0));  // 1.5 * 2^52 + 1023
   if (!extreme) return pow_scale<false>(padd(g_hi, g_lo), n, biased);
 
   // For a subnormal result add 2^(-1022-n) before rounding, so the low bit after scaling is exactly
   // 2^-1074. Recover the rounding error of adding the bias first.
   const Packet offset = psub(pset1<Packet>(-1022.0), n);
-  const Packet under = pcmp_lt(f, offset);
+  const Packet under = pcmp_lt(padd(h, d), offset);
   const Packet bits = psub(pset1<Packet>(6755399441055744.0 + 1.0), n);  // low bits 1023 + offset
   const Packet bias = pand(under, unary_pow::exponent_bits_shift_left(bits));
   Packet sum = padd(bias, g_hi);

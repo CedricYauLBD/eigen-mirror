@@ -692,6 +692,30 @@ void pow_exceptions_test() {
 template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
 void pow_exceptions_test() {}
 
+// Directed rounding of y log2(x) can leave a fraction outside [-1/2, 1/2], where a fit of 2^f is not accurate.
+template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_directed_rounding_test() {
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+  const Index size = 256 * internal::packet_traits<Scalar>::size;
+  const Scalar tolerance = Scalar(2) * NumTraits<Scalar>::epsilon();
+  ArrayX<Scalar> x(size), y(size), expected(size), result(size);
+  for (Index i = 0; i < size; ++i) {
+    x(i) = std::exp2(internal::random<Scalar>(Scalar(-6), Scalar(6)));
+    y(i) = internal::random<Scalar>(Scalar(-8), Scalar(8));
+    expected(i) = std::pow(x(i), y(i));
+  }
+  const int saved = std::fegetround();
+  for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    if (std::fesetround(mode) != 0) continue;
+    packet_pow(x, y, result);
+    std::fesetround(saved);
+    VERIFY(((result - expected).abs() <= tolerance * expected).all());
+  }
+#endif
+}
+template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_directed_rounding_test() {}
+
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
 // max_exponent) and x^-y = 2^(0.75 max_exponent) are normal, although (1 + eps)^y overflows. Both the array and the
 // scalar exponent take the vectorized generic pow (y is an integer far above the repeated squaring limit).
@@ -797,6 +821,8 @@ void float_pow_test() {
   pow_exponent_one_test<double>();
   pow_exceptions_test<float>();
   pow_exceptions_test<double>();
+  pow_directed_rounding_test<float>();
+  pow_directed_rounding_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }
