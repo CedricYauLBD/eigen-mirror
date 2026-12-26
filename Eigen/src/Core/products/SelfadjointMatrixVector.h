@@ -336,6 +336,10 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, true> {
 
   template <typename Dest>
   static EIGEN_DEVICE_FUNC void run(Dest& dest, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+#ifdef EIGEN_GPU_COMPILE_PHASE
+    // Device code computes one coefficient at a time, as for a matrix.
+    selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, false>::run(dest, a_lhs, a_rhs, alpha);
+#else
     using ResScalar = typename Dest::Scalar;
     using RhsScalar = typename Rhs::Scalar;
 
@@ -389,6 +393,7 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, true> {
     );
 
     internal::gemv_copy_destination<EvalToDest>(dest, actualDestPtr);
+#endif
   }
 };
 

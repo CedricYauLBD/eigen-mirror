@@ -446,8 +446,9 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
     for (Index j = 0; j < a_rhs.cols(); ++j) {
       for (Index i = 0; i < a_lhs.rows(); ++i) {
         Scalar sum(0);
-        for (Index k = 0; k < a_lhs.cols(); ++k) sum += lhs.coeff(i, k) * rhs.coeff(k, j);
-        dst.coeffRef(i, j) += actualAlpha * sum;
+        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
+        for (Index k = 0; k < a_lhs.cols(); ++k) sum = sum + lhs.coeff(i, k) * rhs.coeff(k, j);
+        dst.coeffRef(i, j) = dst.coeff(i, j) + actualAlpha * sum;
       }
     }
   }
