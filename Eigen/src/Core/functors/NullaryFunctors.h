@@ -20,13 +20,10 @@ namespace internal {
 
 template <typename Scalar>
 struct scalar_constant_op {
-  // By reference where a copy is not trivial: an evaluator calls this once per coefficient.
-  using ReturnType = std::conditional_t<std::is_trivially_copyable<Scalar>::value, Scalar, const Scalar&>;
-
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_constant_op(const Scalar& other) : m_other(other) {}
   template <typename T, std::enable_if_t<std::is_arithmetic<T>::value && std::is_arithmetic<Scalar>::value, int> = 0>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_constant_op(T other) : m_other(static_cast<Scalar>(other)) {}
-  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE ReturnType operator()() const { return m_other; }
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar operator()() const { return m_other; }
   template <typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetOp() const {
     return internal::pset1<PacketType>(m_other);

@@ -609,6 +609,18 @@ void complex_constant_fill_dynamic() {
   check(3);
 }
 
+// The scalar type of the expression can differ from that of the constant, which is then converted.
+template <int>
+void constant_of_another_type() {
+  auto truncated = ArrayXi::NullaryExpr(3, internal::scalar_constant_op<double>(1.75));
+  ArrayXd a = truncated.unaryExpr([](auto x) { return double(x); });
+  for (Index i = 0; i < 3; ++i) VERIFY_IS_EQUAL(a(i), 1.0);
+
+  using Scalar = MovableScalar<double>;
+  Array<Scalar, Dynamic, 1> b = Array<Scalar, Dynamic, 1>::NullaryExpr(3, internal::scalar_constant_op<double>(1.75));
+  for (Index i = 0; i < 3; ++i) VERIFY_IS_EQUAL(double(b(i)), 1.75);
+}
+
 // Reading the constant of an expression must not copy it where a copy is not trivial, which leaves the one copy per
 // coefficient that assigns the result.
 template <int>
@@ -616,8 +628,8 @@ void constant_is_not_copied_per_coefficient() {
   using Scalar = MovableScalar<double>;
   using ArrayType = Array<Scalar, Dynamic, 1>;
   using Counters = MovableScalarCounters;
-  STATIC_CHECK((std::is_same<decltype(internal::scalar_constant_op<double>(1.0)()), double>::value));
-  STATIC_CHECK((std::is_same<decltype(internal::scalar_constant_op<Scalar>(Scalar(1.0))()), const Scalar&>::value));
+  // The functor returns by value, so that its result can outlive a temporary expression.
+  STATIC_CHECK((std::is_same<decltype(internal::scalar_constant_op<Scalar>(Scalar(1.0))()), Scalar>::value));
 
   Scalar s(3.0);
   Index product_copies[2], fill_copies[2];
@@ -703,4 +715,5 @@ EIGEN_DECLARE_TEST(nullary) {
   }
 
   CALL_SUBTEST_14(constant_is_not_copied_per_coefficient<0>());
+  CALL_SUBTEST_14(constant_of_another_type<0>());
 }

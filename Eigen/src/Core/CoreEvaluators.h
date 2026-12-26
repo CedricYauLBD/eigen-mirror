@@ -437,15 +437,26 @@ struct nullary_wrapper<Scalar, NullaryOp, false, true, false> {
 template <typename Scalar, typename NullaryOp>
 struct nullary_wrapper<Scalar, NullaryOp, false, false, false> {};
 
-// The type of a coefficient of a CwiseNullaryOp. The evaluator owns the functor, so that a reference into a
-// scalar_constant_op stays valid.
-template <typename Scalar, typename NullaryOp>
-struct nullary_coeff_return {
-  using type = Scalar;
+// Reads the constant in place, which the functor returns by value.
+template <typename ConstantType>
+struct nullary_wrapper<const ConstantType&, scalar_constant_op<ConstantType>, true, false, false>
+    : nullary_wrapper<ConstantType, scalar_constant_op<ConstantType>, true, false, false> {
+  template <typename IndexType>
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const ConstantType& operator()(
+      const scalar_constant_op<ConstantType>& op, IndexType = 0, IndexType = 0) const {
+    return op.m_other;
+  }
 };
-template <typename Scalar, typename ConstantType>
-struct nullary_coeff_return<Scalar, scalar_constant_op<ConstantType>> {
-  using type = typename scalar_constant_op<ConstantType>::ReturnType;
+
+// The type of a coefficient of a CwiseNullaryOp. A constant is returned by reference if a copy is not trivial and the
+// expression does not convert it. The evaluator owns the functor, so the reference stays valid.
+template <typename Scalar, typename CoeffReturnType, typename NullaryOp>
+struct nullary_coeff_return {
+  using type = CoeffReturnType;
+};
+template <typename Scalar, typename CoeffReturnType>
+struct nullary_coeff_return<Scalar, CoeffReturnType, scalar_constant_op<Scalar>> {
+  using type = std::conditional_t<std::is_trivially_copyable<Scalar>::value, CoeffReturnType, const Scalar&>;
 };
 
 template <typename NullaryOp, typename PlainObjectType>
@@ -468,7 +479,8 @@ struct evaluator<CwiseNullaryOp<NullaryOp, PlainObjectType>>
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
-  using CoeffReturnType = typename nullary_coeff_return<typename XprType::CoeffReturnType, NullaryOp>::type;
+  using CoeffReturnType =
+      typename nullary_coeff_return<typename XprType::Scalar, typename XprType::CoeffReturnType, NullaryOp>::type;
 
   template <typename IndexType>
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE CoeffReturnType coeff(IndexType row, IndexType col) const {
