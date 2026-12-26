@@ -425,6 +425,10 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         : created_by_thread_id_(std::this_thread::get_id()),
           done_(this, std::move(done)),
           device_(self->m_device),
+          helped_tasks_(
+              std::is_same<DoneCallback, NoCallback>::value && device_.currentThreadId() != -1
+                  ? std::make_shared<internal::helped_tasks>(device_.getPool(), device_.numThreadsInPool() - 1)
+                  : nullptr),
           lhs_(self->m_leftImpl, self->m_left_nocontract_strides, self->m_i_strides, self->m_left_contracting_strides,
                self->m_k_strides),
           rhs_(self->m_rightImpl, self->m_right_nocontract_strides, self->m_j_strides,
@@ -556,6 +560,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     // The calling thread runs part of the work after tasks are enqueued, and those tasks use this context. A throw here
     // cannot unwind safely, so it terminates, as a throw on a worker does.
     void run() noexcept {
+      // An asynchronous evaluation can delete this context as soon as the first task is enqueued.
+      std::shared_ptr<internal::helped_tasks> helped_tasks = helped_tasks_;
+
       // Kick off packing of the first slice.
       signal_switch(0, 1);
 
@@ -568,10 +575,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       // In async mode, last task when completed will call done callback from
       // the same thread, and will delete this context.
       //
-      // TODO(dvyukov): This wait can lead to deadlock if contraction is
-      // evaluated in synchronous mode. If nthreads contractions are
-      // concurrently submitted from worker threads, this wait will block all
-      // worker threads and the system will deadlock.
+      // A thread of the pool runs tasks while it waits. If all of them only waited, none would be left to do so.
+      if (helped_tasks) helped_tasks->work_and_wait();
       done_.Wait();
     }
 
@@ -583,6 +588,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     EvalParallelNotification<DoneCallback, EvalParallelContext> done_;
 
     const Device& device_;
+    // Set for a synchronous evaluation on a thread of the pool.
+    const std::shared_ptr<internal::helped_tasks> helped_tasks_;
     LhsMapper lhs_;
     RhsMapper rhs_;
     Scalar* const buffer_;
@@ -1035,7 +1042,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         kernel(m, n, k, use_thread_local);
       } else {
         eigen_assert(!use_thread_local);
-        device_.enqueue([this, m, n, k, use_thread_local]() { kernel(m, n, k, use_thread_local); });
+        enqueue([this, m, n, k, use_thread_local]() { kernel(m, n, k, use_thread_local); });
       }
     }
 
@@ -1067,7 +1074,19 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       } else if (k == nk_) {
         signal_switch(k + 1, parallel_pack_ ? nm_ + nn_ : (shard_by_col_ ? nn_ : nm_));
       } else {
+        // The waiting thread destroys this context after the last of these notifications.
+        std::shared_ptr<internal::helped_tasks> helped_tasks = helped_tasks_;
         done_.Notify();
+        if (helped_tasks) helped_tasks->finish();
+      }
+    }
+
+    template <typename Task>
+    void enqueue(Task&& task) {
+      if (helped_tasks_) {
+        helped_tasks_->schedule(std::forward<Task>(task));
+      } else {
+        device_.enqueue(std::forward<Task>(task));
       }
     }
 
@@ -1083,7 +1102,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       } else {
         while (end - start > 1) {
           Index mid = (start + end) / 2;
-          device_.enqueue([this, mid, end, k, rhs]() { enqueue_packing_helper(mid, end, k, rhs); });
+          enqueue([this, mid, end, k, rhs]() { enqueue_packing_helper(mid, end, k, rhs); });
           end = mid;
         }
 
@@ -1099,7 +1118,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
                           (k > 0 || std::this_thread::get_id() == created_by_thread_id_);
 
         if (pack_async) {
-          device_.enqueue([this, start, end, k, rhs]() { enqueue_packing_helper(start, end, k, rhs); });
+          enqueue([this, start, end, k, rhs]() { enqueue_packing_helper(start, end, k, rhs); });
         } else {
           enqueue_packing_helper(start, end, k, rhs);
         }
@@ -1188,8 +1207,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
 
     template <int Alignment>
     void run() {
-      Barrier barrier(internal::convert_index<unsigned int>(num_blocks));
-      evalBlocks<Alignment>(barrier);
+      internal::parallel_blocks(evaluator->m_device.getPool(), num_blocks, evaluator->m_device.numThreads(),
+                                [this](Index block_idx) { evalBlock<Alignment>(block_idx); });
 
       // Aggregate partial sums from l0 ranges.
       aggregateL0Blocks<Alignment>();
@@ -1198,14 +1217,8 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       applyOutputKernel();
     }
 
-    // The calling thread evaluates a block after tasks are enqueued, and those tasks use this context and the barrier.
-    // A throw here cannot unwind safely, so it terminates, as a throw on a worker does.
-    template <int Alignment>
-    void evalBlocks(Barrier& barrier) noexcept {
-      eval<Alignment>(barrier, 0, num_blocks);
-      barrier.Wait();
-    }
-
+    // The calling thread evaluates a block after tasks are enqueued, and those tasks use this context. A throw here
+    // cannot unwind safely, so it terminates, as a throw on a worker does.
     template <int Alignment>
     void runAsync() noexcept {
       evalAsync<Alignment>(0, num_blocks);
@@ -1385,21 +1398,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     }
 
     template <int Alignment>
-    void eval(Barrier& barrier, Index start_block_idx, Index end_block_idx) {
-      while (end_block_idx - start_block_idx > 1) {
-        Index mid_block_idx = (start_block_idx + end_block_idx) / 2;
-        evaluator->m_device.enqueue([this, &barrier, mid_block_idx, end_block_idx]() {
-          eval<Alignment>(barrier, mid_block_idx, end_block_idx);
-        });
-        end_block_idx = mid_block_idx;
-      }
-
-      Index block_idx = start_block_idx;
+    void evalBlock(Index block_idx) {
       Index block_start = block_idx * block_size;
-      Index block_end = block_start + actualBlockSize(block_idx);
-
-      processBlock<Alignment>(block_idx, block_start, block_end);
-      barrier.Notify();
+      processBlock<Alignment>(block_idx, block_start, block_start + actualBlockSize(block_idx));
     }
 
     template <int Alignment>
@@ -1411,12 +1412,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         end_block_idx = mid_block_idx;
       }
 
-      Index block_idx = start_block_idx;
-
-      Index block_start = block_idx * block_size;
-      Index block_end = block_start + actualBlockSize(block_idx);
-
-      processBlock<Alignment>(block_idx, block_start, block_end);
+      evalBlock<Alignment>(start_block_idx);
 
       int v = num_pending_blocks.fetch_sub(1);
       eigen_assert(v >= 1);
