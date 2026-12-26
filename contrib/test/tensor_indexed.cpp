@@ -1294,16 +1294,16 @@ void test_sorted_indices() {
 template <int DataLayout>
 static void test_bracketing() {
   const auto all = [](int, int, int) { return true; };
-  const std::array<Index, 7> p = {{30, 35, 15, 5, 10, 20, 25}};
+  const double p[] = {30, 35, 15, 5, 10, 20, 25};
   const auto split =
       internal::indexed_bracketing<6>(all, [&p](int lo, int mid, int hi) { return p[lo] * p[mid] * p[hi]; });
-  VERIFY_IS_EQUAL(split[0][6], 3);
-  VERIFY_IS_EQUAL(split[0][3], 1);
-  VERIFY_IS_EQUAL(split[3][6], 5);
+  VERIFY_IS_EQUAL(split(0, 6), 3);
+  VERIFY_IS_EQUAL(split(0, 3), 1);
+  VERIFY_IS_EQUAL(split(3, 6), 5);
   // Ties give left to right.
-  const auto ties = internal::indexed_bracketing<4>(all, [](int, int, int) { return Index(1); });
-  VERIFY_IS_EQUAL(ties[0][4], 3);
-  VERIFY_IS_EQUAL(ties[0][3], 2);
+  const auto ties = internal::indexed_bracketing<4>(all, [](int, int, int) { return 1.0; });
+  VERIFY_IS_EQUAL(ties(0, 4), 3);
+  VERIFY_IS_EQUAL(ties(0, 3), 2);
 
   // t0(i,j) * (t1(j,k) * t2(k,l)): n^2 m + n^2 m multiply-adds against n^3 + n^2 m from the left.
   using Tensor2 = Tensor<float, 2, DataLayout>;
@@ -1311,19 +1311,19 @@ static void test_bracketing() {
                 t2 = random_tensor<Tensor2>(16, 2);
   const auto product = t0(i, j) * t1(j, k) * t2(k, l);
   using Chain = internal::indexed_chain<std::decay_t<decltype(product.factors())>>;
-  VERIFY_IS_EQUAL(Chain::plan(product.factors())[0][3], 1);
+  VERIFY_IS_EQUAL(Chain::plan(product.factors())(0, 3), 1);
   const auto plan = [](const auto& expr) {
     return internal::indexed_chain<std::decay_t<decltype(expr.factors())>>::plan(expr.factors());
   };
-  VERIFY_IS_EQUAL(plan(2.f * product)[0][3], 1);
-  VERIFY_IS_EQUAL(plan(product * 2.f)[0][3], 1);
+  VERIFY_IS_EQUAL(plan(2.f * product)(0, 3), 1);
+  VERIFY_IS_EQUAL(plan(product * 2.f)(0, 3), 1);
 
   // Costs past NumTraits<Index>::highest() do not wrap below the cheaper split.
-  constexpr Index top = NumTraits<Index>::highest();
+  constexpr double top = double(NumTraits<Index>::highest());
   const auto huge = internal::indexed_bracketing<3>(all, [](int lo, int mid, int hi) {
-    return (lo == 0 && mid == 1 && hi == 3) || (lo == 1 && mid == 2) ? top : Index(1);
+    return (lo == 0 && mid == 1 && hi == 3) || (lo == 1 && mid == 2) ? top : 1.0;
   });
-  VERIFY_IS_EQUAL(huge[0][3], 2);
+  VERIFY_IS_EQUAL(huge(0, 3), 2);
   using Map1 = TensorMap<Tensor<float, 1, DataLayout>>;
   using Map2 = TensorMap<Tensor<float, 2, DataLayout>>;
   const Index e = 10000;
@@ -1331,7 +1331,7 @@ static void test_bracketing() {
   const Map2 m0(nullptr, e, e), m1(nullptr, e, e), m2(nullptr, e, e);
   const auto outer = v0(i) * v1(j) * v2(k) * v3(l) * v4(m) * v5(n) * m0(i, j) * m1(k, l) * m2(m, n);
   const auto outer_split = internal::indexed_chain<std::decay_t<decltype(outer.factors())>>::plan(outer.factors());
-  VERIFY(outer_split[0][9] > 0 && outer_split[0][9] < 9);
+  VERIFY(outer_split(0, 9) > 0 && outer_split(0, 9) < 9);
 }
 
 EIGEN_DECLARE_TEST(tensor_indexed) {

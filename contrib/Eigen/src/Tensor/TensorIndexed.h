@@ -504,30 +504,27 @@ void indexed_own(Out& out, const IndexedTensor<Expr, BoundTensorIndex<IndexIds, 
   }
 }
 
-/** \brief The cheapest bracketing of N operands: [l,r) splits into [l,s) and [s,r) at s = split[l][r].
+/** \brief The cheapest bracketing of N operands: [l,r) splits into [l,s) and [s,r) at s = split(l,r).
  *
  * The matrix-chain dynamic program (Cormen et al., Introduction to Algorithms, "Matrix-chain multiplication"):
  *   cost(l,l+1) = 0,  cost(l,r) = min over allowed(l,s,r) of cost(l,s) + cost(s,r) + cost_of_split(l,s,r).
- * Of equal costs the largest s wins, so that ties give left to right. split[l][r] is 0, and cost(l,r) infinite, if
+ * Of equal costs the largest s wins, so that ties give left to right. split(l,r) is 0, and cost(l,r) infinite, if
  * [l,r) has no bracketing.
  */
 template <int N, typename Allowed, typename Cost>
-std::array<std::array<int, N + 1>, N + 1> indexed_bracketing(const Allowed& allowed, const Cost& cost_of_split) {
+Matrix<int, N + 1, N + 1> indexed_bracketing(const Allowed& allowed, const Cost& cost_of_split) {
   const double none = NumTraits<double>::infinity();
-  std::array<std::array<double, N + 1>, N + 1> cost;
-  std::array<std::array<int, N + 1>, N + 1> split{};
-  for (int l = 0; l < N; ++l) {
-    cost[l].fill(none);
-    cost[l][l + 1] = 0;
-  }
+  Matrix<double, N + 1, N + 1> cost = Matrix<double, N + 1, N + 1>::Constant(none);
+  cost.template diagonal<1>().setZero();
+  Matrix<int, N + 1, N + 1> split = Matrix<int, N + 1, N + 1>::Zero();
   for (int length = 2; length <= N; ++length) {
     for (int l = 0; l + length <= N; ++l) {
       const int r = l + length;
       for (int s = r - 1; s > l; --s) {
-        const double c = allowed(l, s, r) ? cost[l][s] + cost[s][r] + cost_of_split(l, s, r) : none;
-        if (c < cost[l][r]) {
-          cost[l][r] = c;
-          split[l][r] = s;
+        const double c = allowed(l, s, r) ? cost(l, s) + cost(s, r) + cost_of_split(l, s, r) : none;
+        if (c < cost(l, r)) {
+          cost(l, r) = c;
+          split(l, r) = s;
         }
       }
     }
@@ -546,7 +543,7 @@ struct indexed_chain;
 template <typename... Factors, size_t... Fs>
 struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
   static constexpr int n = sizeof...(Factors);
-  using Split = std::array<std::array<int, n + 1>, n + 1>;
+  using Split = Matrix<int, n + 1, n + 1>;
 
   // The factors in [l,r) that have id.
   static constexpr int factors_with(int id, int l, int r) {
@@ -617,7 +614,7 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
       return std::get<L>(factors);
     } else {
       const auto own = [&tmp](const auto& r) { indexed_own(tmp, r); };
-      contract_into<L, R>(factors, split, own, std::make_index_sequence<R - L - 1>{});
+      contract_into<L, R>(factors, split, own, std::make_integer_sequence<int, R - L - 1>{});
       return typename Interval<L, R>::View(tmp);
     }
   }
@@ -632,11 +629,11 @@ struct indexed_chain<std::tuple<Factors...>, std::index_sequence<Fs...>> {
     }
   }
   // sink([L,R)), R > L + 1, contracted at the split the plan chose.
-  template <int L, int R, typename Sink, size_t... Is>
+  template <int L, int R, typename Sink, int... Is>
   static void contract_into(const std::tuple<Factors...>& factors, const Split& split, const Sink& sink,
-                            std::index_sequence<Is...>) {
-    eigen_assert(split[L][R] > L);
-    ((split[L][R] == L + 1 + int(Is) ? contract_at<L, L + 1 + int(Is), R>(factors, split, sink) : void()), ...);
+                            std::integer_sequence<int, Is...>) {
+    eigen_assert(split(L, R) > L);
+    ((split(L, R) == L + 1 + Is ? contract_at<L, L + 1 + Is, R>(factors, split, sink) : void()), ...);
   }
 };
 
@@ -691,7 +688,8 @@ class IndexedProduct : public decltype(internal::indexed_contract(std::declval<c
     const auto sink = [&dest](const auto& r) { dest = r; };
     if constexpr (Chain::n >= 3) {
       const Factors fs = factors();
-      Chain::template contract_into<0, Chain::n>(fs, Chain::plan(fs), sink, std::make_index_sequence<Chain::n - 1>{});
+      Chain::template contract_into<0, Chain::n>(fs, Chain::plan(fs), sink,
+                                                 std::make_integer_sequence<int, Chain::n - 1>{});
     } else {
       sink(static_cast<const Base&>(*this));
     }
