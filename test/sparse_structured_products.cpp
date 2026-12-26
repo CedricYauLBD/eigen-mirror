@@ -366,6 +366,7 @@ EIGEN_DECLARE_TEST(sparse_structured_products) {
   CALL_SUBTEST_4((sparse_scaled_permutation_scale_side<ColMajor>()));
   CALL_SUBTEST_4((sparse_scaled_permutation_scale_side<RowMajor>()));
   for (Index size : {4, 20}) {
+    TEST_SET_BUT_UNUSED_VARIABLE(size);
     CALL_SUBTEST_4(sparse_dense_view_noncommutative<ColMajor>(size));
     CALL_SUBTEST_4(sparse_dense_view_noncommutative<RowMajor>(size));
   }
