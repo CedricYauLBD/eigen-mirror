@@ -485,6 +485,7 @@ EIGEN_DEVICE_FUNC SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<Mat
     const EigenBase<InputType>& a_matrix, int options) {
   const InputType& matrix(a_matrix.derived());
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
+  m_isInitialized = false;
   m_eivec = matrix.template triangularView<Lower>();
   return computeInPlace(options);
 }
@@ -558,6 +559,7 @@ SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeF
     const RealVectorType& diag, const SubDiagonalType& subdiag, int options) {
   bool computeEigenvectors = (options & ComputeEigenvectors) == ComputeEigenvectors;
 
+  m_isInitialized = false;
   m_eivalues = diag;
   m_subdiag = subdiag;
 
@@ -1001,7 +1003,9 @@ struct direct_selfadjoint_eigenvalues<SolverType, Size, false, true> {
     } else {
       run_centered(solver, scaledMat, options);
     }
+    solver.m_isInitialized = false;
     safe_scaling<Scalar>::unscale_in_place(solver.m_eivalues, recoveredMax, inputFactors);
+    solver.m_isInitialized = true;
   }
 
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE static void run(SolverType& solver, const MatrixType& mat, int options) {
@@ -1028,6 +1032,7 @@ struct direct_selfadjoint_eigenvalues<SolverType, Size, false, true> {
 template <typename MatrixType>
 EIGEN_DEVICE_FUNC SelfAdjointEigenSolver<MatrixType>& SelfAdjointEigenSolver<MatrixType>::computeDirect(
     const MatrixType& matrix, int options) {
+  m_isInitialized = false;
   internal::direct_selfadjoint_eigenvalues<SelfAdjointEigenSolver, Size, NumTraits<Scalar>::IsComplex>::run(
       *this, matrix, options);
   return *this;

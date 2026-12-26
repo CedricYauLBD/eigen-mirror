@@ -206,6 +206,7 @@ GeneralizedSelfAdjointEigenSolver<MatrixType>& GeneralizedSelfAdjointEigenSolver
   EIGEN_INTERNAL_ASSERT_SQUARE(matA);
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE(matA, matB);
 
+  Base::m_isInitialized = false;
   // Compute the cholesky decomposition of matB = L L' = U'U
   m_cholB.compute(matB.derived());
   m_matC = matA.derived().template selfadjointView<Lower>();
@@ -246,6 +247,7 @@ GeneralizedSelfAdjointEigenSolver<MatrixType>& GeneralizedSelfAdjointEigenSolver
     m_cholB.matrixU().template solveInPlace<OnTheRight>(m_matC);
 
     Base::compute(m_matC, computeEigVecs ? ComputeEigenvectors : EigenvaluesOnly);
+    Base::m_isInitialized = false;
 
     // transform back the eigen vectors: evecs = inv(U) * evecs
     if (computeEigVecs) m_cholB.matrixU().solveInPlace(Base::m_eivec);
@@ -261,6 +263,7 @@ GeneralizedSelfAdjointEigenSolver<MatrixType>& GeneralizedSelfAdjointEigenSolver
     }
 
     Base::compute(m_matC, computeEigVecs ? ComputeEigenvectors : EigenvaluesOnly);
+    Base::m_isInitialized = false;
 
     // transform back the eigen vectors: evecs = inv(U) * evecs
     if (computeEigVecs) m_cholB.matrixU().solveInPlace(Base::m_eivec);
@@ -275,6 +278,7 @@ GeneralizedSelfAdjointEigenSolver<MatrixType>& GeneralizedSelfAdjointEigenSolver
     }
 
     Base::compute(m_matC, computeEigVecs ? ComputeEigenvectors : EigenvaluesOnly);
+    Base::m_isInitialized = false;
 
     // transform back the eigen vectors: evecs = L * evecs, using m_matC as the
     // intermediate: Base::compute() has consumed it.
@@ -290,6 +294,7 @@ GeneralizedSelfAdjointEigenSolver<MatrixType>& GeneralizedSelfAdjointEigenSolver
 
   // The reduction above is only valid for a positive definite B.
   if (m_cholB.info() != Success) Base::m_info = NumericalIssue;
+  Base::m_isInitialized = true;
 
   return *this;
 }

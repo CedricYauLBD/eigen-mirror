@@ -157,6 +157,7 @@ class HessenbergDecomposition {
    */
   template <typename InputType>
   HessenbergDecomposition& compute(const EigenBase<InputType>& matrix) {
+    m_isInitialized = false;
     m_matrix = matrix.derived();
     computeInPlace();
     return *this;

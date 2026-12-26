@@ -295,6 +295,7 @@ TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenva
   EIGEN_UNUSED_VARIABLE(n);
   eigen_assert(subdiag.size() == (n > 0 ? n - 1 : 0) && "sub-diagonal must have one fewer entry than the diagonal");
 
+  m_isInitialized = false;
   m_diag = diag;
   m_subdiag = subdiag;
   m_eigenvectorsOk = false;
@@ -344,6 +345,7 @@ TridiagonalEigenSolver<Scalar_>& TridiagonalEigenSolver<Scalar_>::computeEigenve
   eigen_assert(subdiag.size() == (n > 0 ? n - 1 : 0) && "sub-diagonal must have one fewer entry than the diagonal");
   eigen_assert(eigenvalues.size() <= n && "cannot request more eigenvectors than the size of the matrix");
 
+  m_isInitialized = false;
   m_diag = diag;
   m_subdiag = subdiag;
   m_eivalues = eigenvalues;

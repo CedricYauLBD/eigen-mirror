@@ -431,6 +431,7 @@ template <typename MatrixType, typename PermutationIndex>
 template <typename InputType>
 RandColPivHouseholderQR<MatrixType, PermutationIndex>& RandColPivHouseholderQR<MatrixType, PermutationIndex>::compute(
     const EigenBase<InputType>& matrix) {
+  m_isInitialized = false;
   m_qr.resize(matrix.rows(), matrix.cols());
   m_qr = matrix.derived();
   computeInPlace();
