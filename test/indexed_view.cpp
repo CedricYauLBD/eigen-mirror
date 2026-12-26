@@ -777,8 +777,9 @@ void check_tutorial_examples() {
     VERIFY_IS_EQUAL(slice, block);
   }
   {
-    constexpr auto n = fix<4>;
-    constexpr auto stride = fix<3>;
+    // Static, because Clang 14 rejects automatic variables of class type as template arguments in a template.
+    static constexpr auto n = fix<4>;
+    static constexpr auto stride = fix<3>;
     auto slice = A(all, lastN(n, stride));
     auto block = Eigen::Map<Eigen::Matrix<double, kRows, n, ColMajor>, 0, OuterStride<stride * kRows>>(
         A.data() + (kCols - 1 - (n - 1) * stride) * kRows, A.rows(), n);
