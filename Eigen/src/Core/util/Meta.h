@@ -589,6 +589,13 @@ constexpr bool enum_ge_not_dynamic(A a, B b) {
   return (int)a >= (int)b;
 }
 
+/// \internal Start of a blockSize-long range in an xprSize-long one: 0 when the range spans the whole fixed extent.
+template <typename A, typename B>
+constexpr int block_start_at_compile_time(A xprSize, B blockSize) {
+  plain_enum_asserts(xprSize, blockSize);
+  return (int)xprSize != Dynamic && (int)xprSize == (int)blockSize ? 0 : Dynamic;
+}
+
 /// \internal Calculate logical XOR at compile time
 constexpr bool logical_xor(bool a, bool b) { return a != b; }
 

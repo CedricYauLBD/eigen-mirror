@@ -314,9 +314,16 @@ class indexed_based_stl_reverse_iterator_base {
 };
 
 template <typename XprType>
-class pointer_based_stl_iterator {
+class pointer_based_stl_iterator
+    : private variable_if_dynamic_array<empty_holder_base<pointer_based_stl_iterator<XprType>>, Index,
+                                        XprType::InnerStrideAtCompileTime == 1 ? 0 : Dynamic,
+                                        XprType::InnerStrideAtCompileTime> {
   static constexpr bool is_lvalue = internal::is_lvalue<XprType>::value;
   static constexpr bool is_contiguous = XprType::InnerStrideAtCompileTime == 1;
+  // Only unit stride guarantees a valid end pointer. Otherwise keep the base pointer and a logical index.
+  // Holds that index (fixed to 0 for unit stride) and the inner stride.
+  using IndexIncr = variable_if_dynamic_array<empty_holder_base<pointer_based_stl_iterator>, Index,
+                                              is_contiguous ? 0 : Dynamic, XprType::InnerStrideAtCompileTime>;
   using non_const_iterator = pointer_based_stl_iterator<std::remove_const_t<XprType>>;
   using const_iterator = pointer_based_stl_iterator<std::add_const_t<XprType>>;
   using other_iterator = std::conditional_t<std::is_const<XprType>::value, non_const_iterator, const_iterator>;
@@ -336,25 +343,24 @@ class pointer_based_stl_iterator {
   using pointer = std::conditional_t<bool(is_lvalue), value_type*, const value_type*>;
   using reference = std::conditional_t<bool(is_lvalue), value_type&, const value_type&>;
 
-  pointer_based_stl_iterator() noexcept = default;
+  constexpr pointer_based_stl_iterator() noexcept : IndexIncr(0, XprType::InnerStrideAtCompileTime) {}
   pointer_based_stl_iterator(XprType& xpr, Index index) noexcept
-      : m_ptr(is_contiguous && index != 0 ? xpr.data() + index : xpr.data()),
-        m_index(is_contiguous ? 0 : index),
-        m_incr(xpr.innerStride()) {}
+      : IndexIncr(is_contiguous ? 0 : index, xpr.innerStride()),
+        m_ptr(is_contiguous && index != 0 ? xpr.data() + index : xpr.data()) {}
 
   pointer_based_stl_iterator(const non_const_iterator& other) noexcept
-      : m_ptr(other.m_ptr), m_index(other.m_index), m_incr(other.m_incr) {}
+      : IndexIncr(other.index(), other.incr()), m_ptr(other.m_ptr) {}
 
   pointer_based_stl_iterator& operator=(const non_const_iterator& other) noexcept {
     m_ptr = other.m_ptr;
-    m_index = other.m_index;
-    m_incr.setValue(other.m_incr);
+    IndexIncr::template setHeldValue<0>(other.index());
+    IndexIncr::template setHeldValue<1>(other.incr());
     return *this;
   }
 
-  reference operator*() const { return m_ptr[m_index.value() * m_incr.value()]; }
-  reference operator[](Index i) const { return m_ptr[(m_index.value() + i) * m_incr.value()]; }
-  pointer operator->() const { return m_index.value() == 0 ? m_ptr : m_ptr + m_index.value() * m_incr.value(); }
+  reference operator*() const { return m_ptr[index() * incr()]; }
+  reference operator[](Index i) const { return m_ptr[(index() + i) * incr()]; }
+  pointer operator->() const { return index() == 0 ? m_ptr : m_ptr + index() * incr(); }
 
   pointer_based_stl_iterator& operator++() { return *this += 1; }
   pointer_based_stl_iterator& operator--() { return *this -= 1; }
@@ -395,7 +401,7 @@ class pointer_based_stl_iterator {
     EIGEN_IF_CONSTEXPR (is_contiguous) {
       if (b != 0) m_ptr += b;
     } else {
-      m_index.setValue(m_index.value() + b);
+      IndexIncr::template setHeldValue<0>(index() + b);
     }
     return *this;
   }
@@ -403,7 +409,7 @@ class pointer_based_stl_iterator {
     EIGEN_IF_CONSTEXPR (is_contiguous) {
       if (b != 0) m_ptr -= b;
     } else {
-      m_index.setValue(m_index.value() - b);
+      IndexIncr::template setHeldValue<0>(index() - b);
     }
     return *this;
   }
@@ -411,46 +417,44 @@ class pointer_based_stl_iterator {
   difference_type operator-(const pointer_based_stl_iterator& other) const {
     EIGEN_IF_CONSTEXPR (is_contiguous) return m_ptr == other.m_ptr ? 0 : m_ptr - other.m_ptr;
     eigen_assert(m_ptr == other.m_ptr);
-    return m_index.value() - other.m_index.value();
+    return index() - other.index();
   }
 
   difference_type operator-(const other_iterator& other) const {
     EIGEN_IF_CONSTEXPR (is_contiguous) return m_ptr == other.m_ptr ? 0 : m_ptr - other.m_ptr;
     eigen_assert(m_ptr == other.m_ptr);
-    return m_index.value() - other.m_index.value();
+    return index() - other.index();
   }
 
   bool operator==(const pointer_based_stl_iterator& other) const {
-    return m_ptr == other.m_ptr && m_index.value() == other.m_index.value();
+    return m_ptr == other.m_ptr && index() == other.index();
   }
   bool operator!=(const pointer_based_stl_iterator& other) const { return !(*this == other); }
   bool operator<(const pointer_based_stl_iterator& other) const {
     EIGEN_IF_CONSTEXPR (is_contiguous) return m_ptr < other.m_ptr;
     eigen_assert(m_ptr == other.m_ptr);
-    return m_index.value() < other.m_index.value();
+    return index() < other.index();
   }
   bool operator<=(const pointer_based_stl_iterator& other) const { return !(other < *this); }
   bool operator>(const pointer_based_stl_iterator& other) const { return other < *this; }
   bool operator>=(const pointer_based_stl_iterator& other) const { return !(*this < other); }
 
-  bool operator==(const other_iterator& other) const {
-    return m_ptr == other.m_ptr && m_index.value() == other.m_index.value();
-  }
+  bool operator==(const other_iterator& other) const { return m_ptr == other.m_ptr && index() == other.index(); }
   bool operator!=(const other_iterator& other) const { return !(*this == other); }
   bool operator<(const other_iterator& other) const {
     EIGEN_IF_CONSTEXPR (is_contiguous) return m_ptr < other.m_ptr;
     eigen_assert(m_ptr == other.m_ptr);
-    return m_index.value() < other.m_index.value();
+    return index() < other.index();
   }
   bool operator<=(const other_iterator& other) const { return !(other < *this); }
   bool operator>(const other_iterator& other) const { return other < *this; }
   bool operator>=(const other_iterator& other) const { return !(*this < other); }
 
  protected:
-  // Only unit stride guarantees a valid end pointer. Otherwise keep the base pointer and a logical index.
+  Index index() const noexcept { return IndexIncr::template heldValue<0>(); }
+  Index incr() const noexcept { return IndexIncr::template heldValue<1>(); }
+
   pointer m_ptr = nullptr;
-  internal::variable_if_dynamic<Index, is_contiguous ? 0 : Dynamic> m_index{0};
-  internal::variable_if_dynamic<Index, XprType::InnerStrideAtCompileTime> m_incr{XprType::InnerStrideAtCompileTime};
 };
 
 template <typename XprType_>

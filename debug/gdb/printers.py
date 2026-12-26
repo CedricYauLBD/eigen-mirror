@@ -300,6 +300,30 @@ def _split_template_arguments(tag):
 	return arguments
 
 
+def _held_values(val):
+	"""Return the values of each variable_if_dynamic_array that val derives from, most derived first.
+
+	Such a base spells the values fixed at compile time in its type and stores only the Dynamic ones."""
+	result = []
+	while True:
+		typeinfo = val.type.unqualified().strip_typedefs()
+		if (typeinfo.tag or '').startswith('Eigen::internal::variable_if_dynamic_array_impl<'):
+			values = []
+			slot = 0
+			# The arguments are the base class, the type of the values, the number of Dynamic values, and the values.
+			for argument in _split_template_arguments(typeinfo.tag)[3:]:
+				if argument.replace(" ", "") in _DYNAMIC_SPELLINGS:
+					values.append(int(val['m_heldValues'][slot]))
+					slot += 1
+				else:
+					values.append(int(argument))
+			result.append(values)
+		bases = [field for field in typeinfo.fields() if field.is_base_class]
+		if not bases:
+			return result
+		val = val.cast(bases[0].type)
+
+
 class EigenBlockPrinter:
 	"""Print an Eigen Block or VectorBlock of a plain Matrix or Array.
 
@@ -328,8 +352,8 @@ class EigenBlockPrinter:
 			parent = parent.referenced_value()
 		parent = EigenMatrixPrinter("Matrix", parent)
 		self.innerType = parent.innerType
-		self.rows = int(val['m_rows']['m_value']) if rows_at_compile_time == -1 else rows_at_compile_time
-		self.cols = int(val['m_cols']['m_value']) if cols_at_compile_time == -1 else cols_at_compile_time
+		# See BlockImpl_dense and MapBase.
+		(_, _, outer_stride), (self.rows, self.cols) = _held_values(val)
 
 		# Block's storage order, as in internal::traits<Block>
 		if rows_at_compile_time == 1 and cols_at_compile_time != 1:
@@ -341,7 +365,6 @@ class EigenBlockPrinter:
 
 		# A plain parent has inner stride 1 and outer stride rows (column-major) or cols (row-major);
 		# see BlockImpl_dense::innerStride() and outer_stride().
-		outer_stride = int(val['m_outerStride'])
 		parent_outer_stride = int(parent.cols if parent.rowMajor else parent.rows)
 		inner_stride = 1 if self.rowMajor == parent.rowMajor else parent_outer_stride
 		self.rowStride = outer_stride if self.rowMajor else inner_stride

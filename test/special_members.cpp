@@ -15,21 +15,24 @@
 #include <Eigen/SparseCholesky>
 
 // A non-trivial copy constructor, move constructor or destructor changes how functions take and return a type by value,
-// so these values must match Eigen 5.0.
+// so apart from the first group these values must match Eigen 5.0.
 template <typename T>
 constexpr bool is_trivial_for_calls() {
   return std::is_trivially_copy_constructible<T>::value && std::is_trivially_move_constructible<T>::value &&
          std::is_trivially_destructible<T>::value;
 }
-static_assert(!is_trivial_for_calls<Stride<Dynamic, Dynamic>>(), "Stride changed its ABI");
-static_assert(!is_trivial_for_calls<InnerStride<>>(), "InnerStride changed its ABI");
-static_assert(!is_trivial_for_calls<OuterStride<>>(), "OuterStride changed its ABI");
-static_assert(!is_trivial_for_calls<Map<Matrix3d>>(), "Map of a fixed-size matrix changed its ABI");
-static_assert(!is_trivial_for_calls<Map<const MatrixXd>>(), "Map of a dynamic matrix changed its ABI");
-static_assert(!is_trivial_for_calls<Map<Quaterniond>>(), "Map of a quaternion changed its ABI");
-static_assert(!is_trivial_for_calls<Map<PermutationMatrix<3>>>(), "Map of a permutation changed its ABI");
-static_assert(!is_trivial_for_calls<Ref<VectorXd>>(), "Ref of a vector changed its ABI");
-static_assert(!is_trivial_for_calls<Ref<MatrixXd>>(), "Ref of a matrix changed its ABI");
+// These changed in 6.0, with their layout.
+static_assert(is_trivial_for_calls<Stride<Dynamic, Dynamic>>(), "Stride should be passed like its members");
+static_assert(is_trivial_for_calls<InnerStride<>>(), "InnerStride should be passed like its members");
+static_assert(is_trivial_for_calls<OuterStride<>>(), "OuterStride should be passed like its members");
+static_assert(is_trivial_for_calls<Map<Matrix3d>>(), "Map of a fixed-size matrix should be passed like its members");
+static_assert(is_trivial_for_calls<Map<const MatrixXd>>(), "Map of a dynamic matrix should be passed like its members");
+static_assert(is_trivial_for_calls<Map<Quaterniond>>(), "Map of a quaternion should be passed like its members");
+static_assert(is_trivial_for_calls<Map<PermutationMatrix<3>>>(),
+              "Map of a permutation should be passed like its members");
+static_assert(is_trivial_for_calls<Ref<VectorXd>>(), "Ref of a vector should be passed like its members");
+static_assert(is_trivial_for_calls<Ref<MatrixXd>>(), "Ref of a matrix should be passed like its members");
+
 static_assert(!is_trivial_for_calls<AlignedBox3d>(), "AlignedBox changed its ABI");
 static_assert(!is_trivial_for_calls<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
 static_assert(!is_trivial_for_calls<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
@@ -54,7 +57,6 @@ static_assert(has_nothrow_move<Hyperplane<double, Dynamic>>(), "Hyperplane shoul
 static_assert(has_nothrow_move<ParametrizedLine<double, Dynamic>>(), "ParametrizedLine should be nothrow movable");
 static_assert(has_nothrow_move<LLT<MatrixXd>>(), "LLT should be nothrow movable");
 
-// The user-provided copy constructor of Stride keeps what a defaulted one gives.
 static_assert(std::is_nothrow_copy_constructible<Stride<Dynamic, Dynamic>>::value, "Stride should be nothrow copyable");
 static_assert(std::is_nothrow_copy_constructible<Map<Matrix3d>>::value, "Map should be nothrow copyable");
 static_assert(std::is_nothrow_copy_constructible<Ref<VectorXd>>::value, "Ref should be nothrow copyable");

@@ -501,9 +501,87 @@ void product_block_packet_access_test() {
   VERIFY_IS_APPROX(MatrixXf((a * b).block(1, j, 6, 3)), MatrixXf(ab.block(1, j, 6, 3)));
 }
 
+// Compile-time start offsets, sizes and outer strides occupy no storage in a Block.
+template <int>
+void block_storage() {
+  // The sizes below depend on the storage order, which EIGEN_DEFAULT_TO_ROW_MAJOR changes.
+  using ColMatrix4f = Matrix<float, 4, 4, ColMajor>;
+  using ColMatrixXf = Matrix<float, Dynamic, Dynamic, ColMajor>;
+  Vector4f v, w;
+  using Sum = decltype(v + w);
+  // Layouts holding only the pointers, the nested expression and the Dynamic quantities, padding included.
+  struct Pointers2Indices2 {
+    float *data, *xpr;
+    Index i[2];
+  };
+  struct Pointers2Indices1 {
+    float *data, *xpr;
+    Index i;
+  };
+  // A Block with direct access: a MapBase holding the pointer and the Dynamic rows, then the starts, the outer
+  // stride and the nested expression.
+  struct MapBaseIndex {
+    float* data;
+    Index rows;
+  };
+  struct MapBaseIndices3Pointer {
+    MapBaseIndex base;
+    Index i[3];
+    float* xpr;
+  };
+  struct SumIndices1 {
+    Sum xpr;
+    Index i;
+  };
+  struct SumIndices2 {
+    Sum xpr;
+    Index i[2];
+  };
+  static_assert(sizeof(Block<ColMatrix4f, 2, 2>) == sizeof(Pointers2Indices2), "");
+  // A block spanning a fixed extent starts at 0 along it: a column of a fixed-size matrix stores only its start column.
+  static_assert(sizeof(Block<ColMatrix4f, 4, 1, true>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<ColMatrix4f, 1, 4>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<const Sum, 4, 1>) == sizeof(Sum), "");
+  static_assert(sizeof(Block<Vector4f, 2, 1>) == sizeof(Pointers2Indices1), "");
+  static_assert(sizeof(Block<ColMatrixXf, Dynamic, 1, true>) == sizeof(MapBaseIndices3Pointer), "");
+  static_assert(sizeof(Block<const Sum, 2, 1>) == sizeof(SumIndices1), "");
+  static_assert(sizeof(Block<const Sum, Dynamic, 1>) == sizeof(SumIndices2), "");
+
+  v << 1, 2, 3, 4;
+  w << 10, 20, 30, 40;
+  VERIFY_IS_EQUAL((v + w).segment<2>(1), (Vector2f(22, 33)));
+  VERIFY_IS_EQUAL((v + w).segment(1, 3), (Vector3f(22, 33, 44)));
+  ColMatrix4f m = ColMatrix4f::Random();
+  VERIFY_IS_EQUAL(m.col(2).outerStride(), 4);
+  VERIFY_IS_EQUAL(m.row(2).innerStride(), 4);
+  VERIFY_IS_EQUAL((m.block<2, 2>(1, 2).startRow()), 1);
+  VERIFY_IS_EQUAL((m.block<2, 2>(1, 2).startCol()), 2);
+  VERIFY_IS_EQUAL((m.block<2, 2>(1, 2)(1, 1)), m(2, 3));
+  VERIFY_IS_EQUAL(m.col(2).startRow(), 0);
+  VERIFY_IS_EQUAL(m.col(2).startCol(), 2);
+  VERIFY_IS_EQUAL(m.row(3).startRow(), 3);
+  VERIFY_IS_EQUAL(m.row(3).startCol(), 0);
+  VERIFY_IS_EQUAL(m.col(2)(3), m(3, 2));
+  VERIFY_IS_EQUAL(m.row(3)(2), m(3, 2));
+  VERIFY_IS_EQUAL((v + w).segment<4>(0), (Vector4f(11, 22, 33, 44)));
+  // The compile-time members add neither a value() nor a conversion to Index to a Block.
+  VERIFY_IS_EQUAL((m.block<1, 1>(1, 2).value()), m(1, 2));
+  static_assert(!std::is_convertible<decltype(m.col(1)), Index>::value, "");
+  static_assert(!std::is_convertible<decltype(m.row(1)), Index>::value, "");
+  static_assert(!std::is_convertible<decltype(m.block<2, 2>(1, 2)), Index>::value, "");
+  // A wrong start along an extent the block spans whole, where the start is a compile-time 0, reaches the bounds check
+  // of Block, with or without direct access.
+  VERIFY_RAISES_ASSERT(v.segment<4>(1));
+  VERIFY_RAISES_ASSERT((m.block<4, 2>(1, 0)));
+  VERIFY_RAISES_ASSERT((m.block<2, 4>(0, 1)));
+  VERIFY_RAISES_ASSERT((v + w).segment<4>(1));
+  VERIFY_RAISES_ASSERT(((m + m).block<4, 2>(1, 0)));
+}
+
 EIGEN_DECLARE_TEST(block) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(block(Matrix<float, 1, 1>()));
+    CALL_SUBTEST_1(block_storage<0>());
     CALL_SUBTEST_10(block(Matrix<float, 1, Dynamic>(internal::random(2, 50))));
     CALL_SUBTEST_11(block(Matrix<float, Dynamic, 1>(internal::random(2, 50))));
     CALL_SUBTEST_2(block(Matrix4d()));
