@@ -9,6 +9,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include <Eigen/Geometry>
+#include <vector>
 
 template <typename MatrixType>
 void replicate(const MatrixType& m) {
@@ -330,13 +332,78 @@ void check_replicate_assignment_selection() {
   STATIC_CHECK((assigns_copy_by_copy<Block<Vec, Dynamic, 1>, Vec3, Dynamic, 1>()));
   STATIC_CHECK((assigns_copy_by_copy<Matrix<Scalar, 3 * EIGEN_UNROLLING_LIMIT, 1>, Vec3, EIGEN_UNROLLING_LIMIT, 1>()));
 
-  // An unrolled assignment, copies of one or two coefficients, a run-time size, and a matrix on either side.
+  // An unrolled assignment, copies of one or two coefficients, a run-time size, a matrix on either side, and
+  // destinations without direct access.
+  using StdIndexed = decltype(std::declval<Vec&>()(std::declval<const std::vector<int>&>()));
+  using EigenIndexed = decltype(std::declval<Vec&>()(std::declval<const VectorXi&>()));
   STATIC_CHECK((!assigns_copy_by_copy<Matrix<Scalar, 6, 1>, Vec3, 2, 1>()));
   STATIC_CHECK((!assigns_copy_by_copy<Vec, Matrix<Scalar, 1, 1>, Dynamic, 1>()));
   STATIC_CHECK((!assigns_copy_by_copy<Vec, Matrix<Scalar, 2, 1>, Dynamic, 1>()));
   STATIC_CHECK((!assigns_copy_by_copy<Vec, Vec, Dynamic, 1>()));
   STATIC_CHECK((!assigns_copy_by_copy<Mat, Vec3, Dynamic, Dynamic>()));
   STATIC_CHECK((!assigns_copy_by_copy<Mat, Matrix<Scalar, 3, Dynamic>, Dynamic, 1>()));
+  STATIC_CHECK((!assigns_copy_by_copy<StdIndexed, Vec3, Dynamic, 1>()));
+  STATIC_CHECK((!assigns_copy_by_copy<EigenIndexed, Vec3, Dynamic, 1>()));
+  STATIC_CHECK((!assigns_copy_by_copy<Reverse<Vec, BothDirections>, Vec3, Dynamic, 1>()));
+}
+
+// Verifies copy-by-copy assignment evaluates non-direct-access tiles once and preserves non-direct-access destinations.
+template <typename Scalar>
+void replicate_fixed_vector_expressions() {
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  using RowVec = Matrix<Scalar, 1, Dynamic>;
+  using Vec3 = Matrix<Scalar, 3, 1>;
+  using RowVec3 = Matrix<Scalar, 1, 3>;
+  using HomVec = std::decay_t<decltype(Vec3::Random().homogeneous())>;
+  STATIC_CHECK((assigns_copy_by_copy<Vec, HomVec, Dynamic, 1>()));
+
+  const Vec col = Vec3::Random().homogeneous().replicate(4, 1);
+  verify_replicated(col, col.template head<4>());
+  const RowVec row = RowVec3::Random().homogeneous().replicate(1, 4);
+  verify_replicated(row, row.template head<4>());
+  Vec added = Vec::Zero(16);
+  added += Vec3::Random().homogeneous().replicate(4, 1);
+  verify_replicated(added, added.template head<4>());
+  const Vec nested = Vec3::Random().template replicate<2, 1>().replicate(4, 1);
+  verify_replicated(nested, nested.template head<6>());
+  const Vec rev_hom = Vec3::Random().homogeneous().reverse().replicate(4, 1);
+  verify_replicated(rev_hom, rev_hom.template head<4>());
+
+  Index reads = 0;
+  const Matrix<Scalar, 3, 3> m = Matrix<Scalar, 3, 3>::Random();
+  const Vec3 v = Vec3::Random();
+  const Vec prod = (m.unaryExpr([&](Scalar s) {
+                     ++reads;
+                     return s;
+                   }) *
+                    v)
+                       .homogeneous()
+                       .replicate(16, 1);
+  VERIFY_IS_EQUAL(reads, Index(9));
+  verify_replicated(prod, prod.template head<4>());
+
+  // Homogeneous evaluates into a temporary before writing, matching the ordinary assignment loop when aliasing dst.
+  Vec aliased = Vec::LinSpaced(8, Scalar(0), Scalar(7));
+  aliased = aliased.template segment<3>(1).homogeneous().replicate(2, 1);
+  Matrix<Scalar, 4, 1> expected;
+  expected << Scalar(1), Scalar(2), Scalar(3), Scalar(1);
+  verify_replicated(aliased, expected);
+
+  const Vec3 tile(Scalar(1), Scalar(2), Scalar(3));
+  std::vector<int> idx(12);
+  for (int i = 0; i < 12; ++i) idx[i] = 11 - i;
+  Vec indexed = Vec::Zero(12);
+  indexed(idx) = tile.replicate(4, 1);
+  for (int i = 0; i < 12; ++i) VERIFY_IS_EQUAL(indexed(idx[i]), tile(i % 3));
+  Vec strided = Vec::Zero(24);
+  strided(seq(0, 22, fix<2>)) = tile.replicate(4, 1);
+  for (int i = 0; i < 12; ++i) VERIFY_IS_EQUAL(strided(2 * i), tile(i % 3));
+  Vec rev_seq = Vec::Zero(12);
+  rev_seq(seq(11, 0, -1)) = tile.replicate(4, 1);
+  for (int i = 0; i < 12; ++i) VERIFY_IS_EQUAL(rev_seq(11 - i), tile(i % 3));
+  Vec reversed = Vec::Zero(12);
+  reversed.reverse() = tile.replicate(4, 1);
+  for (int i = 0; i < 12; ++i) VERIFY_IS_EQUAL(reversed(11 - i), tile(i % 3));
 }
 
 // Assigns copies of a vector of fixed size to vectors of run-time and of fixed size.
@@ -482,6 +549,8 @@ EIGEN_DECLARE_TEST(array_replicate) {
   CALL_SUBTEST_9(check_replicate_assignment_selection<float>());
   CALL_SUBTEST_9(check_replicate_assignment_selection<double>());
   CALL_SUBTEST_9(check_replicate_assignment_selection<std::complex<float>>());
+  CALL_SUBTEST_9(replicate_fixed_vector_expressions<float>());
+  CALL_SUBTEST_9(replicate_fixed_vector_expressions<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(replicate(Matrix<float, 1, 1>()));
     CALL_SUBTEST_2(replicate(Vector2f()));

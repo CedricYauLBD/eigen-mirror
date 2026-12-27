@@ -130,10 +130,12 @@ VectorwiseOp<ExpressionType, Direction>::replicate(Index factor) const {
 namespace internal {
 
 // Selects a loop over the copies of a replicated fixed-size vector, which saves computing index % size for each
-// coefficient. It pays only if the ordinary assignment is not unrolled and a copy has more than two coefficients.
+// coefficient. It pays only if the ordinary assignment is not unrolled, a copy has more than two coefficients, and
+// the destination has direct access (so per-copy blocks do not copy an index vector or proxy state on each iteration).
 template <typename Dst, typename Src, typename Functor>
 struct assign_copy_by_copy
-    : bool_constant<Dst::IsVectorAtCompileTime && (Src::NestedExpression::SizeAtCompileTime > 2) &&
+    : bool_constant<Dst::IsVectorAtCompileTime && has_direct_access<Dst>::value &&
+                    (Src::NestedExpression::SizeAtCompileTime > 2) &&
                     copy_using_evaluator_traits<evaluator<Dst>, evaluator<Src>, Functor>::Unrolling == NoUnrolling> {};
 
 template <typename Dst, typename ArgType, int RowFactor, int ColFactor, typename Functor>
@@ -152,7 +154,12 @@ struct Assignment<
   }
 
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void run_copies(Dst& dst, const Src& src, const Functor& func) {
-    const typename evaluator<Src>::ArgTypeNested arg(src.nestedExpression());
+    using ArgTypeNested = typename evaluator<Src>::ArgTypeNested;
+    // Materialize expressions without direct access once: evaluators such as Homogeneous or a nested Replicate compute
+    // a temporary on construction without setting EvalBeforeNestingBit, so re-evaluating per copy would recompute them.
+    const std::conditional_t<has_direct_access<remove_all_t<ArgTypeNested>>::value, ArgTypeNested,
+                             typename plain_object_eval<ArgType>::type>
+        arg(src.nestedExpression());
     resize_if_allowed(dst, src, func);
     for (Index i = 0; i < dst.size(); i += Rows * Cols) {
       Block<Dst, Rows, Cols> copy(dst, Rows == 1 ? 0 : i, Cols == 1 ? 0 : i);
