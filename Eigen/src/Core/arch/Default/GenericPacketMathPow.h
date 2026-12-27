@@ -288,7 +288,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet prcbrt_double(const P
 
 // pow(x, y) = 2^(y log2(x)) for x = 2^e m with m in [sqrt(1/2), sqrt(2)). With r = (m - 1) / (m + 1) and t = r^2,
 //   log2(m) = 2 atanh(r) / ln(2) = r L(t),  0 <= t <= (3 - 2 sqrt(2))^2.
-// Except for 2^f in float, the polynomials are minimax fits by Sollya 8.0 with prec = 200,
+// Except for 2^f in float and 2^d in double, the polynomials are minimax fits by Sollya 8.0 with prec = 200,
 // T = [1b-60; (3 - 2 * sqrt(2))^2] and E = [-1/2; 1/2]:
 //   L = fpminimax(2 * atanh(sqrt(x)) / (sqrt(x) * log(2)), n, formats, T, relative, floating);
 
@@ -374,7 +374,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_exact_sub(const Packet& a, cons
   return d;
 }
 
-// lo = (a + b) - hi, up to about 2^-78 |a + b|, for a head hi of a + b.
+// lo = (a + b) - hi for the rounded sum hi, with a = 0 or |a| >= |b|. Exact in round-to-nearest, otherwise up to
+// 2^-104 |a + b|.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_tail(const Packet& hi, const Packet& a, const Packet& b) {
   return pow_exact_sub(b, pow_exact_sub(hi, a));
