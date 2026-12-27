@@ -253,23 +253,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar max_preserving_subnormals(const Sca
   return max_preserving_subnormals_impl(a, b, bool_constant<use_subnormal_preserving_scaling<Scalar, Scalar>::value>());
 }
 
-// |value| and value < 0 of a finite real scalar, from the representation for float and double: a comparison reads a
-// negative subnormal as zero under DAZ, and an abs() that widens (MSVC 19.29 takes abs(float) through double) flushes
-// a subnormal result under FTZ when it narrows back.
-template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar abs_preserving_subnormals_impl(const Scalar& value, true_type) {
-  return numext::bit_cast<Scalar>(binary_floating_point_traits<Scalar>::magnitude(value));
-}
-template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar abs_preserving_subnormals_impl(const Scalar& value, false_type) {
-  return numext::abs(value);
-}
-template <typename Scalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar abs_preserving_subnormals(const Scalar& value) {
-  return abs_preserving_subnormals_impl(value,
-                                        bool_constant<use_subnormal_preserving_scaling<Scalar, Scalar>::value>());
-}
-
+// A comparison reads a negative subnormal as zero under DAZ.
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_negative_preserving_subnormals_impl(const Scalar& value, true_type) {
   using Binary = binary_floating_point_traits<Scalar>;
@@ -695,7 +679,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename NumTraits<Scalar>::Real component
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename NumTraits<Scalar>::Real component_magnitude(const Scalar& z) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  EIGEN_IF_CONSTEXPR (!NumTraits<Scalar>::IsComplex) return abs_preserving_subnormals(numext::real(z));
+  EIGEN_IF_CONSTEXPR (!NumTraits<Scalar>::IsComplex) return numext::abs(numext::real(z));
   constexpr bool kReadsRepresentation =
       complex_array_access<Scalar>::value && use_subnormal_preserving_scaling<RealScalar, RealScalar>::value;
   return component_magnitude_impl(z, bool_constant<kReadsRepresentation>());

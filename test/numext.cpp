@@ -2151,6 +2151,8 @@ EIGEN_DONT_INLINE void check_zero_no_flush_values(const Scalar* values, int coun
   for (int i = 0; i < count; ++i) {
     VERIFY_IS_EQUAL(numext::is_exactly_zero_no_flush(values[i]), i < 2);
     VERIFY_IS_EQUAL(zero_no_flush_predicate(values[i]), i < 2);
+    using Binary = internal::binary_floating_point_traits<Scalar>;
+    VERIFY_IS_EQUAL(Binary::bits(numext::abs(values[i])), Binary::bits(values[i]) & ~Binary::kSignBit);
   }
 }
 

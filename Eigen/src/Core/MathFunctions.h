@@ -1294,6 +1294,24 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_exactly_zero_no_flush_impl(const S
   return numext::is_exactly_zero(value);
 }
 
+// A widening abs(float) can flush a subnormal when narrowing the result under FTZ.
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T scalar_abs(const T& x, true_type) {
+#if EIGEN_COMP_GNUC_STRICT
+  // GCC lowers fabs to a sign mask without a round trip through integer registers.
+  return std::fabs(x);
+#else
+  return numext::bit_cast<T>(binary_floating_point_traits<T>::magnitude(x));
+#endif
+}
+
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE typename NumTraits<T>::Real scalar_abs(const T& x, false_type) {
+  EIGEN_USING_STD(abs);
+  using Result = internal::integer_result_t<typename NumTraits<T>::Real, decltype(abs(x))>;
+  return static_cast<Result>(abs(x));
+}
+
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE bool is_zero_magnitude_bits(
     typename binary_floating_point_traits<Scalar>::Bits magnitude) {
@@ -1891,9 +1909,7 @@ template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<
     (NumTraits<T>::IsSigned || !NumTraits<T>::IsInteger) && !NumTraits<T>::IsComplex, typename NumTraits<T>::Real>
 abs(const T& x) {
-  EIGEN_USING_STD(abs);
-  using Result = internal::integer_result_t<typename NumTraits<T>::Real, decltype(abs(x))>;
-  return static_cast<Result>(abs(x));
+  return internal::scalar_abs(x, internal::has_iec559_binary_encoding<T>());
 }
 
 template <typename T>
