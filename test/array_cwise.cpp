@@ -698,18 +698,45 @@ void pow_directed_rounding_test() {
 #if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
   const Index size = 256 * internal::packet_traits<Scalar>::size;
   const Scalar tolerance = Scalar(2) * NumTraits<Scalar>::epsilon();
+  const Scalar subnormal_tolerance = std::numeric_limits<Scalar>::denorm_min();
+  const Scalar highest = NumTraits<Scalar>::highest();
+  const Scalar max_log2 = Scalar(NumTraits<Scalar>::max_exponent());
   ArrayX<Scalar> x(size), y(size), expected(size), result(size);
+  // Beyond the range either neighbor will do: infinity or the largest number, zero or the smallest one.
+  const auto clamped = [&](Scalar v) { return v > highest ? highest : v; };
+  const auto verify = [&] {
+    for (Index i = 0; i < size; ++i) expected(i) = clamped(std::pow(x(i), y(i)));
+    const int saved = std::fegetround();
+    for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+      if (std::fesetround(mode) != 0) continue;
+      packet_pow(x, y, result);
+      std::fesetround(saved);
+      for (Index i = 0; i < size; ++i) {
+        VERIFY(std::abs(clamped(result(i)) - expected(i)) <=
+               numext::maxi(tolerance * expected(i), subnormal_tolerance));
+      }
+    }
+  };
   for (Index i = 0; i < size; ++i) {
     x(i) = std::exp2(internal::random<Scalar>(Scalar(-6), Scalar(6)));
     y(i) = internal::random<Scalar>(Scalar(-8), Scalar(8));
-    expected(i) = std::pow(x(i), y(i));
   }
-  const int saved = std::fegetround();
-  for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
-    if (std::fesetround(mode) != 0) continue;
-    packet_pow(x, y, result);
-    std::fesetround(saved);
-    VERIFY(((result - expected).abs() <= tolerance * expected).all());
+  verify();
+  // A large |y log2(x)| magnifies the error of the logarithm. First normal results, then those around both ends of the
+  // range: normal, subnormal, just beyond it, and in every fourth lane far beyond it.
+  for (const bool extreme : {false, true}) {
+    if (extreme && packet_path_flushes_subnormals<Scalar>()) continue;
+    const Scalar low = extreme ? max_log2 - Scalar(4) : Scalar(0);
+    const Scalar high = extreme ? max_log2 + Scalar(2 * NumTraits<Scalar>::digits()) : max_log2 - Scalar(4);
+    for (Index i = 0; i < size; ++i) {
+      do {
+        x(i) = internal::random<Scalar>(Scalar(0.5), Scalar(2));
+      } while (x(i) == Scalar(1));
+      const Scalar sign = internal::random<bool>() ? Scalar(1) : Scalar(-1);
+      y(i) = sign * internal::random<Scalar>(low, high) / numext::log2(x(i));
+      if (extreme && i % 4 == 0) y(i) *= Scalar(16);
+    }
+    verify();
   }
 #endif
 }
