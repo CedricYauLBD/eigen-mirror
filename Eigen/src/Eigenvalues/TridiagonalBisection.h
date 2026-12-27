@@ -564,19 +564,6 @@ Index tridiagonal_bisection(const DiagType& diag, const SubdiagType& subdiag, co
     if (m_out != m) eivalues.derived().resize(m_out);
   }
 
-  // An eigenvalue |lambda| <= highest() can converge to a value beyond highest(), by abs_tol / 2 plus the count error
-  // O(eps ||T||), which would unscale to an infinity. Take values up to abs_tol beyond as highest(); farther out they
-  // overflow.
-  if (scale > RealScalar(1)) {
-    const RealScalar highest = NumTraits<RealScalar>::highest();
-    RealScalar largest = highest / scale;
-    const RealScalar limit = largest + abs_tol;
-    // The quotient is exact for a power of two; otherwise it can round up.
-    if (largest * scale > highest) largest *= RealScalar(1) - eps;
-    auto selected = mid_all.head(m_out);
-    selected = (selected.abs() <= limit).select(selected.cwiseMin(largest).cwiseMax(-largest), selected);
-  }
-
   // Undo the normalization.
   eivalues = mid_all.head(m_out).matrix();
   safe_scaling<RealScalar>::unscale_in_place(eivalues, maxCoeff, factors);
