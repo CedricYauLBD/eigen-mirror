@@ -648,7 +648,8 @@ template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::Ha
 void pow_exponent_one_test() {}
 
 // A packet of equal coefficients pow(x, y) raises FE_OVERFLOW, and in float FE_UNDERFLOW, where the result does, and
-// nothing for infinite operands. The double kernel does not raise FE_UNDERFLOW.
+// nothing for infinite operands. The double kernel does not raise FE_UNDERFLOW when scaling the result into the
+// subnormal range or to zero.
 template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
 void pow_exceptions_test() {
   using Packet = typename internal::packet_traits<Scalar>::type;
