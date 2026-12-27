@@ -157,6 +157,35 @@ void test_amd_selfadjoint_unsorted() {
   verify_is_permutation(perm);
 }
 
+// A tree always has a leaf, so a minimum degree ordering eliminates only nodes with at most one remaining neighbor, and
+// the Cholesky factor has no fill-in. AMD used to count the diagonal entry in the initial degrees, but not in the
+// updated ones, and eliminated inner nodes before some of the leaves.
+void test_amd_tree_no_fill() {
+  using SpMat = SparseMatrix<double, ColMajor, int>;
+  const int n = 100;
+  SpMat A(n, n);
+  A.insert(0, 0) = 1.0;
+  for (int i = 1; i < n; ++i) {
+    // The parent of node i, a pseudo-random node below i. The largest degree is below the threshold for dense nodes.
+    const int parent = (37 * i * i / 11) % i;
+    A.insert(i, i) = 1.0;
+    A.insert(i, parent) = 1.0;
+    A.insert(parent, i) = 1.0;
+  }
+
+  PermutationMatrix<Dynamic, Dynamic, int> perm;
+  AMDOrdering<int> ord;
+  ord(A, perm);
+  verify_is_permutation(perm);
+
+  const VectorXi position = perm.inverse().eval().indices();
+  for (int j = 0; j < n; ++j) {
+    int later_neighbors = 0;
+    for (SpMat::InnerIterator it(A, j); it; ++it) later_neighbors += position(it.row()) > position(j);
+    VERIFY(later_neighbors <= 1);
+  }
+}
+
 // Node 0 is adjacent to the `degree` highest-numbered nodes, every other node only to itself.
 template <typename Idx>
 PermutationMatrix<Dynamic, Dynamic, Idx> amd_of_star(Idx n, Idx degree) {
@@ -342,6 +371,7 @@ EIGEN_DECLARE_TEST(sparse_ordering) {
   CALL_SUBTEST_4(test_colamd_workspace_exceeds_index());
   CALL_SUBTEST_5(test_amd_hash_overflow());
   CALL_SUBTEST_5(test_amd_index_range());
+  CALL_SUBTEST_5(test_amd_tree_no_fill());
   CALL_SUBTEST_6((test_colamd_size_overflow<int, int>()));
   CALL_SUBTEST_6((test_colamd_size_overflow<std::int64_t, int>()));
   CALL_SUBTEST_6((test_colamd_size_overflow<int, std::int64_t>()));
