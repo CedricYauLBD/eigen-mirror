@@ -359,8 +359,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_float_kernel(const Packet& x, c
 }
 
 // The double kernel keeps a number as hi + lo. Without an FMA hi is truncated to 26 significant bits, so that a product
-// of two such hi is exact. Then |lo| < 2^-25 |hi|, and the rounding errors of lo are at most about 2^-78 |hi|. Where
-// pmadd is fused, pow_factor keeps all 53 bits, and only r_hi is truncated.
+// of two such hi is exact. The part cut off is below 2^-25 |hi|, and its rounding errors are at most about 2^-78 |hi|.
+// Where pmadd is fused, pow_factor keeps all 53 bits, and only r_hi is truncated.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_head(const Packet& x) {
   return pand(x, pset1frombits<Packet>(~numext::uint64_t(0) << 27));
@@ -374,14 +374,14 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_exact_sub(const Packet& a, cons
   return d;
 }
 
-// lo = (a + b) - hi for the rounded sum hi, with a = 0 or |a| >= |b|. Exact in round-to-nearest, otherwise up to
-// 2^-104 |a + b|.
+// lo = (a + b) - hi for the rounded sum hi, where a = 0 or the exponent of a is not below that of b. Exact in
+// round-to-nearest, otherwise up to 2^-104 |a + b|.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_tail(const Packet& hi, const Packet& a, const Packet& b) {
   return pow_exact_sub(b, pow_exact_sub(hi, a));
 }
 
-// x if pmadd is fused, else its head: a factor whose product with a head has to be exact.
+// The factor of a head: x if pmadd is fused, else the head of x, which makes the product exact.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_factor(const Packet& x) {
   EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) return x;
@@ -398,7 +398,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_horner_step(const Packet& t, cons
   pbarrier(s_lo);
 }
 
-// x y - z for a z close to x y and x from pow_factor or pow_head. Only the last operation rounds.
+// x y - z for a z close to x y and x from pow_factor or pow_head. In round-to-nearest and without underflow only the
+// last operation rounds.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_residual(const Packet& x, const Packet& y, const Packet& z) {
   EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) return pmsub(x, y, z);
@@ -435,9 +436,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
     double a = 0.693158514717652, b = 0.2420365810394287, c = 0.0556640625;
     double ln2_lo = -1.1334157706687345e-05;
   };
-#if EIGEN_ARCH_ARM64 && EIGEN_COMP_CLANG
-  // Clang builds each constant it knows from up to four integer moves and a dup instead of loading it, which hides most
-  // of the gain of this kernel. So it must not see that the pointer is to this table.
+#if EIGEN_ARCH_ARM64 && EIGEN_COMP_CLANG && !defined(EIGEN_GPU_COMPILE_PHASE)
+  // Clang (seen in 18 and 22) builds each constant it knows from up to four integer moves and a dup instead of loading
+  // it, which hides most of the gain of this kernel. So it must not see that the pointer is to this table.
   static constexpr Coefficients table{};
   const Coefficients* table_ptr = &table;
   __asm__("" : "+r"(table_ptr));
@@ -491,19 +492,20 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   Packet log_hi, log_lo;
   pow_horner_step(r_hi, l_hi, e, log_hi, log_lo);
 
-  // y log2(x) = n + h + d, where h is a multiple of 2^-14 with |h| <= 1/2. The sum rounds y log_hi to a multiple nh of
-  // 2^-14, and cutting off its 14 fraction bits gives n = floor(nh + 1/2). So h is in range in every rounding mode.
+  // y log2(x) = n + h + d, where h is a multiple of 2^-14 with |h| <= 1/2. The sum rounds y log_hi, or pow_head(y)
+  // log_hi without an FMA, to a multiple nh of 2^-14, and cutting off its 14 fraction bits gives n = floor(nh + 1/2).
+  // So h is in range in every rounding mode.
   constexpr double kShift = 412316860416.0;  // 1.5 * 2^38
+  constexpr double kCap = 1076.0;            // 2^-1076 and 2^1076 are out of range, also with d.
   const Packet shift = pset1<Packet>(kShift + 0.5);
   Packet shifted = pmadd(log_hi, pow_factor(y), shift);
   pbarrier(shifted);
   Packet nh = pow_exact_sub(shifted, shift);
-  const Packet p_abs = pabs(nh);
+  const Packet nh_abs = pabs(nh);
   // Leave room for d to take the exponent below -1022.
-  const bool extreme = predux_any(pcmp_lt(pset1<Packet>(kMaxExponent - 2.5), p_abs));
+  const bool extreme = predux_any(pcmp_lt(pset1<Packet>(kMaxExponent - 2.5), nh_abs));
   if (extreme) {
-    // Beyond this range the result is zero or infinity.
-    const Packet cap = pset1<Packet>(1076.0);
+    const Packet cap = pset1<Packet>(kCap);
     shifted = pmin(pmax(shifted, psub(shift, cap)), padd(shift, cap));
     nh = pow_exact_sub(shifted, shift);
   }
@@ -520,9 +522,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, coeff.log2 + 7));
   log_lo = pmadd(r, pmadd(v, w, l_lo), pmadd(r_lo, r_factor, log_lo));
 
-  // |d| < 2^-14 + 2.5e-7 |y log2(x)| < 4e-4, with 2^-15 in round-to-nearest.
+  // |d| < 2^-14 + 2.5e-7 |y log2(x)| < 4e-4. In round-to-nearest the first term is 2^-15.
   Packet d = pmadd(y, log_lo, pow_residual(log_hi, y, nh));
-  if (extreme) d = pandnot(d, pcmp_lt(pset1<Packet>(1076.0), p_abs));
+  if (extreme) d = pandnot(d, pcmp_lt(pset1<Packet>(kCap), nh_abs));
 
   // 2^h = g_hi + g_lo with g_hi = 1 + h (a + h (b + h c)). Here a, b and c are multiples of 2^-38, 2^-24 and 2^-10, so
   // g_hi is a multiple of 2^-52 and exact. The quadratic is again a best fit: fpminimax((2^x - 1) / x, 2,
