@@ -818,8 +818,8 @@ void tridiagonal_eigensolver_supplied_subset() {
   VectorType d(5), e(4), w(2);
   d << Scalar(2), Scalar(2), Scalar(2), Scalar(2), Scalar(10);
   e << Scalar(1), Scalar(1), Scalar(1), Scalar(0);
-  w << Scalar(0.382), Scalar(2.618);
-  check_supplied(d, e, w, Scalar(1e-3));
+  w << Scalar(0.384), Scalar(2.616);
+  check_supplied(d, e, w, Scalar(3e-3));
 
   // A request off by an error at the scale of the matrix, for a block 1e-3 times as large.
   const Scalar tau = Scalar(20) * eps;
@@ -833,10 +833,24 @@ void tridiagonal_eigensolver_supplied_subset() {
   e.setZero();
   d << Scalar(1), Scalar(1) + tau, Scalar(5), Scalar(6), Scalar(10);
   w << Scalar(1), Scalar(1) + Scalar(4) * tau, Scalar(10);
-  check_supplied(d, e, w, Scalar(4) * tau);
+  check_supplied(d, e, w, Scalar(3.5) * tau);  // 3 tau if matched, 4 tau if the first two are swapped
+  // The whole spectrum, coarse, with the blocks out of order. Both 0.8 and 1.1 are below the midpoint of the first two
+  // requests, and 1.1 is nearer to 1, but only 1 -> 0.8, 1.3 -> 1.1 leaves every request within 0.2.
+  VectorType d3(3), e3 = VectorType::Zero(2);
+  d3 << Scalar(1.1), Scalar(0.8), Scalar(10);
+  w << Scalar(1), Scalar(1.3), Scalar(10);
+  check_supplied(d3, e3, w, Scalar(0.25));
   d << Scalar(1) - Scalar(15) * tau, Scalar(1), Scalar(1), Scalar(5), Scalar(10);
   w << Scalar(1) - tau, Scalar(1) - tau / Scalar(2), Scalar(10);
   check_supplied(d, e, w, Scalar(2) * tau);
+
+  // diag(0, [1 1; 1 1 + 10 eps]): the second block's eigenvalue 5 eps is 0 to that block's rounding, so a request for 0
+  // matches both, and the first block wins. A mode that flushes subnormals finds only the second match.
+  if (ScopedFlushToZero::hardwareMode() == FlushToZeroMode::None) {
+    d3 << Scalar(0), Scalar(1), Scalar(1) + Scalar(10) * eps;
+    e3 << Scalar(0), Scalar(1);
+    check_supplied(d3, e3, VectorType::Zero(1), Scalar(0));
+  }
 
   // Two equal blocks: each eigenvalue is double, and both copies are requested.
   VectorType d2 = VectorType::Constant(8, Scalar(2)), e2 = VectorType::Ones(7), w2(4);
@@ -1012,6 +1026,19 @@ void tridiagonal_eigensolver_block_assignment_overflow() {
         }
         VERIFY_IS_EQUAL(in_a, na);
       }
+      // One eigenvalue at a time: matched in its interval, or outside the spectrum and matched to one still unclaimed,
+      // if necessary farther than highest away. The result is one of the eigenvectors above, the last one for the
+      // largest eigenvalue.
+      const MatrixType V = staged.eigenvectors();
+      for (Scalar x : {-highest, w(0), w(n - 1), highest}) {
+        const VectorType single = VectorType::Constant(1, x);
+        verify_no_overflow_or_invalid(
+            [&] { tridiagonal_staged_and_supplied_eigenvectors(staged, supplied, d, e, single); });
+        VERIFY_IS_EQUAL(supplied.info(), Success);
+        const VectorType overlap = (V.transpose() * supplied.eigenvectors()).cwiseAbs();
+        const Scalar expected = x == w(n - 1) ? overlap(n - 1) : overlap.maxCoeff();
+        VERIFY(numext::abs(expected - Scalar(1)) <= Scalar(128) * Scalar(n) * eps);
+      }
     }
   };
   VectorType ad(1), ae(0);
@@ -1029,6 +1056,16 @@ void tridiagonal_eigensolver_block_assignment_overflow() {
   ad << highest - Scalar(2) * c, Scalar(0);
   ae << c;
   check(ad, ae, Scalar(1));
+
+  // Two distinct requests for two eigenvalues at -highest: sorting the eigenvalues must not bisect them, since the
+  // result can round to -inf.
+  const VectorType d2 = VectorType::Constant(2, -highest), e2 = VectorType::Zero(1);
+  VectorType w2(2);
+  w2 << -highest, -highest / Scalar(2);
+  TridiagonalEigenSolver<Scalar> both;
+  verify_no_overflow_or_invalid([&] { both.computeEigenvectors(d2, e2, w2); });
+  VERIFY_IS_EQUAL(both.info(), Success);
+  VERIFY_IS_EQUAL(both.eigenvectors().cwiseAbs(), (MatrixType::Identity(2, 2)));
 }
 
 // The Rayleigh-Ritz refinement symmetrizes the projection of T onto a cluster, whose entries reach the cluster's

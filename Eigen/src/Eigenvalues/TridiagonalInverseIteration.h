@@ -483,14 +483,15 @@ Index tridiagonal_inverse_iteration_connected(const DiagType& diag, const Subdia
  * swamps the pivots of any block much smaller than \f$ \|T\| \f$ and returns arbitrary mixtures of
  * its eigenvectors. Eigenvector components outside the owning block are exactly zero.
  *
- * Each requested eigenvalue is assigned to one eigenvalue of one block: per-block Sturm counts over
- * the value interval bracketing each group of coincident requests (bounded by the midpoints to the
- * neighboring distinct requested values) say which of the block's eigenvalues that group may claim,
- * and the group's copies are distributed to blocks in index order within that capacity. For a subset
- * of the spectrum, only the eigenvalues nearest to the request count (to within a factor of 2 in the
- * distance, or the block's rounding). A request that its interval cannot supply takes the nearest
- * unclaimed eigenvalue. This reconstructs the eigenvalue-to-block pairing that LAPACK's xSTEIN
- * receives explicitly (IBLOCK) from xSTEBZ, without requiring the caller to supply it.
+ * Each requested eigenvalue is assigned to one eigenvalue of one block. If the whole spectrum is
+ * requested, the j-th request takes the j-th smallest eigenvalue. For a subset, per-block Sturm counts
+ * over the value interval bracketing each group of coincident requests (bounded by the midpoints to
+ * the neighboring distinct requested values) say which of the block's eigenvalues that group may
+ * claim. Only those nearest to the request are offered (to within a factor of 2 in the distance, or
+ * the block's rounding), and the group's copies are distributed to blocks in index order within that
+ * capacity. A request that its interval cannot supply takes the nearest unclaimed eigenvalue. This
+ * reconstructs the eigenvalue-to-block pairing that LAPACK's xSTEIN receives explicitly (IBLOCK) from
+ * xSTEBZ, without requiring the caller to supply it.
  *
  * The eigenvalues are assumed sorted in non-decreasing order (as produced by spectral bisection or
  * the QR algorithm).
@@ -604,17 +605,23 @@ Index tridiagonal_inverse_iteration(const DiagType& diag, const SubdiagType& sub
       max_bsq = beta.maxCoeff();
     }
     bpivmin(b) = safemin * numext::maxi(max_bsq, RealScalar(1));
-    // Three inverse-iteration steps from a random start (tan(theta0) ~ sqrt(nb)) with shift error delta leave neighbors
-    // at the kernel's reorthogonalization threshold gap = 1e-3 ||T_b|| with |v_i' v_j| <~ sqrt(nb) (delta / gap)^3,
-    // which is <= 32 eps for delta <= max_shift_error = gap (32 eps / sqrt(nb))^(1/3). Do not test the cube itself: it
-    // overflows for ||T|| / ||T_b|| above about 6e16 in float and 3e115 in double, and is 0/0 for delta = gap = 0.
-    max_shift_error(b) =
-        RealScalar(1e-3) * onenrm * bscale(b) * numext::cbrt(RealScalar(32) * eps / numext::sqrt(RealScalar(nb)));
-    // The Sturm check's rounding bound at the block's scale, except where it exceeds max_shift_error: from nb ~ 14..35
-    // on in float, ~ 1e6 in double. Either exceeds the backward error of one Sturm count, about eps ||T_b||. In
-    // original units, block row sums are bounded by 3*s, independently of the chosen scaling factor.
-    usable_error(b) = numext::mini(
-        max_shift_error(b), RealScalar(2.1) * (RealScalar(3) * RealScalar(nb) * eps + RealScalar(4) * safemin) * s);
+    // The Sturm check's rounding bound at the block's scale. In original units, block row sums are bounded by 3*s,
+    // independently of the chosen scaling factor. A zero block (nb = 1, s replaced by 1) has no rounding.
+    usable_error(b) = numext::is_exactly_zero(onenrm)
+                          ? RealScalar(0)
+                          : RealScalar(2.1) * (RealScalar(3) * RealScalar(nb) * eps + RealScalar(4) * safemin) * s;
+    if (nb > 1) {
+      // Three inverse-iteration steps from a random start (tan(theta0) ~ sqrt(nb)) with shift error delta leave
+      // neighbors at the kernel's reorthogonalization threshold gap = 1e-3 ||T_b|| with
+      // |v_i' v_j| <~ sqrt(nb) (delta / gap)^3, which is <= 32 eps for
+      // delta <= max_shift_error = gap (32 eps / sqrt(nb))^(1/3). Do not test the cube itself: it overflows for
+      // ||T|| / ||T_b|| above about 6e16 in float and 3e115 in double, and is 0/0 for delta = gap = 0.
+      max_shift_error(b) =
+          RealScalar(1e-3) * onenrm * bscale(b) * numext::cbrt(RealScalar(32) * eps / numext::sqrt(RealScalar(nb)));
+      // max_shift_error is the smaller bound from nb ~ 14..35 on in float, ~ 1e6 in double. Either exceeds the backward
+      // error of one Sturm count, about eps ||T_b||.
+      usable_error(b) = numext::mini(usable_error(b), max_shift_error(b));
+    }
   }
 
   // Assign each requested eigenvalue to a block. The value intervals of the groups (runs of equal requests) meet at the
@@ -653,25 +660,32 @@ Index tridiagonal_inverse_iteration(const DiagType& diag, const SubdiagType& sub
     return tridiagonal_sturm_count_below<RealScalar>(alpha_all.data() + b0, beta_sq_all.data() + b0, nb, bpivmin(b),
                                                      normalized_shift(b, x, t));
   };
+  auto midpoint = [](RealScalar x, RealScalar y) -> RealScalar { return RealScalar(0.5) * x + RealScalar(0.5) * y; };
+  // -0 keeps y = -0 intact: y + -0 == y for every y.
+  auto count_below_point = [&](Index b, RealScalar y) -> Index { return count_below(b, y, -RealScalar(0)); };
   // [lo, hi) = block b's eigenvalues within max(radius, usable_error(b)) of x. The block's own tolerance comes first,
   // so that an accurate request finds the block that owns it: a tolerance expressed at the global scale would hand a
-  // small block's eigenvalue to whichever block comes first.
+  // small block's eigenvalue to whichever block comes first. t is at least denorm_min, the spacing of the requests at a
+  // zero or subnormal block (where usable_error is 0), so that [x - t, x + t) includes x.
   auto window = [&](Index b, RealScalar x, RealScalar radius, Index& lo, Index& hi) {
-    const RealScalar t = numext::maxi(radius, usable_error(b));
+    const RealScalar t =
+        numext::maxi(radius, numext::maxi(usable_error(b), std::numeric_limits<RealScalar>::denorm_min()));
     lo = count_below(b, x, -t);
     hi = count_below(b, x, t);
   };
-  // The smallest radius among 0, the powers of two below limit, and limit with suffices(radius), or limit if there is
-  // none. suffices must stay true as the radius grows.
-  auto smallest_radius = [&](const auto& suffices, RealScalar limit) -> RealScalar {
-    if (suffices(RealScalar(0))) return RealScalar(0);
-    // denorm_min() <= 2^k <= highest() for too_small < k < enough.
-    int too_small = NumTraits<RealScalar>::min_exponent() - NumTraits<RealScalar>::digits() - 1;
-    int enough = NumTraits<RealScalar>::max_exponent();
+  // Finds the smallest radius with suffices(radius) among 0, the powers of two below limit, and limit; returns whether
+  // there is one. suffices must stay true as the radius grows. Its last call, whose side effects the callers use, is at
+  // the radius found, or at limit if there is none.
+  auto smallest_radius = [&](const auto& suffices, RealScalar limit) -> bool {
+    if (suffices(RealScalar(0))) return true;
+    if (!suffices(limit)) return false;
+    // 2^too_small does not suffice, being denorm_min (see window()); limit < 2^enough <= 2 limit does.
+    int too_small = NumTraits<RealScalar>::min_exponent() - NumTraits<RealScalar>::digits();
+    int enough = frexp_exponent_preserving_subnormals(limit);
     RealScalar smallest = limit;
     while (enough - too_small > 1) {
       const int k = too_small + (enough - too_small) / 2;
-      const RealScalar radius = numext::mini(numext::ldexp(RealScalar(1), k), limit);
+      const RealScalar radius = numext::ldexp(RealScalar(1), k);
       if (suffices(radius)) {
         enough = k;
         smallest = radius;
@@ -679,7 +693,7 @@ Index tridiagonal_inverse_iteration(const DiagType& diag, const SubdiagType& sub
         too_small = k;
       }
     }
-    return smallest;
+    return suffices(smallest);
   };
   auto claim = [&](Index j, Index b, Index index) {
     blockof(j) = b;
@@ -687,28 +701,69 @@ Index tridiagonal_inverse_iteration(const DiagType& diag, const SubdiagType& sub
     claimed(bstart(b) + index) = true;
     --num_unclaimed(b);
   };
-  for (Index b = 0; b < nblocks; ++b) below_prev(b) = count_below(b, eivals[0], -gtol);
-  RealScalar lower_distance = gtol;  // from x to the lower end of its interval
-  Index nunmatched = 0;
-  Index g_begin = 0;
-  while (g_begin < m) {
-    const RealScalar x = eivals[g_begin];
-    Index g_end = g_begin + 1;
-    while (g_end < m && !(x < eivals[g_end])) ++g_end;
-    // Upper boundary: midpoint to the next distinct value, or the widened edge at the end.
-    const bool last = (g_end >= m);
-    const RealScalar mid_bound = last ? RealScalar(0) : RealScalar(0.5) * x + RealScalar(0.5) * eivals[g_end];
-    for (Index b = 0; b < nblocks; ++b) {
-      // t = -0 keeps a mid_bound of -0 intact: x + -0 == x for every x.
-      const Index below = last ? count_below(b, x, gtol) : count_below(b, mid_bound, -RealScalar(0));
-      below_cur(b) = numext::maxi(below, below_prev(b));  // never offer an eigenvalue twice
+  if (m == n) {
+    // The whole spectrum: request j is the j-th smallest eigenvalue. A midpoint between distinct requests with as many
+    // eigenvalues as requests below it splits the assignment in two. For accurate, well-separated requests all of them
+    // do, and no eigenvalue has to be computed.
+    VectorType values(n), refined;
+    Matrix<Index, Dynamic, 1> value_block(n), order = Matrix<Index, Dynamic, 1>::LinSpaced(n, 0, n - 1);
+    below_prev.setZero();
+    Index first = 0;
+    for (Index last = 1; last <= n; ++last) {
+      if (last < n && !(eivals[last - 1] < eivals[last])) continue;
+      for (Index b = 0; b < nblocks; ++b) {
+        const Index below =
+            last < n ? count_below_point(b, midpoint(eivals[last - 1], eivals[last])) : bstart(b + 1) - bstart(b);
+        below_cur(b) = numext::maxi(below, below_prev(b));
+      }
+      if (below_cur.sum() != last) continue;
+      // Sort the eigenvalues [below_prev(b), below_cur(b)) of all blocks b. Equal requests take them in any order.
+      const bool distinct = eivals[first] < eivals[last - 1];
+      Index next = first;
+      for (Index b = 0; b < nblocks; ++b) {
+        const Index b0 = bstart(b), nb = bstart(b + 1) - b0, size = below_cur(b) - below_prev(b);
+        if (size == 0) continue;
+        if (nb == 1) {
+          values(next) = diag[b0];
+        } else if (distinct) {
+          const VectorType bdiag = diag.segment(b0, nb), bsub = subdiag.segment(b0, nb - 1);
+          tridiagonal_bisection(bdiag, bsub, EigenvalueRange::indices(below_prev(b), below_cur(b)), RealScalar(0),
+                                refined);
+          values.segment(next, size) = refined;
+        }
+        value_block.segment(next, size).setConstant(b);
+        next += size;
+      }
+      if (distinct)
+        std::stable_sort(order.data() + first, order.data() + last,
+                         [&](Index i, Index k) { return values(i) < values(k); });
+      // The eigenvalues of one block come up in index order: refined is sorted and the sort is stable.
+      for (; first < last; ++first) {
+        const Index b = value_block(order(first));
+        claim(first, b, below_prev(b)++);
+      }
     }
-    // [offer_begin(b), offer_end(b)) = block b's eigenvalues that the group may still claim.
-    offer_begin = below_prev;
-    offer_end = below_cur;
-    if (m < n) {
-      // The interval may hold eigenvalues that were not requested. Offer those nearest to x, searching no farther than
-      // the nearer end of the interval: beyond it, an eigenvalue in the next interval can be closer.
+  } else {
+    for (Index b = 0; b < nblocks; ++b) below_prev(b) = count_below(b, eivals[0], -gtol);
+    RealScalar lower_distance = gtol;  // from x to the lower end of its interval
+    Index nunmatched = 0;
+    Index g_begin = 0;
+    while (g_begin < m) {
+      const RealScalar x = eivals[g_begin];
+      Index g_end = g_begin + 1;
+      while (g_end < m && !(x < eivals[g_end])) ++g_end;
+      // Upper boundary: midpoint to the next distinct value, or the widened edge at the end.
+      const bool last = (g_end >= m);
+      const RealScalar mid_bound = last ? RealScalar(0) : midpoint(x, eivals[g_end]);
+      for (Index b = 0; b < nblocks; ++b) {
+        const Index below = last ? count_below(b, x, gtol) : count_below_point(b, mid_bound);
+        below_cur(b) = numext::maxi(below, below_prev(b));  // never offer an eigenvalue twice
+      }
+      // [offer_begin(b), offer_end(b)) = block b's eigenvalues that the group may still claim.
+      offer_begin = below_prev;
+      offer_end = below_cur;
+      // The interval may hold eigenvalues that were not requested. Offer those nearest to x, searching no farther
+      // than the nearer end of the interval: beyond it, an eigenvalue in the next interval can be closer.
       auto restrict_offer = [&](RealScalar radius) -> bool {
         Index offered = 0;
         for (Index b = 0; b < nblocks; ++b) {
@@ -723,44 +778,44 @@ Index tridiagonal_inverse_iteration(const DiagType& diag, const SubdiagType& sub
       };
       // Half the distance to the next request, computed without overflow.
       const RealScalar upper_distance = last ? gtol : mid_bound - x;
-      restrict_offer(smallest_radius(restrict_offer, numext::mini(lower_distance, upper_distance)));
-    }
-    Index b = 0;
-    for (Index j = g_begin; j < g_end; ++j) {
-      while (b < nblocks && offer_begin(b) >= offer_end(b)) ++b;
-      if (b == nblocks)
-        unmatched(nunmatched++) = j;
-      else
-        claim(j, b, offer_begin(b)++);
-    }
-    below_prev = below_cur;
-    if (!last) lower_distance = eivals[g_end] - mid_bound;
-    g_begin = g_end;
-  }
-  // Requests without a match in their own interval take the nearest eigenvalue still unclaimed.
-  for (Index c = 0; c < nunmatched; ++c) {
-    const Index j = unmatched(c);
-    Index block = 0, index = 0;
-    auto find_unclaimed = [&](RealScalar radius) -> bool {
-      for (Index b = 0; b < nblocks; ++b) {
-        if (num_unclaimed(b) == 0) continue;
-        Index lo, hi;
-        window(b, eivals[j], radius, lo, hi);
-        while (lo < hi && claimed(bstart(b) + lo)) ++lo;
-        if (lo < hi) {
-          block = b;
-          index = lo;
-          return true;
-        }
+      smallest_radius(restrict_offer, numext::mini(lower_distance, upper_distance));
+      Index b = 0;
+      for (Index j = g_begin; j < g_end; ++j) {
+        while (b < nblocks && offer_begin(b) >= offer_end(b)) ++b;
+        if (b == nblocks)
+          unmatched(nunmatched++) = j;
+        else
+          claim(j, b, offer_begin(b)++);
       }
-      return false;
-    };
-    if (!find_unclaimed(smallest_radius(find_unclaimed, highest))) {
-      // Farther than highest(): any unclaimed one. There is one, since m <= n.
-      while (num_unclaimed(block) == 0) ++block;
-      while (claimed(bstart(block) + index)) ++index;
+      below_prev = below_cur;
+      if (!last) lower_distance = eivals[g_end] - mid_bound;
+      g_begin = g_end;
     }
-    claim(j, block, index);
+    // Requests without a match in their own interval take the nearest eigenvalue still unclaimed.
+    for (Index c = 0; c < nunmatched; ++c) {
+      const Index j = unmatched(c);
+      Index block = 0, index = 0;
+      auto find_unclaimed = [&](RealScalar radius) -> bool {
+        for (Index b = 0; b < nblocks; ++b) {
+          if (num_unclaimed(b) == 0) continue;
+          Index lo, hi;
+          window(b, eivals[j], radius, lo, hi);
+          while (lo < hi && claimed(bstart(b) + lo)) ++lo;
+          if (lo < hi) {
+            block = b;
+            index = lo;
+            return true;
+          }
+        }
+        return false;
+      };
+      if (!smallest_radius(find_unclaimed, highest)) {
+        // Farther than highest(): any unclaimed one. There is one, since m < n.
+        while (num_unclaimed(block) == 0) ++block;
+        while (claimed(bstart(block) + index)) ++index;
+      }
+      claim(j, block, index);
+    }
   }
 
   // Run each block independently and scatter its columns; rows outside the block stay exactly zero.
