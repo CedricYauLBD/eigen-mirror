@@ -419,6 +419,13 @@ void trmm_noncommutative(Index size, Index cols) {
   Dst square(size, size);
   square = a.template triangularView<Mode>() * b.template triangularView<Upper>();
   VERIFY(DenseQ(square) == product(tri, triangular<Upper>(b)));
+  // Two views of the same part, assigned to a dense matrix and to that part.
+  constexpr int Part = Mode & (Lower | Upper);
+  const DenseQ expected = product(tri, triangular<Part>(b));
+  verify_assignments(square, a.template triangularView<Mode>() * b.template triangularView<Part>(), expected);
+  square.setZero();
+  square.template triangularView<Part>() = a.template triangularView<Mode>() * b.template triangularView<Part>();
+  VERIFY(DenseQ(square) == expected);
 
   // Compile-time vectors on either side.
   using Column = Matrix<Scalar, Dynamic, 1>;
