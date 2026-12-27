@@ -429,7 +429,7 @@ template <typename Scalar, typename Exponent>
 struct functor_traits<scalar_pow_op<Scalar, Exponent>> {
   static constexpr bool PacketAccess =
       !NumTraits<Scalar>::IsComplex && !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::HasPow;
-  static constexpr int Cost = math_function_cost<Scalar>({27, 141, 0}, {47, 244, 4});
+  static constexpr int Cost = math_function_cost<Scalar>({30, 57, 2}, {46, 51, 1});
 };
 
 //---------- non associative binary functors ----------

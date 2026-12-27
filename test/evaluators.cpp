@@ -122,6 +122,8 @@ void test_math_function_costs() {
   VERIFY(get_cost(x.asinh()) > arithmetic);
   VERIFY(get_cost(x.acosh()) > arithmetic);
   VERIFY(get_cost(x.atanh()) > arithmetic);
+  VERIFY(get_cost(x.cbrt()) > arithmetic);
+  VERIFY(get_cost(x.rcbrt()) > arithmetic);
   VERIFY(get_cost(x.pow(x)) > arithmetic);
   VERIFY(get_cost(x.pow(Scalar(0.5f))) > arithmetic);
 }
@@ -199,7 +201,8 @@ void test_expensive_source_is_not_peeled_in_slices() {
 void test_large_fixed_size_costs() {
   using Functor = expensive_identity_op<float>;
   {
-    using Plain = Array<float, 32768, 32768>;
+    // 1 GiB: a 32-bit target rejects types of 2 GiB.
+    using Plain = Array<float, 16384, 16384>;
     using Destination = Map<Plain>;
     using Source = CwiseUnaryOp<Functor, const Map<const Plain>>;
     using SourceEvaluator = internal::evaluator<Source>;

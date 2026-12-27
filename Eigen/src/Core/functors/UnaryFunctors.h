@@ -665,7 +665,7 @@ struct scalar_cbrt_op {
 template <typename Scalar>
 struct functor_traits<scalar_cbrt_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasCbrt;
-  static constexpr int Cost = math_function_cost<Scalar>({10, 31, 1}, {15, 40, 0});
+  static constexpr int Cost = math_function_cost<Scalar>({10, 33, 1}, {15, 38, 0});
 };
 
 /** \internal
@@ -708,8 +708,8 @@ struct scalar_rcbrt_op {
 
 template <typename Scalar>
 struct functor_traits<scalar_rcbrt_op<Scalar>> {
-  static constexpr int Cost = 20 * NumTraits<Scalar>::MulCost;
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasRcbrt;
+  static constexpr int Cost = math_function_cost<Scalar>({12, 35, 0}, {15, 39, 0});
 };
 
 /** \internal
@@ -1578,7 +1578,7 @@ struct functor_traits<scalar_unary_pow_op<Scalar, ExponentScalar>> {
         packet_traits<typename NumTraits<Scalar>::Real>::HasCmp &&
         (!NumTraits<Scalar>::IsComplex || unary_pow::use_double_word<typename packet_traits<Scalar>::type>::value),
     PacketAccess = NumTraits<ExponentScalar>::IsInteger ? IntPacketAccess : (IntPacketAccess && GenPacketAccess),
-    // Typical of a small integer exponent: x^3 takes 18 packet operations, x^-7 takes 39 and two divisions.
+    // Typical of a small integer exponent: x^3 takes 18 packet operations, x^-7 takes 40 and a division.
     Cost = NumTraits<ExponentScalar>::IsInteger ? math_function_cost<Scalar>({6, 12, 0}, {6, 12, 0})
                                                 : functor_traits<scalar_pow_op<Scalar, ExponentScalar>>::Cost
   };
