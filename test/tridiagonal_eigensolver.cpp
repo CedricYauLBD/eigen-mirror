@@ -873,6 +873,45 @@ void verify_no_overflow_or_invalid(const Func& f) {
 #endif
 }
 
+// An eigenvalue at +-highest() can bisect to a value beyond it, by up to the tolerance, and must still unscale to a
+// finite value. An eigenvalue farther beyond highest() than the tolerance is an infinity.
+template <typename Scalar>
+void tridiagonal_eigensolver_eigenvalues_at_highest() {
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  const Scalar highest = NumTraits<Scalar>::highest(), eps = NumTraits<Scalar>::epsilon();
+  TridiagonalEigenSolver<Scalar> es;
+  const auto check = [&](const VectorType& d, const VectorType& e, const VectorType& expected) {
+    verify_no_overflow_or_invalid([&] { es.computeEigenvalues(d, e); });
+    VERIFY_IS_EQUAL(es.info(), Success);
+    VERIFY(es.eigenvalues().allFinite());
+    // The bisection tolerance is eps times the Gershgorin bound, here at most (1 + eps) highest; 4 leaves a margin.
+    VERIFY((es.eigenvalues() - expected).cwiseAbs().maxCoeff() <= Scalar(4) * eps * highest);
+  };
+  for (Scalar h : {highest, -highest}) {
+    check(VectorType::Constant(1, h), VectorType(0), VectorType::Constant(1, h));
+    check(VectorType::Constant(9, h), VectorType::Zero(8), VectorType::Constant(9, h));
+    // [h c; c 0] with c = eps h: the eigenvalues are h (1 + eps^2) and -h eps^2 to first order.
+    VectorType d(2), expected(2);
+    d << h, Scalar(0);
+    expected << numext::mini(h, Scalar(0)), numext::maxi(h, Scalar(0));
+    check(d, VectorType::Constant(1, eps * highest), expected);
+  }
+  VectorType d(3), expected(3);
+  d << highest, Scalar(0), -highest;
+  expected << -highest, Scalar(0), highest;
+  check(d, VectorType::Zero(2), expected);
+
+  es.computeEigenvalues(d, VectorType::Zero(2), EigenvalueRange::values(-highest, highest / Scalar(2)));
+  VERIFY_IS_EQUAL(es.eigenvalues().size(), Index(2));
+  VERIFY(es.eigenvalues().allFinite());
+
+  // [h c; c h] with c = 8 eps h has the eigenvalues h - c and h + c, 8 times the tolerance beyond h.
+  const Scalar c = Scalar(8) * eps * highest;
+  es.computeEigenvalues(VectorType::Constant(2, highest), VectorType::Constant(1, c));
+  VERIFY(numext::abs(es.eigenvalues()(0) - (highest - c)) <= Scalar(4) * eps * highest);
+  VERIFY_IS_EQUAL(es.eigenvalues()(1), std::numeric_limits<Scalar>::infinity());
+}
+
 // The gate deciding whether to re-bisect a block's shifts compares their error bound with the block's gap without
 // forming the ratio of the two, which finite input can make overflow when cubed, or 0/0. FE_DIVBYZERO is not checked:
 // an exact shift's vanishing LU pivot has an infinite reciprocal by design.
@@ -1095,6 +1134,8 @@ EIGEN_DECLARE_TEST(tridiagonal_eigensolver) {
   CALL_SUBTEST_2(tridiagonal_eigensolver_power_of_two_scaling<>());
   CALL_SUBTEST_2(tridiagonal_eigensolver_scaling_units<float>());
   CALL_SUBTEST_1(tridiagonal_eigensolver_scaling_units<double>());
+  CALL_SUBTEST_1(tridiagonal_eigensolver_eigenvalues_at_highest<double>());
+  CALL_SUBTEST_2(tridiagonal_eigensolver_eigenvalues_at_highest<float>());
   for (Index n : {Index(1), Index(2), Index(9)}) {
     EIGEN_UNUSED_VARIABLE(n);  // parts 3-6 compile no subtest that takes n
     CALL_SUBTEST_1(tridiagonal_eigensolver_flushed_subnormal<double>(n));
