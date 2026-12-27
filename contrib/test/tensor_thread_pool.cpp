@@ -284,12 +284,12 @@ template <typename = void>
 void test_multithread_compound_assignment() {
   Tensor<float, 3> in1(2, 3, 7);
   Tensor<float, 3> in2(2, 3, 7);
-  Tensor<float, 3> out(2, 3, 7);
 
   in1.setRandom();
   in2.setRandom();
 
   PoolDevice pool(internal::random<int>(3, 11), internal::random<int>(3, 11));
+  Tensor<float, 3> out(in1.dimensions());
   out.device(pool.device) = in1;
   out.device(pool.device) += in2 * 3.14f;
 
@@ -798,81 +798,61 @@ void test_multithreaded_reductions() {
   VERIFY_IS_APPROX(full_redux(), full_redux_tp());
 }
 
-// The identity, which a pool thread evaluates only once released. test_thread releases the pool threads when it
-// evaluates one, and throws for a negative value, so that its exception finds the pool's tasks unfinished.
-struct GatedIdentity {
-  static std::thread::id test_thread;
-  static std::atomic<bool> released;
-  static std::atomic<Index> pool_calls;
+// The identity, which throws for a negative value.
+struct ThrowingIdentity {
   float operator()(float x) const {
-    if (std::this_thread::get_id() != test_thread) {
-      while (!released.load()) std::this_thread::yield();
-      ++pool_calls;
-    } else {
-      released = true;
-      if (x < 0.0f) EIGEN_THROW_X(std::runtime_error("GatedIdentity"));
-    }
+    if (x < 0.0f) EIGEN_THROW_X(std::runtime_error("ThrowingIdentity"));
     return x;
   }
 };
-std::thread::id GatedIdentity::test_thread;
-std::atomic<bool> GatedIdentity::released(false);
-std::atomic<Index> GatedIdentity::pool_calls(0);
 
-// A pool whose fail_at-th Schedule() releases the tasks scheduled before it and throws.
+// A pool whose Schedule() throws from the fail_at-th call on.
 struct FailingSchedulePool : Eigen::ThreadPoolInterface {
   explicit FailingSchedulePool(int num_threads) : pool(num_threads) {}
   void Schedule(std::function<void()> fn) override {
-    if (++calls == fail_at) {
-      GatedIdentity::released = true;
-      EIGEN_THROW_X(std::bad_alloc());
-    }
+    if (++calls >= fail_at) EIGEN_THROW_X(std::bad_alloc());
     pool.Schedule(std::move(fn));
   }
   int NumThreads() const override { return pool.NumThreads(); }
   int CurrentThreadId() const override { return pool.CurrentThreadId(); }
 
-  Eigen::ThreadPool pool;
-  int calls = 0;
+  std::atomic<int> calls{0};
   int fail_at = 0;
+  Eigen::ThreadPool pool;
 };
 
-// The shards of a full reduction use the frame that enqueued them and the operands. An exception on the calling
-// thread, from its own part or from enqueuing a later shard, must leave only after the enqueued shards are done.
+// The coefficients that no shard of a full reduction takes are reduced on the calling thread before it schedules the
+// shards, which use its frame, so an exception from them reaches the caller. When shards cannot be scheduled, the
+// calling thread reduces them.
 template <typename = void>
 void test_multithreaded_full_reduction_throws() {
 #ifdef EIGEN_EXCEPTIONS
   constexpr int num_threads = 4;
-  constexpr Index shard_size = 1 << 18;
   FailingSchedulePool pool(num_threads);
   Eigen::ThreadPoolDevice device(&pool, num_threads);
-  GatedIdentity::test_thread = std::this_thread::get_id();
 
-  // One coefficient more than the shards take, which the calling thread reduces.
-  Tensor<float, 1> t(num_threads * shard_size + 1);
+  // One coefficient more than the shards take.
+  Tensor<float, 1> t(num_threads * (1 << 18) + 1);
   t.setConstant(1.0f);
   Tensor<float, 0> sum;
 
-  // Returns whether the reduction threw, having verified that the enqueued shards were done when it returned.
-  const auto throws = [&](Index enqueued_shards) {
-    GatedIdentity::released = false;
-    GatedIdentity::pool_calls = 0;
-    pool.calls = 0;
-    bool threw = false;
-    try {
-      sum.device(device) = t.unaryExpr(GatedIdentity()).sum();
-    } catch (const std::exception&) {
-      threw = true;
-    }
-    VERIFY_IS_EQUAL(GatedIdentity::pool_calls.load(), enqueued_shards * shard_size);
-    return threw;
-  };
-
   t(t.size() - 1) = -1.0f;
-  VERIFY(throws(num_threads));
+  pool.fail_at = num_threads + 1;
+  bool threw = false;
+  try {
+    sum.device(device) = t.unaryExpr(ThrowingIdentity()).sum();
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  VERIFY(threw);
+  VERIFY_IS_EQUAL(pool.calls.load(), 0);
 
   t(t.size() - 1) = 1.0f;
-  for (pool.fail_at = 1; pool.fail_at <= num_threads; ++pool.fail_at) VERIFY(throws(pool.fail_at - 1));
+  for (pool.fail_at = 1; pool.fail_at <= num_threads; ++pool.fail_at) {
+    pool.calls = 0;
+    sum.device(device) = t.sum();
+    VERIFY_IS_EQUAL(sum(), static_cast<float>(t.size()));
+  }
 #endif
 }
 
@@ -1123,8 +1103,9 @@ enum class ContractionPath { ParallelPack, ThreadLocalPack, ShardByInnerDim };
 
 // The path depends on the cache sizes, so the tests that check it pin them to typical x86 values.
 struct ScopedCacheSizes {
-  ScopedCacheSizes() : l1(l1CacheSize()), l2(l2CacheSize()), l3(l3CacheSize()) {
-    setCpuCacheSizes(32 * 1024, 1024 * 1024, 32 * 1024 * 1024);
+  explicit ScopedCacheSizes(std::ptrdiff_t new_l2 = 1024 * 1024, std::ptrdiff_t new_l3 = 32 * 1024 * 1024)
+      : l1(l1CacheSize()), l2(l2CacheSize()), l3(l3CacheSize()) {
+    setCpuCacheSizes(32 * 1024, new_l2, new_l3);
   }
   ~ScopedCacheSizes() { setCpuCacheSizes(l1, l2, l3); }
   std::ptrdiff_t l1, l2, l3;
@@ -1211,6 +1192,54 @@ static void test_multithread_contraction_require_initialization(Index m, Index k
   VERIFY_IS_EQUAL(TrackedScalar::instances.load(), 0);
 }
 
+// Issue #3436: with full queues, ThreadPool::Schedule() runs a task in place, so the next slice can be packed while the
+// kernels of the current one still need their thread-local packed block.
+template <int DataLayout, bool Async>
+static void test_contraction_with_full_queues(Index m, Index k, Index n) {
+  using DimPair = typename Tensor<float, 1>::DimensionPair;
+  // Small L2 and L3 caches, so that these shapes pack the sharded operand into thread-local blocks. That path also
+  // needs 32 tasks along the sharded dimension: the generic packets give 31 for a size of 8000 and 52 for 16000.
+  const ScopedCacheSizes cache_sizes(256 * 1024, 1024 * 1024);
+
+  // Small integers, so that all sums are exact.
+  Tensor<float, 2, DataLayout> left(m, k);
+  Tensor<float, 2, DataLayout> right(k, n);
+  for (Index i = 0; i < left.size(); ++i) left.data()[i] = static_cast<float>(i % 17 - 8);
+  for (Index i = 0; i < right.size(); ++i) right.data()[i] = static_cast<float>(i % 13 - 6);
+  Eigen::array<DimPair, 1> dims{{DimPair(1, 0)}};
+  const Tensor<float, 2, DataLayout> expected = left.contract(right, dims);
+  Tensor<float, 2, DataLayout> result(m, n);
+
+  const int num_threads = 4;
+  Eigen::Notification release;
+  Eigen::Barrier blocked(num_threads);
+  TestAllocator test_allocator;
+  PoolDevice pool(num_threads, &test_allocator);
+  // Block the workers and fill their queues, so that every task of the contraction runs inside Schedule().
+  for (int i = 0; i < num_threads; ++i) {
+    pool.pool.Schedule([&]() {
+      blocked.Notify();
+      release.Wait();
+    });
+  }
+  blocked.Wait();
+  const int queue_capacity = 1024;
+  for (int i = 0; i < num_threads; ++i) {
+    for (int j = 0; j < queue_capacity; ++j) pool.pool.ScheduleWithHint([]() {}, i, i + 1);
+  }
+
+  pool.assign<Async>(result, left.contract(right, dims));
+  release.Notify();
+
+  // A thread-local block can be overwritten only in ContractionPath::ThreadLocalPack, identified by its two
+  // allocations, and with more than one k slice. The slices then also share global packed blocks of the sharded
+  // operand, which are much larger than the thread-local ones.
+  VERIFY_IS_EQUAL(test_allocator.alloc_count(), 2);
+  const size_t sharded_bytes = static_cast<size_t>(k) * static_cast<size_t>(numext::maxi(m, n)) * sizeof(float);
+  VERIFY(test_allocator.alloc_bytes() > sharded_bytes / 4);
+  for (Index i = 0; i < result.size(); ++i) VERIFY_IS_EQUAL(result.data()[i], expected.data()[i]);
+}
+
 // A TestAllocator whose throw_countdown-th allocation on TrackedScalar::test_thread throws.
 class ThrowingAllocator : public TestAllocator {
  public:
@@ -1258,7 +1287,7 @@ static void test_contraction_require_initialization_throws() {
     using LhsScalar = std::remove_pointer_t<decltype(lhs_tag)>;
     using BlockAllocator = internal::TensorContractionBlockMemAllocator<LhsScalar, TrackedScalar>;
     const Index bm = 3, bk = 4, bn = 5;
-    const int block_elements = lhs_constructed * bm * bk + bn * bk;
+    const Index block_elements = lhs_constructed * bm * bk + bn * bk;
     for (int count = 1; count <= block_elements; ++count) {
       LhsScalar* lhs = nullptr;
       TrackedScalar* rhs = nullptr;
@@ -1267,7 +1296,7 @@ static void test_contraction_require_initialization_throws() {
     }
 
     const Index num_lhs = 2, num_rhs = 3, num_slices = 2;
-    const int slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
+    const Index slice_elements = (lhs_constructed * num_lhs * bm * bk + num_rhs * bn * bk) * num_slices;
     for (int count = 1; count <= slice_elements; ++count) {
       std::vector<LhsScalar*> lhs_blocks[num_slices];
       std::vector<TrackedScalar*> rhs_blocks[num_slices];
@@ -1495,9 +1524,10 @@ inline std::string make_mt_shuffle_val<std::string>(Index i) {
 }
 
 template <typename T, int N, int DataLayout, bool Async>
-void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims, const array<int, N>& perm) {
+void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims,
+                      const array<int, static_cast<std::size_t>(N)>& perm) {
   DSizes<Index, N> out_dims;
-  for (int i = 0; i < N; ++i) out_dims[i] = dims[perm[i]];
+  for (std::size_t i = 0; i < N; ++i) out_dims[i] = dims[static_cast<std::size_t>(perm[i])];
   Tensor<T, N, DataLayout> in(dims);
   Tensor<T, N, DataLayout> out(out_dims);
   for (Index i = 0; i < in.size(); ++i) in.data()[i] = make_mt_shuffle_val<T>(i);
@@ -1505,20 +1535,19 @@ void check_mt_shuffle(PoolDevice& pool, const DSizes<Index, N>& dims, const arra
 
   const auto in_strides = internal::strides<DataLayout>(dims);
   const bool rm = (DataLayout == RowMajor);
-  array<Index, N> coords;
-  for (int i = 0; i < N; ++i) coords[i] = 0;
+  array<Index, static_cast<std::size_t>(N)> coords{};
   Index s = 0;
   for (Index o = 0; o < out.size(); ++o) {
     VERIFY_IS_EQUAL(out.data()[o], in.data()[s]);
     if (o + 1 == out.size()) break;
-    for (int k = 0; k < N; ++k) {
-      const int d = rm ? (N - 1 - k) : k;
+    for (std::size_t k = 0; k < N; ++k) {
+      const std::size_t d = rm ? (N - 1 - k) : k;
       if (++coords[d] < out_dims[d]) {
-        s += in_strides[perm[d]];
+        s += in_strides[static_cast<std::size_t>(perm[d])];
         break;
       }
       coords[d] = 0;
-      s -= in_strides[perm[d]] * (out_dims[d] - 1);
+      s -= in_strides[static_cast<std::size_t>(perm[d])] * (out_dims[d] - 1);
     }
   }
 }
@@ -1555,6 +1584,8 @@ void test_multithread_shuffle_fast_path() {
   check_mt_shuffle<float, 2, DataLayout, Async>(pool, DSizes<Index, 2>(3, 262144), array<int, 2>{1, 0});
   check_mt_shuffle<uint8_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 3, 512, 512), array<int, 4>{0, 2, 3, 1});
   check_mt_shuffle<uint16_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(2, 128, 256, 32), array<int, 4>{0, 3, 1, 2});
+  check_mt_shuffle<uint8_t, 2, DataLayout, Async>(pool, DSizes<Index, 2>(1000, 1027), array<int, 2>{1, 0});
+  check_mt_shuffle<uint8_t, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 511, 513, 4), array<int, 4>{0, 2, 1, 3});
   // Row strips with middle axes, middle-axis splits, and large-word / sub-word splits.
   check_mt_shuffle<float, 3, DataLayout, Async>(pool, DSizes<Index, 3>(256, 256, 8), array<int, 3>{2, 1, 0});
   check_mt_shuffle<float, 4, DataLayout, Async>(pool, DSizes<Index, 4>(4, 128, 256, 4), array<int, 4>{0, 3, 2, 1});
@@ -1589,7 +1620,7 @@ void test_multithread_shuffle_partitioning() {
   auto expect_parallel = [](auto dims, auto perm) {
     constexpr int N = internal::array_size<decltype(perm)>::value;
     DSizes<Index, N> out_dims;
-    for (int i = 0; i < N; ++i) out_dims[i] = dims[perm[i]];
+    for (std::size_t i = 0; i < N; ++i) out_dims[i] = dims[static_cast<std::size_t>(perm[i])];
     Tensor<float, N, RowMajor> in(dims), out(out_dims);
     in.setZero();
     CountingThreadPool pool(8);
@@ -1681,7 +1712,7 @@ void test_multithread_shuffle_partitioning() {
     const DSizes<int, 3> dims(1024, 512, 4);
     std::vector<uint8_t> in(static_cast<size_t>(dims.TotalSize()));
     std::vector<uint8_t> out(static_cast<size_t>(dims.TotalSize()), 0);
-    for (int i = 0; i < static_cast<int>(in.size()); ++i) in[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 17 + 3);
+    for (std::size_t i = 0; i < in.size(); ++i) in[i] = static_cast<uint8_t>(i * 17 + 3);
     internal::TensorTransposeExecutor<uint8_t, 3, int, Eigen::ThreadPoolDevice>::run(
         pool.device, dims, array<int, 3>{0, 2, 1}, RowMajor, in.data(), out.data());
     for (int i = 0; i < 1024; ++i)
@@ -1718,6 +1749,296 @@ void test_multithread_zero_dim_contraction() {
   tensor_test::test_rank0_operand_contraction<DataLayout>(assign);
 }
 
+namespace {
+struct DisabledDirectEvalKernel {
+  static constexpr bool HasDirectEval = false;
+};
+
+struct DirectEvalScalar {
+  float v = 0.0f;
+  DirectEvalScalar() = default;
+  DirectEvalScalar(float val) : v(val) {}
+  // GCC 13.3 for AArch64 stops with "unrecognizable insn" in (a + a).contract(b) when this is inlined.
+  EIGEN_DONT_INLINE DirectEvalScalar operator+(const DirectEvalScalar& o) const { return DirectEvalScalar(v + o.v); }
+  DirectEvalScalar operator*(const DirectEvalScalar& o) const { return DirectEvalScalar(v * o.v); }
+  DirectEvalScalar& operator+=(const DirectEvalScalar& o) {
+    v += o.v;
+    return *this;
+  }
+  bool operator==(const DirectEvalScalar& o) const { return v == o.v; }
+};
+
+// How a contraction that the hook declined was evaluated.
+enum class DeclinedPath { Gemv, Gemm, ShardByInnerDim, ParallelContext };
+
+struct DirectEvalState {
+  bool should_handle = false;
+  int calls = 0;
+  // Counted on the pool threads too. evalGemmPartial() allocates blocks once per call, and only EvalParallelContext
+  // allocates slices.
+  std::atomic<int> block_allocations{0};
+  std::atomic<int> slice_allocations{0};
+  std::atomic<int> output_kernel_calls{0};
+  int last_threads = 0;
+  bool last_swapped = false;
+  // The number of coefficients of an operand without raw access, else 0.
+  Index last_non_raw_lhs_size = 0;
+  Index last_non_raw_rhs_size = 0;
+
+  static DirectEvalState& get() {
+    static DirectEvalState state;
+    return state;
+  }
+
+  void reset(bool handle) {
+    should_handle = handle;
+    calls = 0;
+    block_allocations = 0;
+    slice_allocations = 0;
+    output_kernel_calls = 0;
+  }
+
+  // The hook evaluated the whole contraction, and nothing was evaluated after it.
+  void verify_handled() const {
+    VERIFY_IS_EQUAL(calls, 1);
+    VERIFY_IS_EQUAL(block_allocations.load(), 0);
+    VERIFY_IS_EQUAL(slice_allocations.load(), 0);
+    VERIFY_IS_EQUAL(output_kernel_calls.load(), 1);
+  }
+
+  void verify_declined(DeclinedPath expected) const {
+    VERIFY_IS_EQUAL(calls, 1);
+    const int blocks = block_allocations.load();
+    const DeclinedPath path = slice_allocations.load() > 0 ? DeclinedPath::ParallelContext
+                              : blocks > 1                 ? DeclinedPath::ShardByInnerDim
+                              : blocks == 1                ? DeclinedPath::Gemm
+                                                           : DeclinedPath::Gemv;
+    VERIFY(path == expected);
+  }
+};
+
+// Adds 10 * i + j to the output coefficient (i, j).
+struct DirectEvalBiasKernel {
+  template <typename OutputMapper>
+  void operator()(const OutputMapper& output_mapper, const TensorContractionParams&, Index i0, Index j0, Index nr,
+                  Index nc) const {
+    ++DirectEvalState::get().output_kernel_calls;
+    for (Index c = 0; c < nc; ++c)
+      for (Index r = 0; r < nr; ++r)
+        output_mapper(r, c) += DirectEvalScalar(static_cast<float>(10 * (i0 + r) + j0 + c));
+  }
+};
+
+template <typename Mapper, std::enable_if_t<!Mapper::DirectOffsets, int> = 0>
+Index non_raw_size(const Mapper& mapper) {
+  return mapper.get_tensor().evaluator().dimensions().TotalSize();
+}
+template <typename Mapper, std::enable_if_t<Mapper::DirectOffsets, int> = 0>
+Index non_raw_size(const Mapper&) {
+  return 0;
+}
+}  // namespace
+
+namespace Eigen {
+template <>
+struct NumTraits<DirectEvalScalar> : GenericNumTraits<DirectEvalScalar> {
+  static constexpr int IsSigned = 1;
+  static constexpr int RequireInitialization = 0;
+};
+
+namespace internal {
+template <typename StorageIndex, typename OutputMapper, typename LhsMapper, typename RhsMapper>
+struct TensorContractionKernel<DirectEvalScalar, DirectEvalScalar, DirectEvalScalar, StorageIndex, OutputMapper,
+                               LhsMapper, RhsMapper> {
+  static constexpr bool HasBeta = false;
+  static constexpr bool HasDirectEval = true;
+
+  TensorContractionKernel(StorageIndex m_, StorageIndex k_, StorageIndex n_, StorageIndex bm_, StorageIndex bk_,
+                          StorageIndex bn_)
+      : m(m_), k(k_), n(n_), bm(bm_), bk(bk_), bn(bn_) {}
+
+  using LhsBlock = DirectEvalScalar*;
+  using RhsBlock = DirectEvalScalar*;
+  using BlockMemAllocator = TensorContractionBlockMemAllocator<DirectEvalScalar, DirectEvalScalar>;
+  using BlockMemHandle = typename BlockMemAllocator::BlockMemHandle;
+  using Traits = gebp_traits<DirectEvalScalar, DirectEvalScalar>;
+  using LhsPacker = gemm_pack_lhs<DirectEvalScalar, StorageIndex, typename LhsMapper::SubMapper, Traits::mr,
+                                  Traits::LhsProgress, typename Traits::LhsPacket4Packing, ColMajor>;
+  using RhsPacker = gemm_pack_rhs<DirectEvalScalar, StorageIndex, typename RhsMapper::SubMapper, Traits::nr, ColMajor>;
+  using GebpKernel =
+      gebp_kernel<DirectEvalScalar, DirectEvalScalar, StorageIndex, OutputMapper, Traits::mr, Traits::nr, false, false>;
+
+  template <typename Device>
+  BlockMemHandle allocate(Device& d, LhsBlock* lhs_block, RhsBlock* rhs_block) {
+    ++DirectEvalState::get().block_allocations;
+    return BlockMemAllocator::allocate(d, bm, bk, bn, lhs_block, rhs_block);
+  }
+  template <typename Device>
+  BlockMemHandle allocateSlices(Device& d, const StorageIndex num_lhs, const StorageIndex num_rhs,
+                                const StorageIndex num_slices, std::vector<LhsBlock>* lhs_blocks,
+                                std::vector<RhsBlock>* rhs_blocks) {
+    ++DirectEvalState::get().slice_allocations;
+    return BlockMemAllocator::allocateSlices(d, bm, bk, bn, num_lhs, num_rhs, num_slices, lhs_blocks, rhs_blocks);
+  }
+  template <typename Device>
+  static void deallocate(Device& d, const BlockMemHandle& handle) {
+    BlockMemAllocator::deallocate(d, handle);
+  }
+  EIGEN_DONT_INLINE void packLhs(LhsBlock* lhsBlock, const typename LhsMapper::SubMapper& data_mapper,
+                                 const StorageIndex depth, const StorageIndex rows) {
+    LhsPacker()(*lhsBlock, data_mapper, depth, rows, 0, 0);
+  }
+  EIGEN_DONT_INLINE void packRhs(RhsBlock* rhsBlock, const typename RhsMapper::SubMapper& data_mapper,
+                                 const StorageIndex depth, const StorageIndex cols) {
+    RhsPacker()(*rhsBlock, data_mapper, depth, cols);
+  }
+  EIGEN_DONT_INLINE void invoke(const OutputMapper& output_mapper, const LhsBlock& lhsBlock, const RhsBlock& rhsBlock,
+                                const StorageIndex rows, const StorageIndex depth, const StorageIndex cols,
+                                const DirectEvalScalar alpha, const DirectEvalScalar /*beta*/) {
+    GebpKernel()(output_mapper, lhsBlock, rhsBlock, rows, depth, cols, alpha, -1, -1, 0, 0);
+  }
+
+  template <typename Device, typename OutputKernelType>
+  static bool evalDirect(const Device& device, const LhsMapper& lhs, const RhsMapper& rhs, const OutputMapper& output,
+                         const OutputKernelType& output_kernel, const TensorContractionParams& params, StorageIndex m,
+                         StorageIndex n, StorageIndex k) {
+    ++DirectEvalState::get().calls;
+    DirectEvalState::get().last_threads = device.numThreads();
+    DirectEvalState::get().last_swapped = params.swapped_arguments;
+    DirectEvalState::get().last_non_raw_lhs_size = non_raw_size(lhs);
+    DirectEvalState::get().last_non_raw_rhs_size = non_raw_size(rhs);
+    if (!DirectEvalState::get().should_handle) {
+      // The evaluator must overwrite what a declining kernel wrote.
+      output(m - 1, n - 1) = DirectEvalScalar(-1.0f);
+      return false;
+    }
+    for (StorageIndex j = 0; j < n; ++j) {
+      for (StorageIndex i = 0; i < m; ++i) {
+        DirectEvalScalar acc(0.0f);
+        for (StorageIndex p = 0; p < k; ++p) acc += lhs(i, p) * rhs(p, j);
+        output(i, j) = acc;
+      }
+    }
+    output_kernel(output, params, StorageIndex(0), StorageIndex(0), m, n);
+    return true;
+  }
+
+  const StorageIndex m, k, n, bm, bk, bn;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+template <int Layout>
+void test_contraction_direct_eval_hook() {
+  static_assert(!internal::TensorContractionKernelDirectEval<int>::value, "kernels without the flag opt out");
+  static_assert(!internal::TensorContractionKernelDirectEval<DisabledDirectEvalKernel>::value, "false opts out");
+
+  // End-to-end evalProductImpl dispatch test (tp has 4 threads, device capped at 2).
+  constexpr bool row_major = (Layout == RowMajor);
+  Eigen::ThreadPool tp(4);
+  Eigen::ThreadPoolDevice device(&tp, 2);
+  using DimPair = typename Tensor<float, 1>::DimensionPair;
+  const Eigen::array<DimPair, 1> dims{{DimPair(1, 0)}};
+
+  Tensor<DirectEvalScalar, 2, Layout> a(4, 3);
+  Tensor<DirectEvalScalar, 2, Layout> b(3, 2);
+  for (Index i = 0; i < 4; ++i)
+    for (Index j = 0; j < 3; ++j) a(i, j) = DirectEvalScalar(static_cast<float>(i + j + 1));
+  for (Index i = 0; i < 3; ++i)
+    for (Index j = 0; j < 2; ++j) b(i, j) = DirectEvalScalar(static_cast<float>(i * 2 + j + 1));
+
+  Tensor<DirectEvalScalar, 2, Layout> expected(4, 2);
+  DirectEvalState::get().reset(/*handle=*/false);
+  expected.device(device) = a.contract(b, dims);
+  DirectEvalState::get().verify_declined(DeclinedPath::Gemm);
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_threads, 2);
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_swapped, row_major);
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_non_raw_lhs_size, 0);
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_non_raw_rhs_size, 0);
+
+  // Handled with an asymmetric OutputKernel and non-RawAccess LHS expression (a + a).
+  Tensor<DirectEvalScalar, 2, Layout> got(4, 2);
+  got.setConstant(DirectEvalScalar(-999.0f));
+  DirectEvalState::get().reset(/*handle=*/true);
+  got.device(device) = (a + a).contract(b, dims, DirectEvalBiasKernel());
+  DirectEvalState::get().verify_handled();
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_non_raw_lhs_size, row_major ? 0 : a.size());
+  VERIFY_IS_EQUAL(DirectEvalState::get().last_non_raw_rhs_size, row_major ? a.size() : 0);
+  for (Index i = 0; i < 4; ++i) {
+    for (Index j = 0; j < 2; ++j) {
+      const Index bi = row_major ? j : i;
+      const Index bj = row_major ? i : j;
+      VERIFY_IS_EQUAL(got(i, j).v, 2.0f * expected(i, j).v + static_cast<float>(10 * bi + bj));
+    }
+  }
+
+  // Async evaluation must bypass evalDirect.
+  DirectEvalState::get().calls = 0;
+  Tensor<DirectEvalScalar, 2, Layout> async_out(4, 2);
+  Eigen::Barrier done(1);
+  async_out.device(device, [&done]() { done.Notify(); }) = a.contract(b, dims);
+  done.Wait();
+  VERIFY_IS_EQUAL(DirectEvalState::get().calls, 0);
+  for (Index i = 0; i < 4; ++i)
+    for (Index j = 0; j < 2; ++j) VERIFY_IS_EQUAL(async_out(i, j).v, expected(i, j).v);
+
+  // Zero-size contractions must bypass evalDirect.
+  DirectEvalState::get().calls = 0;
+  Tensor<DirectEvalScalar, 2, Layout> k0_a(4, 0), k0_b(0, 2), k0_out(4, 2);
+  k0_out.device(device) = k0_a.contract(k0_b, dims);
+  Tensor<DirectEvalScalar, 2, Layout> m0_a(0, 3), m0_b(3, 2), m0_out(0, 2);
+  m0_out.device(device) = m0_a.contract(m0_b, dims);
+  VERIFY_IS_EQUAL(DirectEvalState::get().calls, 0);
+}
+
+// A kernel that reads its operands through the mappers of the hook computes what the declined contraction does. The
+// hook runs before the evaluator chooses a path, and `path` is the one that this shape takes without it.
+template <int Layout, int LDims, int RDims, int ContractDims>
+void verify_direct_eval_matches_declined(
+    const Eigen::array<Index, static_cast<std::size_t>(LDims)>& lhs_dims,
+    const Eigen::array<Index, static_cast<std::size_t>(RDims)>& rhs_dims,
+    const Eigen::array<Tensor<float, 1>::DimensionPair, static_cast<std::size_t>(ContractDims)>& dims,
+    const Eigen::array<Index, static_cast<std::size_t>(LDims + RDims - 2 * ContractDims)>& result_dims,
+    DeclinedPath path) {
+  const ScopedCacheSizes cache_sizes;
+  const PoolDevice pool(4);
+  Tensor<DirectEvalScalar, LDims, Layout> lhs(lhs_dims);
+  Tensor<DirectEvalScalar, RDims, Layout> rhs(rhs_dims);
+  // Small integers, so that every partial sum is exact and the order of the additions does not matter.
+  for (Index i = 0; i < lhs.size(); ++i) lhs.data()[i] = DirectEvalScalar(static_cast<float>(1 + i % 23));
+  for (Index i = 0; i < rhs.size(); ++i) rhs.data()[i] = DirectEvalScalar(static_cast<float>(1 + i % 19));
+
+  const auto expr = lhs.contract(rhs, dims, DirectEvalBiasKernel());
+  Tensor<DirectEvalScalar, LDims + RDims - 2 * ContractDims, Layout> declined(result_dims), handled(result_dims);
+  DirectEvalState::get().reset(/*handle=*/false);
+  declined.device(pool.device) = expr;
+  DirectEvalState::get().verify_declined(path);
+  DirectEvalState::get().reset(/*handle=*/true);
+  handled.device(pool.device) = expr;
+  DirectEvalState::get().verify_handled();
+  for (Index i = 0; i < declined.size(); ++i) VERIFY_IS_EQUAL(handled.data()[i].v, declined.data()[i].v);
+}
+
+template <int Layout>
+void test_contraction_direct_eval_shapes() {
+  using DimPair = typename Tensor<float, 1>::DimensionPair;
+  // One operand has two free dimensions on either side of the contracted one.
+  verify_direct_eval_matches_declined<Layout, 3, 2, 1>({{2, 4, 3}}, {{4, 5}}, {{DimPair(1, 0)}}, {{2, 3, 5}},
+                                                       DeclinedPath::Gemm);
+  // Two contracted dimensions, not adjacent in lhs and in the opposite order in rhs.
+  verify_direct_eval_matches_declined<Layout, 3, 3, 2>({{4, 3, 2}}, {{2, 4, 5}}, {{DimPair(0, 1), DimPair(2, 0)}},
+                                                       {{3, 5}}, DeclinedPath::Gemm);
+  verify_direct_eval_matches_declined<Layout, 2, 2, 1>({{3, 30011}}, {{30011, 11}}, {{DimPair(1, 0)}}, {{3, 11}},
+                                                       DeclinedPath::ShardByInnerDim);
+  verify_direct_eval_matches_declined<Layout, 2, 2, 1>({{120, 70}}, {{70, 100}}, {{DimPair(1, 0)}}, {{120, 100}},
+                                                       DeclinedPath::ParallelContext);
+  // n == 1. The evaluator swaps the operands for RowMajor, so there n counts the rows of the result.
+  const Index rows = Layout == RowMajor ? 1 : 7;
+  const Index cols = Layout == RowMajor ? 7 : 1;
+  verify_direct_eval_matches_declined<Layout, 2, 2, 1>({{rows, 5}}, {{5, cols}}, {{DimPair(1, 0)}}, {{rows, cols}},
+                                                       DeclinedPath::Gemv);
+}
+
 EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_1(test_multithread_elementwise<false>());
   CALL_SUBTEST_1(test_multithread_elementwise<true>());
@@ -1748,11 +2069,19 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_5((test_multithread_contraction_agrees_with_singlethread<RowMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<ColMajor, false>()));
   CALL_SUBTEST_5((test_multithread_contraction_with_output_kernel<RowMajor, false>()));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<ColMajor, false>(16000, 700, 16)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16, 700, 16000)));
+  CALL_SUBTEST_5((test_contraction_with_full_queues<RowMajor, false>(16000, 700, 16)));
 
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_agrees_with_singlethread<RowMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<ColMajor, true>()));
   CALL_SUBTEST_6((test_multithread_contraction_with_output_kernel<RowMajor, true>()));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<ColMajor, true>(16000, 700, 16)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16, 700, 16000)));
+  CALL_SUBTEST_6((test_contraction_with_full_queues<RowMajor, true>(16000, 700, 16)));
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<ColMajor>());
   CALL_SUBTEST_6(test_async_contraction_eval_subexprs_dedup<RowMajor>());
 
@@ -1772,6 +2101,10 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   // Exercise various cases that have been problematic in the past.
   CALL_SUBTEST_9(test_contraction_corner_cases<ColMajor>());
   CALL_SUBTEST_9(test_contraction_corner_cases<RowMajor>());
+  CALL_SUBTEST_9(test_contraction_direct_eval_hook<ColMajor>());
+  CALL_SUBTEST_9(test_contraction_direct_eval_hook<RowMajor>());
+  CALL_SUBTEST_9(test_contraction_direct_eval_shapes<ColMajor>());
+  CALL_SUBTEST_9(test_contraction_direct_eval_shapes<RowMajor>());
   CALL_SUBTEST_9((test_multithread_gemv_const_and_output_kernel<ColMajor, float, false>()));
   CALL_SUBTEST_9((test_multithread_gemv_const_and_output_kernel<RowMajor, float, true>()));
 

@@ -231,11 +231,11 @@ struct TrackedVisitor {
 
   template <typename Packet>
   void packet(Packet p, Index i, Index j) {
-    Scalar values[PacketSize];
+    Scalar values[static_cast<std::size_t>(PacketSize)];
     internal::pstoreu(values, p);
     for (int k = 0; k < PacketSize; k++) {
       VERIFY_IS_EQUAL(values[k], matrix.coeff(RowMajor ? i : i + k, RowMajor ? j + k : j));
-      if (RowMajor)
+      EIGEN_IF_CONSTEXPR (RowMajor)
         visited.emplace_back(i, j + k);
       else
         visited.emplace_back(i + k, j);
@@ -259,7 +259,7 @@ struct TrackedVisitor {
   }
   template <typename Packet>
   void packet(Packet p, Index index) {
-    Scalar values[PacketSize];
+    Scalar values[static_cast<std::size_t>(PacketSize)];
     internal::pstoreu(values, p);
     for (int k = 0; k < PacketSize; ++k) {
       VERIFY_IS_EQUAL(values[k], matrix.coeff(index + k));

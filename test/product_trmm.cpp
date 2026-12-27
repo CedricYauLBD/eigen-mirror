@@ -23,16 +23,6 @@
 
 #include "guard_page_buffer.h"
 
-// Sets the coefficients that the triangular view of the given Mode does not own, including implicit diagonals, to NaN.
-template <int Mode, typename MatrixType>
-void poison_outside_triangle(MatrixType& a) {
-  using Scalar = typename MatrixType::Scalar;
-  for (Index j = 0; j < a.cols(); ++j)
-    for (Index i = 0; i < a.rows(); ++i)
-      if (((Mode & Lower) ? i < j : i > j) || ((Mode & (UnitDiag | ZeroDiag)) && i == j))
-        a(i, j) = Scalar(NumTraits<typename NumTraits<Scalar>::Real>::quiet_NaN());
-}
-
 template <typename T>
 int get_random_size() {
   const int factor = NumTraits<T>::ReadCost;
@@ -73,7 +63,7 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
   VERIFY_IS_APPROX(ge_xs.noalias() = mat.template triangularView<Mode>() * ge_right, tri * ge_right);
   VERIFY_IS_APPROX(ge_sx.noalias() = ge_left * mat.template triangularView<Mode>(), ge_left * tri);
 
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         ge_xs.noalias() = (s1 * mat.adjoint()).template triangularView<Mode>() * (s2 * ge_left.transpose()),
         s1 * triTr.conjugate() * (s2 * ge_left.transpose()));
@@ -90,7 +80,7 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
                    ge_right.adjoint() * triTr.conjugate());
 
   ge_xs_save = ge_xs;
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         (ge_xs_save + s1 * triTr.conjugate() * (s2 * ge_left.adjoint())).eval(),
         ge_xs.noalias() += (s1 * mat.adjoint()).template triangularView<Mode>() * (s2 * ge_left.adjoint()));
@@ -100,12 +90,12 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
       ge_xs.noalias() += (s1 * mat.transpose()).template triangularView<Mode>() * (s2 * ge_left.adjoint()));
   ge_sx.setRandom();
   ge_sx_save = ge_sx;
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(
         ge_sx_save - (ge_right.adjoint() * (-s1 * triTr).conjugate()).eval(),
         ge_sx.noalias() -= (ge_right.adjoint() * (-s1 * mat).adjoint().template triangularView<Mode>()).eval());
 
-  if ((Mode & UnitDiag) == 0)
+  EIGEN_IF_CONSTEXPR ((Mode & UnitDiag) == 0)
     VERIFY_IS_APPROX(ge_xs = (s1 * mat).adjoint().template triangularView<Mode>() * ge_left.adjoint(),
                      numext::conj(s1) * triTr.conjugate() * ge_left.adjoint());
   VERIFY_IS_APPROX(ge_xs = (s1 * mat).transpose().template triangularView<Mode>() * ge_left.adjoint(),
@@ -124,8 +114,8 @@ void trmm(int rows = get_random_size<Scalar>(), int cols = get_random_size<Scala
 
   // TODO check with sub-matrix expressions ?
 
-  // Triangular times triangular or self-adjoint view: the right factor is densified and the product
-  // runs the TRMM kernel of the left one.
+  // Triangular times triangular or self-adjoint view. Two factors stored in the same part run
+  // triangular_triangular_product; otherwise the right factor is densified for the TRMM kernel of the left one.
   {
     using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
     using ResXX = Matrix<Scalar, Dynamic, Dynamic, ResOrder>;
@@ -279,7 +269,8 @@ void trmm_wide_depth_blocks() {
   using Kernel = internal::product_triangular_matrix_matrix<Scalar, Index, Mode, true, LhsOrder, false, ColMajor, false,
                                                             ColMajor, 1>;
   using Lhs = Matrix<Scalar, Dynamic, Dynamic, LhsOrder>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  // The kernel above takes a column-major rhs and result.
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   const Index panel = Kernel::HorizontalPanelWidth, nr = Kernel::Traits::nr;
   // Depth blocks of one full horizontal panel plus a row, and of three plus a partial one; an RHS of one column, which
   // only SME slices horizontally, and of one and two micro panels; an lhs block of every row, and of one panel, which
@@ -313,7 +304,7 @@ void trmm_blocks_up_to_largest_index() {
   using RightLower = internal::product_triangular_matrix_matrix<Scalar, Index, Lower, false, ColMajor, false, ColMajor,
                                                                 false, ColMajor, 1>;
   // Only a 32-bit Index on a 64-bit target leaves the address space room for n coefficients.
-  if (sizeof(void*) <= sizeof(Index)) return;
+  EIGEN_IF_CONSTEXPR (sizeof(void*) <= sizeof(Index)) return;
   // n + 1 + 1 fits Index, as the public products require; blocks of 2^20 leave a partial one at the end.
   const Index n = NumTraits<Index>::highest() - 2, block = Index(1) << 20;
   const Scalar one(1);
@@ -367,8 +358,8 @@ void trmm_blocking_space_size_check() {
   STATIC_CHECK(kPanelAlignBytes / int(sizeof(Scalar)) <= kExpectedSlack);
   struct ExpectedGemmBlockingSpace : internal::level3_blocking<Scalar, Scalar> {
 #if EIGEN_MAX_STATIC_ALIGN_BYTES >= EIGEN_DEFAULT_ALIGN_BYTES
-    EIGEN_ALIGN_MAX Scalar a[R * D];
-    EIGEN_ALIGN_MAX Scalar b[C * D + kExpectedSlack];
+    EIGEN_ALIGN_MAX Scalar a[static_cast<std::size_t>(R * D)];
+    EIGEN_ALIGN_MAX Scalar b[static_cast<std::size_t>(C * D + kExpectedSlack)];
 #else
     EIGEN_ALIGN_MAX char a[R * D * sizeof(Scalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
     EIGEN_ALIGN_MAX char b[(C * D + kExpectedSlack) * sizeof(Scalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];

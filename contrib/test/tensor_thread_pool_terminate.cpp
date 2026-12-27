@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // parallelFor() and parallelForAsync() evaluate a block on the calling thread after scheduling the others, and the
-// scheduled blocks use the caller's barrier or completion context. A throw from that block cannot unwind safely, so
+// scheduled blocks use the caller's function or completion context. A throw from that block cannot unwind safely, so
 // it must terminate, as a throw on a worker does. A range that is a single block schedules nothing, so a throw from it
 // must reach the caller. Each scenario runs in a forked child, since termination ends the process, and passes only if
 // the child ends the expected way.
@@ -42,7 +42,7 @@ static void run_scenario(bool single_block) {
   const Eigen::TensorOpCost cost(0, 0, 1e6);
   std::function<Index(Index)> block_align;
   if (single_block) block_align = [](Index) { return Index(4); };
-  if (Async) {
+  EIGEN_IF_CONSTEXPR (Async) {
     device.parallelForAsync(4, cost, block_align, block, []() {});
   } else {
     device.parallelFor(4, cost, block_align, block);

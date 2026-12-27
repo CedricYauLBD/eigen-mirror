@@ -18,41 +18,32 @@ namespace Eigen {
 
 namespace internal {
 
+template <typename Index, int NumKernelDims, typename InputDims, typename KernelDims, typename Indices,
+          typename OutputDims>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void convolution_dimensions(const InputDims& input, const KernelDims& kernel,
+                                                                  const Indices& indices, OutputDims& output) {
+  output = input;
+  for (std::size_t i = 0; i != NumKernelDims; ++i) {
+    const auto axis = static_cast<std::size_t>(indices[i]);
+    output[axis] = checked_window_count<Index>(input[axis], kernel[i], Index(1));
+  }
+}
+
 template <typename Index, typename InputDims, int NumKernelDims, int Layout>
 class IndexMapper {
  public:
-  IndexMapper(const InputDims& input_dims, const array<Index, NumKernelDims>& kernel_dims,
-              const array<Index, NumKernelDims>& indices) {
-    array<Index, NumDims> dimensions = input_dims;
-    for (int i = 0; i < NumKernelDims; ++i) {
-      const Index index = indices[i];
-      const Index input_dim = input_dims[index];
-      const Index kernel_dim = kernel_dims[i];
-      dimensions[index] = checked_window_count<Index>(input_dim, kernel_dim, Index(1));
-    }
+  IndexMapper(const InputDims& input_dims, const array<Index, static_cast<std::size_t>(NumKernelDims)>& kernel_dims,
+              const array<Index, static_cast<std::size_t>(NumKernelDims)>& indices) {
+    array<Index, static_cast<std::size_t>(NumDims)> dimensions;
+    convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, indices, dimensions);
 
-    array<Index, NumDims> inputStrides;
-    array<Index, NumDims> outputStrides;
-    EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-      inputStrides[0] = 1;
-      outputStrides[0] = 1;
-      for (int i = 1; i < NumDims; ++i) {
-        inputStrides[i] = inputStrides[i - 1] * input_dims[i - 1];
-        outputStrides[i] = outputStrides[i - 1] * dimensions[i - 1];
-      }
-    } else {
-      inputStrides[NumDims - 1] = 1;
-      outputStrides[NumDims - 1] = 1;
-      for (int i = static_cast<int>(NumDims) - 2; i >= 0; --i) {
-        inputStrides[i] = inputStrides[i + 1] * input_dims[i + 1];
-        outputStrides[i] = outputStrides[i + 1] * dimensions[i + 1];
-      }
-    }
+    const auto inputStrides = strides_impl<Layout, Index, NumDims>(input_dims);
+    const auto outputStrides = strides<Layout>(dimensions);
 
-    array<Index, NumDims> gpuInputDimensions;
-    array<Index, NumDims> gpuOutputDimensions;
-    array<Index, NumDims> tmp = dimensions;
-    array<Index, NumDims> ordering;
+    array<Index, static_cast<std::size_t>(NumDims)> gpuInputDimensions;
+    array<Index, static_cast<std::size_t>(NumDims)> gpuOutputDimensions;
+    array<Index, static_cast<std::size_t>(NumDims)> tmp = dimensions;
+    array<Index, static_cast<std::size_t>(NumDims)> ordering;
     constexpr size_t offset = static_cast<int>(Layout) == static_cast<int>(ColMajor) ? 0 : NumDims - NumKernelDims;
     for (int i = 0; i < NumKernelDims; ++i) {
       const Index index = i + offset;
@@ -184,10 +175,10 @@ class IndexMapper {
 
  private:
   static constexpr int NumDims = internal::array_size<InputDims>::value;
-  array<Index, NumDims> m_inputStrides;
-  array<Index, NumDims> m_outputStrides;
-  array<Index, NumDims> m_gpuInputStrides;
-  array<Index, NumDims> m_gpuOutputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_gpuInputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_gpuOutputStrides;
 };
 
 template <typename Dimensions, typename InputXprType, typename KernelXprType>
@@ -302,65 +293,19 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       const typename TensorEvaluator<KernelArgType, Device>::Dimensions& kernel_dims = m_kernelImpl.dimensions();
 
       // input - kernel + 1 positions along each convolved dimension, and none for a kernel longer than the input.
-      m_dimensions = m_inputImpl.dimensions();
-      for (int i = 0; i < NumKernelDims; ++i) {
-        const Index index = op.indices()[i];
-        const Index input_dim = input_dims[index];
-        const Index kernel_dim = kernel_dims[i];
-        m_dimensions[index] = internal::checked_window_count<Index>(input_dim, kernel_dim, Index(1));
-      }
+      internal::convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, op.indices(), m_dimensions);
       // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
       if (internal::checked_array_prod(m_dimensions) == 0) {
-        for (int i = 0; i < NumDims; ++i) m_inputStride[i] = m_outputStride[i] = 0;
-        for (int i = 0; i < NumKernelDims; ++i) m_indexStride[i] = m_kernelStride[i] = 0;
+        for (std::size_t i = 0; i < NumDims; ++i) m_inputStride[i] = m_outputStride[i] = 0;
+        for (std::size_t i = 0; i < NumKernelDims; ++i) m_indexStride[i] = m_kernelStride[i] = 0;
         return;
       }
 
-      EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-        m_inputStride[0] = 1;
-        for (std::size_t i = 1; i < NumDims; ++i) {
-          m_inputStride[i] = m_inputStride[i - 1] * input_dims[i - 1];
-        }
-      } else {
-        m_inputStride[static_cast<std::size_t>(NumDims > 0 ? NumDims - 1 : 0)] = 1;
-        for (std::size_t i = NumDims; i > 1;) {
-          --i;
-          m_inputStride[i - 1] = m_inputStride[i] * input_dims[i];
-        }
-      }
-
-      EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-        for (std::size_t i = 0; i < NumKernelDims; ++i) {
-          const auto index = static_cast<std::size_t>(op.indices()[i]);
-          if (i > 0) {
-            m_kernelStride[i] = m_kernelStride[i - 1] * kernel_dims[i - 1];
-          } else {
-            m_kernelStride[0] = 1;
-          }
-          m_indexStride[i] = m_inputStride[index];
-        }
-
-        m_outputStride[0] = 1;
-        for (std::size_t i = 1; i < NumDims; ++i) {
-          m_outputStride[i] = m_outputStride[i - 1] * m_dimensions[i - 1];
-        }
-      } else {
-        for (std::size_t i = NumKernelDims; i > 0;) {
-          --i;
-          const auto index = static_cast<std::size_t>(op.indices()[i]);
-          if (i + 1 < NumKernelDims) {
-            m_kernelStride[i] = m_kernelStride[i + 1] * kernel_dims[i + 1];
-          } else {
-            m_kernelStride[i] = 1;
-          }
-          m_indexStride[i] = m_inputStride[index];
-        }
-
-        m_outputStride[static_cast<std::size_t>(NumDims > 0 ? NumDims - 1 : 0)] = 1;
-        for (std::size_t i = NumDims; i > 1;) {
-          --i;
-          m_outputStride[i - 1] = m_outputStride[i] * m_dimensions[i];
-        }
+      m_inputStride = internal::strides_impl<Layout, Index, NumDims>(input_dims);
+      m_outputStride = internal::strides<Layout>(m_dimensions);
+      m_kernelStride = internal::strides_impl<Layout, Index, NumKernelDims>(kernel_dims);
+      for (std::size_t i = 0; i < NumKernelDims; ++i) {
+        m_indexStride[i] = m_inputStride[static_cast<std::size_t>(op.indices()[i])];
       }
     }
   }
@@ -427,7 +372,8 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
       convolvePacket(startInputs[0], 0, NumKernelDims, result);
       return result;
     } else {
-      EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment) Scalar data[PacketSize];
+      EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
+      Scalar data[static_cast<std::size_t>(PacketSize)];
       data[0] = Scalar(0);
       convolve(startInputs[0], 0, NumKernelDims, data[0]);
       for (int i = 1; i < PacketSize - 1; ++i) {
@@ -441,7 +387,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorOpCost costPerCoeff(bool vectorized) const {
-    const double kernel_size = m_kernelImpl.dimensions().TotalSize();
+    const double kernel_size = static_cast<double>(m_kernelImpl.dimensions().TotalSize());
     // We ignore the use of fused multiply-add.
     const double convolve_compute_cost = TensorOpCost::AddCost<Scalar>() + TensorOpCost::MulCost<Scalar>();
     const double firstIndex_compute_cost =
@@ -535,11 +481,11 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
     }
   }
 
-  array<Index, NumDims> m_inputStride;
-  array<Index, NumDims> m_outputStride;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStride;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStride;
 
-  array<Index, NumKernelDims> m_indexStride;
-  array<Index, NumKernelDims> m_kernelStride;
+  array<Index, static_cast<std::size_t>(NumKernelDims)> m_indexStride;
+  array<Index, static_cast<std::size_t>(NumKernelDims)> m_kernelStride;
   TensorEvaluator<InputArgType, Device> m_inputImpl;
   TensorEvaluator<KernelArgType, Device> m_kernelImpl;
   Dimensions m_dimensions;
@@ -841,13 +787,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
     const typename TensorEvaluator<InputArgType, GpuDevice>::Dimensions& input_dims = m_inputImpl.dimensions();
     const typename TensorEvaluator<KernelArgType, GpuDevice>::Dimensions& kernel_dims = m_kernelImpl.dimensions();
 
-    m_dimensions = m_inputImpl.dimensions();
-    for (int i = 0; i < NumKernelDims; ++i) {
-      const Index index = op.indices()[i];
-      const Index input_dim = input_dims[index];
-      const Index kernel_dim = kernel_dims[i];
-      m_dimensions[index] = internal::checked_window_count<Index>(input_dim, kernel_dim, Index(1));
-    }
+    internal::convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, op.indices(), m_dimensions);
     // Throws if the number of output coefficients does not fit an Index.
     internal::checked_array_prod(m_dimensions);
   }
@@ -1164,7 +1104,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorOpCost costPerCoeff(bool vectorized) const {
     // TODO(rmlarsen): For now, this is just a copy of the CPU cost
     // model.
-    const double kernel_size = m_kernelImpl.dimensions().TotalSize();
+    const double kernel_size = static_cast<double>(m_kernelImpl.dimensions().TotalSize());
     // We ignore the use of fused multiply-add.
     const double convolve_compute_cost = TensorOpCost::AddCost<Scalar>() + TensorOpCost::MulCost<Scalar>();
     const double firstIndex_compute_cost =

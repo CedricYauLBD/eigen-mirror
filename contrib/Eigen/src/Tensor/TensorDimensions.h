@@ -16,55 +16,24 @@
 
 namespace Eigen {
 
-// Boilerplate code
 namespace internal {
 
-template <std::ptrdiff_t n, typename Dimension>
-struct dget;
-
-template <std::ptrdiff_t n, typename T, T first, T... rest>
-struct dget<n, std::integer_sequence<T, first, rest...>> : dget<n - 1, std::integer_sequence<T, rest...>> {};
-
-template <typename T, T first, T... rest>
-struct dget<0, std::integer_sequence<T, first, rest...>> {
-  static constexpr T value = first;
-};
-
-template <typename Index, std::ptrdiff_t NumIndices, std::ptrdiff_t n, bool RowMajor>
-struct fixed_size_tensor_index_linearization_helper {
-  template <typename Dimensions>
-  constexpr EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Index run(array<Index, NumIndices> const& indices,
-                                                                   const Dimensions& dimensions) {
-    return array_get < RowMajor                             ? n - 1
-           : (NumIndices - n) > (indices) + dget < RowMajor ? n - 1
-                                                            : (NumIndices - n),
-           Dimensions > ::value * fixed_size_tensor_index_linearization_helper<Index, NumIndices, n - 1, RowMajor>::run(
-                                      indices, dimensions);
+// Keep the axis constant at each step. A runtime loop can materialize fixed extents on the stack at -O2.
+template <bool IsRowMajor, std::size_t N>
+struct tensor_linear_index {
+  template <typename Index, std::size_t Rank, typename Dimensions>
+  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index run(const array<Index, Rank>& indices,
+                                                                   const Dimensions& dims) {
+    constexpr std::size_t axis = IsRowMajor ? N - 1 : Rank - N;
+    if (N == 1) return indices[axis];
+    return static_cast<Index>(indices[axis] + dims[axis] * tensor_linear_index<IsRowMajor, N - 1>::run(indices, dims));
   }
 };
 
-template <typename Index, std::ptrdiff_t NumIndices, bool RowMajor>
-struct fixed_size_tensor_index_linearization_helper<Index, NumIndices, 0, RowMajor> {
-  template <typename Dimensions>
-  constexpr EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Index run(array<Index, NumIndices> const&, const Dimensions&) {
-    return 0;
-  }
-};
-
-template <typename Index, std::ptrdiff_t n>
-struct fixed_size_tensor_index_extraction_helper {
-  template <typename Dimensions>
-  constexpr EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Index run(const Index index, const Dimensions& dimensions) {
-    const Index mult = (index == n - 1) ? 1 : 0;
-    return dget<n - 1, Dimensions>::value * mult +
-           fixed_size_tensor_index_extraction_helper<Index, n - 1>::run(index, dimensions);
-  }
-};
-
-template <typename Index>
-struct fixed_size_tensor_index_extraction_helper<Index, 0> {
-  template <typename Dimensions>
-  constexpr EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE Index run(const Index, const Dimensions&) {
+template <bool IsRowMajor>
+struct tensor_linear_index<IsRowMajor, 0> {
+  template <typename Index, std::size_t Rank, typename Dimensions>
+  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index run(const array<Index, Rank>&, const Dimensions&) {
     return 0;
   }
 };
@@ -106,7 +75,7 @@ struct Sizes {
 
   constexpr EIGEN_DEVICE_FUNC Sizes() = default;
   template <typename DenseIndex>
-  explicit constexpr EIGEN_DEVICE_FUNC Sizes(const array<DenseIndex, count>& /*indices*/) {
+  explicit constexpr EIGEN_DEVICE_FUNC Sizes(const array<DenseIndex, static_cast<std::size_t>(count)>& /*indices*/) {
     // TODO: Add assertion.
   }
   template <typename... DenseIndex>
@@ -122,18 +91,19 @@ struct Sizes {
   }
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t operator[](const std::ptrdiff_t index) const {
-    return internal::fixed_size_tensor_index_extraction_helper<std::ptrdiff_t, count>::run(index, t);
+    constexpr std::ptrdiff_t dims[] = {Indices..., 0};
+    return index >= 0 && index < count ? dims[index] : 0;
   }
 
   template <typename DenseIndex>
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE ptrdiff_t
-  IndexOfColMajor(const array<DenseIndex, count>& indices) const {
-    return internal::fixed_size_tensor_index_linearization_helper<DenseIndex, count, count, false>::run(indices, t);
+  IndexOfColMajor(const array<DenseIndex, static_cast<std::size_t>(count)>& indices) const {
+    return internal::tensor_linear_index<false, sizeof...(Indices)>::run(indices, *this);
   }
   template <typename DenseIndex>
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE ptrdiff_t
-  IndexOfRowMajor(const array<DenseIndex, count>& indices) const {
-    return internal::fixed_size_tensor_index_linearization_helper<DenseIndex, count, count, true>::run(indices, t);
+  IndexOfRowMajor(const array<DenseIndex, static_cast<std::size_t>(count)>& indices) const {
+    return internal::tensor_linear_index<true, sizeof...(Indices)>::run(indices, *this);
   }
 };
 
@@ -200,29 +170,7 @@ constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_prod(const 
 }
 }  // namespace internal
 
-// Boilerplate
 namespace internal {
-template <typename Index, std::ptrdiff_t NumIndices, std::ptrdiff_t n, bool RowMajor>
-struct tensor_index_linearization_helper {
-  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index run(array<Index, NumIndices> const& indices,
-                                                                   array<Index, NumIndices> const& dimensions) {
-    return array_get < RowMajor ? n
-           : (NumIndices - n - 1) > (indices) + array_get < RowMajor
-               ? n
-               : (NumIndices - n - 1) >
-                     (dimensions)*tensor_index_linearization_helper<Index, NumIndices, n - 1, RowMajor>::run(
-                         indices, dimensions);
-  }
-};
-
-template <typename Index, std::ptrdiff_t NumIndices, bool RowMajor>
-struct tensor_index_linearization_helper<Index, NumIndices, 0, RowMajor> {
-  static constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index run(array<Index, NumIndices> const& indices,
-                                                                   array<Index, NumIndices> const&) {
-    return array_get < RowMajor ? 0 : NumIndices - 1 > (indices);
-  }
-};
-
 template <typename Index, std::size_t NumDims>
 EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const array<Index, NumDims>& dimensions);
 }  // end namespace internal
@@ -239,8 +187,8 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod(const a
  * \sa Tensor
  */
 template <typename DenseIndex, int NumDims>
-struct DSizes : array<DenseIndex, NumDims> {
-  using Base = array<DenseIndex, NumDims>;
+struct DSizes : array<DenseIndex, static_cast<std::size_t>(NumDims)> {
+  using Base = array<DenseIndex, static_cast<std::size_t>(NumDims)>;
   static constexpr int count = NumDims;
 
   constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index rank() const { return NumDims; }
@@ -249,20 +197,21 @@ struct DSizes : array<DenseIndex, NumDims> {
     // Multiplication promotes narrow indices to int, whose product may not fit DenseIndex.
     EIGEN_IF_CONSTEXPR (sizeof(DenseIndex) < sizeof(int)) {
       return internal::checked_array_prod(static_cast<const Base&>(*this));
+    } else {
+      // A later zero can make the tensor empty even when an earlier partial product would overflow.
+      for (std::size_t i = NumDims; i > 2; --i) {
+        if ((*this)[i - 1] == 0) return 0;
+      }
+      return static_cast<DenseIndex>(internal::array_prod(static_cast<const Base&>(*this)));
     }
-    // A later zero can make the tensor empty even when an earlier partial product would overflow.
-    for (std::size_t i = 2; i < NumDims; ++i) {
-      if ((*this)[i] == 0) return 0;
-    }
-    return static_cast<DenseIndex>(internal::array_prod(static_cast<const Base&>(*this)));
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DSizes() {
-    for (std::size_t i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i != NumDims; ++i) {
       (*this)[i] = 0;
     }
   }
-  EIGEN_DEVICE_FUNC explicit DSizes(const array<DenseIndex, NumDims>& a) : Base(a) {}
+  EIGEN_DEVICE_FUNC explicit DSizes(const array<DenseIndex, static_cast<std::size_t>(NumDims)>& a) : Base(a) {}
 
   template <typename First,
             std::enable_if_t<std::is_integral<First>::value && !std::is_same<First, DenseIndex>::value, int> = 0>
@@ -273,7 +222,7 @@ struct DSizes : array<DenseIndex, NumDims> {
     (*this)[0] = i0;
   }
 
-  EIGEN_DEVICE_FUNC DSizes(const DimensionList<DenseIndex, NumDims>& a) {
+  EIGEN_DEVICE_FUNC DSizes(const DimensionList<DenseIndex, static_cast<std::size_t>(NumDims)>& a) {
     for (int i = 0; i < NumDims; ++i) {
       (*this)[i] = a[i];
     }
@@ -285,7 +234,7 @@ struct DSizes : array<DenseIndex, NumDims> {
             std::enable_if_t<
                 std::is_same<DenseIndex, typename internal::promote_index_type<DenseIndex, OtherIndex>::type>::value,
                 int> = 0>
-  EIGEN_DEVICE_FUNC explicit DSizes(const array<OtherIndex, NumDims>& other) {
+  EIGEN_DEVICE_FUNC explicit DSizes(const array<OtherIndex, static_cast<std::size_t>(NumDims)>& other) {
     for (std::size_t i = 0; i < NumDims; ++i) {
       (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(other[i]);
     }
@@ -294,7 +243,7 @@ struct DSizes : array<DenseIndex, NumDims> {
   template <typename OtherIndex>
   EIGEN_DEPRECATED_WITH_REASON("Omit the implementation-only second argument.")
   EIGEN_DEVICE_FUNC explicit DSizes(
-      const array<OtherIndex, NumDims>& other,
+      const array<OtherIndex, static_cast<std::size_t>(NumDims)>& other,
       std::enable_if_t<
           std::is_same<DenseIndex, typename internal::promote_index_type<DenseIndex, OtherIndex>::type>::value, void*>)
       : DSizes(other) {}
@@ -316,7 +265,7 @@ struct DSizes : array<DenseIndex, NumDims> {
 
   template <std::ptrdiff_t... Indices>
   EIGEN_DEVICE_FUNC DSizes(const Sizes<Indices...>& a) {
-    for (std::size_t i = 0; i < NumDims; ++i) {
+    for (std::size_t i = 0; i != NumDims; ++i) {
       (*this)[i] = internal::checked_tensor_dimension<DenseIndex>(internal::dimension_at(a, i));
     }
   }
@@ -353,19 +302,18 @@ struct DSizes : array<DenseIndex, NumDims> {
   }
 
  public:
-  EIGEN_DEVICE_FUNC DSizes& operator=(const array<DenseIndex, NumDims>& other) {
+  EIGEN_DEVICE_FUNC DSizes& operator=(const array<DenseIndex, static_cast<std::size_t>(NumDims)>& other) {
     *static_cast<Base*>(this) = other;
     return *this;
   }
 
-  // A constexpr would be so much better here
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex IndexOfColMajor(const array<DenseIndex, NumDims>& indices) const {
-    return internal::tensor_index_linearization_helper<DenseIndex, NumDims, NumDims - 1, false>::run(
-        indices, *static_cast<const Base*>(this));
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex
+  IndexOfColMajor(const array<DenseIndex, static_cast<std::size_t>(NumDims)>& indices) const {
+    return internal::tensor_linear_index<false, static_cast<std::size_t>(NumDims)>::run(indices, *this);
   }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex IndexOfRowMajor(const array<DenseIndex, NumDims>& indices) const {
-    return internal::tensor_index_linearization_helper<DenseIndex, NumDims, NumDims - 1, true>::run(
-        indices, *static_cast<const Base*>(this));
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DenseIndex
+  IndexOfRowMajor(const array<DenseIndex, static_cast<std::size_t>(NumDims)>& indices) const {
+    return internal::tensor_linear_index<true, static_cast<std::size_t>(NumDims)>::run(indices, *this);
   }
 };
 
@@ -430,8 +378,8 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_extent_sum(Extent 
 
 /** \internal The extent of \a extent elements spaced \a factor apart: (extent - 1) * factor + 1, or 0 if \a extent is
  * 0. Used for inflated inputs and dilated patches. Throws std::bad_alloc if it does not fit in an Index. */
-template <typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent, Index factor) {
+template <typename Index, typename Factor>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index checked_inflated_extent(Index extent, Factor factor) {
   return extent > 0 ? checked_extent_sum<Index>(checked_extent_product<Index>(extent - 1, factor), 1) : Index(0);
 }
 
@@ -530,7 +478,7 @@ template <typename Index, typename Dimensions>
 EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod_as(const Dimensions& dimensions) {
   constexpr std::size_t NumDims = array_size<Dimensions>::value;
   bool empty = false;
-  for (std::size_t i = 0; i < NumDims; ++i) {
+  for (std::size_t i = 0; i != NumDims; ++i) {
     const auto extent = dimension_at(dimensions, i);
     if (extent < 0) {
       throw_std_bad_alloc();
@@ -540,7 +488,7 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Index checked_array_prod_as(cons
   }
   if (empty) return Index(0);
   Index size = Index(1);
-  for (std::size_t i = 0; i < NumDims; ++i) {
+  for (std::size_t i = 0; i != NumDims; ++i) {
     size = checked_extent_product<Index>(size, dimension_at(dimensions, i));
   }
   return size;
@@ -568,8 +516,9 @@ struct array_size<Sizes<Indices...>> {
   static constexpr std::ptrdiff_t value = Sizes<Indices...>::count;
 };
 template <std::ptrdiff_t n, std::ptrdiff_t... Indices>
-constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_get(const Sizes<Indices...>&) {
-  return dget<n, typename Sizes<Indices...>::Base>::value;
+constexpr EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_get(const Sizes<Indices...>& dims) {
+  static_assert(n >= 0 && n < Sizes<Indices...>::count, "dimension out of range");
+  return dims[n];
 }
 template <std::ptrdiff_t n>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::ptrdiff_t array_get(const Sizes<>&) {
