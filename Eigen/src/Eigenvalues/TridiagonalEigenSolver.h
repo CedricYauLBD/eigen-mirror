@@ -276,8 +276,8 @@ class TridiagonalEigenSolver {
   Matrix<ComputeScalar, Dynamic, 1> m_eivaluesc;
   // Absolute error bound of the eigenvalues of the last computeEigenvalues(), as the staged eigenvector
   // pass receives them: the bisection tolerance, about eps * ||T||. Zero for caller-supplied eigenvalues,
-  // which inverse iteration takes as exact. A disconnected block far below ||T|| may need its shifts
-  // re-bisected at its own scale (see internal::tridiagonal_inverse_iteration()).
+  // whose error is unknown. A disconnected block far below ||T|| may need its shifts re-bisected at its
+  // own scale (see internal::tridiagonal_inverse_iteration()).
   ComputeScalar m_shiftTol = ComputeScalar(0);
   ComputationInfo m_info = InvalidInput;
   bool m_isInitialized = false;
