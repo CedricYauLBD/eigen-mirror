@@ -2859,7 +2859,39 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> complex_divide_smith_large(c
   return std::complex<T>(real_quotient * unscale, imag_quotient * unscale);
 }
 
+template <typename T, std::enable_if_t<has_iec559_binary_encoding<T>::value, int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_subnormal_divisor(const std::complex<T>& b) {
+  using Binary = binary_floating_point_traits<T>;
+  // Shift both sign bits out before testing the combined exponents and fractions.
+  const auto magnitude = (Binary::bits(b.real()) | Binary::bits(b.imag())) << 1;
+  return magnitude != 0 && magnitude < 2 * Binary::kExponentUnit;
+}
+
 template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> smith_exceptional_quotient(std::complex<T> a, std::complex<T> b,
+                                                                               T rscale, T iscale, bool overflowed,
+                                                                               true_type);
+
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> smith_exceptional_quotient(const std::complex<T>& a,
+                                                                                 const std::complex<T>& b, T rscale,
+                                                                                 T iscale, bool, false_type) {
+  return complex_divide_smith_large(a, b, rscale, iscale);
+}
+
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool smith_exceptional_denominator(const T& d, true_type) {
+  using Binary = binary_floating_point_traits<T>;
+  const auto magnitude = Binary::magnitude(d);
+  return magnitude < 2 * Binary::kExponentUnit || magnitude >= Binary::kExponentMask;
+}
+
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool smith_exceptional_denominator(const T& d, false_type) {
+  return (numext::isinf)(d);
+}
+
+template <bool CheckTiny = true, typename T>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> complex_divide_smith(const std::complex<T>& a,
                                                                            const std::complex<T>& b) {
   const T a_real = numext::real(a);
@@ -2892,14 +2924,41 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> complex_divide_smith(const
   // The numerators are at most 2 max(|a_r|, |a_i|) and the denominator lies in [m, 2 m] for m = max(|b_r|, |b_i|), so
   // any of them can overflow where the quotient does not, as in pdiv_complex, which this follows. Each is tested on its
   // own, by a test that raises no exception for a NaN: a test of their sum raises FE_OVERFLOW, and FE_INVALID
-  // for inf - inf, where no term overflows. The tests are folded under -ffinite-math-only, where division then behaves
-  // as before the guard (no rescaling).
-  const int overflowed =
-      int((numext::isinf)(numerator_real)) | int((numext::isinf)(numerator_imag)) | int((numext::isinf)(denominator));
-  if (EIGEN_PREDICT_FALSE(overflowed != 0)) {
-    return complex_divide_smith_large(a, b, rscale, iscale);
+  // for inf - inf, where no term overflows. A subnormal m gives |denominator| < 2 min, possibly zero under FTZ.
+  // Check that range together with overflow so ordinary divisions need no separate test of b.
+  using Check = bool_constant<CheckTiny && has_iec559_binary_encoding<T>::value>;
+  const int large_numerator = int((numext::isinf)(numerator_real)) | int((numext::isinf)(numerator_imag));
+  if (EIGEN_PREDICT_FALSE((large_numerator | int(smith_exceptional_denominator(denominator, Check()))) != 0)) {
+    const bool overflowed = large_numerator || (numext::isinf)(denominator);
+    return smith_exceptional_quotient(a, b, rscale, iscale, overflowed, Check());
   }
   return std::complex<T>(numerator_real / denominator, numerator_imag / denominator);
+}
+
+// A subnormal divisor can give a zero Smith denominator under output flushing.
+// Scale both operands into the normal range, or defer the numerator scale if it would overflow.
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> complex_divide_tiny(const std::complex<T>& a,
+                                                                        const std::complex<T>& b) {
+  if (numext::is_exactly_zero(b.imag())) return std::complex<T>(a.real() / b.real(), a.imag() / b.real());
+  if (numext::is_exactly_zero(b.real())) return std::complex<T>(a.imag() / b.imag(), -a.real() / b.imag());
+  const T scale = T(1) / (std::numeric_limits<T>::min)();
+  const std::complex<T> scaled_b(b.real() * scale, b.imag() * scale);
+  if (numext::abs(a.real()) <= T(1) && numext::abs(a.imag()) <= T(1)) {
+    return complex_divide_smith<false>(std::complex<T>(a.real() * scale, a.imag() * scale), scaled_b);
+  }
+  const auto q = complex_divide_smith<false>(a, scaled_b);
+  return std::complex<T>(q.real() * scale, q.imag() * scale);
+}
+
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> smith_exceptional_quotient(std::complex<T> a, std::complex<T> b,
+                                                                               T rscale, T iscale, bool overflowed,
+                                                                               true_type) {
+  if (has_subnormal_divisor(b)) return complex_divide_tiny(a, b);
+  if (overflowed) return complex_divide_smith_large(a, b, rscale, iscale);
+  // Zero, NaN and normal divisors near min retain the unscaled quotient.
+  return complex_divide_smith<false>(a, b);
 }
 
 template <typename T>

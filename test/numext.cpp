@@ -1139,6 +1139,27 @@ void check_complex_divide_extreme() {
   }
 }
 
+template <typename T>
+void check_subnormal_complex_divisor() {
+  using C = std::complex<T>;
+  ScopedFlushToZero gradual(FlushToZeroMode::None);
+  if (!gradual.isSupported()) return;
+  const T minimum = (std::numeric_limits<T>::min)();
+  volatile T tiny = minimum / T(4);
+  const C near_min(minimum * T(0.75), minimum * T(0.75));
+  forEachFlushToZeroMode([&](FlushToZeroMode mode) {
+    if (flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) return;
+    const T d = tiny;
+    VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(d, 0)), C(4, 0));
+    VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(0, d)), C(0, -4));
+    VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(d, d)), C(2, -2));
+    VERIFY_IS_EQUAL(numext::divide(C(d, d), C(d, d)), C(1, 0));
+    // The Smith denominator can be normal even when both components are subnormal.
+    VERIFY_IS_APPROX(numext::divide(C(d, d), near_min), C(T(1) / T(3), 0));
+    VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(minimum, 0)), C(1, 0));
+  });
+}
+
 // The unscaled quotient is right where no numerator overflows. |a_r| + |a_i| = highest + ulp / 2 at a tie does overflow
 // the sum a_r + a_i of Smith's numerator for b = 1 + i, but the quotient does not: it rounds to 2^(emax - 1). A
 // subnormal component beside a large one survives division by one. Those two are the regression checks; the assertions
@@ -2454,6 +2475,8 @@ EIGEN_DECLARE_TEST(numext) {
     CALL_SUBTEST_1(check_complex_log<float>());
     CALL_SUBTEST_1(check_complex_log<double>());
 
+    CALL_SUBTEST_1(check_subnormal_complex_divisor<float>());
+    CALL_SUBTEST_1(check_subnormal_complex_divisor<double>());
     CALL_SUBTEST_1(check_complex_divide<float>());
     CALL_SUBTEST_1(check_complex_divide<double>());
     CALL_SUBTEST_1(check_complex_divide_extreme<float>());
