@@ -409,24 +409,39 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_residual(const Packet& x, const
 // nearly the whole result, and the low part of the logarithm, which only enters d, are computed at the same time.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const Packet& y) {
-  // L(t) = q(t) + (t - t0) S(t) with q = c0 + c1 t + c2 t^2 below and t0 = kLog2Root, the largest zero of L - q in T.
-  // Relative error 6.2e-23: fpminimax(L - q, [|x - t0, (x - t0) * x, ..., (x - t0) * x^8|], [|D...|], T, absolute,
-  // floating).
-  constexpr double kLog2Root = 0.027473538710527438;
-  constexpr double kLog2[] = {0.17410654705612963, 0.17306086229965484,   0.1971657247308987,
-                              0.22736881124404246, 0.2685548298445122,    0.32797704936987077,
-                              0.4212092732737121,  -0.007130694024362199, 1.2465411361874311e-05};
-  // 2^h = g + h ln2_lo + h^2 P(h) with g = g_hi below and ln2_lo = round(ln(2) - a, D, RN), absolute error 7.9e-22:
-  // fpminimax(2^x, [|2, ..., 13|], [|D...|], E, absolute, floating, g + x * ln2_lo).
-  // P = p2 + h^4 p1 + h^8 p0, and row i has the coefficients of the cubic p_i. This is shorter than one Horner chain.
-  constexpr double kExp2Even[][2] = {{2.573511495939265e-11, 7.054893340970286e-09},
-                                     {1.3215486818507752e-06, 0.0001540353039336029},
-                                     {0.009618129107628484, -0.0018100740803279987}};
-  constexpr double kExp2Odd[][2] = {{1.372094724772654e-12, 4.44552727030357e-10},
-                                    {1.0178086029838861e-07, 1.5252733804040014e-05},
-                                    {0.0013333558146428452, -0.00015995383517842005}};
-  // (2^d - 1) / d, a Taylor polynomial.
-  constexpr double kExp2Small[] = {0.009618129107628477, 0.05550410866482158, 0.24022650695910072, 0.6931471805599453};
+  struct Coefficients {
+    // L(t) = q(t) + (t - t0) S(t) with q = c0 + c1 t + c2 t^2 below and t0 = log2_root, the largest zero of L - q in T.
+    // Relative error 6.2e-23: fpminimax(L - q, [|x - t0, (x - t0) * x, ..., (x - t0) * x^8|], [|D...|], T, absolute,
+    // floating).
+    double log2_root = 0.027473538710527438;
+    double log2[9] = {0.17410654705612963, 0.17306086229965484,   0.1971657247308987,
+                      0.22736881124404246, 0.2685548298445122,    0.32797704936987077,
+                      0.4212092732737121,  -0.007130694024362199, 1.2465411361874311e-05};
+    // 2^h = g + h ln2_lo + h^2 P(h) with g = g_hi below and ln2_lo = round(ln(2) - a, D, RN), absolute error 7.9e-22:
+    // fpminimax(2^x, [|2, ..., 13|], [|D...|], E, absolute, floating, g + x * ln2_lo).
+    // P = p2 + h^4 p1 + h^8 p0, and row i has the coefficients of the cubic p_i. This is shorter than one Horner chain.
+    double exp2_even[3][2] = {{2.573511495939265e-11, 7.054893340970286e-09},
+                              {1.3215486818507752e-06, 0.0001540353039336029},
+                              {0.009618129107628484, -0.0018100740803279987}};
+    double exp2_odd[3][2] = {{1.372094724772654e-12, 4.44552727030357e-10},
+                             {1.0178086029838861e-07, 1.5252733804040014e-05},
+                             {0.0013333558146428452, -0.00015995383517842005}};
+    // (2^d - 1) / d, a Taylor polynomial.
+    double exp2_small[4] = {0.009618129107628477, 0.05550410866482158, 0.24022650695910072, 0.6931471805599453};
+    double c0 = 2.8853904242468884, c1 = 0.9615883231163025, c2 = 0.5957808196544647;
+    double a = 0.693158514717652, b = 0.2420365810394287, c = 0.0556640625;
+    double ln2_lo = -1.1334157706687345e-05;
+  };
+#if EIGEN_ARCH_ARM64 && EIGEN_COMP_CLANG
+  // Clang builds each constant it knows from up to four integer moves and a dup instead of loading it, which hides most
+  // of the gain of this kernel. So it must not see that the pointer is to this table.
+  static constexpr Coefficients table{};
+  const Coefficients* table_ptr = &table;
+  __asm__("" : "+r"(table_ptr));
+  const Coefficients& coeff = *table_ptr;
+#else
+  constexpr Coefficients coeff{};
+#endif
   constexpr double kMaxExponent = numext::numeric_limits<double>::max_exponent;
   const Packet one = pset1<Packet>(1.0);
   const Packet x_is_subnormal = pcmp_lt(x, pset1<Packet>((numext::numeric_limits<double>::min)()));
@@ -449,9 +464,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
 
   // l_hi + l_lo = q(t) for t = r_hi^2, which is exact. As the best quadratic for L and not its start, q gives nearly
   // all of log2(x): fpminimax with n = 2, formats [|D, 26, 26|], relative error 1.2e-7.
-  const Packet c0 = pset1<Packet>(2.8853904242468884);
-  const Packet c1 = pset1<Packet>(0.9615883231163025);
-  const Packet c2 = pset1<Packet>(0.5957808196544647);
+  const Packet c0 = pset1<Packet>(coeff.c0);
+  const Packet c1 = pset1<Packet>(coeff.c1);
+  const Packet c2 = pset1<Packet>(coeff.c2);
   const Packet t = pmul(r_hi, r_hi);
   const Packet t_hi = pow_factor(t);
   Packet k_hi, k_lo, l_hi, l_lo;
@@ -492,12 +507,12 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
 
   // L(r^2) - q(r^2) = v w for v = r^2 - t0 and w = S(r^2), in steps of r^4. The difference is steepest at the end of T,
   // where the rounding error of r^2 would dominate, so v starts from the exact r_hi^2.
-  const Packet v = pmadd(r_lo, padd(r, r_hi), pow_exact_sub(t, pset1<Packet>(kLog2Root)));
-  Packet w = pset1<Packet>(kLog2[0]);
-  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 1));
-  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 3));
-  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 5));
-  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, kLog2 + 7));
+  const Packet v = pmadd(r_lo, padd(r, r_hi), pow_exact_sub(t, pset1<Packet>(coeff.log2_root)));
+  Packet w = pset1<Packet>(coeff.log2[0]);
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, coeff.log2 + 1));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, coeff.log2 + 3));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, coeff.log2 + 5));
+  w = pmadd(r4, w, ppolevl<Packet, 1>::run(r2, coeff.log2 + 7));
   log_lo = pmadd(r, pmadd(v, w, l_lo), pmadd(r_lo, r_factor, log_lo));
 
   // |d| < 2^-14 + 2.5e-7 |y log2(x)| < 4e-4, with 2^-15 in round-to-nearest.
@@ -507,18 +522,18 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   // 2^h = g_hi + g_lo with g_hi = 1 + h (a + h (b + h c)). Here a, b and c are multiples of 2^-38, 2^-24 and 2^-10, so
   // g_hi is a multiple of 2^-52 and exact. The quadratic is again a best fit: fpminimax((2^x - 1) / x, 2,
   // [|38, 24, 10|], E, absolute, fixed). So |g_lo| < 2^-12, and its rounding errors rarely change the result.
-  Packet g_hi = pmadd(h, pset1<Packet>(0.0556640625), pset1<Packet>(0.2420365810394287));
-  g_hi = pmadd(h, pmadd(h, g_hi, pset1<Packet>(0.693158514717652)), one);
+  Packet g_hi = pmadd(h, pset1<Packet>(coeff.c), pset1<Packet>(coeff.b));
+  g_hi = pmadd(h, pmadd(h, g_hi, pset1<Packet>(coeff.a)), one);
   const Packet h2 = pmul(h, h);
   const Packet h4 = pmul(h2, h2);
-  Packet p = pow_polynomial(h, kExp2Even[0], kExp2Odd[0]);
-  p = pmadd(h4, p, pow_polynomial(h, kExp2Even[1], kExp2Odd[1]));
-  p = pmadd(h4, p, pow_polynomial(h, kExp2Even[2], kExp2Odd[2]));
-  const Packet ln2_lo = pset1<Packet>(-1.1334157706687345e-05);  // ln(2) - a
+  Packet p = pow_polynomial(h, coeff.exp2_even[0], coeff.exp2_odd[0]);
+  p = pmadd(h4, p, pow_polynomial(h, coeff.exp2_even[1], coeff.exp2_odd[1]));
+  p = pmadd(h4, p, pow_polynomial(h, coeff.exp2_even[2], coeff.exp2_odd[2]));
+  const Packet ln2_lo = pset1<Packet>(coeff.ln2_lo);  // ln(2) - a
   Packet g_lo = pmadd(h2, p, pmul(h, ln2_lo));
 
   // 2^(h + d) = 2^h + 2^h (2^d - 1).
-  g_lo = pmadd(pmul(d, padd(g_hi, g_lo)), ppolevl<Packet, 3>::run(d, kExp2Small), g_lo);
+  g_lo = pmadd(pmul(d, padd(g_hi, g_lo)), ppolevl<Packet, 3>::run(d, coeff.exp2_small), g_lo);
   pbarrier(g_lo);
   const Packet biased = padd(n, pset1<Packet>(6755399441055744.0 + 1023.0));  // 1.5 * 2^52 + 1023
   if (!extreme) return pow_scale<false>(padd(g_hi, g_lo), n, biased);
