@@ -159,21 +159,18 @@ Index pivoted_qr_solve_pivots(const QRMatrix&, Index nonzero_pivots, false_type)
 template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots, true_type) {
   using RealScalar = typename NumTraits<typename QRMatrix::Scalar>::Real;
-  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
-  // Flushing reads a subnormal as zero, never as normal, so this inline compare passes only normal pivots in any mode,
-  // and ordinary matrices skip the out-of-line bit test below.
-  Index i = 0;
-  while (i < nonzero_pivots && component_magnitude(qr.coeff(i, i)) >= normal_min) ++i;
-  while (i < nonzero_pivots && !is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) ++i;
-  if (EIGEN_PREDICT_TRUE(i == nonzero_pivots)) return nonzero_pivots;
-
-  // Subnormal pivots are usable divisors unless inputs flush. (normal_min / 2) * 2 is zero only then; volatile: the
-  // current mode can differ from the factorization's.
   using Binary = binary_floating_point_traits<RealScalar>;
+  // Subnormal pivots are usable divisors unless inputs flush, which makes a subnormal compare equal to zero. A compare
+  // avoids the subnormal arithmetic that is slow on x86. volatile: the current mode can differ from the
+  // factorization's.
   const typename Binary::Bits half_min_bits = Binary::kExponentUnit >> 1;
   volatile RealScalar half_min = numext::bit_cast<RealScalar>(half_min_bits);
-  volatile RealScalar two = RealScalar(2);
-  return numext::is_exactly_zero(half_min * two) ? i : nonzero_pivots;
+  if (EIGEN_PREDICT_TRUE(!numext::is_exactly_zero(RealScalar(half_min)))) return nonzero_pivots;
+
+  // Stop at the first pivot stored zero or subnormal. The bit test passes a NaN pivot, so that it reaches the solution.
+  Index i = 0;
+  while (i < nonzero_pivots && !is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) ++i;
+  return i;
 }
 
 /** \internal The number of leading pivots that are usable divisors in the current floating-point mode. Undoing the
