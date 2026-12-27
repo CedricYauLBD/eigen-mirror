@@ -229,6 +229,43 @@ void product_selfadjoint(const MatrixType& m) {
   }
 }
 
+// u and v are vectors at run time only.
+template <typename U, typename V>
+void rank_2_update_by_slices(const U& u, const V& v) {
+  using Scalar = typename U::Scalar;
+  const Index n = u.rows();
+  const VectorX<Scalar> plainU = u, plainV = v;
+  const Scalar s = internal::random<Scalar>();
+  const MatrixX<Scalar> m = MatrixX<Scalar>::Random(n, n);
+  const MatrixX<Scalar> full = m + s * plainU * plainV.adjoint() + numext::conj(s) * plainV * plainU.adjoint();
+
+  MatrixX<Scalar> updated = m, expected = m;
+  updated.template selfadjointView<Lower>().rankUpdate(u, v, s);
+  expected.template triangularView<Lower>() = full;
+  VERIFY_IS_APPROX(updated, expected);
+
+  Matrix<Scalar, Dynamic, Dynamic, RowMajor> rowMajor = m;
+  rowMajor.template selfadjointView<Upper>().rankUpdate(u, v, s);
+  expected = m;
+  expected.template triangularView<Upper>() = full;
+  VERIFY_IS_APPROX(rowMajor, expected);
+}
+
+// Slices whose MaxSizeAtCompileTime exceeds EIGEN_STACK_ALLOCATION_LIMIT, although their length is much smaller.
+template <typename Scalar, int Order>
+void rank_2_update_by_slices_of_large_maps() {
+  constexpr int Limit = EIGEN_STACK_ALLOCATION_LIMIT / sizeof(Scalar);
+  constexpr int Size = 300;
+  STATIC_CHECK((Size * Size > Limit));
+  const VectorX<Scalar> storage = VectorX<Scalar>::Random(Size * Size);
+  const Map<const Matrix<Scalar, Size, Size, Order>> fixed(storage.data());
+  rank_2_update_by_slices(fixed.leftCols(1), fixed.middleCols(1, 1));
+  rank_2_update_by_slices(fixed.topRows(1).transpose(), fixed.middleRows(1, 1).adjoint());
+  // Here max(MaxRows, MaxCols) exceeds the limit as well.
+  const Map<const Matrix<Scalar, Dynamic, 3, Order, Limit + 1, 3>> bounded(storage.data(), 20, 3);
+  rank_2_update_by_slices(bounded.leftCols(1), bounded.middleCols(1, 1));
+}
+
 // Test selfadjoint products at blocking boundary sizes.
 // The existing test uses random sizes; this tests deterministic sizes
 // at transitions (especially around the GEBP early-return threshold of 48).
@@ -331,6 +368,11 @@ EIGEN_DECLARE_TEST(product_selfadjoint) {
     CALL_SUBTEST_7(product_selfadjoint(Matrix<float, Dynamic, Dynamic, RowMajor>(s, s)));
     TEST_SET_BUT_UNUSED_VARIABLE(s);
   }
+
+  CALL_SUBTEST_17((rank_2_update_by_slices_of_large_maps<double, ColMajor>()));
+  CALL_SUBTEST_17((rank_2_update_by_slices_of_large_maps<double, RowMajor>()));
+  CALL_SUBTEST_17((rank_2_update_by_slices_of_large_maps<std::complex<double>, ColMajor>()));
+  CALL_SUBTEST_17((rank_2_update_by_slices_of_large_maps<std::complex<double>, RowMajor>()));
 
   // Deterministic blocking boundary tests (outside g_repeat).
   CALL_SUBTEST_8(product_selfadjoint_boundary<0>());
