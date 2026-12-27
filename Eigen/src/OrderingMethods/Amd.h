@@ -146,8 +146,9 @@ void minimum_degree_ordering(SparseMatrix<Scalar, ColMajor, StorageIndex>& C,
         break;
       }
 
+    if (has_diag) degree[i]--; /* the diagonal entry is not a neighbor; the updated degrees do not count it either */
     d = degree[i];
-    if (d == 1 && has_diag) /* node i is empty */
+    if (d == 0 && has_diag) /* node i is empty */
     {
       elen[i] = -2; /* element i is dead */
       nel++;
