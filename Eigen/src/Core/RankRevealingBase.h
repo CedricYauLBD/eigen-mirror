@@ -159,20 +159,26 @@ Index pivoted_qr_solve_pivots(const QRMatrix&, Index nonzero_pivots, false_type)
 template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots, true_type) {
   using RealScalar = typename NumTraits<typename QRMatrix::Scalar>::Real;
-  using Binary = binary_floating_point_traits<RealScalar>;
-  // Reads the representation: subnormal arithmetic is slow on x86, so the probe below runs only where needed.
+  const RealScalar normal_min = (std::numeric_limits<RealScalar>::min)();
+  // Flushing reads a subnormal as zero, never as normal, so this inline compare passes only normal pivots in any mode,
+  // and ordinary matrices skip the out-of-line bit test below.
   Index i = 0;
+  while (i < nonzero_pivots && component_magnitude(qr.coeff(i, i)) >= normal_min) ++i;
   while (i < nonzero_pivots && !is_zero_or_subnormal_magnitude(component_magnitude(qr.coeff(i, i)))) ++i;
   if (EIGEN_PREDICT_TRUE(i == nonzero_pivots)) return nonzero_pivots;
 
-  // (min / 2) * 2 is zero only if inputs flush. volatile: the current mode can differ from the factorization's.
+  // Subnormal pivots are usable divisors unless inputs flush. (normal_min / 2) * 2 is zero only then; volatile: the
+  // current mode can differ from the factorization's.
+  using Binary = binary_floating_point_traits<RealScalar>;
   const typename Binary::Bits half_min_bits = Binary::kExponentUnit >> 1;
   volatile RealScalar half_min = numext::bit_cast<RealScalar>(half_min_bits);
   volatile RealScalar two = RealScalar(2);
   return numext::is_exactly_zero(half_min * two) ? i : nonzero_pivots;
 }
 
-/** \internal The number of leading pivots that are usable divisors in the current floating-point mode. */
+/** \internal The number of leading pivots that are usable divisors in the current floating-point mode. Undoing the
+ * scaling of a tiny matrix can store counted pivots as subnormals, which input flushing reads as zero, whenever it is
+ * enabled. */
 template <typename QRMatrix>
 Index pivoted_qr_solve_pivots(const QRMatrix& qr, Index nonzero_pivots) {
   using Scalar = typename QRMatrix::Scalar;
