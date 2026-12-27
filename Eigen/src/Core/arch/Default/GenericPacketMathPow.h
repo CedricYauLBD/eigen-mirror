@@ -358,8 +358,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_float_kernel(const Packet& x, c
   return pow_scale<true>(ppolevl<Packet, 3>::run(u, kExp2P), n, shifted);
 }
 
-// The double kernel keeps a number as hi + lo with hi truncated to 26 significant bits. A product of two such hi is
-// exact, with or without an FMA, and |lo| < 2^-25 |hi|, so the rounding errors of lo are at most about 2^-78 |hi|.
+// The double kernel keeps a number as hi + lo. Without an FMA hi is truncated to 26 significant bits, so that a product
+// of two such hi is exact. Then |lo| < 2^-25 |hi|, and the rounding errors of lo are at most about 2^-78 |hi|. Where
+// pmadd is fused, pow_factor keeps all 53 bits, and only r_hi is truncated.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_head(const Packet& x) {
   return pand(x, pset1frombits<Packet>(~numext::uint64_t(0) << 27));
@@ -386,7 +387,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_factor(const Packet& x) {
   return pow_head(x);
 }
 
-// s_hi + s_lo = c + t p for an exact product t p.
+// s_hi + s_lo = c + t p for an exact product t p. Where pmadd is fused, the product need not be exact, but s_hi has all
+// 53 bits, and c - s_hi has to be exact: c = 0, or s_hi / c in [1/2, 2] (Sterbenz's lemma).
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_horner_step(const Packet& t, const Packet& p, const Packet& c,
                                                            Packet& s_hi, Packet& s_lo) {
@@ -482,7 +484,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_double_kernel(Packet x, const P
   l_lo = pmadd(r2, k_lo, l_lo);
   EIGEN_IF_CONSTEXPR (!is_fused_madd<Packet>::value) l_lo = pmadd(pow_exact_sub(t, t_hi), k_r, l_lo);
 
-  // log_hi + log_lo = e + r L(r^2), where log_lo follows below.
+  // log_hi + log_lo = e + r L(r^2), where log_lo follows below. For e = +-1, e - log_hi is exact because
+  // |r_hi l_hi| <= 1/2. The margin is narrow: 1/2 - 5.9e-8 at m = sqrt(2) and sqrt(1/2), where q is below L. Check it
+  // again after a refit of c0, c1 or c2.
   Packet log_hi, log_lo;
   pow_horner_step(r_hi, l_hi, e, log_hi, log_lo);
 
