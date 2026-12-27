@@ -698,7 +698,7 @@ void pow_directed_rounding_test() {
 #if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
   const Index size = 256 * internal::packet_traits<Scalar>::size;
   const Scalar tolerance = Scalar(2) * NumTraits<Scalar>::epsilon();
-  const Scalar subnormal_tolerance = std::numeric_limits<Scalar>::denorm_min();
+  const Scalar denorm_min = std::numeric_limits<Scalar>::denorm_min();
   const Scalar highest = NumTraits<Scalar>::highest();
   const Scalar max_log2 = Scalar(NumTraits<Scalar>::max_exponent());
   ArrayX<Scalar> x(size), y(size), expected(size), result(size);
@@ -712,8 +712,8 @@ void pow_directed_rounding_test() {
       packet_pow(x, y, result);
       std::fesetround(saved);
       for (Index i = 0; i < size; ++i) {
-        VERIFY(std::abs(clamped(result(i)) - expected(i)) <=
-               numext::maxi(tolerance * expected(i), subnormal_tolerance));
+        const bool subnormal = expected(i) < (std::numeric_limits<Scalar>::min)();
+        VERIFY(std::abs(clamped(result(i)) - expected(i)) <= (subnormal ? denorm_min : tolerance * expected(i)));
       }
     }
   };
