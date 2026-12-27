@@ -167,7 +167,7 @@ void quaternion(void) {
   // nearly opposite vectors: the axis must be orthogonal to both
   v3 = -v1 + v1.unitOrthogonal() * (v1.norm() * Scalar(std::is_same<Scalar, float>::value ? 3e-3 : 1e-6));
   VERIFY_IS_APPROX(v3.normalized(), (q2.setFromTwoVectors(v1, v3) * v1).normalized());
-  if (std::is_same<Scalar, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, double>::value) {
     v3 = (v1.array() + eps).matrix();
     VERIFY_IS_APPROX(v3.normalized(), (q2.setFromTwoVectors(v1, v3) * v1).normalized());
     VERIFY_IS_APPROX(-v3.normalized(), (q2.setFromTwoVectors(v1, -v3) * v1).normalized());
@@ -177,7 +177,7 @@ void quaternion(void) {
   VERIFY_IS_APPROX(v2.normalized(), (Quaternionx::FromTwoVectors(v1, v2) * v1).normalized());
   VERIFY_IS_APPROX(v1.normalized(), (Quaternionx::FromTwoVectors(v1, v1) * v1).normalized());
   VERIFY_IS_APPROX(-v1.normalized(), (Quaternionx::FromTwoVectors(v1, -v1) * v1).normalized());
-  if (std::is_same<Scalar, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, double>::value) {
     v3 = (v1.array() + eps).matrix();
     VERIFY_IS_APPROX(v3.normalized(), (Quaternionx::FromTwoVectors(v1, v3) * v1).normalized());
     VERIFY_IS_APPROX(-v3.normalized(), (Quaternionx::FromTwoVectors(v1, -v3) * v1).normalized());
@@ -412,8 +412,9 @@ void mapQuaternion(void) {
   VERIFY_IS_APPROX(mq2 * mq4, q2 * q1);
 
   // Bug 1461, compilation issue with Map<const Quat>::w(), and other reference/constness checks:
-  VERIFY_IS_APPROX(mcq3.coeffs().x() + mcq3.coeffs().y() + mcq3.coeffs().z() + mcq3.coeffs().w(), mcq3.coeffs().sum());
-  VERIFY_IS_APPROX(mcq3.x() + mcq3.y() + mcq3.z() + mcq3.w(), mcq3.coeffs().sum());
+  using Vector4 = Matrix<Scalar, 4, 1>;
+  VERIFY_IS_EQUAL(Vector4(mcq3.coeffs().x(), mcq3.coeffs().y(), mcq3.coeffs().z(), mcq3.coeffs().w()), q3.coeffs());
+  VERIFY_IS_EQUAL(Vector4(mcq3.x(), mcq3.y(), mcq3.z(), mcq3.w()), q3.coeffs());
   mq3.w() = 1;
   const Quaternionx& cq3(q3);
   VERIFY(&cq3.x() == &q3.x());

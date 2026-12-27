@@ -326,7 +326,7 @@ EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(sub_assign_op, scalar_difference_op, add_assig
 
 template <typename Lhs, typename Rhs>
 struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, InnerProduct> {
-  using impl = inner_product_dispatch<Lhs, Rhs, false>;
+  using impl = accumulated_inner_product<Lhs, Rhs, false>;
   template <typename Dst>
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.coeffRef(0, 0) = impl::run(lhs, rhs);
@@ -391,6 +391,7 @@ void EIGEN_DEVICE_FUNC outer_product_selector_run_small(Dst& dst, const Lhs& lhs
       } else {
         func.assignCoeff(dst.coeffRef(i, j), internal::mul(actual_lhs.coeff(i, Index(0)), rhs_j));
       }
+      EIGEN_GCC15_ISOLATE_COEFF(dst.coeffRef(i, j));
     }
   }
 }
@@ -410,6 +411,7 @@ void EIGEN_DEVICE_FUNC outer_product_selector_run_small(Dst& dst, const Lhs& lhs
       } else {
         func.assignCoeff(dst.coeffRef(i, j), internal::mul(lhs_i, actual_rhs.coeff(Index(0), j)));
       }
+      EIGEN_GCC15_ISOLATE_COEFF(dst.coeffRef(i, j));
     }
   }
 }
@@ -536,7 +538,7 @@ struct gemv_leading_constant<
 // Inline initialization so the compiler can keep the accumulator array in registers.
 template <typename Scalar, int Count>
 struct gemv_ordered_accumulators {
-  Scalar values[Count];
+  Scalar values[static_cast<std::size_t>(Count)];
   template <typename Term, int... Indices>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit gemv_ordered_accumulators(const Term& term, Index offset,
                                                                            std::integer_sequence<int, Indices...>)
@@ -670,7 +672,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, GemvProduct>
       if (numext::is_exactly_zero(alpha) || blas_traits<Lhs>::hasZeroScalarFactor(lhs) ||
           blas_traits<Rhs>::hasZeroScalarFactor(rhs))
         return;
-      dst.coeffRef(0, 0) += alpha * lhs.row(0).conjugate().dot(rhs.col(0));
+      internal::accumulate_product(dst.coeffRef(0, 0), alpha, lhs.row(0).conjugate().dot(rhs.col(0)));
       return;
     }
     LhsNested actual_lhs(lhs);
@@ -898,7 +900,7 @@ struct fixed_product_tail_pair_terms {
   const Real* lhs;
   const Real* rhs;
   EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet coeff(Index k) const {
-    Real l[Width], r[Width];
+    Real l[static_cast<std::size_t>(Width)], r[static_cast<std::size_t>(Width)];
     for (int t = 0; t < Width; ++t) {
       l[t] = lhs[k * N + t % Tail];
       r[t] = rhs[k + t / Tail * N];
@@ -972,7 +974,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void product_packet_assign(std::false_type
                 fixed_product_packet<Packet, Scalar, N>(a + i, b + N, std::make_integer_sequence<int, N - 1>()));
       }
       using Terms = fixed_product_tail_pair_terms<Packet, N>;
-      Scalar tail[width];
+      Scalar tail[static_cast<std::size_t>(width)];
       pstoreu(tail, redux_novec_linear_unroller<fixed_product_packet_sum, Terms, 0, N>::run(
                         {a + packetEnd, b}, fixed_product_packet_sum()));
       for (int u = 0; u < Terms::Tail; ++u) {
@@ -1102,7 +1104,7 @@ struct product_operand_packet {
 // Preserve real operands: promoting them to complex would introduce artificial 0*inf terms.
 template <typename Packet, typename Real>
 struct product_operand_packet<Packet, Real, std::complex<Real>, true> {
-  using type = typename unpacket_traits<Packet>::as_real;
+  using type = typename real_view<Packet>::type;
 };
 
 template <typename Packet, typename Scalar>
@@ -1129,14 +1131,13 @@ struct product_real_packet_evaluator {
   }
 
   template <int LoadMode, typename Packet>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename unpacket_traits<Packet>::as_real packet(Index row, Index col) const {
-    return ploaddup<typename unpacket_traits<Packet>::as_real>(&m_base.coeff(row, col));
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename real_view<Packet>::type packet(Index row, Index col) const {
+    return ploaddup<typename real_view<Packet>::type>(&m_base.coeff(row, col));
   }
 
   template <int LoadMode, typename Packet>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename unpacket_traits<Packet>::as_real packetSegment(Index row, Index col,
-                                                                                                Index begin,
-                                                                                                Index count) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename real_view<Packet>::type packetSegment(Index row, Index col,
+                                                                                       Index begin, Index count) const {
     // The product evaluator handles partial packets before loading either operand.
     EIGEN_UNUSED_VARIABLE(begin);
     EIGEN_UNUSED_VARIABLE(count);
@@ -1474,6 +1475,13 @@ struct product_evaluator<Product<Lhs, Rhs, DefaultProduct>, LazyCoeffBasedProduc
 *** Coeff based product, Packet path  ***
 ****************************************/
 
+// Broadcasts a coefficient of a product operand: an lvalue is in memory, a prvalue was usually just computed.
+template <typename Packet, typename Coeff>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pset1_coeff(Coeff&& coeff) {
+  return std::is_lvalue_reference<Coeff>::value ? pset1<Packet>(std::forward<Coeff>(coeff))
+                                                : pset1_computed<Packet>(std::forward<Coeff>(coeff));
+}
+
 template <int UnrollingIndex, typename Lhs, typename Rhs, typename Packet, int LoadMode>
 struct etor_product_packet_impl<RowMajor, UnrollingIndex, Lhs, Rhs, Packet, LoadMode> {
   using FactorPacket = product_operand_packet_t<Packet, remove_all_t<decltype(std::declval<const Lhs&>().coeff(0, 0))>>;
@@ -1483,14 +1491,14 @@ struct etor_product_packet_impl<RowMajor, UnrollingIndex, Lhs, Rhs, Packet, Load
                                                         Index innerDim, Packet& res) {
     etor_product_packet_impl<RowMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run(row, col, lhs, rhs,
                                                                                             innerDim, res);
-    res = Op().pmadd(pset1<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
+    res = Op().pmadd(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
                      rhs.template packet<LoadMode, Packet>(Index(UnrollingIndex - 1), col), res);
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     etor_product_packet_impl<RowMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run_segment(
         row, col, lhs, rhs, innerDim, res, begin, count);
-    res = Op().pmadd(pset1<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
+    res = Op().pmadd(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(UnrollingIndex - 1))),
                      rhs.template packetSegment<LoadMode, Packet>(Index(UnrollingIndex - 1), col, begin, count), res);
   }
 };
@@ -1505,14 +1513,14 @@ struct etor_product_packet_impl<ColMajor, UnrollingIndex, Lhs, Rhs, Packet, Load
     etor_product_packet_impl<ColMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run(row, col, lhs, rhs,
                                                                                             innerDim, res);
     res = Op().pmadd(lhs.template packet<LoadMode, Packet>(row, Index(UnrollingIndex - 1)),
-                     pset1<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
+                     pset1_coeff<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     etor_product_packet_impl<ColMajor, UnrollingIndex - 1, Lhs, Rhs, Packet, LoadMode>::run_segment(
         row, col, lhs, rhs, innerDim, res, begin, count);
     res = Op().pmadd(lhs.template packetSegment<LoadMode, Packet>(row, Index(UnrollingIndex - 1), begin, count),
-                     pset1<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
+                     pset1_coeff<FactorPacket>(rhs.coeff(Index(UnrollingIndex - 1), col)), res);
   }
 };
 
@@ -1523,13 +1531,13 @@ struct etor_product_packet_impl<RowMajor, 1, Lhs, Rhs, Packet, LoadMode> {
   using Op = conj_helper<FactorPacket, ValuePacket, false, false>;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                   Index /*innerDim*/, Packet& res) {
-    res =
-        Op().pmul(pset1<FactorPacket>(lhs.coeff(row, Index(0))), rhs.template packet<LoadMode, Packet>(Index(0), col));
+    res = Op().pmul(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(0))),
+                    rhs.template packet<LoadMode, Packet>(Index(0), col));
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index /*innerDim*/, Packet& res, Index begin,
                                                                 Index count) {
-    res = Op().pmul(pset1<FactorPacket>(lhs.coeff(row, Index(0))),
+    res = Op().pmul(pset1_coeff<FactorPacket>(lhs.coeff(row, Index(0))),
                     rhs.template packetSegment<LoadMode, Packet>(Index(0), col, begin, count));
   }
 };
@@ -1541,14 +1549,14 @@ struct etor_product_packet_impl<ColMajor, 1, Lhs, Rhs, Packet, LoadMode> {
   using Op = conj_helper<ValuePacket, FactorPacket, false, false>;
   static EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                   Index /*innerDim*/, Packet& res) {
-    res =
-        Op().pmul(lhs.template packet<LoadMode, Packet>(row, Index(0)), pset1<FactorPacket>(rhs.coeff(Index(0), col)));
+    res = Op().pmul(lhs.template packet<LoadMode, Packet>(row, Index(0)),
+                    pset1_coeff<FactorPacket>(rhs.coeff(Index(0), col)));
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index /*innerDim*/, Packet& res, Index begin,
                                                                 Index count) {
     res = Op().pmul(lhs.template packetSegment<LoadMode, Packet>(row, Index(0), begin, count),
-                    pset1<FactorPacket>(rhs.coeff(Index(0), col)));
+                    pset1_coeff<FactorPacket>(rhs.coeff(Index(0), col)));
   }
 };
 
@@ -1603,13 +1611,13 @@ struct etor_product_packet_impl<RowMajor, Dynamic, Lhs, Rhs, Packet, LoadMode> {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                         Index innerDim, Packet& res) {
     res = product_packet_accumulate<Packet>(
-        innerDim, [&](Index i) { return pset1<FactorPacket>(lhs.coeff(row, i)); },
+        innerDim, [&](Index i) { return pset1_coeff<FactorPacket>(lhs.coeff(row, i)); },
         [&](Index i) { return rhs.template packet<LoadMode, Packet>(i, col); });
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     res = product_packet_accumulate<Packet>(
-        innerDim, [&](Index i) { return pset1<FactorPacket>(lhs.coeff(row, i)); },
+        innerDim, [&](Index i) { return pset1_coeff<FactorPacket>(lhs.coeff(row, i)); },
         [&](Index i) { return rhs.template packetSegment<LoadMode, Packet>(i, col, begin, count); });
   }
 };
@@ -1621,13 +1629,13 @@ struct etor_product_packet_impl<ColMajor, Dynamic, Lhs, Rhs, Packet, LoadMode> {
                                                         Index innerDim, Packet& res) {
     res = product_packet_accumulate<Packet>(
         innerDim, [&](Index i) { return lhs.template packet<LoadMode, Packet>(row, i); },
-        [&](Index i) { return pset1<FactorPacket>(rhs.coeff(i, col)); });
+        [&](Index i) { return pset1_coeff<FactorPacket>(rhs.coeff(i, col)); });
   }
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run_segment(Index row, Index col, const Lhs& lhs, const Rhs& rhs,
                                                                 Index innerDim, Packet& res, Index begin, Index count) {
     res = product_packet_accumulate<Packet>(
         innerDim, [&](Index i) { return lhs.template packetSegment<LoadMode, Packet>(row, i, begin, count); },
-        [&](Index i) { return pset1<FactorPacket>(rhs.coeff(i, col)); });
+        [&](Index i) { return pset1_coeff<FactorPacket>(rhs.coeff(i, col)); });
   }
 };
 
@@ -1636,6 +1644,13 @@ struct etor_product_packet_impl<ColMajor, Dynamic, Lhs, Rhs, Packet, LoadMode> {
  ***************************************************************************/
 template <int Mode, bool LhsIsTriangular, typename Lhs, bool LhsIsVector, typename Rhs, bool RhsIsVector>
 struct triangular_product_impl;
+
+// The vector kernel is host-only. In device code the matrix product, which is coefficient-based there, takes its place.
+#ifdef EIGEN_GPU_COMPILE_PHASE
+static constexpr bool kHasTriangularVectorKernel = false;
+#else
+static constexpr bool kHasTriangularVectorKernel = true;
+#endif
 
 template <int ProductOrder>
 struct diagonal_product_segment_impl;
@@ -1735,9 +1750,10 @@ struct generic_product_impl<Lhs, Rhs, TriangularShape, DenseShape, ProductTag>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
-    triangular_product_impl<Lhs::Mode, true, typename Lhs::MatrixType, false, Rhs, Rhs::ColsAtCompileTime == 1>::run(
-        dst, lhs.nestedExpression(), rhs, alpha);
+  static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+    triangular_product_impl<Lhs::Mode, true, typename Lhs::MatrixType, false, Rhs,
+                            kHasTriangularVectorKernel && Rhs::ColsAtCompileTime == 1>::run(dst, lhs.nestedExpression(),
+                                                                                            rhs, alpha);
   }
 };
 
@@ -1747,9 +1763,9 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, TriangularShape, ProductTag>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
-    triangular_product_impl<Rhs::Mode, false, Lhs, Lhs::RowsAtCompileTime == 1, typename Rhs::MatrixType, false>::run(
-        dst, lhs, rhs.nestedExpression(), alpha);
+  static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+    triangular_product_impl<Rhs::Mode, false, Lhs, kHasTriangularVectorKernel && Lhs::RowsAtCompileTime == 1,
+                            typename Rhs::MatrixType, false>::run(dst, lhs, rhs.nestedExpression(), alpha);
   }
 };
 
@@ -1967,7 +1983,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, SelfAdjointShape, ProductTag>
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     selfadjoint_product_impl<Lhs, 0, Lhs::RowsAtCompileTime == 1, typename Rhs::MatrixType, Rhs::Mode, false>::run(
         dst, lhs, rhs.nestedExpression(), alpha);
   }
@@ -2074,7 +2090,7 @@ template <typename View, typename Shape = typename evaluator_traits<View>::Shape
 struct densified_view_operand {
   using Scalar = typename View::Scalar;
   template <typename Dense>
-  static Scalar run(Dense& dense, const View& view) {
+  static EIGEN_DEVICE_FUNC Scalar run(Dense& dense, const View& view) {
     dense = view;
     return Scalar(1);
   }
@@ -2086,7 +2102,7 @@ struct densified_view_operand<View, SelfAdjointShape> {
   using BlasTraits = blas_traits<typename View::MatrixType>;
   static constexpr unsigned int UpLo = unsigned(int(View::Mode) & int(Upper | Lower));
   template <typename Dense>
-  static Scalar run(Dense& dense, const View& view) {
+  static EIGEN_DEVICE_FUNC Scalar run(Dense& dense, const View& view) {
     dense = BlasTraits::extract(view.nestedExpression())
                 .template conjugateIf<bool(BlasTraits::NeedToConjugate)>()
                 .template selfadjointView<UpLo>();
@@ -2098,8 +2114,8 @@ struct densified_view_operand<View, SelfAdjointShape> {
  * Products of two views: one factor is evaluated into a plain dense matrix and the product is re-dispatched to
  * the kernel that keeps the other one structured. The triangular factor is the one kept whenever there is one
  * (TRMM is n^3/2 where SYMM is n^3), so a self-adjoint view is densified when it meets a triangular one, and
- * the right factor is densified otherwise. The structure of the result (Upper * Upper is upper triangular) is
- * not tracked.
+ * the right factor is densified otherwise. Two triangular views of the same side have their own kernel, see
+ * triangular_triangular_product.
  */
 template <typename Lhs, typename Rhs, typename LhsShape, typename RhsShape, int ProductTag, bool DensifyRhs>
 struct structured_view_product_impl;
@@ -2112,7 +2128,7 @@ struct structured_view_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag, tr
   using RhsDenseType = typename Rhs::DenseMatrixType;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     RhsDenseType rhsDense(rhs.rows(), rhs.cols());
     const Scalar factor = densified_view_operand<Rhs>::run(rhsDense, rhs);
     generic_product_impl<Lhs, RhsDenseType, LhsShape, DenseShape, ProductTag>::scaleAndAddTo(dst, lhs, rhsDense,
@@ -2128,17 +2144,13 @@ struct structured_view_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag, fa
   using LhsDenseType = typename Lhs::DenseMatrixType;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static EIGEN_DEVICE_FUNC void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
     LhsDenseType lhsDense(lhs.rows(), lhs.cols());
     const Scalar factor = densified_view_operand<Lhs>::run(lhsDense, lhs);
     generic_product_impl<LhsDenseType, Rhs, DenseShape, RhsShape, ProductTag>::scaleAndAddTo(dst, lhsDense, rhs,
                                                                                              alpha * factor);
   }
 };
-
-template <typename Lhs, typename Rhs, int ProductTag>
-struct generic_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag>
-    : structured_view_product_impl<Lhs, Rhs, TriangularShape, TriangularShape, ProductTag, true> {};
 
 template <typename Lhs, typename Rhs, int ProductTag>
 struct generic_product_impl<Lhs, Rhs, TriangularShape, SelfAdjointShape, ProductTag>

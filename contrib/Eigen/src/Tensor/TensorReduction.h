@@ -124,7 +124,7 @@ struct GenericDimReducer {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void reduce(const Self& self, typename Self::Index firstIndex,
                                                            Op& reducer, typename Self::CoeffReturnType* accum) {
     EIGEN_STATIC_ASSERT((DimIndex > 0), YOU_MADE_A_PROGRAMMING_MISTAKE);
-    for (int j = 0; j < self.m_reducedDims[DimIndex]; ++j) {
+    for (typename Self::Index j = 0; j < self.m_reducedDims[DimIndex]; ++j) {
       const typename Self::Index input = firstIndex + j * self.m_reducedStrides[DimIndex];
       GenericDimReducer<DimIndex - 1, Self, Op>::reduce(self, input, reducer, accum);
     }
@@ -134,7 +134,7 @@ template <typename Self, typename Op>
 struct GenericDimReducer<0, Self, Op> {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void reduce(const Self& self, typename Self::Index firstIndex,
                                                            Op& reducer, typename Self::CoeffReturnType* accum) {
-    for (int j = 0; j < self.m_reducedDims[0]; ++j) {
+    for (typename Self::Index j = 0; j < self.m_reducedDims[0]; ++j) {
       const typename Self::Index input = firstIndex + j * self.m_reducedStrides[0];
       reducer.reduce(self.m_impl.coeff(input), accum);
     }
@@ -415,38 +415,17 @@ struct FullReducer<Self, Op, ThreadPoolDevice, Vectorizable> {
     const Index numblocks = blocksize > 0 ? num_coeffs / blocksize : 0;
     eigen_assert(num_coeffs >= numblocks * blocksize);
 
-    // Everything that can throw before the first shard is enqueued comes before the barrier: its destructor requires
-    // that all notifications have arrived.
     MaxSizeVector<typename Self::CoeffReturnType> shards(static_cast<std::size_t>(numblocks), reducer.initialize());
-    typename Self::CoeffReturnType finalShard;
-    Barrier barrier(internal::convert_index<unsigned int>(numblocks));
-    // The enqueued shards reference this frame, the reducer and the caller's evaluator, so an exception from
-    // enqueue() or from the calling thread's part must wait for them before it propagates.
-    Index enqueued = 0;
-    EIGEN_TRY {
-      for (Index i = 0; i < numblocks; ++i) {
-        auto run_shard = [i, blocksize, &self, &barrier, &shards, &reducer]() {
-          shards[static_cast<std::size_t>(i)] =
-              InnerMostDimReducer<Self, Op, Vectorizable>::reduce(self, i * blocksize, blocksize, reducer);
-          barrier.Notify();
-        };
-        device.enqueue(std::move(run_shard));
-        ++enqueued;
-      }
-      if (numblocks * blocksize < num_coeffs) {
-        finalShard = InnerMostDimReducer<Self, Op, Vectorizable>::reduce(self, numblocks * blocksize,
-                                                                         num_coeffs - numblocks * blocksize, reducer);
-      } else {
-        finalShard = reducer.initialize();
-      }
+    // Reduce the coefficients that no shard takes first: a throw can unwind only until the shards are running.
+    typename Self::CoeffReturnType finalShard = reducer.initialize();
+    if (numblocks * blocksize < num_coeffs) {
+      finalShard = InnerMostDimReducer<Self, Op, Vectorizable>::reduce(self, numblocks * blocksize,
+                                                                       num_coeffs - numblocks * blocksize, reducer);
     }
-    EIGEN_CATCH(...) {
-      // A shard that was not enqueued never notifies.
-      for (Index i = enqueued; i < numblocks; ++i) barrier.Notify();
-      barrier.Wait();
-      EIGEN_THROW;
-    }
-    barrier.Wait();
+    internal::parallel_blocks(device.getPool(), numblocks, device.numThreads(), [&](Index i) {
+      shards[static_cast<std::size_t>(i)] =
+          InnerMostDimReducer<Self, Op, Vectorizable>::reduce(self, i * blocksize, blocksize, reducer);
+    });
 
     for (Index i = 0; i < numblocks; ++i) {
       reducer.reduce(shards[static_cast<std::size_t>(i)], &finalShard);
@@ -634,7 +613,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
 
   // Subset of strides of the input tensor for the non-reduced dimensions.
   // Indexed by output dimensions.
-  static constexpr int NumPreservedStrides = max_n_1<NumOutputDims>::size;
+  static constexpr std::size_t NumPreservedStrides = NumOutputDims > 0 ? NumOutputDims : 1;
 
   // For full reductions
 #if defined(EIGEN_USE_GPU) && (defined(EIGEN_GPUCC))
@@ -688,41 +667,12 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
     const typename TensorEvaluator<ArgType, Device>::Dimensions& input_dims = m_impl.dimensions();
     internal::DimInitializer<Dimensions>::run(input_dims, m_reduced, &m_dimensions, &m_reducedDims);
 
-    // Precompute output strides.
     EIGEN_IF_CONSTEXPR (NumOutputDims > 0) {
-      EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-        m_outputStrides[0] = 1;
-        for (std::size_t i = 1; i < NumOutputDims; ++i) {
-          m_outputStrides[i] = m_outputStrides[i - 1] * internal::dimension_at(m_dimensions, i - 1);
-          m_fastOutputStrides[i] = internal::TensorIntDivisor<Index>(m_outputStrides[i] > 0 ? m_outputStrides[i] : 1);
-        }
-      } else {
-        m_outputStrides[static_cast<size_t>(NumOutputDims - 1)] = 1;
-        for (std::size_t i = NumOutputDims; i > 1;) {
-          --i;
-          m_outputStrides[i - 1] = m_outputStrides[i] * internal::dimension_at(m_dimensions, i);
-          m_fastOutputStrides[i - 1] =
-              internal::TensorIntDivisor<Index>(m_outputStrides[i - 1] > 0 ? m_outputStrides[i - 1] : 1);
-        }
-      }
+      m_outputStrides = internal::strides_impl<Layout, Index, NumPreservedStrides>(m_dimensions);
     }
 
-    // Precompute input strides.
     EIGEN_IF_CONSTEXPR (NumInputDims > 0) {
-      array<Index, NumInputDims> input_strides;
-      EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-        input_strides[0] = 1;
-        for (std::size_t i = 1; i < NumInputDims; ++i) {
-          input_strides[i] = input_strides[i - 1] * internal::dimension_at(input_dims, i - 1);
-        }
-      } else {
-        input_strides.back() = 1;
-        for (std::size_t i = NumInputDims; i > 1;) {
-          --i;
-          input_strides[i - 1] = input_strides[i] * internal::dimension_at(input_dims, i);
-        }
-      }
-
+      const auto input_strides = internal::strides_impl<Layout, Index, NumInputDims>(input_dims);
       std::size_t outputIndex = 0;
       std::size_t reduceIndex = 0;
       for (std::size_t i = 0; i < NumInputDims; ++i) {
@@ -736,15 +686,11 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
       }
     }
 
-    // Special case for full reductions
-    EIGEN_IF_CONSTEXPR (NumOutputDims == 0) {
+    EIGEN_IF_CONSTEXPR (RunningFullReduction) {
       m_preservedStrides[0] = internal::array_prod(input_dims);
     }
-
-    m_numValuesToReduce = NumOutputDims == 0 ? internal::array_prod(input_dims)
-                          : (static_cast<int>(Layout) == static_cast<int>(ColMajor))
-                              ? m_preservedStrides[0]
-                              : m_preservedStrides[static_cast<size_t>(NumOutputDims - 1)];
+    constexpr std::size_t inner = static_cast<int>(Layout) == static_cast<int>(ColMajor) ? 0 : NumPreservedStrides - 1;
+    m_numValuesToReduce = m_preservedStrides[inner];
 
     // Runtime mirror of the static `ReducingInnerMostDims` predicate, set when
     // the reduce dims aren't statically known (e.g. a plain std::array).
@@ -1057,7 +1003,7 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
         startInput += index * m_preservedStrides[0];
       }
     } else {
-      for (std::size_t i = 0; i + 1 < NumOutputDims; ++i) {
+      for (std::size_t i = 0; i + 1 < NumPreservedStrides; ++i) {
         // This is index_i in the output tensor.
         const Index idx = index / m_outputStrides[i];
         startInput += idx * m_preservedStrides[i];
@@ -1074,14 +1020,13 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
   }
 
   // Bitmap indicating if an input dimension is reduced or not.
-  array<bool, NumInputDims> m_reduced;
+  array<bool, static_cast<std::size_t>(NumInputDims)> m_reduced;
   // Dimensions of the output of the operation.
   Dimensions m_dimensions;
   // Precomputed strides for the output tensor.
   // Avoid zero-sized arrays, since element access fails to compile on GPU.
-  array<Index, (std::max)(NumOutputDims, 1)> m_outputStrides;
-  array<internal::TensorIntDivisor<Index>, (std::max)(NumOutputDims, 1)> m_fastOutputStrides;
-  array<Index, (std::max)(NumPreservedStrides, 1)> m_preservedStrides;
+  array<Index, NumPreservedStrides> m_outputStrides;
+  array<Index, NumPreservedStrides> m_preservedStrides;
   // How many values go into each reduction
   Index m_numValuesToReduce;
 
@@ -1090,10 +1035,10 @@ struct TensorReductionEvaluatorBase<const TensorReductionOp<Op, Dims, ArgType, M
 
   // Subset of strides of the input tensor for the reduced dimensions.
   // Indexed by reduced dimensions.
-  array<Index, NumReducedDims> m_reducedStrides;
+  array<Index, static_cast<std::size_t>(NumReducedDims)> m_reducedStrides;
   // Size of the input dimensions that are reduced.
   // Indexed by reduced dimensions.
-  array<Index, NumReducedDims> m_reducedDims;
+  array<Index, static_cast<std::size_t>(NumReducedDims)> m_reducedDims;
 
   // Evaluator for the input expression.
   TensorEvaluator<ArgType, Device> m_impl;

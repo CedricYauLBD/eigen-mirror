@@ -13,6 +13,7 @@
 
 #include <vector>
 #include "main.h"
+#include "fp_control.h"
 #include "random_for_arithmetic.h"
 #include "random_without_cast_overflow.h"
 
@@ -197,6 +198,9 @@ template <typename Scalar>
 void unary_ops_test() {
   unary_op_test<Scalar>(UNARY_FUNCTOR_TEST_ARGS(sqrt));
   unary_op_test<Scalar>(UNARY_FUNCTOR_TEST_ARGS(cbrt));
+  unary_op_test<Scalar>(
+      "rcbrt", [](const auto& x) { return Eigen::rcbrt(x); },
+      [](const Scalar& x) { return Scalar(1) / Scalar(std::cbrt(x)); });
   unary_op_test<Scalar>(UNARY_FUNCTOR_TEST_ARGS(exp));
   unary_op_test<Scalar>(UNARY_FUNCTOR_TEST_ARGS(exp2));
   unary_op_test<Scalar>(UNARY_FUNCTOR_TEST_ARGS(log));
@@ -375,6 +379,7 @@ struct NumTraits<NonConstexprReal> : GenericNumTraits<NonConstexprReal> {
 };
 }  // namespace Eigen
 
+template <int>
 void ldexp_custom_scalar_test() {
   ArrayX<NonConstexprReal> x(5);
   for (Index i = 0; i < x.size(); ++i) x(i) = NonConstexprReal(double(i) + 0.5);
@@ -509,11 +514,38 @@ void float_pow_test_impl() {
   VERIFY(all_pass);
 }
 
+// x.pow(y) in whole packets of the dynamic-size expression, and in fixed-size arrays of 4, which take half packets
+// where the full packet is wider. Eigen and std::pow are each off by less than 1 ulp, so they differ by at most
+// 2^e (1 + eps) - 2^e (1 - eps/2) = 1.5 eps 2^e, where |expected| >= 2^e (1 - eps/2).
+template <typename Scalar>
+void pow_accuracy_test(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y) {
+  const Index n = x.size();
+  ArrayX<Scalar> actual[2] = {x.pow(y), ArrayX<Scalar>(n)};
+  for (Index i = 0; i + 4 <= n; i += 4) {
+    const Array<Scalar, 4, 1> x4 = x.template segment<4>(i), y4 = y.template segment<4>(i);
+    actual[1].template segment<4>(i) = x4.pow(y4);
+  }
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  bool all_pass = true;
+  for (Index i = 0; i < 4 * (n / 4); ++i) {
+    const Scalar expected = std::pow(x(i), y(i));
+    for (const ArrayX<Scalar>& result : actual) {
+      const Scalar tolerance = Scalar(1.5) * eps * (Scalar(1) + eps) * numext::abs(expected);
+      const bool success = numext::abs(result(i) - expected) <= tolerance;
+      all_pass &= success;
+      if (!success) {
+        std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << result(i) << " != " << expected
+                  << std::endl;
+      }
+    }
+  }
+  VERIFY(all_pass);
+}
+
 // pow(x, y) = 2^(y log2(x)) for x in [1/2, 2] and |y log2(x)| up to the exponent range, where y magnifies the error
-// of log2(x). Eigen and std::pow are each within a few ulps.
+// of log2(x).
 template <typename Scalar>
 void pow_magnified_log_test() {
-  const Scalar eps = NumTraits<Scalar>::epsilon();
   const Scalar max_log2 = Scalar(NumTraits<Scalar>::max_exponent() - 2);
   const Index n = 1000;
   ArrayX<Scalar> x(n), y(n);
@@ -523,19 +555,142 @@ void pow_magnified_log_test() {
     } while (x(i) == Scalar(1));
     y(i) = internal::random<Scalar>(-max_log2, max_log2) / numext::log2(x(i));
   }
-  const ArrayX<Scalar> actual = x.pow(y);
-  bool all_pass = true;
+  pow_accuracy_test(x, y);
+}
+
+// Subnormal bases, some beside normal ones in a packet, with powers that are normal.
+template <typename Scalar>
+void pow_subnormal_base_test() {
+  if (packet_path_flushes_subnormals<Scalar>()) return;
+  const Index n = 1000;
+  ArrayX<Scalar> x(n), y(n);
   for (Index i = 0; i < n; ++i) {
-    const Scalar expected = std::pow(x(i), y(i));
-    const bool success = numext::abs(actual(i) - expected) <= Scalar(4) * eps * numext::abs(expected);
-    all_pass &= success;
-    if (!success) {
-      std::cout << std::setprecision(17) << "pow(" << x(i) << "," << y(i) << ") = " << actual(i) << " != " << expected
-                << std::endl;
+    const Scalar scale = i % 5 == 0 ? Scalar(8) : (std::numeric_limits<Scalar>::min)();
+    x(i) = internal::random<Scalar>(Scalar(0.01), Scalar(0.99)) * scale;
+    y(i) = internal::random<Scalar>(Scalar(-0.8), Scalar(0.8));
+  }
+  pow_accuracy_test(x, y);
+}
+
+// In the first four cases 2^y rounds to an odd multiple of denorm_min. Rounding the significand to
+// double before scaling instead gives an even multiple, and so does dropping the error of the kernel's
+// first rounded sum in the fourth case. References computed with 192-bit MPFR.
+template <typename = void>
+void pow_subnormal_result_test() {
+  if (!internal::packet_traits<double>::HasPow || packet_path_flushes_subnormals<double>()) return;
+  const Index n = 2 * internal::packet_traits<double>::size;
+  const double tiny = std::numeric_limits<double>::denorm_min();
+  const double cases[][2] = {{-1022.0000000000034, 4503599627359849.0 * tiny},
+                             {-1022.029296875, 4413067155839763.0 * tiny},
+                             {-1022.1279296875, 4121441134003555.0 * tiny},
+                             {-1023.0119236409664, 2233265748775599.0 * tiny},
+                             {-1022, (std::numeric_limits<double>::min)()},
+                             {-1074, tiny},
+                             {-1075, 0}};
+  const ArrayXd x = ArrayXd::Constant(n, 2);
+  ArrayXd y = ArrayXd::Constant(n, 3), result(n);
+  for (const auto& c : cases) {
+    for (Index i = 0; i < n; ++i) {
+      y(i) = c[0];
+      result = x.pow(y);
+      for (Index j = 0; j < n; ++j) VERIFY_IS_EQUAL(result(j), j == i ? c[1] : 8.0);
+      y(i) = 3;
     }
   }
-  VERIFY(all_pass);
 }
+
+// Packets alone, since the coefficients outside packets take std::pow.
+template <typename Scalar>
+EIGEN_DONT_INLINE void packet_pow(const ArrayX<Scalar>& x, const ArrayX<Scalar>& y, ArrayX<Scalar>& result) {
+  using Packet = typename internal::packet_traits<Scalar>::type;
+  const internal::scalar_pow_op<Scalar, Scalar> pow_op;
+  for (Index i = 0; i < x.size(); i += internal::packet_traits<Scalar>::size) {
+    internal::pstoreu(&result(i), pow_op.packetOp(internal::ploadu<Packet>(&x(i)), internal::ploadu<Packet>(&y(i))));
+  }
+}
+
+// x^1 is x to the bit, also where arithmetic flushes subnormals or rounds in a directed mode.
+template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exponent_one_test() {
+  using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  const Index size = internal::packet_traits<Scalar>::size;
+  ArrayX<Scalar> x(64 * size), result(64 * size);
+  const ArrayX<Scalar> y = ArrayX<Scalar>::Ones(x.size());
+  const int max_exponent = std::numeric_limits<Scalar>::max_exponent;
+  // Positive bases, to stay out of the special cases: those already return x.
+  for (Index i = 0; i < x.size(); ++i) {
+    const int exponent = internal::random<int>(std::numeric_limits<Scalar>::min_exponent, max_exponent);
+    x(i) = std::ldexp(internal::random<Scalar>(Scalar(0.5), Scalar(1)), exponent);
+  }
+  x.head(size).setConstant((std::numeric_limits<Scalar>::max)());
+  x.segment(size, size).setConstant((std::numeric_limits<Scalar>::min)());
+  x.segment(2 * size, size).setConstant(std::numeric_limits<Scalar>::denorm_min());
+  const auto verify_unchanged = [&] {
+    for (Index i = 0; i < x.size(); ++i) {
+      VERIFY_IS_EQUAL(numext::bit_cast<Bits>(result(i)), numext::bit_cast<Bits>(x(i)));
+    }
+  };
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
+    packet_pow(x, y, result);
+    verify_unchanged();
+  });
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+  const int saved = std::fegetround();
+  for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    if (std::fesetround(mode) != 0) continue;
+    packet_pow(x, y, result);
+    std::fesetround(saved);
+    verify_unchanged();
+  }
+#endif
+}
+template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exponent_one_test() {}
+
+// A packet of equal coefficients pow(x, y) raises FE_OVERFLOW, and in float FE_UNDERFLOW, where the result does, and
+// nothing for infinite operands. The double kernel does not raise FE_UNDERFLOW.
+template <typename Scalar, std::enable_if_t<internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exceptions_test() {
+  using Packet = typename internal::packet_traits<Scalar>::type;
+  static constexpr int kSize = internal::packet_traits<Scalar>::size;
+  const auto raised = [](Scalar x, Scalar y, Scalar expected, int flags) {
+    Scalar in[static_cast<std::size_t>(2 * kSize)], out[static_cast<std::size_t>(kSize)];
+    std::fill_n(in, kSize, x);
+    std::fill_n(in + kSize, kSize, y);
+    const int result = fp_exceptions_raised_by_staged<2 * kSize, kSize>(flags, in, out, [](const Scalar* a, Scalar* b) {
+      const internal::scalar_pow_op<Scalar, Scalar> pow_op;
+      internal::pstoreu(b, pow_op.packetOp(internal::ploadu<Packet>(a), internal::ploadu<Packet>(a + kSize)));
+    });
+    for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL(out[i], expected);
+    return result;
+  };
+  if (raised(Scalar(1), Scalar(1), Scalar(1), FE_OVERFLOW) < 0) return;
+  const Scalar inf = NumTraits<Scalar>::infinity();
+  const Scalar highest = NumTraits<Scalar>::highest();
+  const Scalar decades = Scalar(std::numeric_limits<Scalar>::max_exponent10 + 2);
+  VERIFY(raised(Scalar(10), decades, inf, FE_OVERFLOW) != 0);
+  VERIFY(raised(Scalar(10), Scalar(8) * decades, inf, FE_OVERFLOW) != 0);
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, float>::value) {
+    VERIFY(raised(Scalar(10), Scalar(-2) * decades, Scalar(0), FE_UNDERFLOW) != 0);
+    VERIFY(raised(Scalar(10), Scalar(-8) * decades, Scalar(0), FE_UNDERFLOW) != 0);
+  }
+#ifdef EIGEN_VECTORIZE_RVV10
+  // pfloor converts to an integer type, which raises FE_INVALID out of its range.
+  constexpr int kInvalid = 0;
+#else
+  constexpr int kInvalid = FE_INVALID;
+#endif
+  constexpr int kFlags = FE_OVERFLOW | FE_UNDERFLOW | FE_DIVBYZERO | kInvalid;
+  VERIFY_IS_EQUAL(raised(inf, -inf, Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-inf, inf, inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-inf, Scalar(3), -inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(inf, Scalar(-2.5), Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(Scalar(-2), inf, inf, kFlags), 0);
+  VERIFY_IS_EQUAL(raised(Scalar(2), -inf, Scalar(0), kFlags), 0);
+  VERIFY_IS_EQUAL(raised(-highest, -highest, Scalar(0), FE_OVERFLOW | FE_DIVBYZERO | kInvalid), 0);
+}
+template <typename Scalar, std::enable_if_t<!internal::packet_traits<Scalar>::HasPow, int> = 0>
+void pow_exceptions_test() {}
 
 // pow(x, +-y) for x = +-(1 - eps/2), the |x| nearest 1, and y = 1.5 max_exponent ln(2) / eps: x^y = 2^(-0.75
 // max_exponent) and x^-y = 2^(0.75 max_exponent) are normal, although (1 + eps)^y overflows. Both the array and the
@@ -633,7 +788,15 @@ template <typename = void>
 void float_pow_test() {
   float_pow_test_impl<float, float>();
   float_pow_test_impl<double, double>();
+  pow_magnified_log_test<float>();
   pow_magnified_log_test<double>();
+  pow_subnormal_base_test<float>();
+  pow_subnormal_base_test<double>();
+  pow_subnormal_result_test<>();
+  pow_exponent_one_test<float>();
+  pow_exponent_one_test<double>();
+  pow_exceptions_test<float>();
+  pow_exceptions_test<double>();
   pow_near_one_huge_exponent_test<float>();
   pow_near_one_huge_exponent_test<double>();
 }
@@ -1066,7 +1229,7 @@ void array_real(const ArrayType& m) {
 
   // sin and cos must reduce large arguments accurately. A Cody-Waite reduction in Scalar loses every bit of the
   // reduced argument long before |x| reaches 2^digits.
-  if (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) {
     Array<Scalar, Dynamic, 1> x(2 * NumTraits<Scalar>::digits());
     for (Index i = 0; i < x.size(); ++i) x(i) = Scalar(std::ldexp(1.0 + 0.37 * double(i % 3), int(i)));
     const Array<Scalar, Dynamic, 1> s = x.sin(), c = x.cos();
@@ -1139,6 +1302,8 @@ void array_real(const ArrayType& m) {
   VERIFY_IS_APPROX(m3.cbrt(), cbrt(m3));
   VERIFY_IS_APPROX(m3.rsqrt(), Scalar(1) / sqrt(abs(m3)));
   VERIFY_IS_APPROX(rsqrt(m3), Scalar(1) / sqrt(abs(m3)));
+  VERIFY_IS_APPROX(m3.rcbrt(), Scalar(1) / cbrt(m3));
+  VERIFY_IS_APPROX(rcbrt(m3), Scalar(1) / cbrt(m3));
   VERIFY_IS_APPROX(m3.log(), log(m3));
   VERIFY_IS_APPROX(m3.log1p(), log1p(m3));
   VERIFY_IS_APPROX(m3.log10(), log10(m3));
@@ -1189,7 +1354,7 @@ void array_real(const ArrayType& m) {
 
   VERIFY_IS_APPROX(numext::abs2(numext::real(m1)) + numext::abs2(numext::imag(m1)), numext::abs2(m1));
   VERIFY_IS_APPROX(numext::abs2(Eigen::real(m1)) + numext::abs2(Eigen::imag(m1)), numext::abs2(m1));
-  if (!NumTraits<Scalar>::IsComplex) VERIFY_IS_APPROX(numext::real(m1), m1);
+  EIGEN_IF_CONSTEXPR (!NumTraits<Scalar>::IsComplex) VERIFY_IS_APPROX(numext::real(m1), m1);
 
   // shift argument of logarithm so that it is not zero
   Scalar smallNumber = NumTraits<Scalar>::dummy_precision();
@@ -1706,7 +1871,7 @@ void cast_underaligned_dst_test() {
   constexpr Index Size = 67;
   constexpr Index MaxOffset = 64 / Index(sizeof(DstType));
   EIGEN_ALIGN_TO_BOUNDARY(64) SrcType srcData[Size];
-  EIGEN_ALIGN_TO_BOUNDARY(64) DstType dstData[MaxOffset + Size];
+  EIGEN_ALIGN_TO_BOUNDARY(64) DstType dstData[static_cast<std::size_t>(MaxOffset + Size)];
   Map<Array<SrcType, Dynamic, 1>, MapAlignment> src(srcData, Size);
   for (Index k = 0; k < Size; ++k) src(k) = SrcType(int(k % 32));
   for (Index offset = 0; offset <= MaxOffset; offset += MapAlignment / Index(sizeof(DstType))) {
@@ -1758,7 +1923,7 @@ void int64_to_float_midpoint_cast_test() {
     }
   }
   const size_t count = values.size();
-  if (std::is_signed<T>::value) {
+  EIGEN_IF_CONSTEXPR (std::is_signed<T>::value) {
     for (size_t i = 0; i < count; ++i) values.push_back(T(-values[i]));
     values.push_back(NumTraits<T>::lowest());
   }
@@ -1873,7 +2038,7 @@ void modulus_test_impl() {
 
   // Agreement with the scalar operator, including negative dividends where the
   // sign of the result follows the dividend (C++11 onwards).
-  if (NumTraits<Scalar>::IsSigned) {
+  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsSigned) {
     Array<Scalar, 4, 1> neg(Scalar(-7), Scalar(-1), Scalar(7), Scalar(0));
     Array<Scalar, 4, 1> div(Scalar(3), Scalar(3), Scalar(-3), Scalar(3));
     for (Index i = 0; i < neg.size(); ++i) {
@@ -1891,6 +2056,7 @@ void modulus_test_impl() {
   }
 }
 
+template <int>
 void modulus_tests() {
   modulus_test_impl<int8_t>();
   modulus_test_impl<int16_t>();
@@ -1995,7 +2161,7 @@ EIGEN_DECLARE_TEST(array_cwise) {
     CALL_SUBTEST_37(ldexp_test<Eigen::bfloat16>());
     CALL_SUBTEST_36(log2_narrow_test<Eigen::half>());
     CALL_SUBTEST_37(log2_narrow_test<Eigen::bfloat16>());
-    CALL_SUBTEST_37(ldexp_custom_scalar_test());
+    CALL_SUBTEST_37(ldexp_custom_scalar_test<0>());
   }
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_23(typed_logicals_test(ArrayX<int>(internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
@@ -2013,7 +2179,7 @@ EIGEN_DECLARE_TEST(array_cwise) {
     CALL_SUBTEST_26(typed_logicals_test(ArrayX<std::complex<float>>(internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
     CALL_SUBTEST_27(typed_logicals_test(ArrayX<std::complex<double>>(internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
     CALL_SUBTEST_42(bool_logical_ops<>());
-    CALL_SUBTEST_43(modulus_tests());
+    CALL_SUBTEST_43(modulus_tests<0>());
     CALL_SUBTEST_43(absolute_difference_integer_test<int8_t>());
     CALL_SUBTEST_43(absolute_difference_integer_test<int16_t>());
     CALL_SUBTEST_43(absolute_difference_integer_test<int32_t>());

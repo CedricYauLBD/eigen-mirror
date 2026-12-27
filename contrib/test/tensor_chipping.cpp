@@ -451,7 +451,7 @@ template <typename Scalar, int Layout>
 void test_chip_packet_boundary_for_stride(Index inner_dim) {
   const Index chip_axis = (Layout == ColMajor) ? 1 : 2;
   DSizes<Index, 4> dims;
-  if (Layout == ColMajor) {
+  EIGEN_IF_CONSTEXPR (Layout == ColMajor) {
     dims = DSizes<Index, 4>(inner_dim, 3, 5, 7);
   } else {
     dims = DSizes<Index, 4>(7, 5, 3, inner_dim);
@@ -459,7 +459,7 @@ void test_chip_packet_boundary_for_stride(Index inner_dim) {
 
   Tensor<Scalar, 4, Layout> tensor(dims);
   for (Index i = 0; i < tensor.size(); ++i) {
-    tensor.data()[i] = static_cast<Scalar>((i % 29) - 14);
+    tensor.data()[i] = Eigen::internal::scalar_from_index<Scalar>((i % 29) - 14);
   }
 
   DefaultDevice device;
@@ -503,7 +503,7 @@ void test_chip_packet_boundary_for_stride(Index inner_dim) {
 
       for (Index idx = start_phase; idx + packet_size <= total_size; idx += packet_size) {
         for (int lane = 0; lane < packet_size; ++lane) {
-          unpacked[lane] = static_cast<Scalar>(((idx + lane) % 19) + 3);
+          unpacked[lane] = Eigen::internal::scalar_from_index<Scalar>(((idx + lane) % 19) + 3);
           ref_eval.coeffRef(idx + lane) = unpacked[lane];
         }
         auto pkt =
@@ -628,7 +628,7 @@ struct PartialPacketVisitor {
   template <typename EvalT>
   void raw(const EvalT& eval) const {
     verify_partial_packets_for_eval<EvalT, Packet>(eval);
-    if (!std::is_same<HalfPacket, Packet>::value) {
+    EIGEN_IF_CONSTEXPR (!std::is_same<HalfPacket, Packet>::value) {
       verify_partial_packets_for_eval<EvalT, HalfPacket>(eval);
     }
   }
@@ -703,7 +703,8 @@ void verify_subpackets_for_eval(const EvalT& eval) {
   const Index total_size = eval.dimensions().TotalSize();
   if (total_size < kSubSize) return;
 
-  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<SubPacket>::alignment) Scalar unpacked[kSubSize];
+  EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<SubPacket>::alignment)
+  Scalar unpacked[static_cast<std::size_t>(kSubSize)];
   for (Index idx = 0; idx + kSubSize <= total_size; ++idx) {
     SubPacket pkt = eval.template packet<Unaligned, SubPacket>(idx);
     internal::pstore<Scalar>(unpacked, pkt);
@@ -722,16 +723,16 @@ struct SubpacketVisitor {
   template <typename EvalT>
   void raw(const EvalT& eval) const {
     verify_subpackets_for_eval<EvalT, Packet>(eval);
-    if (!std::is_same<HalfPacket, Packet>::value) {
+    EIGEN_IF_CONSTEXPR (!std::is_same<HalfPacket, Packet>::value) {
       verify_subpackets_for_eval<EvalT, HalfPacket>(eval);
     }
-    if (!std::is_same<QuarterPacket, HalfPacket>::value) {
+    EIGEN_IF_CONSTEXPR (!std::is_same<QuarterPacket, HalfPacket>::value) {
       verify_subpackets_for_eval<EvalT, QuarterPacket>(eval);
     }
   }
   template <typename EvalT>
   void expr(const EvalT& eval) const {
-    if (!std::is_same<HalfPacket, Packet>::value) {
+    EIGEN_IF_CONSTEXPR (!std::is_same<HalfPacket, Packet>::value) {
       verify_subpackets_for_eval<EvalT, HalfPacket>(eval);
     }
   }

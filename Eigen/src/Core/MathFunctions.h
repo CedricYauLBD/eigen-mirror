@@ -250,6 +250,20 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE auto mul(const Lhs& a, const Rhs
   return mul_impl<Lhs, Rhs>::run(a, b);
 }
 
+// Narrow integers undergo integral promotion. Keep the compound assignment for
+// other scalars, including types that only implement operator+=.
+template <typename Acc, typename Lhs, typename Rhs>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<std::is_integral<Acc>::value && (sizeof(Acc) < sizeof(int))>
+accumulate_product(Acc& dst, const Lhs& lhs, const Rhs& rhs) {
+  dst = static_cast<Acc>(dst + internal::mul(lhs, rhs));
+}
+
+template <typename Acc, typename Lhs, typename Rhs>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<!std::is_integral<Acc>::value || (sizeof(Acc) >= sizeof(int))>
+accumulate_product(Acc& dst, const Lhs& lhs, const Rhs& rhs) {
+  dst += lhs * rhs;
+}
+
 // Before C++17, casting a proxy to its own type can require a deleted move constructor.
 // Forward it for immediate consumption instead. C++17 preserves the original prvalue.
 // Keep scalar results as prvalues so the return can elide the copy even in C++14.
@@ -1063,8 +1077,8 @@ template <typename Scalar, bool IsInteger>
 struct copysign_impl<Scalar, false, IsInteger, false> {
   EIGEN_DEVICE_FUNC static inline Scalar run(const Scalar& a, const Scalar& b) {
     EIGEN_IF_CONSTEXPR (IsInteger && !NumTraits<Scalar>::IsSigned) return a;
-    const Scalar abs_a = a < Scalar(0) ? -a : a;
-    return b < Scalar(0) ? -abs_a : abs_a;
+    const Scalar abs_a = a < Scalar(0) ? static_cast<Scalar>(-a) : a;
+    return b < Scalar(0) ? static_cast<Scalar>(-abs_a) : abs_a;
   }
 };
 
@@ -1183,14 +1197,14 @@ struct madd_impl {
 };
 
 // Whether fma on Scalar is an instruction rather than a libm routine. x87 extended and IBM double-double long double
-// have no fma instruction, nor does binary128 on most targets.
+// have no fma instruction, nor does binary128 on most targets. Every CUDA and HIP device has one for float and double.
 template <typename Scalar>
 struct has_fast_fma : std::false_type {};
-#if defined(EIGEN_VECTORIZE_FMA) || defined(FP_FAST_FMAF) || defined(__FP_FAST_FMAF)
+#if defined(EIGEN_VECTORIZE_FMA) || defined(FP_FAST_FMAF) || defined(__FP_FAST_FMAF) || defined(EIGEN_GPU_COMPILE_PHASE)
 template <>
 struct has_fast_fma<float> : std::true_type {};
 #endif
-#if defined(EIGEN_VECTORIZE_FMA) || defined(FP_FAST_FMA) || defined(__FP_FAST_FMA)
+#if defined(EIGEN_VECTORIZE_FMA) || defined(FP_FAST_FMA) || defined(__FP_FAST_FMA) || defined(EIGEN_GPU_COMPILE_PHASE)
 template <>
 struct has_fast_fma<double> : std::true_type {};
 #endif
@@ -1813,6 +1827,20 @@ template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T rsqrt(const T& x) {
   return internal::rsqrt_impl<T>::run(x);
 }
+
+// C4804: unsafe use of type 'bool' in operation. Unavoidable when instantiated with T=bool.
+#if EIGEN_COMP_MSVC
+#pragma warning(push)
+#pragma warning(disable : 4804)
+#endif
+/** \returns the reciprocal cube root of \a x. **/
+template <typename T>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T rcbrt(const T& x) {
+  return T(1) / numext::cbrt(x);
+}
+#if EIGEN_COMP_MSVC
+#pragma warning(pop)
+#endif
 
 template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE T log(const T& x) {

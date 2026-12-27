@@ -81,6 +81,22 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar scalar_from_index(IndexTy
   return Scalar(static_cast<Arg>(value));
 }
 
+// A sum or product of several Scalar terms is computed in type and rounded to Scalar once. A specialization promises
+// that every Scalar, and every product of two, is exact in type, barring overflow and underflow: 2 * 11 bits for half
+// and 2 * 8 bits for bfloat16 fit in the 24 bits of float.
+template <typename Scalar>
+struct scalar_accumulator {
+  using type = Scalar;
+};
+template <>
+struct scalar_accumulator<half> {
+  using type = float;
+};
+template <>
+struct scalar_accumulator<bfloat16> {
+  using type = float;
+};
+
 // true if both types are not valid index types
 template <typename RowIndices, typename ColIndices>
 struct valid_indexed_view_overload : bool_constant<!(internal::is_valid_index_type<RowIndices>::value &&
@@ -981,8 +997,8 @@ struct block_xpr_helper {
     return xpr;
   }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE const BaseType& base(const XprType& xpr) { return xpr; }
-  static constexpr EIGEN_ALWAYS_INLINE Index row(const XprType& /*xpr*/, Index r) { return r; }
-  static constexpr EIGEN_ALWAYS_INLINE Index col(const XprType& /*xpr*/, Index c) { return c; }
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index row(const XprType& /*xpr*/, Index r) { return r; }
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index col(const XprType& /*xpr*/, Index c) { return c; }
 };
 
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
@@ -1006,10 +1022,10 @@ struct block_xpr_helper<Block<XprType, BlockRows, BlockCols, InnerPanel>> {
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE const BaseType& base(const BlockXprType& xpr) {
     return NestedXprHelper::base(xpr.nestedExpression());
   }
-  static constexpr EIGEN_ALWAYS_INLINE Index row(const BlockXprType& xpr, Index r) {
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index row(const BlockXprType& xpr, Index r) {
     return xpr.startRow() + NestedXprHelper::row(xpr.nestedExpression(), r);
   }
-  static constexpr EIGEN_ALWAYS_INLINE Index col(const BlockXprType& xpr, Index c) {
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index col(const BlockXprType& xpr, Index c) {
     return xpr.startCol() + NestedXprHelper::col(xpr.nestedExpression(), c);
   }
 };

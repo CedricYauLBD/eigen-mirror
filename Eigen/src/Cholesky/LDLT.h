@@ -118,12 +118,13 @@ class LDLT : public SolverBase<LDLT<MatrixType_, UpLo_> > {
       : m_matrix(size, size),
         m_l1_norm(0),
         m_transpositions(size),
-        m_temporary(size),
         // The shape compute() gives the panel workspace, so that it does not reallocate it for this size.
         m_workspace(size, internal::ldlt_blocksize<MatrixType>(size)),
         m_sign(internal::ZeroSign),
         m_isInitialized(false),
-        m_info(InvalidInput) {}
+        m_info(InvalidInput) {
+    m_temporary.resize(size);
+  }
 
   /** \brief Constructor with decomposition
    *
@@ -136,7 +137,6 @@ class LDLT : public SolverBase<LDLT<MatrixType_, UpLo_> > {
       : m_matrix(matrix.rows(), matrix.cols()),
         m_l1_norm(0),
         m_transpositions(matrix.rows()),
-        m_temporary(matrix.rows()),
         m_sign(internal::ZeroSign),
         m_isInitialized(false),
         m_info(InvalidInput) {
@@ -155,7 +155,6 @@ class LDLT : public SolverBase<LDLT<MatrixType_, UpLo_> > {
       : m_matrix(matrix.derived()),
         m_l1_norm(0),
         m_transpositions(matrix.rows()),
-        m_temporary(matrix.rows()),
         m_sign(internal::ZeroSign),
         m_isInitialized(false),
         m_info(InvalidInput) {
@@ -376,7 +375,9 @@ namespace internal {
  * Can be overridden (mainly for testing the panel logic at small sizes) by defining EIGEN_LDLT_BLOCKSIZE. */
 template <typename MatrixType>
 inline Index ldlt_blocksize(Index size) {
-  if (int(MatrixType::MaxRowsAtCompileTime) != Dynamic || int(MatrixType::MaxColsAtCompileTime) != Dynamic) return 0;
+  EIGEN_IF_CONSTEXPR (int(MatrixType::MaxRowsAtCompileTime) != Dynamic ||
+                      int(MatrixType::MaxColsAtCompileTime) != Dynamic)
+    return 0;
 #ifdef EIGEN_LDLT_BLOCKSIZE
   const Index nb = Index(EIGEN_LDLT_BLOCKSIZE);
 #else
@@ -791,7 +792,7 @@ void LDLT<MatrixType_, UpLo_>::_solve_impl_transposed(const RhsType& rhs, DstTyp
   // / NumTraits<RealScalar>::highest()); However, LDLT is not rank revealing, and so adjusting the tolerance wrt to the
   // highest diagonal element is not well justified and leads to numerical issues in some cases. Moreover, Lapack's
   // xSYTRS routines use 0 for the tolerance. Using numeric_limits::min() gives us more robustness to denormals.
-  RealScalar tolerance = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar tolerance = internal::min_or_zero<RealScalar>();
   for (Index i = 0; i < vecD.size(); ++i) {
     const RealScalar d = vecD(i);
     if ((numext::isnan)(d) || numext::abs(d) > tolerance)
@@ -856,9 +857,8 @@ MatrixType LDLT<MatrixType, UpLo_>::reconstructedMatrix() const {
  * \sa MatrixBase::ldlt()
  */
 template <typename MatrixType, unsigned int UpLo>
-inline LDLT<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, UpLo> SelfAdjointView<MatrixType, UpLo>::ldlt()
-    const {
-  return LDLT<PlainObject, UpLo>(m_matrix);
+inline auto SelfAdjointView<MatrixType, UpLo>::ldlt() const -> LDLT<PlainObject, CholeskyUpLo> {
+  return LDLT<PlainObject, CholeskyUpLo>(m_matrix);
 }
 
 /** \cholesky_module

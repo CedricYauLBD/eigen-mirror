@@ -103,7 +103,7 @@ struct sparse_reserve_op {
   template <typename IndexType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE StorageIndex operator()(IndexType i) const {
     if ((i >= m_begin) && (i < m_end))
-      return m_val + ((i - m_begin) < m_remainder ? 1 : 0);
+      return static_cast<StorageIndex>(m_val + ((i - m_begin) < m_remainder ? 1 : 0));
     else
       return 0;
   }
@@ -497,9 +497,10 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
         m_innerNonZeros[j] = innerNNZ;
       }
       if (m_outerSize > 0)
-        m_outerIndex[m_outerSize] = m_outerIndex[m_outerSize - 1] + m_innerNonZeros[m_outerSize - 1] +
-                                    internal::convert_index<StorageIndex>(
-                                        reserveSizes[internal::index_position(reserveSizes, m_outerSize - 1)]);
+        m_outerIndex[m_outerSize] = internal::convert_index<StorageIndex>(
+            m_outerIndex[m_outerSize - 1] + m_innerNonZeros[m_outerSize - 1] +
+            internal::convert_index<StorageIndex>(
+                reserveSizes[internal::index_position(reserveSizes, m_outerSize - 1)]));
 
       m_data.resize(internal::convert_index<Index>(m_outerIndex[m_outerSize]));
     } else {
@@ -976,7 +977,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
         (std::is_same<Scalar, typename OtherDerived::Scalar>::value),
         YOU_MIXED_DIFFERENT_NUMERIC_TYPES__YOU_NEED_TO_USE_THE_CAST_METHOD_OF_MATRIXBASE_TO_CAST_NUMERIC_TYPES_EXPLICITLY)
     const bool needToTranspose = (Flags & RowMajorBit) != (internal::evaluator<OtherDerived>::Flags & RowMajorBit);
-    if (needToTranspose)
+    EIGEN_IF_CONSTEXPR (needToTranspose)
       *this = other.derived();
     else {
 #ifdef EIGEN_SPARSE_CREATE_TEMPORARY_PLUGIN
@@ -1037,6 +1038,14 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
   /** \brief Copy constructor with in-place evaluation */
   template <typename OtherDerived>
   explicit SparseMatrix(const DiagonalBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
+    *this = other.derived();
+  }
+
+  /** \brief Constructs the sparse matrix with the \c n stored coefficients of the permutation or scaled permutation
+   * matrix \a other */
+  template <typename OtherDerived,
+            std::enable_if_t<internal::is_sparse_assignable_structured<OtherDerived>::value, int> = 0>
+  explicit SparseMatrix(const EigenBase<OtherDerived>& other) : SparseMatrix(EmptyStorageTag()) {
     *this = other.derived();
   }
 
@@ -1374,7 +1383,7 @@ class SparseMatrix : public SparseCompressedBase<SparseMatrix<Scalar_, Options_,
             copyEnd = end;
           }
 
-          m_outerIndex[j + 1] += shift;
+          m_outerIndex[j + 1] = internal::convert_index<StorageIndex>(m_outerIndex[j + 1] + shift);
 
           if (doInsertion) {
             // if there is capacity, shift into the inactive nonzeros
@@ -2057,7 +2066,7 @@ SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(const SparseMatrixBase<
 #endif
 
   const bool needToTranspose = (Flags & RowMajorBit) != (internal::evaluator<OtherDerived>::Flags & RowMajorBit);
-  if (needToTranspose) {
+  EIGEN_IF_CONSTEXPR (needToTranspose) {
 #ifdef EIGEN_SPARSE_TRANSPOSED_COPY_PLUGIN
     EIGEN_SPARSE_TRANSPOSED_COPY_PLUGIN
 #endif
