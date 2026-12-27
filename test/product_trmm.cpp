@@ -353,14 +353,14 @@ void trmm_strided_vectors() {
   const Scalar s = internal::random<Scalar>();
   const Dense b = Dense::Random(n, k), a = Dense::Random(k, n);
 
-  // Vector triangle.
+  // Vector triangle. For k = 1 the first and the last product can be one inner product that cancels.
   const Dense rowTri = plainRow.template triangularView<Mode>().toDenseMatrix();
   const Dense colTri = plainCol.template triangularView<Mode>().toDenseMatrix();
-  VERIFY_IS_APPROX(Dense(row.template triangularView<Mode>() * b), Dense(rowTri.lazyProduct(b)));
+  VERIFY(verifyProduct(Dense(row.template triangularView<Mode>() * b), rowTri.lazyProduct(b), rowTri, b));
   VERIFY_IS_APPROX(Dense(a.leftCols(1) * row.template triangularView<Mode>()),
                    Dense(a.leftCols(1).lazyProduct(rowTri)));
   VERIFY_IS_APPROX(Dense(col.template triangularView<Mode>() * b.topRows(1)), Dense(colTri.lazyProduct(b.topRows(1))));
-  VERIFY_IS_APPROX(Dense(a * col.template triangularView<Mode>()), Dense(a.lazyProduct(colTri)));
+  VERIFY(verifyProduct(Dense(a * col.template triangularView<Mode>()), a.lazyProduct(colTri), a, colTri));
   Dense res = Dense::Random(n, k);
   const Dense ref = res + s * colTri.lazyProduct(b.topRows(1)).eval();
   res.noalias() += s * (col.template triangularView<Mode>() * b.topRows(1));

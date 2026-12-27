@@ -128,13 +128,14 @@ void trmv_strided_triangle(const Vector& v) {
   const RowVectorX<Scalar> y = RowVectorX<Scalar>::Random(v.rows());
   const Scalar s = internal::random<Scalar>();
 
-  VERIFY_IS_APPROX(VectorX<Scalar>(v.template triangularView<Mode>() * x), VectorX<Scalar>(tri.lazyProduct(x)));
-  VERIFY_IS_APPROX(RowVectorX<Scalar>(y * v.template triangularView<Mode>()), RowVectorX<Scalar>(y.lazyProduct(tri)));
+  // The result can be a single inner product that cancels, so the error is not relative to it.
+  VERIFY(verifyProduct(VectorX<Scalar>(v.template triangularView<Mode>() * x), tri.lazyProduct(x), tri, x));
+  VERIFY(verifyProduct(RowVectorX<Scalar>(y * v.template triangularView<Mode>()), y.lazyProduct(tri), y, tri));
 
   VectorX<Scalar> res = VectorX<Scalar>::Random(v.rows());
-  const VectorX<Scalar> ref = res - s * tri.lazyProduct(x);
+  const VectorX<Scalar> initial = res, ref = res - s * tri.lazyProduct(x);
   res.noalias() -= s * (v.template triangularView<Mode>() * x);
-  VERIFY_IS_APPROX(res, ref);
+  VERIFY(verifyProductUpdate(res, ref, -s, tri, x, initial));
 }
 
 template <typename Vector>
