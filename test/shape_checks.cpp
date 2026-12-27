@@ -83,7 +83,7 @@ void rank_update_of_1x1_by_row_vector() {
   VERIFY_RAISES_ASSERT(updated.template selfadjointView<Lower>().rankUpdate(u.transpose()));
 }
 
-// The kernel multiplies u by alpha before conj(u): |u|^2 alone overflows or underflows here.
+// |u|^2 alone overflows or underflows here, and so does the square of the scalar factor 1 / value.
 template <typename Scalar, int Size>
 void rank_update_of_1x1_by_extreme_coefficient() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -91,8 +91,18 @@ void rank_update_of_1x1_by_extreme_coefficient() {
   for (RealScalar value : {large, RealScalar(1) / large}) {
     const Matrix<Scalar, 1, Size> u = Matrix<Scalar, 1, Size>::Constant(1, 1, Scalar(value));
     Matrix<Scalar, Size, Size> updated = Matrix<Scalar, Size, Size>::Zero(1, 1);
-    updated.template selfadjointView<Lower>().rankUpdate(u, Scalar(RealScalar(1) / value));
+    const Scalar inverse(RealScalar(1) / value);
+    updated.template selfadjointView<Lower>().rankUpdate(u, inverse);
     VERIFY_IS_EQUAL(updated(0, 0), Scalar(value));
+    updated.setZero();
+    updated.template selfadjointView<Lower>().rankUpdate(u.transpose(), inverse);
+    VERIFY_IS_EQUAL(updated(0, 0), Scalar(value));
+    updated.setZero();
+    updated.template selfadjointView<Upper>().rankUpdate(inverse * u);
+    VERIFY_IS_EQUAL(updated(0, 0), Scalar(1));
+    updated.setZero();
+    updated.template selfadjointView<Upper>().rankUpdate(inverse * u.transpose());
+    VERIFY_IS_EQUAL(updated(0, 0), Scalar(1));
   }
 }
 
