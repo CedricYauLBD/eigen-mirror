@@ -328,6 +328,44 @@ void gemv_complex_by_real_notemporary(std::true_type, Index large, Index small) 
     VERIFY_IS_APPROX(strided_c.realView().matrix(), expected_rv_strided);
     for (Index i = 0; i < c_len; ++i) VERIFY_IS_EQUAL(rv_stor(2 * i + 1), sentinel);
 
+    // Small non-direct RealView stays on the stack when alloca is available within EIGEN_STACK_ALLOCATION_LIMIT.
+    const Index small_c_len = small / 2;
+    RealColMat Ar_small_cm = RealColMat::Random(small, small);
+    RealRowMat Ar_small_rm = Ar_small_cm;
+    RealVec expected_rv_small = Ar_small_cm.lazyProduct(xr_buf);
+    Vec rv_small_stor = Vec::Constant(small_c_len * 2, sentinel);
+    DynVecMap strided_c_small(rv_small_stor.data(), small_c_len, InnerStride<Dynamic>(2));
+    bool small_rv_on_stack = false;
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
+    small_rv_on_stack = std::size_t(small) * sizeof(RealScalar) <= std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+#endif
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(false);
+    strided_c_small.realView().noalias() = Ar_small_cm * xr;
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(strided_c_small.realView().matrix(), expected_rv_small);
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(false);
+    strided_c_small.realView().noalias() += Ar_small_cm * xr;
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(strided_c_small.realView().matrix(), RealScalar(2) * expected_rv_small);
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(false);
+    strided_c_small.realView().noalias() = Ar_small_rm * xr;
+    if (small_rv_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(strided_c_small.realView().matrix(), expected_rv_small);
+    for (Index i = 0; i < small_c_len; ++i) VERIFY_IS_EQUAL(rv_small_stor(2 * i + 1), sentinel);
+
+    // A fixed-size strided RealView avoids heap allocation, reports zero dynamic temporaries, and leaves skipped
+    // entries untouched; nomalloc verifies the static destination buffer itself with stack allocation disabled.
+    RealColMat Ar_8 = RealColMat::Random(8, 8);
+    RealVec xr_8 = RealVec::Random(8);
+    RealVec expected_8 = Ar_8.lazyProduct(xr_8);
+    Matrix<Scalar, 8, 1> rv_fixed_stor = Matrix<Scalar, 8, 1>::Constant(sentinel);
+    Map<Matrix<Scalar, 4, 1>, 0, InnerStride<Dynamic>> strided_c_fixed(rv_fixed_stor.data(), InnerStride<Dynamic>(2));
+    internal::set_is_malloc_allowed(false);
+    VERIFY_EVALUATION_COUNT((strided_c_fixed.realView().noalias() = Ar_8 * xr_8), 0);
+    internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(strided_c_fixed.realView().matrix(), expected_8);
+    for (Index i = 0; i < 4; ++i) VERIFY_IS_EQUAL(rv_fixed_stor(2 * i + 1), sentinel);
+
     // Empty RowMajor GEMV with strided CwiseUnaryView RHS must return early without calling data().
     RealRowMat A_empty_cols(16, 0);
     RealRowMat A_empty_rows(0, small);
@@ -450,6 +488,48 @@ void gemv_dynamic_unit_stride_notemporary() {
     VERIFY_IS_APPROX(dst_idx_buf.reverse(), expected_rm_tall);
     VERIFY_EVALUATION_COUNT((dst_idx_buf(idx).noalias() += A_rm_tall * rhs), 1);
     VERIFY_IS_APPROX(dst_idx_buf.reverse(), Scalar(2) * expected_rm_tall);
+
+    // Empty products into non-direct destinations avoid allocating a scratch buffer.
+    dst_rev_buf.setConstant(sentinel);
+    Vec dst_empty(0);
+    internal::set_is_malloc_allowed(false);
+    VERIFY_EVALUATION_COUNT((dst_rev_buf.reverse().noalias() = A.leftCols(0) * rhs.head(0)), 0);
+    VERIFY_EVALUATION_COUNT((dst_empty.reverse().noalias() = A.topRows(0) * rhs), 0);
+    internal::set_is_malloc_allowed(true);
+    VERIFY_IS_CWISE_EQUAL(dst_rev_buf, Vec::Zero(large));
+
+    // Small non-direct destinations avoid heap allocation when alloca fits within EIGEN_STACK_ALLOCATION_LIMIT.
+    ColMat A_small_cm = ColMat::Random(small, small);
+    RowMat A_small_rm = A_small_cm;
+    Vec expected_small = A_small_cm.lazyProduct(rhs_buf.head(small));
+    RowVec expected_row_small = rhs_buf.head(small).transpose().lazyProduct(A_small_cm);
+    Vec dst_rev_small = Vec::Constant(small, sentinel);
+    Vec dst_idx_small = Vec::Constant(small, sentinel);
+    RowVec dst_row_rev_small = RowVec::Constant(small, sentinel);
+    const std::vector<Index> idx_small = {0, 2, 0, 1, 2, 2, 0, 1};
+    bool small_on_stack = false;
+#if defined(EIGEN_ALLOCA) && !defined(EIGEN_NO_ALLOCA)
+    small_on_stack = std::size_t(small) * sizeof(Scalar) <= std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+#endif
+    if (small_on_stack) internal::set_is_malloc_allowed(false);
+    dst_rev_small.reverse().noalias() = A_small_cm * rhs;
+    if (small_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(dst_rev_small.reverse(), expected_small);
+    if (small_on_stack) internal::set_is_malloc_allowed(false);
+    dst_rev_small.reverse().noalias() += A_small_cm * rhs;
+    if (small_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(dst_rev_small.reverse(), Scalar(2) * expected_small);
+    if (small_on_stack) internal::set_is_malloc_allowed(false);
+    dst_rev_small.reverse().noalias() = A_small_rm * rhs;
+    dst_idx_small(idx_small).noalias() = A_small_cm * rhs;
+    dst_row_rev_small.reverse().noalias() = rhs.transpose() * A_small_cm;
+    if (small_on_stack) internal::set_is_malloc_allowed(true);
+    VERIFY_IS_APPROX(dst_rev_small.reverse(), expected_small);
+    VERIFY_IS_APPROX(dst_row_rev_small.reverse(), expected_row_small);
+    Vec expected_idx_small(3);
+    expected_idx_small << expected_small(6), expected_small(7), expected_small(5);
+    VERIFY_IS_APPROX(dst_idx_small.head(3), expected_idx_small);
+    for (Index i = 3; i < small; ++i) VERIFY_IS_EQUAL(dst_idx_small(i), sentinel);
 
     // 2D RowMajor cols == 1 destination (Bug 1166): unit outer stride is direct, stride 2 or block buffers.
     ColMat A_col1 = ColMat::Random(large, 1);

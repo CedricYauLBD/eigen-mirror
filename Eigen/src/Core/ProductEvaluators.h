@@ -592,10 +592,24 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, GemvProduct>
   }
 
   // Zeroing dst and adding the product would sum the contributions to a repeated index, where an assignment keeps the
-  // last one.
+  // last one. Never inlined: a stack buffer lives until the enclosing function returns.
   template <typename Dest>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, std::true_type) {
-    const typename Product<Lhs, Rhs>::PlainObject product = lhs * rhs;
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, std::true_type) {
+    if (dst.size() == 0) return;
+    if (lhs.cols() == 0) {
+      dst.setZero();
+      return;
+    }
+    using Plain = typename Product<Lhs, Rhs>::PlainObject;
+    constexpr int Size = min_size_prefer_fixed(int(Plain::SizeAtCompileTime),
+                                               OnRight ? int(Dest::RowsAtCompileTime) : int(Dest::ColsAtCompileTime));
+    constexpr int MaxSize = min_size_prefer_fixed(
+        int(Plain::MaxSizeAtCompileTime), OnRight ? int(Dest::MaxRowsAtCompileTime) : int(Dest::MaxColsAtCompileTime));
+    gemv_static_vector_if<Scalar, Size, MaxSize, true> static_product;
+    ei_declare_aligned_stack_constructed_variable(Scalar, buffer, dst.size(), static_product.data());
+    gemv_construct_mapped_destination(dst, buffer).setZero();
+    Map<Plain> product(buffer, dst.rows(), dst.cols());
+    scaleAndAddTo(product, lhs, rhs, Scalar(1));
     call_assignment_no_alias(dst, product);
   }
 
