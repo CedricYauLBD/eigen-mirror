@@ -198,6 +198,13 @@ static void BM_ContractionTyped(benchmark::State& state) {
   ->Args({64, 64, 64, 0})->Args({256, 256, 256, 0})->Args({256, 256, 256, 4}) \
   ->Args({2, 10, 30000, 4})
 
+// Matrix-vector products: long outputs, the last just large enough for two threads, and single rows that are narrow
+// enough for sharding by the inner dimension.
+#define GEMV_SIZES \
+  ->ArgsProduct({{2048}, {1}, {512}, {1, 4, 8, 16, 32}})->ArgsProduct({{16384}, {1}, {1024}, {1, 4, 8, 16, 32}}) \
+  ->ArgsProduct({{1}, {2048}, {4096}, {1, 4, 8, 16, 32}})->Args({1024, 1, 400, 4}) \
+  ->ArgsProduct({{1}, {8, 32, 64}, {65536}, {1, 8, 16, 32}})->ArgsProduct({{1}, {32}, {16384}, {8, 32}})
+
 #define BATCH_SIZES \
   ->Args({1, 64, 64, 64})->Args({1, 256, 256, 256}) \
   ->Args({8, 64, 64, 64})->Args({8, 256, 256, 256}) \
@@ -210,6 +217,8 @@ BENCHMARK(BM_Contraction_ThreadPool) CONTRACTION_THREADPOOL_SIZES->UseRealTime()
 BENCHMARK(BM_BatchContraction) BATCH_SIZES;
 BENCHMARK_TEMPLATE(BM_ContractionTyped, float, ColMajor) TYPED_SIZES->UseRealTime();
 BENCHMARK_TEMPLATE(BM_ContractionTyped, float, RowMajor) TYPED_SIZES->UseRealTime();
+BENCHMARK_TEMPLATE(BM_ContractionTyped, float, ColMajor) GEMV_SIZES->UseRealTime();
+BENCHMARK_TEMPLATE(BM_ContractionTyped, float, RowMajor) GEMV_SIZES->UseRealTime();
 BENCHMARK_TEMPLATE(BM_ContractionTyped, AutoDiffScalar<VectorXf>, ColMajor) TYPED_SIZES->UseRealTime();
 BENCHMARK_TEMPLATE(BM_ContractionTyped, AutoDiffScalar<VectorXf>, RowMajor) TYPED_SIZES->UseRealTime();
 
@@ -275,62 +284,3 @@ static void BM_ContractionGemvConst(benchmark::State& state) {
 
 BENCHMARK_TEMPLATE(BM_ContractionGemvConst, ColMajor) GEMV_CONST_SIZES;
 BENCHMARK_TEMPLATE(BM_ContractionGemvConst, RowMajor) GEMV_CONST_SIZES;
-
-// --- ThreadPoolDevice GEMV contractions (M == 1 or N == 1) ---
-template <int Layout>
-static void BM_ContractionGemv_ThreadPool(benchmark::State& state) {
-  const int M = state.range(0);
-  const int N = state.range(1);
-  const int K = state.range(2);
-  const int threads = state.range(3);
-
-  Tensor<Scalar, 2, Layout> A(M, K);
-  Tensor<Scalar, 2, Layout> B(K, N);
-  Tensor<Scalar, 2, Layout> C(M, N);
-  A.setRandom();
-  B.setRandom();
-
-  ThreadPool tp(threads);
-  ThreadPoolDevice dev(&tp, threads);
-
-  using ContractDims = typename Tensor<Scalar, 2, Layout>::DimensionPair;
-  Eigen::array<ContractDims, 1> contract_dims = {ContractDims(1, 0)};
-
-  using RefScalar = std::conditional_t<NumTraits<Scalar>::IsComplex, std::complex<double>, double>;
-  C.device(dev) = A.contract(B, contract_dims);
-  for (int i = 0; i < M; ++i) {
-    for (int j = 0; j < N; ++j) {
-      RefScalar expected(0.0);
-      double magnitude = 0.0;
-      for (int k = 0; k < K; ++k) {
-        const RefScalar term = static_cast<RefScalar>(A(i, k)) * static_cast<RefScalar>(B(k, j));
-        expected += term;
-        magnitude += numext::abs(term);
-      }
-      const double bound = 8.0 * (K + 1) * static_cast<double>(NumTraits<Scalar>::epsilon()) * magnitude;
-      if (!(numext::abs(static_cast<RefScalar>(C(i, j)) - expected) <= bound)) {
-        state.SkipWithError("ThreadPool GEMV contraction differs from reference");
-        return;
-      }
-    }
-  }
-
-  for (auto _ : state) {
-    C.device(dev) = A.contract(B, contract_dims);
-    benchmark::DoNotOptimize(C.data());
-    benchmark::ClobberMemory();
-  }
-  state.counters["GFLOPS"] =
-      benchmark::Counter(2.0 * M * N * K, benchmark::Counter::kIsIterationInvariantRate, benchmark::Counter::kIs1000);
-  state.counters["threads"] = threads;
-}
-
-// clang-format off
-#define GEMV_TP_SIZES \
-  ->Args({2048, 1, 512, 1})->Args({2048, 1, 512, 4})->Args({2048, 1, 512, 8}) \
-  ->Args({1024, 1, 1024, 1})->Args({1024, 1, 1024, 4})->Args({1024, 1, 1024, 8}) \
-  ->Args({1, 2048, 512, 1})->Args({1, 2048, 512, 4})->Args({1, 2048, 512, 8})
-// clang-format on
-
-BENCHMARK_TEMPLATE(BM_ContractionGemv_ThreadPool, ColMajor) GEMV_TP_SIZES->UseRealTime();
-BENCHMARK_TEMPLATE(BM_ContractionGemv_ThreadPool, RowMajor) GEMV_TP_SIZES->UseRealTime();

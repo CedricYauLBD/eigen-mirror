@@ -166,12 +166,12 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
           },
           this->m_lhs_inner_dim_contiguous, this->m_rhs_inner_dim_contiguous, this->m_rhs_inner_dim_reordered);
       if (handled) return;
-    }
 
-    static constexpr bool kCanUseParallelGemv =
-        IsEvalInSyncMode && std::is_same<LhsScalar, Scalar>::value && std::is_same<RhsScalar, Scalar>::value;
-    if ((n == 1 || m == 1) && tryEvalParallelGemv(internal::bool_constant<kCanUseParallelGemv>{}, m, n, k, buffer)) {
-      return;
+#if !defined(EIGEN_USE_BLAS) && !defined(EIGEN_VECTORIZE_SME)
+      // A BLAS can run threads of its own, and cores share SME units. The size check saves small products the cost
+      // model.
+      if ((m == 1 || n == 1) && m * n * k >= (1 << 14) && evalParallelGemv(buffer)) return;
+#endif
     }
 
     // Compute a set of algorithm parameters:
@@ -348,113 +348,58 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
         this->m_lhs_inner_dim_contiguous, this->m_rhs_inner_dim_contiguous, this->m_rhs_inner_dim_reordered);
   }
 
-  // Tag-dispatched so C++14 skips instantiating Scalar* pointer conversions for mismatched-scalar contractions.
-  bool tryEvalParallelGemv(internal::bool_constant<false>, Index, Index, Index, Scalar*) const { return false; }
-
-  static constexpr Index gemvChunkAlign(bool col_major) {
-    constexpr Index kCacheLineElems = static_cast<Index>((64 + sizeof(Scalar) - 1) / sizeof(Scalar));
-    constexpr Index kColAlign =
-        numext::maxi<Index>(static_cast<Index>(internal::packet_traits<Scalar>::size) * 8, kCacheLineElems);
-    constexpr Index kRowAlign = numext::maxi<Index>(static_cast<Index>(8), kCacheLineElems);
-    return col_major ? kColAlign : kRowAlign;
-  }
-
-  bool tryEvalParallelGemv(internal::bool_constant<true>, Index m, Index n, Index k, Scalar* buffer) const {
-    if (this->m_device.numThreads() <= 1) return false;
-    const bool matrix_is_right = (m == 1);
-    const Index rows = matrix_is_right ? n : m;
+  // Evaluates a matrix-vector contraction in parallel chunks of output rows. Returns false, without touching the
+  // output, if an operand has no direct view or the split does not pay.
+  bool evalParallelGemv(Scalar* buffer) const {
+    static constexpr bool types_match =
+        std::is_same<LhsScalar, Scalar>::value && std::is_same<RhsScalar, Scalar>::value;
+    const Index m = this->m_i_size;
+    const Index n = this->m_j_size;
+    const Index k = this->m_k_size;
+    const bool matrix_is_right = m == 1;
     const bool col_major = matrix_is_right ? this->m_rhs_contracted_dims_trailing : this->m_lhs_inner_dim_contiguous;
-    const Index chunk_align = gemvChunkAlign(col_major);
-    if (rows < 2 * chunk_align) return false;
     const bool row_major = matrix_is_right ? this->m_rhs_inner_dim_contiguous : this->m_lhs_contracted_dims_leading;
-    if ((!col_major && !row_major) || (!matrix_is_right && this->m_rhs_inner_dim_reordered)) return false;
-
-    const Scalar* lhs_data = this->m_leftImpl.data();
-    const Scalar* rhs_data = this->m_rightImpl.data();
-    if (lhs_data == nullptr || rhs_data == nullptr) return false;
+    // Chunks consist of blocks of the rows that the kernel processes together.
+    const Index rows = matrix_is_right ? n : m;
+    const Index block_rows = col_major ? 8 * internal::packet_traits<Scalar>::size : 4;
+    const Index num_blocks = rows / block_rows;
+    // The vector is read with unit stride, which needs the RHS contracted dims in LHS order.
+    if (!types_match || num_blocks < 2 || !(col_major || row_major) || this->m_rhs_inner_dim_reordered ||
+        this->m_leftImpl.data() == nullptr || this->m_rightImpl.data() == nullptr) {
+      return false;
+    }
 
     const TensorOpCost cost = contractionCost(m, n, m, n, k, /*shard_by_col=*/matrix_is_right, /*prepacked=*/false);
     const int num_threads =
         TensorCostModel<ThreadPoolDevice>::numThreads(static_cast<double>(rows), cost, this->m_device.numThreads());
-    if (num_threads <= 1) return false;
-    // evalParallelGemv() blocks until the pool has run its chunks. If every worker of the pool blocked there, no thread
-    // would be left to run them.
-    if (this->m_device.currentThreadId() != -1) return false;
+    if (num_threads < 2) return false;
+    // A narrow output has few blocks. Sharding by the inner dimension can use more threads, but it packs the operands
+    // and adds up an output per thread, so it needs over twice as many to be faster.
+    if (matrix_is_right && num_blocks < num_threads && numThreadsInnerDim(m, n, k) > 2 * num_blocks) return false;
 
-    const Index total_blocks = rows / chunk_align;
-    const int num_chunks = static_cast<int>(numext::mini<Index>(static_cast<Index>(num_threads), total_blocks));
-    // Defer narrow single-row outputs to inner-dimension sharding when row partitioning provides fewer chunks than the
-    // cost model requests and sharding over k exposes strictly more threads.
-    if (matrix_is_right && num_chunks < num_threads) {
-      const int num_threads_by_k = numThreadsInnerDim(m, n, k);
-      if (num_threads_by_k > num_chunks && shardByInnerDim(m, n, k, num_chunks, num_threads_by_k)) {
-        return false;
+    const Index chunk_rows = numext::div_ceil<Index>(num_blocks, num_threads) * block_rows;
+    const Index num_chunks = numext::div_ceil<Index>(num_blocks * block_rows, chunk_rows);
+    // parallel_blocks() terminates on a throw, so the first one is passed on after it.
+    std::atomic<bool> failed(false);
+    std::exception_ptr error;
+    internal::parallel_blocks(this->m_device.getPool(), num_chunks, num_threads, [&](Index i) {
+      const Index begin = i * chunk_rows;
+      const Index end = i + 1 < num_chunks ? begin + chunk_rows : rows;
+      EIGEN_TRY {
+        if (matrix_is_right) {
+          col_major ? internal::GemvDirectDispatcher<types_match, ColMajor, true>::run(this, buffer, begin, end)
+                    : internal::GemvDirectDispatcher<types_match, RowMajor, true>::run(this, buffer, begin, end);
+        } else {
+          col_major ? internal::GemvDirectDispatcher<types_match, ColMajor, false>::run(this, buffer, begin, end)
+                    : internal::GemvDirectDispatcher<types_match, RowMajor, false>::run(this, buffer, begin, end);
+        }
       }
-    }
-
-    const Scalar* mat_data = matrix_is_right ? rhs_data : lhs_data;
-    const Scalar* vec_data = matrix_is_right ? lhs_data : rhs_data;
-    evalParallelGemv(mat_data, vec_data, rows, k, col_major, matrix_is_right, num_chunks, buffer);
+      EIGEN_CATCH(...) {
+        if (!failed.exchange(true)) error = std::current_exception();
+      }
+    });
+    if (error) std::rethrow_exception(error);
     return true;
-  }
-
-  // Runs chunk 0 on the calling thread and the others on the pool.
-  void evalParallelGemv(const Scalar* mat_data, const Scalar* vec_data, Index rows, Index cols, bool col_major,
-                        bool matrix_is_right, int num_chunks, Scalar* buffer) const {
-    const Index chunk_align = gemvChunkAlign(col_major);
-    const Index total_blocks = rows / chunk_align;
-    const Index out_stride = matrix_is_right ? static_cast<Index>(1) : rows;
-    const Index base_rows = (total_blocks / static_cast<Index>(num_chunks)) * chunk_align;
-    const Index rem_blocks = total_blocks % static_cast<Index>(num_chunks);
-    using RhsMapper = internal::const_blas_data_mapper<Scalar, Index, ColMajor>;
-    using OutputMapper = internal::blas_data_mapper<Scalar, Index, ColMajor>;
-    const RhsMapper rhs(vec_data, /*stride=*/1);
-    Barrier barrier(static_cast<unsigned int>(num_chunks - 1));
-
-    auto run_chunk = [&](int t) {
-      const Index t_idx = static_cast<Index>(t);
-      const Index r0 = t_idx * base_rows + numext::mini<Index>(t_idx, rem_blocks) * chunk_align;
-      const Index r1 =
-          (t + 1 == num_chunks) ? rows : r0 + base_rows + (t_idx < rem_blocks ? chunk_align : static_cast<Index>(0));
-      const Index chunk_rows = r1 - r0;
-      std::fill(buffer + r0, buffer + r1, Scalar(0));
-      // BuiltIn avoids dispatching into a potentially multi-threaded external BLAS backend from pool workers.
-      if (col_major) {
-        using LhsMapper = internal::const_blas_data_mapper<Scalar, Index, ColMajor>;
-        internal::general_matrix_vector_product<Index, Scalar, LhsMapper, ColMajor, false, Scalar, RhsMapper, false,
-                                                BuiltIn>::run(chunk_rows, cols, LhsMapper(mat_data + r0, rows), rhs,
-                                                              buffer + r0, /*resIncr=*/1, Scalar(1));
-      } else {
-        using LhsMapper = internal::const_blas_data_mapper<Scalar, Index, RowMajor>;
-        internal::general_matrix_vector_product<Index, Scalar, LhsMapper, RowMajor, false, Scalar, RhsMapper, false,
-                                                BuiltIn>::run(chunk_rows, cols, LhsMapper(mat_data + r0 * cols, cols),
-                                                              rhs, buffer + r0, /*resIncr=*/1, Scalar(1));
-      }
-      const OutputMapper out_mapper(buffer + r0, out_stride);
-      this->m_output_kernel(out_mapper, this->m_tensor_contraction_params, matrix_is_right ? static_cast<Index>(0) : r0,
-                            matrix_is_right ? r0 : static_cast<Index>(0),
-                            matrix_is_right ? static_cast<Index>(1) : chunk_rows,
-                            matrix_is_right ? chunk_rows : static_cast<Index>(1));
-      if (t != 0) barrier.Notify();
-    };
-
-    // The enqueued chunks reference this frame, the evaluator and the output, so an exception from enqueue() or from
-    // chunk 0 must wait for them before it propagates. One from a chunk on a worker terminates, as in FullReducer.
-    int next_chunk = 1;
-    EIGEN_TRY {
-      for (; next_chunk < num_chunks; ++next_chunk) {
-        const int t = next_chunk;
-        this->m_device.enqueue([&run_chunk, t]() { run_chunk(t); });
-      }
-      run_chunk(0);
-    }
-    EIGEN_CATCH(...) {
-      // A chunk that was not enqueued never notifies.
-      for (; next_chunk < num_chunks; ++next_chunk) barrier.Notify();
-      barrier.Wait();
-      EIGEN_THROW;
-    }
-    barrier.Wait();
   }
 
   // ------------------------------------------------------------------------ //
