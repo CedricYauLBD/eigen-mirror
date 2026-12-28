@@ -157,32 +157,13 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
 
     // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
     if (internal::checked_array_prod(m_dimensions) == 0) {
-      for (int j = 0; j < NumDims; ++j) m_leftStrides[j] = m_rightStrides[j] = m_outputStrides[j] = 0;
+      for (std::size_t j = 0; j < NumDims; ++j) m_leftStrides[j] = m_rightStrides[j] = m_outputStrides[j] = 0;
       return;
     }
 
-    EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-      m_leftStrides[0] = 1;
-      m_rightStrides[0] = 1;
-      m_outputStrides[0] = 1;
-
-      for (std::size_t j = 1; j < NumDims; ++j) {
-        m_leftStrides[j] = m_leftStrides[j - 1] * lhs_dims[j - 1];
-        m_rightStrides[j] = m_rightStrides[j - 1] * rhs_dims[j - 1];
-        m_outputStrides[j] = m_outputStrides[j - 1] * m_dimensions[j - 1];
-      }
-    } else {
-      m_leftStrides[NumDims - 1] = 1;
-      m_rightStrides[NumDims - 1] = 1;
-      m_outputStrides[NumDims - 1] = 1;
-
-      for (std::size_t j = NumDims; j > 1;) {
-        --j;
-        m_leftStrides[j - 1] = m_leftStrides[j] * lhs_dims[j];
-        m_rightStrides[j - 1] = m_rightStrides[j] * rhs_dims[j];
-        m_outputStrides[j - 1] = m_outputStrides[j] * m_dimensions[j];
-      }
-    }
+    m_leftStrides = internal::strides<Layout>(lhs_dims);
+    m_rightStrides = internal::strides<Layout>(rhs_dims);
+    m_outputStrides = internal::strides<Layout>(m_dimensions);
   }
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Dimensions& dimensions() const { return m_dimensions; }
@@ -372,7 +353,7 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
   // cycles) amortizes well and the mul+shifts don't win back the added state.
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CoeffReturnType coeff(Index index) const {
     // Collect dimension-wise indices (subs).
-    array<Index, NumDims> subs;
+    array<Index, static_cast<std::size_t>(NumDims)> subs;
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       for (std::size_t i = NumDims; i > 1;) {
         --i;
@@ -445,8 +426,8 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
     EIGEN_STATIC_ASSERT((packetSize > 1), YOU_MADE_A_PROGRAMMING_MISTAKE)
     eigen_assert(index + packetSize - 1 < dimensions().TotalSize());
 
-    array<Index, NumDims> subs;
-    array<Index, NumDims> subs_end;
+    array<Index, static_cast<std::size_t>(NumDims)> subs;
+    array<Index, static_cast<std::size_t>(NumDims)> subs_end;
     Index remaining = index;
     Index remaining_end = index + packetSize - 1;
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
@@ -525,7 +506,8 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
 
     // The packet straddles the boundary or spans multiple inner rows: fall
     // back to assembling scalars.
-    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment) CoeffReturnType values[packetSize];
+    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
+    CoeffReturnType values[static_cast<std::size_t>(packetSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < packetSize; ++i) {
       values[i] = coeff(index + i);
@@ -550,9 +532,9 @@ struct TensorEvaluator<const TensorConcatenationOp<Axis, LeftArgType, RightArgTy
 
  protected:
   Dimensions m_dimensions;
-  array<Index, NumDims> m_outputStrides;
-  array<Index, NumDims> m_leftStrides;
-  array<Index, NumDims> m_rightStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_leftStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_rightStrides;
   TensorEvaluator<LeftArgType, Device> m_leftImpl;
   TensorEvaluator<RightArgType, Device> m_rightImpl;
   const Device EIGEN_DEVICE_REF m_device;
@@ -637,7 +619,8 @@ struct TensorEvaluator<TensorConcatenationOp<Axis, LeftArgType, RightArgType>, D
     EIGEN_STATIC_ASSERT((packetSize > 1), YOU_MADE_A_PROGRAMMING_MISTAKE)
     eigen_assert(index + packetSize - 1 < this->dimensions().TotalSize());
 
-    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment) CoeffReturnType values[packetSize];
+    EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
+    CoeffReturnType values[static_cast<std::size_t>(packetSize)];
     internal::pstore<CoeffReturnType, PacketReturnType>(values, x);
     for (int i = 0; i < packetSize; ++i) {
       coeffRef(index + i) = values[i];

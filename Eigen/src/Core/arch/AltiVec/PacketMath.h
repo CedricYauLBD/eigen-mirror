@@ -201,6 +201,7 @@ struct packet_traits<float> : default_packet_traits {
     HasPow = 1,
     HasSqrt = 1,
     HasCbrt = 1,
+    HasRcbrt = 1,
 #if !EIGEN_COMP_CLANG
     HasRsqrt = 1,
 #else
@@ -520,9 +521,9 @@ EIGEN_ALWAYS_INLINE Packet pload_partial_common(const __UNPACK_TYPE__(Packet) * 
   EIGEN_UNUSED_VARIABLE(packet_size);
   EIGEN_DEBUG_ALIGNED_LOAD
   EIGEN_UNUSED_VARIABLE(from);
-  Packet load = vec_xl_len(const_cast<__UNPACK_TYPE__(Packet)*>(from), n * size);
+  Packet load = vec_xl_len(const_cast<__UNPACK_TYPE__(Packet)*>(from), static_cast<std::size_t>(n * size));
   if (offset) {
-    Packet16uc shift = pset1<Packet16uc>(offset * 8 * size);
+    Packet16uc shift = pset1<Packet16uc>(static_cast<unsigned char>(offset * 8 * size));
 #if EIGEN_ALTIVEC_BIG_ENDIAN
     load = Packet(vec_sro(Packet16uc(load), shift));
 #else
@@ -535,11 +536,11 @@ EIGEN_ALWAYS_INLINE Packet pload_partial_common(const __UNPACK_TYPE__(Packet) * 
     EIGEN_ALIGN16 __UNPACK_TYPE__(Packet) load[packet_size];
     unsigned char* load2 = reinterpret_cast<unsigned char*>(load + offset);
     unsigned char* from2 = reinterpret_cast<unsigned char*>(const_cast<__UNPACK_TYPE__(Packet)*>(from));
-    Index n2 = n * size;
-    if (16 <= n2) {
+    const std::size_t bytes = static_cast<std::size_t>(n * size);
+    if (16 <= bytes) {
       pstoreu(load2, ploadu<Packet16uc>(from2));
     } else {
-      memcpy((void*)load2, (void*)from2, n2);
+      memcpy((void*)load2, (void*)from2, bytes);
     }
     return pload_ignore<Packet>(load);
   } else {
@@ -646,25 +647,25 @@ EIGEN_ALWAYS_INLINE void pstore_partial_common(__UNPACK_TYPE__(Packet) * to, con
   EIGEN_DEBUG_ALIGNED_STORE
   Packet store = from;
   if (offset) {
-    Packet16uc shift = pset1<Packet16uc>(offset * 8 * size);
+    Packet16uc shift = pset1<Packet16uc>(static_cast<unsigned char>(offset * 8 * size));
 #if EIGEN_ALTIVEC_BIG_ENDIAN
     store = Packet(vec_slo(Packet16uc(store), shift));
 #else
     store = Packet(vec_sro(Packet16uc(store), shift));
 #endif
   }
-  vec_xst_len(store, to, n * size);
+  vec_xst_len(store, to, static_cast<std::size_t>(n * size));
 #else
   if (n) {
     EIGEN_ALIGN16 __UNPACK_TYPE__(Packet) store[packet_size];
     pstore(store, from);
     unsigned char* store2 = reinterpret_cast<unsigned char*>(store + offset);
     unsigned char* to2 = reinterpret_cast<unsigned char*>(to);
-    Index n2 = n * size;
-    if (16 <= n2) {
+    const std::size_t bytes = static_cast<std::size_t>(n * size);
+    if (16 <= bytes) {
       pstore(to2, ploadu<Packet16uc>(store2));
     } else {
-      memcpy((void*)to2, (void*)store2, n2);
+      memcpy((void*)to2, (void*)store2, bytes);
     }
   }
 #endif
@@ -760,7 +761,7 @@ EIGEN_STRONG_INLINE Packet16uc pset1<Packet16uc>(const unsigned char& from) {
 
 template <>
 EIGEN_STRONG_INLINE Packet4f pset1frombits<Packet4f>(unsigned int from) {
-  return reinterpret_cast<Packet4f>(pset1<Packet4i>(from));
+  return reinterpret_cast<Packet4f>(pset1<Packet4i>(numext::bit_cast<int>(from)));
 }
 
 template <>
@@ -1521,9 +1522,9 @@ EIGEN_ALWAYS_INLINE Packet ploadu_partial_common(const __UNPACK_TYPE__(Packet) *
   EIGEN_UNUSED_VARIABLE(packet_size);
   EIGEN_DEBUG_ALIGNED_LOAD
   EIGEN_DEBUG_UNALIGNED_LOAD
-  Packet load = vec_xl_len(const_cast<__UNPACK_TYPE__(Packet)*>(from), n * size);
+  Packet load = vec_xl_len(const_cast<__UNPACK_TYPE__(Packet)*>(from), static_cast<std::size_t>(n * size));
   if (offset) {
-    Packet16uc shift = pset1<Packet16uc>(offset * 8 * size);
+    Packet16uc shift = pset1<Packet16uc>(static_cast<unsigned char>(offset * 8 * size));
 #if EIGEN_ALTIVEC_BIG_ENDIAN
     load = Packet(vec_sro(Packet16uc(load), shift));
 #else
@@ -1536,11 +1537,11 @@ EIGEN_ALWAYS_INLINE Packet ploadu_partial_common(const __UNPACK_TYPE__(Packet) *
     EIGEN_ALIGN16 __UNPACK_TYPE__(Packet) load[packet_size];
     unsigned char* load2 = reinterpret_cast<unsigned char*>(load + offset);
     unsigned char* from2 = reinterpret_cast<unsigned char*>(const_cast<__UNPACK_TYPE__(Packet)*>(from));
-    Index n2 = n * size;
-    if (16 <= n2) {
+    const std::size_t bytes = static_cast<std::size_t>(n * size);
+    if (16 <= bytes) {
       pstoreu(load2, ploadu<Packet16uc>(from2));
     } else {
-      memcpy((void*)load2, (void*)from2, n2);
+      memcpy((void*)load2, (void*)from2, bytes);
     }
     return pload_ignore<Packet>(load);
   } else {
@@ -1570,6 +1571,14 @@ template <>
 EIGEN_ALWAYS_INLINE Packet8bf ploadu_partial<Packet8bf>(const bfloat16* from, const Index n, const Index offset) {
   return ploadu_partial_common<Packet8us>(reinterpret_cast<const unsigned short int*>(from), n, offset);
 }
+#ifdef _ARCH_PWR9
+// A cast to Packet4f reads four coefficients.
+template <>
+EIGEN_ALWAYS_INLINE Packet8bf ploaduSegment<Packet8bf>(const bfloat16* from, Index begin, Index count) {
+  eigen_assert(begin >= 0 && count >= 0 && begin + count <= 8);
+  return ploadu_partial<Packet8bf>(from + begin, count, begin);
+}
+#endif
 template <>
 EIGEN_ALWAYS_INLINE Packet16c ploadu_partial<Packet16c>(const signed char* from, const Index n, const Index offset) {
   return ploadu_partial_common<Packet16c>(from, n, offset);
@@ -1729,25 +1738,25 @@ EIGEN_ALWAYS_INLINE void pstoreu_partial_common(__UNPACK_TYPE__(Packet) * to, co
   EIGEN_DEBUG_UNALIGNED_STORE
   Packet store = from;
   if (offset) {
-    Packet16uc shift = pset1<Packet16uc>(offset * 8 * size);
+    Packet16uc shift = pset1<Packet16uc>(static_cast<unsigned char>(offset * 8 * size));
 #if EIGEN_ALTIVEC_BIG_ENDIAN
     store = Packet(vec_slo(Packet16uc(store), shift));
 #else
     store = Packet(vec_sro(Packet16uc(store), shift));
 #endif
   }
-  vec_xst_len(store, to, n * size);
+  vec_xst_len(store, to, static_cast<std::size_t>(n * size));
 #else
   if (n) {
     EIGEN_ALIGN16 __UNPACK_TYPE__(Packet) store[packet_size];
     pstore(store, from);
     unsigned char* store2 = reinterpret_cast<unsigned char*>(store + offset);
     unsigned char* to2 = reinterpret_cast<unsigned char*>(to);
-    Index n2 = n * size;
-    if (16 <= n2) {
+    const std::size_t bytes = static_cast<std::size_t>(n * size);
+    if (16 <= bytes) {
       pstoreu(to2, ploadu<Packet16uc>(store2));
     } else {
-      memcpy((void*)to2, (void*)store2, n2);
+      memcpy((void*)to2, (void*)store2, bytes);
     }
   }
 #endif
@@ -2100,7 +2109,7 @@ EIGEN_STRONG_INLINE Packet8bf F32ToBf16(const Packet4f& p4f) {
  */
 template <bool lohi>
 EIGEN_ALWAYS_INLINE Packet8bf Bf16PackHigh(const Packet4f& lo, const Packet4f& hi) {
-  if (lohi) {
+  EIGEN_IF_CONSTEXPR (lohi) {
     return vec_perm(reinterpret_cast<Packet8us>(lo), reinterpret_cast<Packet8us>(hi), p16uc_MERGEH16);
   } else {
     return vec_perm(reinterpret_cast<Packet8us>(hi), reinterpret_cast<Packet8us>(lo), p16uc_MERGEE16);
@@ -2114,7 +2123,7 @@ EIGEN_ALWAYS_INLINE Packet8bf Bf16PackHigh(const Packet4f& lo, const Packet4f& h
  */
 template <bool lohi>
 EIGEN_ALWAYS_INLINE Packet8bf Bf16PackLow(const Packet4f& lo, const Packet4f& hi) {
-  if (lohi) {
+  EIGEN_IF_CONSTEXPR (lohi) {
     return vec_pack(reinterpret_cast<Packet4ui>(lo), reinterpret_cast<Packet4ui>(hi));
   } else {
     return vec_perm(reinterpret_cast<Packet8us>(hi), reinterpret_cast<Packet8us>(lo), p16uc_MERGEO16);
@@ -2123,7 +2132,7 @@ EIGEN_ALWAYS_INLINE Packet8bf Bf16PackLow(const Packet4f& lo, const Packet4f& hi
 #else
 template <bool lohi>
 EIGEN_ALWAYS_INLINE Packet8bf Bf16PackLow(const Packet4f& hi, const Packet4f& lo) {
-  if (lohi) {
+  EIGEN_IF_CONSTEXPR (lohi) {
     return vec_pack(reinterpret_cast<Packet4ui>(hi), reinterpret_cast<Packet4ui>(lo));
   } else {
     return vec_perm(reinterpret_cast<Packet8us>(hi), reinterpret_cast<Packet8us>(lo), p16uc_MERGEE16);
@@ -2132,7 +2141,7 @@ EIGEN_ALWAYS_INLINE Packet8bf Bf16PackLow(const Packet4f& hi, const Packet4f& lo
 
 template <bool lohi>
 EIGEN_ALWAYS_INLINE Packet8bf Bf16PackHigh(const Packet4f& hi, const Packet4f& lo) {
-  if (lohi) {
+  EIGEN_IF_CONSTEXPR (lohi) {
     return vec_perm(reinterpret_cast<Packet8us>(hi), reinterpret_cast<Packet8us>(lo), p16uc_MERGEL16);
   } else {
     return vec_perm(reinterpret_cast<Packet8us>(hi), reinterpret_cast<Packet8us>(lo), p16uc_MERGEO16);
@@ -3164,6 +3173,7 @@ struct packet_traits<double> : default_packet_traits {
     HasExpm1 = 1,
     HasSqrt = 1,
     HasCbrt = 1,
+    HasRcbrt = 1,
 #if !EIGEN_COMP_CLANG
     HasRsqrt = 1,
 #else
