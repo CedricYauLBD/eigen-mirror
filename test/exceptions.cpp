@@ -117,10 +117,13 @@ EIGEN_DECLARE_TEST(exceptions) {
     CHECK_MEMLEAK(v0 = m0 * m1 * v1);
     CHECK_MEMLEAK(m2 = m0 * m1 * m2);
     CHECK_MEMLEAK((v0 + v1).dot(v0 + v1));
-    // Outer products evaluate the sum into a local temporary.
+    // An outer product evaluates one operand into a local temporary: the left one if the destination is column-major,
+    // the right one if it is row-major.
+    Matrix<AnnoyingScalar, Dynamic, Dynamic, ColMajor> col_major(n, n);
+    Matrix<AnnoyingScalar, Dynamic, Dynamic, RowMajor> row_major(n, n);
     for (int countdown : {1, n / 2, n}) {
-      CHECK_MEMLEAK_AT(countdown, m2.noalias() = (v0 + v1) * v0.transpose());
-      CHECK_MEMLEAK_AT(countdown, m2.noalias() = v0 * (v0 + v1).transpose());
+      CHECK_MEMLEAK_AT(countdown, col_major.noalias() = (v0 + v1) * v0.transpose());
+      CHECK_MEMLEAK_AT(countdown, row_major.noalias() = v0 * (v0 + v1).transpose());
     }
   }
 #ifdef EIGEN_EXCEPTIONS
