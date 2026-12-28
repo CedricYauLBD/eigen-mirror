@@ -682,7 +682,11 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_56(svd_underoverflow<void>());
   CALL_SUBTEST_56((svd_overflowing_modulus<MatrixXcf>(6)));
   CALL_SUBTEST_56((svd_overflowing_modulus<MatrixXcd>(6)));
-  CALL_SUBTEST_56(jacobisvd_power_of_two_scaling<>());
+  CALL_SUBTEST_76((svd_overflow_status<Matrix2d>(2, 2)));
+  CALL_SUBTEST_76((svd_overflow_status<Matrix<std::complex<float>, 3, 2>>(3, 2)));
+  CALL_SUBTEST_76((svd_overflow_status<MatrixXf>(5, 9)));
+  CALL_SUBTEST_76((svd_overflow_status<MatrixXcd>(6, 6)));
+  CALL_SUBTEST_79(jacobisvd_power_of_two_scaling<>());
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXf>(5, 4)));
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXd>(4, 5)));
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXcf>(4, 4)));
@@ -718,9 +722,9 @@ EIGEN_DECLARE_TEST(jacobisvd) {
 
   msvc_workaround<>();
 
-  CALL_SUBTEST_76((solver_torture::torture_solver<ThinJacobiSVD, MatrixXd, solver_torture::AnyShape, false>()));
-  CALL_SUBTEST_77(
+  CALL_SUBTEST_77((solver_torture::torture_solver<ThinJacobiSVD, MatrixXd, solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_78(
       (solver_torture::torture_solver<ThinJacobiSVD, solver_torture::RowMajorXcf, solver_torture::AnyShape, false>()));
-  CALL_SUBTEST_78((solver_torture::torture_exceptions<ThinJacobiSVD, solver_torture::AnyShape>(
+  CALL_SUBTEST_80((solver_torture::torture_exceptions<ThinJacobiSVD, solver_torture::AnyShape>(
       [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixU(); }, 25)));
 }

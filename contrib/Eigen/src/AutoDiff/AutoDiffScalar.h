@@ -127,6 +127,9 @@ class AutoDiffScalar
     if (m_derivatives.size() > 0) m_derivatives.setZero();
   }
 
+  template <typename T, std::enable_if_t<std::is_integral<T>::value && std::is_floating_point<Real>::value, int> = 0>
+  AutoDiffScalar(const T& value) : AutoDiffScalar(static_cast<Real>(value)) {}
+
   /** Constructs an active scalar from its \a value and derivatives \a der */
   AutoDiffScalar(const Scalar& value, const DerType& der) : m_value(value), m_derivatives(der) {}
 
@@ -548,21 +551,19 @@ inline auto pow(const Eigen::AutoDiffScalar<DerType>& x,
 }
 
 template <typename DerTypeA, typename DerTypeB>
-inline AutoDiffScalar<Matrix<typename internal::traits<internal::remove_all_t<DerTypeA>>::Scalar, Dynamic, 1>> atan2(
-    const AutoDiffScalar<DerTypeA>& a, const AutoDiffScalar<DerTypeB>& b) {
+inline auto atan2(const AutoDiffScalar<DerTypeA>& a, const AutoDiffScalar<DerTypeB>& b) {
   using std::atan2;
   using Scalar = typename internal::traits<internal::remove_all_t<DerTypeA>>::Scalar;
-  using PlainADS = AutoDiffScalar<Matrix<Scalar, Dynamic, 1>>;
-  PlainADS ret;
-  ret.value() = atan2(a.value(), b.value());
 
-  Scalar squared_hypot = a.value() * a.value() + b.value() * b.value();
+  const Scalar squared_hypot = a.value() * a.value() + b.value() * b.value();
 
   // if (squared_hypot==0) the derivation is undefined and the following results in a NaN:
-  ret.derivatives() = internal::MakeCoherentCwiseBinaryOp<internal::scalar_difference_op<Scalar>>(
-                          a.derivatives() * b.value(), b.derivatives() * a.value()) /
-                      squared_hypot;
-
+  const auto derivatives = internal::MakeCoherentCwiseBinaryOp<internal::scalar_difference_op<Scalar>>(
+                               a.derivatives() * b.value(), b.derivatives() * a.value()) /
+                           squared_hypot;
+  AutoDiffScalar<typename internal::remove_all_t<decltype(derivatives)>::PlainObject> ret;
+  ret.value() = atan2(a.value(), b.value());
+  ret.derivatives() = derivatives;
   return ret;
 }
 

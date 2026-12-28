@@ -308,11 +308,12 @@ void test_sparselu_narrow_index() {
 // arrays are sized in Index. The symmetric arrowhead matrix with a dense first row and column fills in completely in
 // natural order, about n^2 / 2 entries in L and in U, and 32767 is the largest position that short can store. The
 // positions wrapped, and the factorization then read and wrote outside the arrays.
+template <int>
 void test_sparselu_factor_entry_count() {
   using SpMat = SparseMatrix<double, ColMajor, short>;
   using Solver = SparseLU<SpMat, NaturalOrdering<short>>;
   const auto arrowhead = [](Index n) {
-    std::vector<Triplet<double>> triplets;
+    std::vector<Triplet<double, Index>> triplets;
     for (Index j = 0; j < n; ++j) {
       triplets.emplace_back(j, j, double(n + 4));
       if (j > 0) {
@@ -354,11 +355,12 @@ void test_sparselu_factor_entry_count() {
 // matrix has 32896 entries. Every column is its own supernode, so L has 2 n - 1 = 511 entries and U holds the 32640
 // above the diagonal in its sparse part, below the 32767 that short counts, while the 256 diagonal entries live in the
 // supernodes. The map of U was given the count of all entries, which StorageIndex cannot hold.
+template <int>
 void test_sparselu_unnumbered_u_entries() {
   using SpMat = SparseMatrix<double, ColMajor, short>;
   using Solver = SparseLU<SpMat, NaturalOrdering<short>>;
   const auto matrix = [](Index n) {
-    std::vector<Triplet<double>> triplets;
+    std::vector<Triplet<double, Index>> triplets;
     for (Index i = 0; i < n; ++i) {
       triplets.emplace_back(i, i, 4.0);
       if (i + 1 < n) triplets.emplace_back(i + 1, i, 1.0);
@@ -443,6 +445,45 @@ void test_sparselu_etree_index_limit() {
   VERIFY_IS_EQUAL(post, IndexVector::LinSpaced(Index(n) + 1, StorageIndex(0), n));
 }
 
+// Row-major dense destinations, and row-major sparse right-hand sides, whose solution is first stored row-major.
+template <typename T>
+void test_sparselu_rowmajor_solve() {
+  using ColSparse = SparseMatrix<T, ColMajor>;
+  using RowSparse = SparseMatrix<T, RowMajor>;
+  using ColDense = Matrix<T, Dynamic, Dynamic, ColMajor>;
+  using RowDense = Matrix<T, Dynamic, Dynamic, RowMajor>;
+
+  const Index n = 20, nrhs = 6;
+  ColDense dA = ColDense::Random(n, n);
+  dA.diagonal().array() += T(typename NumTraits<T>::Real(2 * n));
+  const ColSparse A = dA.sparseView();
+  SparseLU<ColSparse> lu(A);
+  VERIFY_IS_EQUAL(lu.info(), Success);
+
+  const ColDense B = ColDense::Random(n, nrhs);
+  const RowDense rowB = B;
+  const ColDense X = lu.solve(B);
+  RowDense rowX = lu.solve(rowB);
+  VERIFY_IS_APPROX(rowX, X);
+  // In place.
+  rowX = rowB;
+  rowX = lu.solve(rowX);
+  VERIFY_IS_APPROX(rowX, X);
+
+  const ColDense Xt = lu.transpose().solve(B);
+  rowX = lu.transpose().solve(rowB);
+  VERIFY_IS_APPROX(rowX, Xt);
+  const ColDense Xa = lu.adjoint().solve(B);
+  rowX = lu.adjoint().solve(rowB);
+  VERIFY_IS_APPROX(rowX, Xa);
+
+  const RowSparse sparseB = B.sparseView();
+  const ColSparse colSparseX = lu.solve(sparseB);
+  VERIFY_IS_APPROX(ColDense(colSparseX), X);
+  const RowSparse rowSparseX = lu.solve(sparseB);
+  VERIFY_IS_APPROX(ColDense(rowSparseX), X);
+}
+
 EIGEN_DECLARE_TEST(sparselu) {
   CALL_SUBTEST_10(test_sparselu_info_after_analyze<double>());
   CALL_SUBTEST_1(test_sparselu_T<float>());
@@ -455,6 +496,8 @@ EIGEN_DECLARE_TEST(sparselu) {
   CALL_SUBTEST_4(test_sparselu_determinants<std::complex<double> >());
   CALL_SUBTEST_5(test_sparselu_rowmajor_compressed_input<float>());
   CALL_SUBTEST_6(test_sparselu_rowmajor_compressed_input<double>());
+  CALL_SUBTEST_5(test_sparselu_rowmajor_solve<float>());
+  CALL_SUBTEST_6(test_sparselu_rowmajor_solve<std::complex<double>>());
   CALL_SUBTEST_7(test_sparselu_colmajor_uncompressed_input<float>());
   CALL_SUBTEST_8(test_sparselu_colmajor_uncompressed_input<double>());
   CALL_SUBTEST_9(test_sparselu_clear_error_state<float>());
@@ -463,8 +506,8 @@ EIGEN_DECLARE_TEST(sparselu) {
   CALL_SUBTEST_10(test_sparselu_tiny_fill_estimate<double>());
   CALL_SUBTEST_10(test_sparselu_narrow_index<double>());
   CALL_SUBTEST_10(test_sparselu_failed_lsub_expansion());
-  CALL_SUBTEST_10(test_sparselu_factor_entry_count());
-  CALL_SUBTEST_10(test_sparselu_unnumbered_u_entries());
+  CALL_SUBTEST_10(test_sparselu_factor_entry_count<0>());
+  CALL_SUBTEST_10(test_sparselu_unnumbered_u_entries<0>());
   CALL_SUBTEST_10(test_sparselu_etree_index_limit<short>());
   // The scaled column leads a supernode (0) or lies inside one (1); COLAMD is free to move it.
   for (Index scaledColumn = 0; scaledColumn < 2; ++scaledColumn) {

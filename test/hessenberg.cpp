@@ -113,6 +113,7 @@ void hessenberg_blockdiagonal() {
 }
 
 // A 1 x 1 matrix has no Householder coefficient: compute() kept those of the size hint or of an earlier matrix.
+template <int>
 void hessenberg_1x1() {
   const MatrixXd A = MatrixXd::Constant(1, 1, 3.0);
   HessenbergDecomposition<MatrixXd> hess;
@@ -150,7 +151,7 @@ EIGEN_DECLARE_TEST(hessenberg) {
   CALL_SUBTEST_7(hessenberg_blockdiagonal<double>());
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<float>>());
   CALL_SUBTEST_8(hessenberg_blockdiagonal<std::complex<double>>());
-  CALL_SUBTEST_6(hessenberg_1x1());
+  CALL_SUBTEST_6(hessenberg_1x1<0>());
 
   CALL_SUBTEST_9((solver_torture::torture_decomposition<HessenbergDecomposition, MatrixXd, solver_torture::Square>(
       CheckSimilarity())));
