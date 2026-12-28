@@ -3937,6 +3937,14 @@ void packetmath_complex() {
       for (int i = 1; i < PacketSize; ++i) {
         VERIFY((numext::isinf)(numext::real(q[i])) && (numext::isinf)(numext::imag(q[i])));
       }
+
+      // Setting the exponent bit of tiny_divisor_cutoff in this magnitude gives a NaN. The test that tells a zero
+      // divisor from a tiny one must not compare that NaN, which would raise FE_INVALID.
+      const RealScalar large = numext::ldexp(
+          RealScalar(1.5), std::numeric_limits<RealScalar>::max_exponent - int(sizeof(RealScalar) * CHAR_BIT));
+      operands[0] = operands[PacketSize] = Scalar(large, zero);
+      VERIFY_IS_EQUAL(pdiv_packet_exceptions<Packet>(operands, q) & ~FE_DIVBYZERO, 0);
+      VERIFY_IS_EQUAL(q[0], Scalar(one, zero));
     }
 
 #if !EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
