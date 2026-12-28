@@ -27,18 +27,15 @@ namespace internal {
 template <typename Scalar>
 struct scalar_bessel_i0_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_i0(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_i0(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_i0(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_i0_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=20 is computed.
-    // The cost is N multiplications and 2N additions. We also add
-    // the cost of an additional exp over i0e.
-    Cost = 28 * NumTraits<Scalar>::MulCost + 48 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({33, 57, 1}, {62, 87, 4});
 };
 
 /** \internal
@@ -49,17 +46,15 @@ struct functor_traits<scalar_bessel_i0_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_i0e_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_i0e(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_i0e(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_i0e(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_i0e_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=20 is computed.
-    // The cost is N multiplications and 2N additions.
-    Cost = 20 * NumTraits<Scalar>::MulCost + 40 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({26, 37, 1}, {54, 62, 3});
 };
 
 /** \internal
@@ -70,18 +65,15 @@ struct functor_traits<scalar_bessel_i0e_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_i1_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_i1(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_i1(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_i1(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_i1_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=20 is computed.
-    // The cost is N multiplications and 2N additions. We also add
-    // the cost of an additional exp over i1e.
-    Cost = 28 * NumTraits<Scalar>::MulCost + 48 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({32, 60, 1}, {61, 90, 4});
 };
 
 /** \internal
@@ -92,17 +84,15 @@ struct functor_traits<scalar_bessel_i1_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_i1e_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_i1e(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_i1e(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_i1e(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_i1e_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=20 is computed.
-    // The cost is N multiplications and 2N additions.
-    Cost = 20 * NumTraits<Scalar>::MulCost + 40 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({25, 40, 1}, {53, 65, 3});
 };
 
 /** \internal
@@ -113,18 +103,15 @@ struct functor_traits<scalar_bessel_i1e_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_j0_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_j0(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_j0(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_j0(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_j0_op<Scalar> > {
-  enum {
-    // 6 polynomial of order ~N=8 is computed.
-    // The cost is N multiplications and N additions each, along with a
-    // sine, cosine and rsqrt cost.
-    Cost = 63 * NumTraits<Scalar>::MulCost + 48 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({33, 42, 1}, {56, 60, 7});
 };
 
 /** \internal
@@ -135,18 +122,15 @@ struct functor_traits<scalar_bessel_j0_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_y0_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_y0(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_y0(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_y0(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_y0_op<Scalar> > {
-  enum {
-    // 6 polynomial of order ~N=8 is computed.
-    // The cost is N multiplications and N additions each, along with a
-    // sine, cosine, rsqrt and j0 cost.
-    Cost = 126 * NumTraits<Scalar>::MulCost + 96 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({75, 98, 2}, {126, 140, 15});
 };
 
 /** \internal
@@ -157,18 +141,15 @@ struct functor_traits<scalar_bessel_y0_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_j1_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_j1(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_j1(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_j1(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_j1_op<Scalar> > {
-  enum {
-    // 6 polynomial of order ~N=8 is computed.
-    // The cost is N multiplications and N additions each, along with a
-    // sine, cosine and rsqrt cost.
-    Cost = 63 * NumTraits<Scalar>::MulCost + 48 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({32, 44, 1}, {55, 61, 7});
 };
 
 /** \internal
@@ -179,18 +160,15 @@ struct functor_traits<scalar_bessel_j1_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_y1_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_y1(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_y1(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_y1(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_y1_op<Scalar> > {
-  enum {
-    // 6 polynomial of order ~N=8 is computed.
-    // The cost is N multiplications and N additions each, along with a
-    // sine, cosine, rsqrt and j1 cost.
-    Cost = 126 * NumTraits<Scalar>::MulCost + 96 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({75, 101, 2}, {124, 142, 16});
 };
 
 /** \internal
@@ -201,18 +179,15 @@ struct functor_traits<scalar_bessel_y1_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_k0_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_k0(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_k0(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_k0(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_k0_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=10 is computed.
-    // The cost is N multiplications and 2N additions. In addition we compute
-    // i0, a log, exp and prsqrt and sin and cos.
-    Cost = 68 * NumTraits<Scalar>::MulCost + 88 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({68, 119, 2}, {116, 176, 9});
 };
 
 /** \internal
@@ -223,18 +198,15 @@ struct functor_traits<scalar_bessel_k0_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_k0e_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_k0e(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_k0e(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_k0e(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_k0e_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=10 is computed.
-    // The cost is N multiplications and 2N additions. In addition we compute
-    // i0, a log, exp and prsqrt and sin and cos.
-    Cost = 68 * NumTraits<Scalar>::MulCost + 88 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({68, 118, 2}, {116, 173, 9});
 };
 
 /** \internal
@@ -245,18 +217,15 @@ struct functor_traits<scalar_bessel_k0e_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_k1_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_k1(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_k1(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_k1(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_k1_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=10 is computed.
-    // The cost is N multiplications and 2N additions. In addition we compute
-    // i1, a log, exp and prsqrt and sin and cos.
-    Cost = 68 * NumTraits<Scalar>::MulCost + 88 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({67, 122, 3}, {116, 180, 10});
 };
 
 /** \internal
@@ -267,18 +236,15 @@ struct functor_traits<scalar_bessel_k1_op<Scalar> > {
 template <typename Scalar>
 struct scalar_bessel_k1e_op {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar operator()(const Scalar& x) const { return numext::bessel_k1e(x); }
-  using Packet = typename packet_traits<Scalar>::type;
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const { return internal::pbessel_k1e(x); }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
+    return internal::pbessel_k1e(x);
+  }
 };
 template <typename Scalar>
 struct functor_traits<scalar_bessel_k1e_op<Scalar> > {
-  enum {
-    // On average, a Chebyshev polynomial of order N=10 is computed.
-    // The cost is N multiplications and 2N additions. In addition we compute
-    // i1, a log, exp and prsqrt and sin and cos.
-    Cost = 68 * NumTraits<Scalar>::MulCost + 88 * NumTraits<Scalar>::AddCost,
-    PacketAccess = packet_traits<Scalar>::HasBessel
-  };
+  static constexpr bool PacketAccess = packet_traits<Scalar>::HasBessel;
+  static constexpr int Cost = math_function_cost<Scalar>({67, 121, 3}, {116, 177, 10});
 };
 
 }  // end namespace internal

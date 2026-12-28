@@ -535,9 +535,9 @@ struct TensorContractionEvaluatorBase {
   static constexpr int ContractDims = internal::array_size<Indices>::value;
   static constexpr int NumDims = LDims + RDims - 2 * ContractDims;
 
-  using contract_t = array<Index, ContractDims>;
-  using left_nocontract_t = array<Index, LDims - ContractDims>;
-  using right_nocontract_t = array<Index, RDims - ContractDims>;
+  using contract_t = array<Index, static_cast<std::size_t>(ContractDims)>;
+  using left_nocontract_t = array<Index, static_cast<std::size_t>(LDims - ContractDims)>;
+  using right_nocontract_t = array<Index, static_cast<std::size_t>(RDims - ContractDims)>;
 
   using Dimensions = DSizes<Index, NumDims>;
 
@@ -557,7 +557,7 @@ struct TensorContractionEvaluatorBase {
 
     DSizes<Index, LDims> eval_left_dims;
     DSizes<Index, RDims> eval_right_dims;
-    array<IndexPair<Index>, ContractDims> eval_op_indices;
+    array<IndexPair<Index>, static_cast<std::size_t>(ContractDims)> eval_op_indices;
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       // For ColMajor, we keep using the existing dimensions
       for (std::size_t i = 0; i < LDims; i++) {
@@ -711,7 +711,7 @@ struct TensorContractionEvaluatorBase {
 
     // If the layout is RowMajor, we need to reverse the m_dimensions
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(RowMajor)) {
-      for (std::size_t i = 0; i < NumDims / 2; ++i) {
+      for (std::size_t i = 0; i != NumDims / 2; ++i) {
         numext::swap(m_dimensions[i], m_dimensions[NumDims - i - 1]);
       }
     }
@@ -799,37 +799,43 @@ struct TensorContractionEvaluatorBase {
     // Gemv-shape contractions (output is a vector) get a direct GEMV kernel
     // call when the operand layout admits one. There are four shapes:
     //
-    //   m_j_size == 1: ColMajor inputs. m_leftImpl is the matrix.
+    //   m_j_size == 1: m_leftImpl is the matrix.
     //     (A) lhs_inner_dim_contiguous: contracted dims at non-contiguous end
-    //         of LHS. Existing evalGemv via TensorContractionInputMapper.
+    //         of LHS. ColMajor (RowMajor if m_i_size == 1) when direct and in-order, else evalGemv.
     //     (B) m_lhs_contracted_dims_leading: contracted dims at contiguous end.
     //         RowMajor view of LHS via const_blas_data_mapper.
     //
-    //   m_i_size == 1: RowMajor inputs (lines 431-434 swap LHS/RHS at the type
-    //         level, so the matrix is m_rightImpl).
+    //   m_i_size == 1: m_rightImpl is the matrix (single-row ColMajor, or swapped single-column RowMajor).
     //     (C) m_rhs_inner_dim_contiguous: contracted dims at contiguous end
     //         of (eval-)RHS. RowMajor view of m_rightImpl.
     //     (D) m_rhs_contracted_dims_trailing: contracted dims at non-contiguous
     //         end. ColMajor view of m_rightImpl.
     //
-    // Cases B/C/D require direct memory (data() != nullptr) on both impls.
+    // Direct views require matching scalars (modulo const) and data() != nullptr on both impls.
     // Anything else falls back to evalGemm.
-    constexpr bool types_match = std::is_same<typename EvalLeftArgType::Scalar, Scalar>::value &&
-                                 std::is_same<typename EvalRightArgType::Scalar, Scalar>::value;
+    constexpr bool types_match = std::is_same<std::remove_const_t<typename EvalLeftArgType::Scalar>, Scalar>::value &&
+                                 std::is_same<std::remove_const_t<typename EvalRightArgType::Scalar>, Scalar>::value;
     if (this->m_j_size == 1) {
+      EIGEN_IF_CONSTEXPR (types_match && !rhs_inner_dim_reordered) {
+        // The vector is read with unit stride, which needs the RHS contracted dims in LHS order.
+        if (m_leftImpl.data() != nullptr && m_rightImpl.data() != nullptr) {
+          EIGEN_IF_CONSTEXPR (lhs_inner_dim_contiguous) {
+            if (m_i_size == 1) {
+              internal::GemvDirectDispatcher<types_match, RowMajor, false>::run(this, buffer);
+            } else {
+              internal::GemvDirectDispatcher<types_match, ColMajor, false>::run(this, buffer);
+            }
+            return;
+          } else if (m_lhs_contracted_dims_leading) {
+            internal::GemvDirectDispatcher<types_match, RowMajor, false>::run(this, buffer);
+            return;
+          }
+        }
+      }
       EIGEN_IF_CONSTEXPR (lhs_inner_dim_contiguous) {
         this->template evalGemv<lhs_inner_dim_contiguous, rhs_inner_dim_contiguous, rhs_inner_dim_reordered, Alignment>(
             buffer);
         return;
-      }
-      EIGEN_IF_CONSTEXPR (types_match) {
-        // The vector is read with unit stride, which needs the RHS contracted dims in LHS order.
-        if (m_lhs_contracted_dims_leading && !rhs_inner_dim_reordered && m_leftImpl.data() != nullptr &&
-            m_rightImpl.data() != nullptr) {
-          if (internal::GemvDirectDispatcher<types_match, RowMajor, false>::run(this, buffer)) {
-            return;
-          }
-        }
       }
     } else if (this->m_i_size == 1 && m_leftImpl.data() != nullptr && m_rightImpl.data() != nullptr) {
       EIGEN_IF_CONSTEXPR (types_match) {
@@ -878,7 +884,7 @@ struct TensorContractionEvaluatorBase {
     LhsMapper lhs(m_leftImpl, m_left_nocontract_strides, m_i_strides, m_left_contracting_strides, m_k_strides);
     RhsMapper rhs(m_rightImpl, m_right_nocontract_strides, m_j_strides, m_right_contracting_strides, m_k_strides);
 
-    const Scalar alpha(1);
+    const RhsScalar alpha(1);
     const Index resIncr(1);
 
     // zero out the result buffer (which must be of size at least rows * sizeof(Scalar)
@@ -924,7 +930,9 @@ struct TensorContractionEvaluatorBase {
     eigen_assert(mat_data != nullptr && vec_data != nullptr);
 
     using LhsMapper = internal::const_blas_data_mapper<MatScalar, Index, StorageOrder>;
-    using RhsMapper = internal::const_blas_data_mapper<VecScalar, Index, ColMajor>;
+    // Either order reads the vector with unit stride, but the BLAS and SME kernels match only the matrix's opposite.
+    using RhsMapper =
+        internal::const_blas_data_mapper<VecScalar, Index, (StorageOrder == RowMajor) ? ColMajor : RowMajor>;
     LhsMapper lhs(mat_data, mat_stride);
     RhsMapper rhs(vec_data, /*stride=*/1);
 
@@ -934,8 +942,8 @@ struct TensorContractionEvaluatorBase {
                                             false>::run(rows, cols, lhs, rhs, buffer, /*resIncr=*/1, Scalar(1));
 
     using OutputMapper = internal::blas_data_mapper<Scalar, Index, ColMajor>;
-    m_output_kernel(OutputMapper(buffer, rows), m_tensor_contraction_params, static_cast<Index>(0),
-                    static_cast<Index>(0), rows, static_cast<Index>(1));
+    m_output_kernel(OutputMapper(buffer, m_i_size), m_tensor_contraction_params, static_cast<Index>(0),
+                    static_cast<Index>(0), m_i_size, m_j_size);
   }
 
   template <bool lhs_inner_dim_contiguous, bool rhs_inner_dim_contiguous, bool rhs_inner_dim_reordered, int Alignment>
@@ -1201,9 +1209,9 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       internal::array_size<typename TensorEvaluator<EvalRightArgType, Device>::Dimensions>::value;
   static constexpr int ContractDims = internal::array_size<Indices>::value;
 
-  using contract_t = array<Index, ContractDims>;
-  using left_nocontract_t = array<Index, LDims - ContractDims>;
-  using right_nocontract_t = array<Index, RDims - ContractDims>;
+  using contract_t = array<Index, static_cast<std::size_t>(ContractDims)>;
+  using left_nocontract_t = array<Index, static_cast<std::size_t>(LDims - ContractDims)>;
+  using right_nocontract_t = array<Index, static_cast<std::size_t>(RDims - ContractDims)>;
 
   static constexpr int NumDims = LDims + RDims - 2 * ContractDims;
 

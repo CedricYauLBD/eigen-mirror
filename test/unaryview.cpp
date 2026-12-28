@@ -111,6 +111,7 @@ void test_unaryview_negative_strides() {
   VERIFY_IS_EQUAL(refm.innerStride(), 2);
 }
 
+template <int>
 void test_mutable_unaryview() {
   struct Vec3 {
     double x;
@@ -134,6 +135,7 @@ void test_mutable_unaryview() {
   }
 }
 
+template <int>
 void test_unaryview_pointer_result() {
   struct Payload {
     double value;
@@ -167,6 +169,7 @@ void test_unaryview_pointer_result() {
   VERIFY_IS_EQUAL(holders(0).ptr, &p2);
 }
 
+template <int>
 void test_unaryview_solve() {
   // Random upper-triangular system.
   Eigen::MatrixXd A = Eigen::MatrixXd::Random(5, 5);
@@ -216,6 +219,7 @@ void test_unaryview_solve() {
   //             .solve(mat_in.unaryViewExpr([&](const auto& x){ return std::real(x); }));
 }
 
+template <int>
 void test_unaryview_direct_access_product() {
   using BoxMatrix = Matrix<UnaryViewBox, Dynamic, Dynamic>;
 
@@ -243,6 +247,7 @@ void test_unaryview_direct_access_product() {
   VERIFY_IS_APPROX(actual, a_values * b_values);
 }
 
+template <int>
 void test_unaryview_empty() {
   // An empty view has no coefficient 0, so data() has nothing to apply the functor to.
   struct counting_view_op : UnaryViewFixedOffset {
@@ -283,6 +288,7 @@ void test_unaryview_empty() {
 }
 
 // A functor that follows an index returns no sub-object at a fixed offset, so the view is not a strided array.
+template <int>
 void test_unaryview_gather() {
   using internal::view_functor_has_direct_access;
   const Index n = 12;
@@ -351,13 +357,16 @@ template <typename View>
 struct unaryview_has_data<View, internal::void_t<decltype(std::declval<View&>().data())>> : std::true_type {};
 
 // A lambda cannot declare IsFixedOffsetView; fixedOffsetView() opts it in to direct access.
+template <int>
 void test_unaryview_fixed_offset_wrapper() {
   using Cd = std::complex<double>;
   // Reads reach the functor through a const reference, so it takes one and casts it away, like unaryview_box_ref_op.
   auto imag_of = [](const Cd& c) -> double& { return numext::imag_ref(const_cast<Cd&>(c)); };
 
-  MatrixXcd Z = MatrixXcd::Random(4, 3);
-  const MatrixXcd Z0 = Z;
+  // Column-major, for the outer stride checked below.
+  using ColMajorMatrixXcd = Matrix<Cd, Dynamic, Dynamic, ColMajor>;
+  ColMajorMatrixXcd Z = ColMajorMatrixXcd::Random(4, 3);
+  const ColMajorMatrixXcd Z0 = Z;
 
   // Without the wrapper the view has no direct access.
   using Plain = decltype(Z.unaryViewExpr(imag_of));
@@ -379,7 +388,7 @@ void test_unaryview_fixed_offset_wrapper() {
   VERIFY_IS_EQUAL(MatrixXd(view), MatrixXd(Z.imag()));
 
   // A writable Ref binds to the view and writes through it.
-  Ref<MatrixXd, 0, Stride<Dynamic, Dynamic>> ref(view);
+  Ref<Matrix<double, Dynamic, Dynamic, ColMajor>, 0, Stride<Dynamic, Dynamic>> ref(view);
   VERIFY_IS_EQUAL(ref.data(), view.data());
   VERIFY_IS_EQUAL(ref.innerStride(), 2);
   VERIFY_IS_EQUAL(ref.outerStride(), 8);
@@ -388,7 +397,7 @@ void test_unaryview_fixed_offset_wrapper() {
   VERIFY_IS_EQUAL(Z.real(), Z0.real());
 
   // A Ref to a const view does not copy.
-  Ref<const MatrixXd, 0, Stride<Dynamic, Dynamic>> cref(view);
+  Ref<const Matrix<double, Dynamic, Dynamic, ColMajor>, 0, Stride<Dynamic, Dynamic>> cref(view);
   VERIFY_IS_EQUAL(cref.data(), view.data());
 
   // Vectors: Ref<Vector4d, 0, InnerStride<>>.
@@ -423,13 +432,13 @@ EIGEN_DECLARE_TEST(unaryviewstride) {
   CALL_SUBTEST_2((unaryview_stride<0, 0>(VectorXf())));
   CALL_SUBTEST_3((unaryview_stride<1, 2>(RowVectorXf())));
   CALL_SUBTEST_3((unaryview_stride<0, 0>(RowVectorXf())));
-  CALL_SUBTEST_4(test_mutable_unaryview());
+  CALL_SUBTEST_4(test_mutable_unaryview<0>());
   CALL_SUBTEST_4(test_unaryview_negative_strides<float>());
   CALL_SUBTEST_4(test_unaryview_negative_strides<double>());
-  CALL_SUBTEST_4(test_unaryview_pointer_result());
-  CALL_SUBTEST_4(test_unaryview_solve());
-  CALL_SUBTEST_4(test_unaryview_direct_access_product());
-  CALL_SUBTEST_4(test_unaryview_empty());
-  CALL_SUBTEST_4(test_unaryview_gather());
-  CALL_SUBTEST_4(test_unaryview_fixed_offset_wrapper());
+  CALL_SUBTEST_4(test_unaryview_pointer_result<0>());
+  CALL_SUBTEST_4(test_unaryview_solve<0>());
+  CALL_SUBTEST_4(test_unaryview_direct_access_product<0>());
+  CALL_SUBTEST_4(test_unaryview_empty<0>());
+  CALL_SUBTEST_4(test_unaryview_gather<0>());
+  CALL_SUBTEST_4(test_unaryview_fixed_offset_wrapper<0>());
 }

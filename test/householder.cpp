@@ -1373,7 +1373,8 @@ struct NumTraits<householder_autodiff_test::Dual> : GenericNumTraits<householder
 };
 }  // namespace Eigen
 
-inline void householder_autodiff_zero_head() {
+template <int>
+void householder_autodiff_zero_head() {
   using Dual = householder_autodiff_test::Dual;
   const double eps = NumTraits<double>::epsilon();
 
@@ -1575,7 +1576,8 @@ void householder_essential_expressions() {
 template <int Size>
 void householder_noncommutative_scalar() {
   using Scalar = noncommutative_scalar::Quaternion;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  // Only column-major storage selects the fused loop.
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using EssentialType = Matrix<Scalar, Size - 1, 1>;
   STATIC_CHECK((householder_fused<Mat, EssentialType>()));
   const Scalar i(0, 1), j(0, 0, 1), k(0, 0, 0, 1);
@@ -1712,6 +1714,8 @@ void householder_right_fixed_columns() {
 template <typename Scalar>
 void householder_structured_products(Index size) {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  // A product with a Householder sequence is column-major whatever the default storage order.
+  using ProductType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using VectorType = Matrix<Scalar, Dynamic, 1>;
 
   const MatrixType a = MatrixType::Random(size, size);
@@ -1725,8 +1729,8 @@ void householder_structured_products(Index size) {
   const MatrixType upperDense = a.template triangularView<Upper>();
   const MatrixType selfadjointDense = a.template selfadjointView<Lower>();
 
-  STATIC_CHECK((internal::is_same<decltype(qr.householderQ() * d), MatrixType>::value));
-  STATIC_CHECK((internal::is_same<decltype(p * qr.householderQ()), MatrixType>::value));
+  STATIC_CHECK((internal::is_same<decltype(qr.householderQ() * d), ProductType>::value));
+  STATIC_CHECK((internal::is_same<decltype(p * qr.householderQ()), ProductType>::value));
 
   MatrixType result = qr.householderQ() * d;
   VERIFY_IS_APPROX(result, q * dDense);
@@ -1773,7 +1777,7 @@ void householder_structured_products(Index size) {
   using RealMatrixType = Matrix<RealScalar, Dynamic, Dynamic>;
   const DiagonalMatrix<RealScalar, Dynamic> dReal(Matrix<RealScalar, Dynamic, 1>::Random(size));
   const RealMatrixType aReal = RealMatrixType::Random(size, size);
-  STATIC_CHECK((internal::is_same<decltype(qr.householderQ() * dReal), MatrixType>::value));
+  STATIC_CHECK((internal::is_same<decltype(qr.householderQ() * dReal), ProductType>::value));
   result = qr.householderQ() * dReal;
   VERIFY_IS_APPROX(result, q * dReal.toDenseMatrix());
   result = dReal * qr.householderQ();
@@ -2130,6 +2134,7 @@ void householder_sequence_left_blocking() {
 
 // Sequences of fewer than 48 reflectors go through block reflectors only where those were measured faster: with
 // packets of 32 bytes or more, and with NEON. long double has no packets.
+template <int>
 void block_householder_min_length() {
   VERIFY_IS_EQUAL(internal::block_householder_min_length_on_the_left<long double>(), Index(48));
 #if defined(EIGEN_VECTORIZE_AVX) || (defined(EIGEN_VECTORIZE_NEON) && EIGEN_ARCH_ARM64)
@@ -2185,7 +2190,7 @@ void verify_block_householder_triangular_factor(FactorType& factor, const Vector
 // with an inner stride of 2, and as an expression without direct access.
 template <typename Scalar>
 void block_householder_triangular_factor_layouts() {
-  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;  // the strided Maps below assume column-major
   using RowMajorMatrixX = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
   using VectorX = Matrix<Scalar, Dynamic, 1>;
   constexpr int kFixedSize = 7;
@@ -2276,27 +2281,27 @@ void block_householder_stack_buffer() {
 }
 
 EIGEN_DECLARE_TEST(householder) {
-  CALL_SUBTEST_29(block_householder_min_length());
+  CALL_SUBTEST_29(block_householder_min_length<0>());
   CALL_SUBTEST_29(householder_sequence_empty_destination<MatrixXd>());
   CALL_SUBTEST_29(block_householder_stack_buffer<float>());
   CALL_SUBTEST_29(block_householder_stack_buffer<double>());
   CALL_SUBTEST_29(block_householder_stack_buffer<std::complex<float>>());
   CALL_SUBTEST_29(block_householder_stack_buffer<std::complex<double>>());
-  CALL_SUBTEST_29(block_householder_triangular_factor_layouts<float>());
-  CALL_SUBTEST_29(block_householder_triangular_factor_layouts<double>());
-  CALL_SUBTEST_29(block_householder_triangular_factor_layouts<std::complex<float>>());
-  CALL_SUBTEST_29(block_householder_triangular_factor_layouts<std::complex<double>>());
+  CALL_SUBTEST_32(block_householder_triangular_factor_layouts<float>());
+  CALL_SUBTEST_32(block_householder_triangular_factor_layouts<double>());
+  CALL_SUBTEST_36(block_householder_triangular_factor_layouts<std::complex<float>>());
+  CALL_SUBTEST_36(block_householder_triangular_factor_layouts<std::complex<double>>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheLeft>());
   CALL_SUBTEST_26(householder_ordered_result_types<OnTheRight>());
   CALL_SUBTEST_26(householder_real_sequence_complex_matrix<float>(7));
-  CALL_SUBTEST_26(householder_real_sequence_complex_matrix<double>(7));
-  CALL_SUBTEST_26(householder_real_sequence_complex_matrix<double>(200));
-  CALL_SUBTEST_26(householder_real_sequence_complex_matrix<double>(1));
-  CALL_SUBTEST_26(householder_real_sequence_complex_matrix<double>(3));
-  CALL_SUBTEST_26(householder_eval_into_vectors_leading_columns());
-  CALL_SUBTEST_26(householder_eval_into_vectors_sizes<double>());
-  CALL_SUBTEST_26(householder_eval_into_strided_vectors());
-  CALL_SUBTEST_26(householder_eval_into_vectors_sizes<std::complex<float>>());
+  CALL_SUBTEST_31(householder_real_sequence_complex_matrix<double>(7));
+  CALL_SUBTEST_31(householder_real_sequence_complex_matrix<double>(200));
+  CALL_SUBTEST_31(householder_real_sequence_complex_matrix<double>(1));
+  CALL_SUBTEST_31(householder_real_sequence_complex_matrix<double>(3));
+  CALL_SUBTEST_30(householder_eval_into_vectors_leading_columns());
+  CALL_SUBTEST_30(householder_eval_into_vectors_sizes<double>());
+  CALL_SUBTEST_34(householder_eval_into_strided_vectors());
+  CALL_SUBTEST_34(householder_eval_into_vectors_sizes<std::complex<float>>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(householder(Matrix<double, 2, 2>()));
     CALL_SUBTEST_2(householder(Matrix<float, 2, 3>()));
@@ -2341,7 +2346,7 @@ EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_27(householder_xlarfg_special_values_flushed<double>());
   CALL_SUBTEST_27(householder_xlarfg_special_values_flushed<std::complex<float>>());
   CALL_SUBTEST_27(householder_xlarfg_special_values_flushed<std::complex<double>>());
-  CALL_SUBTEST_27(householder_autodiff_zero_head());
+  CALL_SUBTEST_27(householder_autodiff_zero_head<0>());
   CALL_SUBTEST_28(householder_xlarfg_special_values<half>());
   CALL_SUBTEST_28(householder_xlarfg_special_values<bfloat16>());
   CALL_SUBTEST_28(householder_xlarfg_special_values<std::complex<half>>());
@@ -2379,8 +2384,8 @@ EIGEN_DECLARE_TEST(householder) {
     CALL_SUBTEST_25((householder_right_fixed_columns<std::complex<double>, RowMajor>()));
   }
   CALL_SUBTEST_23(householder_structured_products<double>(1));
-  CALL_SUBTEST_29(householder_sequence_left_blocking<float>());
-  CALL_SUBTEST_29(householder_sequence_left_blocking<double>());
-  CALL_SUBTEST_29(householder_sequence_left_blocking<std::complex<float>>());
-  CALL_SUBTEST_29(householder_sequence_left_blocking<std::complex<double>>());
+  CALL_SUBTEST_33(householder_sequence_left_blocking<float>());
+  CALL_SUBTEST_33(householder_sequence_left_blocking<double>());
+  CALL_SUBTEST_35(householder_sequence_left_blocking<std::complex<float>>());
+  CALL_SUBTEST_35(householder_sequence_left_blocking<std::complex<double>>());
 }

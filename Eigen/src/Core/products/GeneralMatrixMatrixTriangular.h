@@ -90,7 +90,7 @@ struct general_matrix_matrix_triangular_product<Index, LhsScalar, LhsStorageOrde
     // !!! mc must be a multiple of nr
     if (mc > Traits::nr) {
       using UnsignedIndex = std::make_unsigned_t<Index>;
-      mc = (UnsignedIndex(mc) / Traits::nr) * Traits::nr;
+      mc = static_cast<Index>((UnsignedIndex(mc) / Traits::nr) * Traits::nr);
     }
 
     std::size_t sizeA = static_cast<std::size_t>(kc) * static_cast<std::size_t>(mc);
@@ -220,10 +220,14 @@ struct tribb_kernel {
 
 // high level API
 
-template <typename MatrixType, typename ProductType, int UpLo, bool IsOuterProduct>
+template <typename MatrixType, typename ProductType, unsigned int UpLo, bool IsOuterProduct>
 struct general_product_to_triangular_selector;
 
-template <typename MatrixType, typename ProductType, int UpLo>
+// Product of two triangular views of the part it is assigned to; defined in TriangularMatrixTriangular.h.
+template <typename MatrixType, typename ProductType>
+struct triangular_product_to_triangular_selector;
+
+template <typename MatrixType, typename ProductType, unsigned int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, true> {
   static void run(MatrixType& mat, const ProductType& prod, const typename MatrixType::Scalar& alpha, bool beta) {
     using Scalar = typename MatrixType::Scalar;
@@ -285,7 +289,7 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
     const Index size = actualLhs.size() - skipDiag;
     if (size <= 0) return;
     Scalar* res = mat.data() + (!skipDiag ? 0 : (int(StorageOrder) == RowMajor) != isLower ? 1 : mat.outerStride());
-    selfadjoint_rank1_update<Scalar, Index, StorageOrder, UpLo&(Lower | Upper),
+    selfadjoint_rank1_update<Scalar, Index, StorageOrder, static_cast<int>(UpLo & (Lower | Upper)),
                              LhsBlasTraits::NeedToConjugate && NumTraits<Scalar>::IsComplex,
                              RhsBlasTraits::NeedToConjugate &&
                                  NumTraits<Scalar>::IsComplex>::run(size, res, mat.outerStride(),
@@ -294,7 +298,7 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, tru
   }
 };
 
-template <typename MatrixType, typename ProductType, int UpLo>
+template <typename MatrixType, typename ProductType, unsigned int UpLo>
 struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, false> {
   using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
   using LhsBlasTraits = internal::blas_traits<Lhs>;
@@ -323,9 +327,9 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
   template <typename Dest, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>
   static EIGEN_ALWAYS_INLINE void run_packed(Dest& mat, const ProductType& prod, const typename Dest::Scalar& alpha,
                                              bool beta) {
-    using ActualLhs = typename LhsBlasTraits::DirectLinearAccessType;
+    using ActualLhs = internal::outer_stride_access_t<Lhs>;
     using ActualLhs_ = internal::remove_all_t<ActualLhs>;
-    using ActualRhs = typename RhsBlasTraits::DirectLinearAccessType;
+    using ActualRhs = internal::outer_stride_access_t<Rhs>;
     using ActualRhs_ = internal::remove_all_t<ActualRhs>;
 
     typename ProductType::Scalar actualAlpha = alpha * LhsBlasTraits::extractScalarFactor(prod.lhs().derived()) *
@@ -353,18 +357,34 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
     internal::general_matrix_matrix_triangular_product<
         Index, typename Lhs::Scalar, LhsIsRowMajor ? RowMajor : ColMajor, LhsBlasTraits::NeedToConjugate,
         typename Rhs::Scalar, RhsIsRowMajor ? RowMajor : ColMajor, RhsBlasTraits::NeedToConjugate,
-        IsRowMajor ? RowMajor : ColMajor, Dest::InnerStrideAtCompileTime,
-        UpLo&(Lower | Upper)>::run(size, depth, &actualLhs.coeffRef(SkipDiag && (UpLo & Lower) == Lower ? 1 : 0, 0),
-                                   actualLhs.outerStride(),
-                                   &actualRhs.coeffRef(0, SkipDiag && (UpLo & Upper) == Upper ? 1 : 0),
-                                   actualRhs.outerStride(),
-                                   mat.data() +
-                                       (SkipDiag ? (bool(IsRowMajor) != ((UpLo & Lower) == Lower) ? mat.innerStride()
-                                                                                                  : mat.outerStride())
-                                                 : 0),
-                                   mat.innerStride(), mat.outerStride(), actualAlpha, blocking);
+        IsRowMajor ? RowMajor : ColMajor, Dest::InnerStrideAtCompileTime, static_cast<int>(UpLo & (Lower | Upper))>::
+        run(size, depth, &actualLhs.coeffRef(SkipDiag && (UpLo & Lower) == Lower ? 1 : 0, 0), actualLhs.outerStride(),
+            &actualRhs.coeffRef(0, SkipDiag && (UpLo & Upper) == Upper ? 1 : 0), actualRhs.outerStride(),
+            mat.data() + (SkipDiag
+                              ? (bool(IsRowMajor) != ((UpLo & Lower) == Lower) ? mat.innerStride() : mat.outerStride())
+                              : 0),
+            mat.innerStride(), mat.outerStride(), actualAlpha, blocking);
   }
 };
+
+#ifdef EIGEN_GPU_COMPILE_PHASE
+namespace internal {
+
+// The kernels are host-only, so device code computes one coefficient at a time.
+template <typename Lhs, typename Rhs>
+EIGEN_DEVICE_FUNC auto product_for_triangle(const Product<Lhs, Rhs>& prod, DenseShape, DenseShape) {
+  return prod.lhs().lazyProduct(prod.rhs());
+}
+
+// A structured factor has no lazyProduct().
+template <typename Lhs, typename Rhs, typename LhsShape, typename RhsShape>
+EIGEN_DEVICE_FUNC typename gemm_product_workspace<Product<Lhs, Rhs>>::type product_for_triangle(
+    const Product<Lhs, Rhs>& prod, LhsShape, RhsShape) {
+  return typename gemm_product_workspace<Product<Lhs, Rhs>>::type(prod);
+}
+
+}  // namespace internal
+#endif
 
 template <typename MatrixType_, unsigned int Mode_>
 template <typename ProductType>
@@ -379,8 +399,31 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
-  // The rank-k and rank-1 kernels below update a square triangle.
-  if (derived().rows() != derived().cols()) {
+#ifdef EIGEN_GPU_COMPILE_PHASE
+  using Lhs = internal::remove_all_t<typename ProductType::LhsNested>;
+  using Rhs = internal::remove_all_t<typename ProductType::RhsNested>;
+  using LhsShape = typename internal::evaluator_traits<Lhs>::Shape;
+  using RhsShape = typename internal::evaluator_traits<Rhs>::Shape;
+  if (internal::blas_traits<Lhs>::hasZeroScalarFactor(prod.lhs()) ||
+      internal::blas_traits<Rhs>::hasZeroScalarFactor(prod.rhs())) {
+    if (!beta) derived().setZero();
+  } else if (beta) {
+    derived() += alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
+  } else {
+    derived() = alpha * internal::product_for_triangle(prod, LhsShape(), RhsShape());
+  }
+#else
+  constexpr bool IsTriangularProduct =
+      internal::triangular_product_side<typename ProductType::Lhs, typename ProductType::Rhs>::value == Mode_;
+  constexpr bool Commutative = internal::blas_product_is_commutative<typename ProductType::Lhs::Scalar,
+                                                                     typename ProductType::Rhs::Scalar>::value;
+  using Selector =
+      std::conditional_t<IsTriangularProduct, triangular_product_to_triangular_selector<MatrixType_, ProductType>,
+                         general_product_to_triangular_selector<MatrixType_, ProductType, Mode_,
+                                                                internal::traits<ProductType>::InnerSize == 1>>;
+
+  // The rank-k and rank-1 kernels update a square triangle and reorder scalar products.
+  if (!IsTriangularProduct && (!Commutative || derived().rows() != derived().cols())) {
     const typename internal::gemm_product_workspace<ProductType>::type tmp(alpha * prod);
     if (beta)
       derived() += tmp;
@@ -389,11 +432,8 @@ TriangularViewImpl<MatrixType_, Mode_, Dense>::_assignProduct(
     return derived();
   }
 
-  general_product_to_triangular_selector<MatrixType_, ProductType, Mode_,
-                                         internal::traits<ProductType>::InnerSize == 1>::run(derived()
-                                                                                                 .nestedExpression()
-                                                                                                 .const_cast_derived(),
-                                                                                             prod, alpha, beta);
+  Selector::run(derived().nestedExpression().const_cast_derived(), prod, alpha, beta);
+#endif
 
   return derived();
 }
