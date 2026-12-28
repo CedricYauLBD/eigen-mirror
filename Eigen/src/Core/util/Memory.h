@@ -998,24 +998,13 @@ struct local_nested_eval_wrapper<Xpr, NbEvaluations, true> {
   EIGEN_DEVICE_FUNC local_nested_eval_wrapper(const Xpr& xpr, Scalar* ptr)
       : object(ptr == 0 ? Eigen::internal::scratch_malloc<Scalar>(allocation_bytes<Scalar>(xpr.size())) : ptr,
                xpr.rows(), xpr.cols()),
-        m_deallocate(ptr == 0) {
-    EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-      if (object.data())
-        Eigen::internal::default_construct_elements_of_array(object.data(), static_cast<std::size_t>(object.size()));
-    }
+        m_storage(object.data(), static_cast<std::size_t>(object.size()), ptr == 0) {
     object = xpr;
   }
 
-  EIGEN_DEVICE_FUNC ~local_nested_eval_wrapper() {
-    EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::RequireInitialization) {
-      if (object.data())
-        Eigen::internal::destruct_elements_of_array(object.data(), static_cast<std::size_t>(object.size()));
-    }
-    if (m_deallocate) Eigen::internal::scratch_free<Scalar>(object.data());
-  }
-
  private:
-  bool m_deallocate;
+  // Destructs the scalars and frees a buffer allocated here, also when the assignment above throws.
+  aligned_stack_memory_handler<Scalar> m_storage;
 };
 
 #endif  // EIGEN_ALLOCA
