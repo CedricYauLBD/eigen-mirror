@@ -3,6 +3,7 @@
 
 #define EIGEN_USE_LAPACKE
 #include "main.h"
+#include "fp_control.h"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
@@ -54,6 +55,15 @@ extern "C" lapack_int LAPACKE_zgees(int, char, char, LAPACK_Z_SELECT1, lapack_in
 extern "C" lapack_int LAPACKE_dsyev(int, char, char, lapack_int, double*, lapack_int, double*) {
   ++selfadjoint_calls;
   return 1;
+}
+
+// The eigenvalues -|a(1, 0)| and |a(1, 0)| of a 2x2 matrix with a zero diagonal. Like LAPACK, report info = 0 and a NaN
+// if the modulus overflows; only one eigenvalue is NaN here, so that the caller has to discard the other one.
+extern "C" lapack_int LAPACKE_zheev(int, char, char, lapack_int, lapack_complex_double* a, lapack_int, double* w) {
+  const double modulus = std::abs(reinterpret_cast<const std::complex<double>*>(a)[1]);
+  w[0] = (numext::isfinite)(modulus) ? -modulus : std::numeric_limits<double>::quiet_NaN();
+  w[1] = modulus;
+  return 0;
 }
 
 // Record the matrix handed to the factorization and report success, leaving it unchanged.
@@ -112,6 +122,7 @@ EIGEN_PIVOTED_QR_PROBES(z, lapack_complex_double)
 #undef EIGEN_QR_PROBES
 #undef EIGEN_PIVOTED_QR_PROBES
 
+template <int>
 void colpiv_qr_lapacke_rejected_input() {
   const MatrixXd A = MatrixXd::Random(6, 4);
   const VectorXd b = A * VectorXd::Random(4);
@@ -243,6 +254,51 @@ void schur_lapacke_rejected_input() {
   VERIFY_IS_EQUAL(complex_schur_calls, complexBefore + 2);
 }
 
+// xGEES loses a tiny matrix where the hardware flushes subnormals, so Eigen's own algorithm decomposes it.
+template <int Options>
+void schur_lapacke_tiny_input() {
+  using RealMatrix = Matrix<double, Dynamic, Dynamic, Options>;
+  using ComplexMatrix = Matrix<std::complex<double>, Dynamic, Dynamic, Options>;
+  RealMatrix real(3, 3);
+  real << 1, 2, 3, 4, 5, 6, 7, 8, 10;
+  const ComplexMatrix complex = real * std::complex<double>(1, -2);
+  const double unit = std::ldexp(std::numeric_limits<double>::denorm_min(), 20);
+  const RealMatrix tinyReal = real * unit;
+  const ComplexMatrix tinyComplex = complex * unit;
+  // T is rounded to multiples of 2^-20 unit.
+  const double bound = std::ldexp(1.0, -18);
+  forEachFlushToZeroMode([&](FlushToZeroMode) {
+    const int realBefore = real_schur_calls, complexBefore = complex_schur_calls;
+    const RealSchur<RealMatrix> realSchur(tinyReal);
+    const ComplexSchur<ComplexMatrix> complexSchur(tinyComplex);
+    const ScopedFlushToZero gradual(FlushToZeroMode::None);  // for the checks
+    VERIFY_IS_EQUAL(real_schur_calls, realBefore);
+    VERIFY_IS_EQUAL(complex_schur_calls, complexBefore);
+
+    VERIFY_IS_EQUAL(realSchur.info(), Success);
+    const RealMatrix& u = realSchur.matrixU();
+    const RealMatrix t = realSchur.matrixT() / unit;
+    VERIFY_IS_EQUAL(t(2, 0), 0.0);
+    VERIFY((u * t * u.transpose() - real).cwiseAbs().maxCoeff() <= bound);
+
+    VERIFY_IS_EQUAL(complexSchur.info(), Success);
+    const ComplexMatrix& complexU = complexSchur.matrixU();
+    // 1 / unit overflows.
+    const ComplexMatrix complexT = complexSchur.matrixT().unaryExpr(
+        [unit](const std::complex<double>& z) { return std::complex<double>(z.real() / unit, z.imag() / unit); });
+    VERIFY(complexT.isUpperTriangular(0.0));
+    VERIFY((complexU * complexT * complexU.adjoint() - complex).cwiseAbs().maxCoeff() <= bound);
+  });
+
+  // At min / eps, LAPACK's own scaling is enough.
+  const double threshold = (std::numeric_limits<double>::min)() / NumTraits<double>::epsilon();
+  const int realBefore = real_schur_calls, complexBefore = complex_schur_calls;
+  const RealSchur<RealMatrix> realSchur(RealMatrix::Constant(3, 3, threshold));
+  const ComplexSchur<ComplexMatrix> complexSchur(ComplexMatrix::Constant(3, 3, threshold));
+  VERIFY_IS_EQUAL(real_schur_calls, realBefore + 1);
+  VERIFY_IS_EQUAL(complex_schur_calls, complexBefore + 1);
+}
+
 // LAPACK rejects the zero leading dimension of an empty input, and given a valid one it returns success with no pivot
 // written. The QR bindings must not call it, and must return the native path's rank-0 decomposition.
 template <typename MatrixType>
@@ -277,18 +333,51 @@ void qr_lapacke_empty() {
   check_qr_lapacke_empty<RowMatrix>(3, 0);
 }
 
+// xLANHE takes the modulus of a coefficient, which can overflow for finite components.
+template <int>
+void selfadjoint_lapacke_overflow() {
+  const double highest = NumTraits<double>::highest();
+  MatrixXcd A = MatrixXcd::Zero(2, 2);
+  for (const double scale : {0.9, 0.6, 0.1}) {
+    A(1, 0) = std::complex<double>(scale * highest, scale * highest);
+    const SelfAdjointEigenSolver<MatrixXcd> eig(A);
+    const double expected = scale * std::sqrt(2.0);  // The largest eigenvalue / highest.
+    const bool overflows = expected > 1;
+    VERIFY_IS_EQUAL(eig.info(), overflows ? NumericalIssue : Success);
+    VERIFY_IS_EQUAL((numext::isinf)(eig.eigenvalues()(1)), overflows);
+    if (!overflows) VERIFY_IS_APPROX(eig.eigenvalues()(1) / highest, expected);
+  }
+  // The strictly upper triangle is not input.
+  A(0, 1) = std::numeric_limits<double>::quiet_NaN();
+  VERIFY_IS_EQUAL(SelfAdjointEigenSolver<MatrixXcd>(A).info(), Success);
+  // A NaN eigenvalue is no result, whatever info says.
+  A(1, 0) = std::numeric_limits<double>::infinity();
+  const SelfAdjointEigenSolver<MatrixXcd> failed(A);
+  VERIFY_IS_EQUAL(failed.info(), NoConvergence);
+  VERIFY((numext::isnan)(failed.eigenvalues()(1)));
+  // A 1 x 1 matrix does not reach LAPACK.
+  for (const double x : {2.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    const SelfAdjointEigenSolver<MatrixXcd> eig(MatrixXcd::Constant(1, 1, x));
+    VERIFY_IS_EQUAL(eig.info(), x == 2 ? Success : NoConvergence);
+    VERIFY_IS_EQUAL((numext::isnan)(eig.eigenvalues()(0)), x != 2);
+  }
+}
+
 EIGEN_DECLARE_TEST(inplace_decomposition_lapacke) {
-  inplace_plain_lapacke_dispatch<ColMajor>();
-  inplace_plain_lapacke_dispatch<RowMajor>();
-  empty_lapacke_input<ColMajor>();
-  empty_lapacke_input<RowMajor>();
-  colpiv_qr_lapacke_rejected_input();
-  schur_lapacke_rejected_input<ColMajor>();
-  schur_lapacke_rejected_input<RowMajor>();
-  qr_lapacke_empty<float>();
-  qr_lapacke_empty<double>();
-  qr_lapacke_empty<std::complex<float>>();
-  qr_lapacke_empty<std::complex<double>>();
-  inplace_lapacke_inner_stride<ColMajor>();
-  inplace_lapacke_inner_stride<RowMajor>();
+  CALL_SUBTEST_1(selfadjoint_lapacke_overflow<0>());
+  CALL_SUBTEST_2(inplace_plain_lapacke_dispatch<ColMajor>());
+  CALL_SUBTEST_3(inplace_plain_lapacke_dispatch<RowMajor>());
+  CALL_SUBTEST_4(empty_lapacke_input<ColMajor>());
+  CALL_SUBTEST_12(empty_lapacke_input<RowMajor>());
+  CALL_SUBTEST_1(colpiv_qr_lapacke_rejected_input<0>());
+  CALL_SUBTEST_5(schur_lapacke_rejected_input<ColMajor>());
+  CALL_SUBTEST_5(schur_lapacke_tiny_input<ColMajor>());
+  CALL_SUBTEST_11(schur_lapacke_rejected_input<RowMajor>());
+  CALL_SUBTEST_11(schur_lapacke_tiny_input<RowMajor>());
+  CALL_SUBTEST_6(qr_lapacke_empty<float>());
+  CALL_SUBTEST_8(qr_lapacke_empty<double>());
+  CALL_SUBTEST_9(qr_lapacke_empty<std::complex<float>>());
+  CALL_SUBTEST_10(qr_lapacke_empty<std::complex<double>>());
+  CALL_SUBTEST_7(inplace_lapacke_inner_stride<ColMajor>());
+  CALL_SUBTEST_7(inplace_lapacke_inner_stride<RowMajor>());
 }

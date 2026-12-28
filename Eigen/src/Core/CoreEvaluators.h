@@ -610,9 +610,9 @@ struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, In
   template <typename DstPacketType>
   using SrcPacketArgs8 = std::enable_if_t<(unpacket_traits<DstPacketType>::size) == (8 * SrcPacketSize), bool>;
 
-  // Load mode of source packets srcBytes apart. LoadMode aligns index * sizeof(DstType), and the linear vectorized
-  // assignment of an under-aligned destination starts at an index that need not be a multiple of the packet size:
-  // index * sizeof(SrcType) is then only a multiple of LoadMode * sizeof(SrcType) / sizeof(DstType).
+  // Load mode of source packets srcBytes apart. LoadMode aligns index * sizeof(DstType). A loop that peels coefficients
+  // to align its destination starts at an index that need not be a multiple of the packet size, and passes its LoadMode
+  // unchanged: index * sizeof(SrcType) is then only a multiple of LoadMode * sizeof(SrcType) / sizeof(DstType).
   static constexpr int src_load_mode(int loadMode, int srcBytes) {
     return plain_enum_min(srcBytes, plain_enum_min(loadMode, loadMode * int(sizeof(SrcType)) / int(sizeof(DstType))));
   }
@@ -1758,26 +1758,31 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
 
  public:
   using XprType = Replicate<ArgType, RowFactor, ColFactor>;
+  using Scalar = typename XprType::Scalar;
   using CoeffReturnType = typename XprType::CoeffReturnType;
   enum { Factor = (RowFactor == Dynamic || ColFactor == Dynamic) ? Dynamic : RowFactor * ColFactor };
   using ArgTypeNested = typename nested_eval<ArgType, Factor>::type;
   using ArgTypeNestedCleaned = remove_all_t<ArgTypeNested>;
 
+  static constexpr bool IsRowMajor = traits<XprType>::IsRowMajor;
+  static constexpr int InnerFactor = IsRowMajor ? ColFactor : RowFactor;
+  static constexpr int OuterFactor = IsRowMajor ? RowFactor : ColFactor;
+  static constexpr int ArgInnerSize = IsRowMajor ? ArgType::ColsAtCompileTime : ArgType::RowsAtCompileTime;
+  // A packet that crosses a replication boundary of the inner (storage-order) direction is gathered coefficient by
+  // coefficient. That pays only where the scalar code has to divide by a run-time inner size to find a coefficient.
+  static constexpr bool HasPackets =
+      InnerFactor == 1 ||
+      (ArgInnerSize == Dynamic && IsRowMajor == bool(evaluator<ArgTypeNestedCleaned>::Flags & RowMajorBit));
+
   enum {
     CoeffReadCost = evaluator<ArgTypeNestedCleaned>::CoeffReadCost,
     LinearAccessMask = XprType::IsVectorAtCompileTime ? LinearAccessBit : 0,
-    // The packet paths below load from a single copy of the nested expression, so they are valid
-    // exactly when a packet cannot cross a replication boundary: the inner (storage-order)
-    // direction must not be replicated. The outer coordinate's modulo then maps any packet into
-    // the nested expression unchanged. When the inner direction is replicated, serving a packet
-    // would need a broadcast (or a wrap-around load) the methods below do not perform.
-    InnerFactor = traits<XprType>::IsRowMajor ? ColFactor : RowFactor,
-    MaskPacketAccessBit = InnerFactor == 1 ? PacketAccessBit : 0,
+    MaskPacketAccessBit = HasPackets ? PacketAccessBit : 0,
     Flags = (evaluator<ArgTypeNestedCleaned>::Flags & (HereditaryBits | LinearAccessMask | MaskPacketAccessBit) &
              ~RowMajorBit) |
             (traits<XprType>::Flags & RowMajorBit),
 
-    Alignment = evaluator<ArgTypeNestedCleaned>::Alignment
+    Alignment = InnerFactor == 1 ? int(evaluator<ArgTypeNestedCleaned>::Alignment) : int(Unaligned)
   };
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit unary_evaluator(const XprType& replicate)
@@ -1808,6 +1813,8 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
+    EIGEN_IF_CONSTEXPR (InnerFactor != 1)
+      return wrapped_packet<PacketType, false>(IsRowMajor ? row : col, IsRowMajor ? col : row);
     const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0
                              : RowFactor == 1                        ? row
                                                                      : row % Dims::template heldValue<0>();
@@ -1820,6 +1827,7 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
+    EIGEN_IF_CONSTEXPR (InnerFactor != 1) return wrapped_packet<PacketType, false>(0, index);
     const Index actual_index = traits<XprType>::RowsAtCompileTime == 1
                                    ? (ColFactor == 1 ? index : index % Dims::template heldValue<1>())
                                    : (RowFactor == 1 ? index : index % Dims::template heldValue<0>());
@@ -1829,6 +1837,8 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index row, Index col, Index begin, Index count) const {
+    EIGEN_IF_CONSTEXPR (InnerFactor != 1)
+      return wrapped_packet<PacketType, true>(IsRowMajor ? row : col, IsRowMajor ? col : row, begin, count);
     const Index actual_row = traits<XprType>::RowsAtCompileTime == 1 ? 0
                              : RowFactor == 1                        ? row
                                                                      : row % Dims::template heldValue<0>();
@@ -1841,6 +1851,7 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
 
   template <int LoadMode, typename PacketType>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
+    EIGEN_IF_CONSTEXPR (InnerFactor != 1) return wrapped_packet<PacketType, true>(0, index, begin, count);
     const Index actual_index = traits<XprType>::RowsAtCompileTime == 1
                                    ? (ColFactor == 1 ? index : index % Dims::template heldValue<1>())
                                    : (RowFactor == 1 ? index : index % Dims::template heldValue<0>());
@@ -1849,6 +1860,49 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   }
 
  protected:
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CoeffReturnType arg_coeff(Index outer, Index inner) const {
+    return m_argImpl.coeff(IsRowMajor ? outer : inner, IsRowMajor ? inner : outer);
+  }
+  template <typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType arg_packet(Index outer, Index inner, Index, Index,
+                                                              std::false_type) const {
+    return m_argImpl.template packet<Unaligned, PacketType>(IsRowMajor ? outer : inner, IsRowMajor ? inner : outer);
+  }
+  template <typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType arg_packet(Index outer, Index inner, Index begin, Index count,
+                                                              std::true_type) const {
+    return m_argImpl.template packetSegment<Unaligned, PacketType>(IsRowMajor ? outer : inner,
+                                                                   IsRowMajor ? inner : outer, begin, count);
+  }
+
+  // Packet access for a replicated inner direction. For a vector, outer is 0 and inner is the linear index.
+  template <typename PacketType, bool IsSegment>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType
+  wrapped_packet(Index outer, Index inner, Index begin = 0, Index count = unpacket_traits<PacketType>::size) const {
+    constexpr Index PacketSize = unpacket_traits<PacketType>::size;
+    const Index outer_size = Dims::template heldValue<(IsRowMajor ? 0 : 1)>();
+    const Index inner_size = Dims::template heldValue<(IsRowMajor ? 1 : 0)>();
+    const Index outer_idx = XprType::IsVectorAtCompileTime ? 0 : OuterFactor == 1 ? outer : outer % outer_size;
+    // An empty argument has no coefficients, but it can be asked for an empty segment.
+    if (IsSegment && count == 0) return pset1<PacketType>(Scalar(0));
+    if (inner_size == 1) return pset1<PacketType>(arg_coeff(outer_idx, 0));
+    // The base index of a segment can be negative, but the index of its first coefficient, inner + begin, cannot.
+    const Index inner_idx = (!IsSegment || inner >= 0) ? inner % inner_size : -1;
+    if (inner_idx >= 0 && begin + count <= inner_size - inner_idx)
+      return arg_packet<PacketType>(outer_idx, inner_idx, begin, count, bool_constant<IsSegment>());
+    Scalar buf[static_cast<std::size_t>(PacketSize)];
+    EIGEN_IF_CONSTEXPR (IsSegment) {
+      for (Index k = 0; k < PacketSize; ++k) buf[k] = Scalar(0);
+    }
+    const Index end = IsSegment ? begin + count : PacketSize;
+    Index idx = (!IsSegment || begin == 0) ? inner_idx : (inner + begin) % inner_size;
+    for (Index k = begin; k < end; ++k) {
+      buf[k] = arg_coeff(outer_idx, idx);
+      if (++idx == inner_size) idx = 0;
+    }
+    return ploadu<PacketType>(buf);
+  }
+
   ArgTypeNested m_arg;
   evaluator<ArgTypeNestedCleaned> m_argImpl;
 };

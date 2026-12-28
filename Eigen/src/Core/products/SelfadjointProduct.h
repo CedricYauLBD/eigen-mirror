@@ -22,10 +22,16 @@
 
 namespace Eigen {
 
+namespace internal {
+// By value where a copy is trivial, so that the kernel does not read alpha again after each write to the matrix.
+template <typename Scalar>
+using selfadjoint_rank1_alpha_t = std::conditional_t<std::is_trivially_copyable<Scalar>::value, Scalar, const Scalar&>;
+}  // namespace internal
+
 template <typename Scalar, typename Index, int UpLo, bool ConjLhs, bool ConjRhs>
 struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs> {
   EIGEN_GCC15_NO_SLP static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
-                                     const Scalar& alpha) {
+                                     internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
     using Packet = typename internal::packet_traits<Scalar>::type;
     const Index PacketSize = internal::unpacket_traits<Packet>::size;
 
@@ -38,8 +44,8 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
     for (; j + 1 < size; j += 2) {
       Scalar s0 = alpha * cjy(vecY[j]);
       Scalar s1 = alpha * cjy(vecY[j + 1]);
-      Packet ps0 = internal::pset1<Packet>(s0);
-      Packet ps1 = internal::pset1<Packet>(s1);
+      Packet ps0 = internal::pset1_computed<Packet>(s0);
+      Packet ps1 = internal::pset1_computed<Packet>(s1);
 
       EIGEN_IF_CONSTEXPR (UpLo == Lower) {
         Scalar* EIGEN_RESTRICT col0 = mat + stride * j + j;
@@ -107,7 +113,7 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
     // Handle last column if size is odd
     if (j < size) {
       Scalar s = alpha * cjy(vecY[j]);
-      Packet ps = internal::pset1<Packet>(s);
+      Packet ps = internal::pset1_computed<Packet>(s);
       Index start = UpLo == Lower ? j : 0;
       Index len = UpLo == Lower ? size - j : j + 1;
       Scalar* EIGEN_RESTRICT dst = mat + stride * j + start;
@@ -130,7 +136,8 @@ struct selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo, ConjLhs, ConjRhs>
 
 template <typename Scalar, typename Index, int UpLo, bool ConjLhs, bool ConjRhs>
 struct selfadjoint_rank1_update<Scalar, Index, RowMajor, UpLo, ConjLhs, ConjRhs> {
-  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY, const Scalar& alpha) {
+  static void run(Index size, Scalar* mat, Index stride, const Scalar* vecX, const Scalar* vecY,
+                  internal::selfadjoint_rank1_alpha_t<Scalar> alpha) {
     selfadjoint_rank1_update<Scalar, Index, ColMajor, UpLo == Lower ? Upper : Lower, ConjRhs, ConjLhs>::run(
         size, mat, stride, vecY, vecX, alpha);
   }
@@ -139,6 +146,35 @@ struct selfadjoint_rank1_update<Scalar, Index, RowMajor, UpLo, ConjLhs, ConjRhs>
 template <typename MatrixType, typename OtherType, int UpLo, bool OtherIsVector = OtherType::IsVectorAtCompileTime>
 struct selfadjoint_product_selector;
 
+#ifdef EIGEN_GPU_COMPILE_PHASE
+// Device code cannot run the kernels of the host. It adds alpha * other * other^* to the triangle one coefficient at a
+// time.
+template <typename MatrixType, typename OtherType, int UpLo, bool OtherIsVector>
+struct selfadjoint_product_selector {
+  static EIGEN_DEVICE_FUNC void run(MatrixType& mat, const OtherType& other, const typename MatrixType::Scalar& alpha) {
+    using Scalar = typename MatrixType::Scalar;
+    if (internal::is_identically_zero(alpha) || internal::blas_traits<OtherType>::hasZeroScalarFactor(other)) return;
+    // A row vector u updates a 1x1 matrix by u u^*, and a larger matrix as the column u^T.
+    const bool transposed = OtherType::RowsAtCompileTime == 1 && mat.rows() != 1;
+    const Index size = mat.cols();
+    const Index depth = transposed ? 1 : other.cols();
+    eigen_assert((transposed ? other.cols() : other.rows()) == size);
+    if (depth == 0) return;  // alpha * 0 is NaN for an infinite alpha.
+    const internal::evaluator<OtherType> u(other);
+    for (Index j = 0; j < size; ++j) {
+      const Index end = (UpLo & Lower) ? size : j + 1;
+      for (Index i = (UpLo & Lower) ? j : 0; i < end; ++i) {
+        Scalar sum(0);
+        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
+        for (Index k = 0; k < depth; ++k)
+          sum = sum + (transposed ? u.coeff(k, i) * numext::conj(u.coeff(k, j))
+                                  : u.coeff(i, k) * numext::conj(u.coeff(j, k)));
+        mat.coeffRef(i, j) = mat.coeff(i, j) + alpha * sum;
+      }
+    }
+  }
+};
+#else
 template <typename MatrixType, typename OtherType, int UpLo>
 struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, true> {
   static void run(MatrixType& mat, const OtherType& other, const typename MatrixType::Scalar& alpha) {
@@ -148,8 +184,21 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, true> {
     // (s w) (s w)^* = s conj(s) w w^*
     const Scalar otherFactor = OtherBlasTraits::extractScalarFactor(other.derived());
     if (OtherBlasTraits::hasZeroScalarFactor(other.derived())) return;
-    // The rank-1 kernel below addresses mat with a unit inner stride.
-    if (MatrixType::InnerStrideAtCompileTime != 1 && mat.innerStride() != 1) {
+    // One coefficient x. |x|^2 or |otherFactor|^2 alone can overflow or underflow where alpha |x|^2 does not.
+    if (mat.rows() == 1 && other.size() == 1) {
+      const Scalar x = other.coeff(0, 0);
+      mat.coeffRef(0, 0) += (alpha * x) * numext::conj(x);
+      return;
+    }
+    // A row vector u updates a 1x1 matrix by u u^*, and a larger matrix as the column u^T.
+    if (OtherType::RowsAtCompileTime == 1 && mat.rows() == 1) {
+      mat.coeffRef(0, 0) += alpha * Scalar(other.squaredNorm());
+      return;
+    }
+    eigen_assert(other.size() == mat.rows() && "the size of the vector must match the size of the matrix");
+    // The rank-1 kernel below addresses mat with a unit inner stride and reorders scalar products.
+    constexpr bool Commutative = internal::blas_product_is_commutative<Scalar, Scalar>::value;
+    if (!Commutative || (MatrixType::InnerStrideAtCompileTime != 1 && mat.innerStride() != 1)) {
       const Matrix<Scalar, Dynamic, 1> u = other.reshaped();
       mat.template triangularView<UpLo>() +=
           typename internal::gemm_product_workspace<MatrixType>::type(alpha * u * u.adjoint());
@@ -191,6 +240,14 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, false> {
       return;
     EIGEN_INTERNAL_ASSERT_PRODUCT_SHAPE(mat, other);
     if (mat.cols() == 0 || other.cols() == 0) return;
+    // The kernel reorders scalar products.
+    constexpr bool Commutative =
+        internal::blas_product_is_commutative<typename MatrixType::Scalar, typename MatrixType::Scalar>::value;
+    EIGEN_IF_CONSTEXPR (!Commutative) {
+      mat.template triangularView<UpLo>() +=
+          typename internal::gemm_product_workspace<MatrixType>::type(alpha * other * other.adjoint());
+      return;
+    }
     run_packed(mat, other, alpha);
   }
 
@@ -236,13 +293,16 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, false> {
   }
 };
 
+#endif  // EIGEN_GPU_COMPILE_PHASE
+
 // high level API
 
 template <typename MatrixType, unsigned int UpLo>
 template <typename DerivedU>
 EIGEN_DEVICE_FUNC SelfAdjointView<MatrixType, UpLo>& SelfAdjointView<MatrixType, UpLo>::rankUpdate(
     const MatrixBase<DerivedU>& u, const Scalar& alpha) {
-  selfadjoint_product_selector<MatrixType, DerivedU, UpLo>::run(nestedExpression(), u.derived(), alpha);
+  selfadjoint_product_selector<MatrixType, DerivedU, static_cast<int>(UpLo)>::run(nestedExpression(), u.derived(),
+                                                                                  alpha);
 
   return *this;
 }
