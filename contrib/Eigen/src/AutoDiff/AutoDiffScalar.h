@@ -555,11 +555,13 @@ inline auto atan2(const AutoDiffScalar<DerTypeA>& a, const AutoDiffScalar<DerTyp
   const Scalar squared_hypot = a.value() * a.value() + b.value() * b.value();
 
   // if (squared_hypot==0) the derivation is undefined and the following results in a NaN:
-  return MakeAutoDiffScalar(atan2(a.value(), b.value()),
-                            (internal::MakeCoherentCwiseBinaryOp<internal::scalar_difference_op<Scalar>>(
-                                 a.derivatives() * b.value(), b.derivatives() * a.value()) /
-                             squared_hypot)
-                                .eval());
+  const auto derivatives = internal::MakeCoherentCwiseBinaryOp<internal::scalar_difference_op<Scalar>>(
+                               a.derivatives() * b.value(), b.derivatives() * a.value()) /
+                           squared_hypot;
+  AutoDiffScalar<typename internal::remove_all_t<decltype(derivatives)>::PlainObject> ret;
+  ret.value() = atan2(a.value(), b.value());
+  ret.derivatives() = derivatives;
+  return ret;
 }
 
 EIGEN_AUTODIFF_DECLARE_GLOBAL_UNARY(tan, using std::tan; using std::cos; return Eigen::MakeAutoDiffScalar(
