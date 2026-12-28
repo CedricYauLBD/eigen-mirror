@@ -424,12 +424,25 @@ struct gemm_product_workspace {
              Fits ? Xpr::MaxRowsAtCompileTime : Dynamic, Fits ? Xpr::MaxColsAtCompileTime : Dynamic>;
 };
 
+// Whether the buffer of gemv_static_vector_if<Scalar, ., MaxSize> stays within the stack limit. Without static
+// alignment, that buffer holds EIGEN_MAX_ALIGN_BYTES more coefficients, to align it by hand.
+template <typename Scalar, int MaxSize>
+struct fits_gemv_static_vector {
+  static constexpr std::size_t Padding = EIGEN_MAX_STATIC_ALIGN_BYTES == 0 ? EIGEN_MAX_ALIGN_BYTES : 0;
+  static constexpr bool value =
+      MaxSize == Dynamic || EIGEN_STACK_ALLOCATION_LIMIT == 0 ||
+      (std::size_t(MaxSize) + Padding) * sizeof(Scalar) <= std::size_t(EIGEN_STACK_ALLOCATION_LIMIT);
+};
+
 // Storage for a plain copy of Xpr inside the object if the size is bounded and fits on the stack; otherwise data() is
 // null, and the caller allocates.
 template <typename Xpr>
 using plain_copy_buffer =
     gemv_static_vector_if<typename Xpr::Scalar, Xpr::SizeAtCompileTime,
-                          gemm_product_workspace<Xpr>::Fits ? int(Xpr::MaxSizeAtCompileTime) : int(Dynamic), true>;
+                          fits_gemv_static_vector<typename Xpr::Scalar, Xpr::MaxSizeAtCompileTime>::value
+                              ? int(Xpr::MaxSizeAtCompileTime)
+                              : int(Dynamic),
+                          true>;
 
 // The product kernels write through a destination's data() and strides. Without direct access these do not address its
 // coefficients, as in the RealView of a strided complex expression, or do not exist, as in a column of that view. Run
