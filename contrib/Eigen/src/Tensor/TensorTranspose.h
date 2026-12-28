@@ -623,10 +623,6 @@ struct TransposeUnpackIO {
   static EIGEN_STRONG_INLINE void load(const Scalar* row, Index /*lane_stride*/, __m128i& v) {
     v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row));
   }
-  template <typename Scalar, typename Index>
-  static EIGEN_STRONG_INLINE void store(Scalar* row, Index /*lane_stride*/, __m128i v) {
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(row), v);
-  }
   // Writes the low half of each lane to the row at dst and the high half to the next row.
   template <typename Scalar, typename Index>
   static EIGEN_STRONG_INLINE void store_columns(Scalar* dst, Index dst_row_stride, __m128i v) {
@@ -640,13 +636,10 @@ struct TransposeUnpackIO {
                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + lane_stride)), 1);
   }
   template <typename Scalar, typename Index>
-  static EIGEN_STRONG_INLINE void store(Scalar* row, Index lane_stride, __m256i v) {
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(row), _mm256_castsi256_si128(v));
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(row + lane_stride), _mm256_extracti128_si256(v, 1));
-  }
-  template <typename Scalar, typename Index>
   static EIGEN_STRONG_INLINE void store_columns(Scalar* dst, Index dst_row_stride, __m256i v) {
-    store(dst, dst_row_stride, _mm256_permute4x64_epi64(v, 0xD8));
+    v = _mm256_permute4x64_epi64(v, 0xD8);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm256_castsi256_si128(v));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + dst_row_stride), _mm256_extracti128_si256(v, 1));
   }
 #endif
 };
@@ -1103,23 +1096,38 @@ EIGEN_STRONG_INLINE void transpose_chunks(Vec (&v)[4]) {
   EIGEN_IF_CONSTEXPR (!kInterleave && kBytes == 1) transpose_unpack4<1>(v);
 }
 
+// Register k of the packed side in memory order. Storing each lane of v by itself instead alternates between cache
+// lines; with GCC that took up to 1.7 times as long as the scalar loops.
+template <int k, int K>
+EIGEN_STRONG_INLINE Packet4i transpose_packed_register(const Packet4i (&v)[K]) {
+  return v[k];
+}
+#if defined(EIGEN_VECTORIZE_AVX2)
+template <int k, int K>
+EIGEN_STRONG_INLINE Packet8i transpose_packed_register(const Packet8i (&v)[K]) {
+  constexpr int a = 2 * k, b = 2 * k + 1;  // Chunk j is in lane j / K of v[j % K].
+  return _mm256_permute2x128_si256(v[a % K], v[b % K], (a / K) | ((2 + b / K) << 4));
+}
+#endif
+
 // Transposes one register of each of the K rows, which are stride elements apart.
 template <bool kInterleave, typename Vec, typename Scalar, std::ptrdiff_t... k>
 EIGEN_STRONG_INLINE void transpose_channels_step(const Scalar* src, Scalar* dst, std::ptrdiff_t stride,
                                                  std::integer_sequence<std::ptrdiff_t, k...>) {
   using RowIO = TransposePacketIO<Vec>;
-  constexpr std::ptrdiff_t N = 16 / sizeof(Scalar), K = sizeof...(k);
   Vec v[sizeof...(k)];
   EIGEN_IF_CONSTEXPR (kInterleave) {
     int unused[] = {(v[k] = RowIO::load(src + k * stride), 0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   } else {
+    constexpr std::ptrdiff_t N = 16 / sizeof(Scalar), K = sizeof...(k);
     int unused[] = {(TransposeUnpackIO::load(src + k * N, K * N, v[k]), 0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   }
   transpose_chunks<kInterleave, sizeof(Scalar)>(v);
   EIGEN_IF_CONSTEXPR (kInterleave) {
-    int unused[] = {(TransposeUnpackIO::store(dst + k * N, K * N, v[k]), 0)...};
+    constexpr std::ptrdiff_t kStep = sizeof(Vec) / sizeof(Scalar);
+    int unused[] = {(RowIO::store(dst + k * kStep, transpose_packed_register<k>(v)), 0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   } else {
     int unused[] = {(RowIO::store(dst + k * stride, v[k]), 0)...};
