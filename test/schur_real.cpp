@@ -477,6 +477,7 @@ void schur_reorder_rejected() {
   calls = 0;
   VERIFY_IS_EQUAL(halfway.reorder([&calls](const ComplexScalar&) { return ++calls == 3; }), 0);
   VERIFY_IS_EQUAL(calls, 3);
+  VERIFY_IS_EQUAL(halfway.matrixT()(4, 4), Scalar(5));
 }
 
 // Swaps of two complex pairs with small imaginary parts in blocks far from normal. The vectors that span the invariant
@@ -504,6 +505,71 @@ void schur_reorder_stability() {
     schur.reorder([&calls](const ComplexScalar&) { return ++calls == 2; });
     const MatrixType& u = schur.matrixU();
     VERIFY((a - u * schur.matrixT() * u.transpose()).norm() <= Scalar(100) * NumTraits<Scalar>::epsilon() * a.norm());
+  }
+}
+
+// Pairs with clearly different real parts in blocks far from normal must be swapped, and not only left in a valid form.
+template <typename Scalar>
+void schur_reorder_far_from_normal() {
+  using MatrixType = Matrix<Scalar, 4, 4>;
+  using ComplexScalar = std::complex<Scalar>;
+  auto verifySwap = [](const MatrixType& a) {
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(a, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    VERIFY_IS_EQUAL(schur.reorder([](const ComplexScalar& lambda) { return lambda.real() < Scalar(0); }), 2);
+    const MatrixType& t = schur.matrixT();
+    const MatrixType& u = schur.matrixU();
+    verifyIsQuasiTriangular(t);
+    VERIFY(t(0, 0) + t(1, 1) < Scalar(0));
+    VERIFY((a - u * t * u.transpose()).norm() <= Scalar(100) * NumTraits<Scalar>::epsilon() * a.norm());
+  };
+  MatrixType a;
+  a << Scalar(0.544), Scalar(0.272), Scalar(0.296), Scalar(-0.203),    //
+      Scalar(-0.729), Scalar(-0.344), Scalar(-0.164), Scalar(-0.824),  //
+      Scalar(0), Scalar(0), Scalar(-0.557), Scalar(0.702),             //
+      Scalar(0), Scalar(0), Scalar(-0.299), Scalar(0.357);
+  verifySwap(a);
+  for (int i = 0; i < 1000; ++i) {
+    a.setZero();
+    a.template topRightCorner<2, 2>().setRandom();
+    for (int k = 0; k < 4; k += 2) {
+      a(k, k) = a(k + 1, k + 1) = Scalar(k == 0 ? 0.1 : -0.1);
+      a(k, k + 1) = Scalar(1);
+      a(k + 1, k) = Scalar(-0.001);
+      JacobiRotation<Scalar> rotation;
+      rotation.makeGivens(internal::random<Scalar>(), Scalar(1));
+      a.applyOnTheLeft(k, k + 1, rotation.adjoint());
+      a.applyOnTheRight(k, k + 1, rotation);
+    }
+    verifySwap(a);
+  }
+}
+
+// The entries that a swap must make zero have an error of a few denorm_min() when the blocks are subnormal.
+template <typename Scalar>
+void schur_reorder_subnormal() {
+  using MatrixType = Matrix<Scalar, 5, 5>;
+  using ComplexScalar = std::complex<Scalar>;
+  Scalar smallest = (std::numeric_limits<Scalar>::min)();
+  // Flushing to zero leaves no blocks to swap.
+  if (numext::is_exactly_zero(smallest / Scalar(2))) return;
+  for (int i = 0; i < 100; ++i) {
+    MatrixType a = MatrixType::Zero();
+    a.template topRightCorner<2, 3>().setRandom();
+    for (int k = 0; k < 4; k += 2) {
+      a(k, k) = a(k + 1, k + 1) = Scalar(k == 0 ? 0.5 : -0.5);
+      a(k, k + 1) = internal::random<Scalar>(Scalar(0.5), Scalar(1));
+      a(k + 1, k) = internal::random<Scalar>(Scalar(-1), Scalar(-0.5));
+    }
+    a *= smallest / Scalar(256);
+    // The largest entry decides whether compute() takes the matrix for zero.
+    a(4, 4) = Scalar(16) * smallest;
+    RealSchur<MatrixType> schur(a);
+    VERIFY_IS_EQUAL(schur.info(), Success);
+    VERIFY_IS_EQUAL(schur.reorder([](const ComplexScalar& lambda) { return lambda.real() < Scalar(0); }), 2);
+    // The products in the check would underflow.
+    verifyIsQuasiTriangular(MatrixType(schur.matrixT() / smallest));
   }
 }
 
@@ -540,6 +606,16 @@ void schur_reorder_overflow() {
     VERIFY(schur.matrixT().allFinite());
     VERIFY_IS_APPROX(schur.matrixT()(0, 0), -highest);
     VERIFY_IS_APPROX(schur.matrixT()(1, 1), highest);
+  }
+
+  {
+    // The rotation overflows in the rows that it combines, so the swap must be refused.
+    MatrixType a;
+    a << highest, highest, Scalar(0), -highest / 2;
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(a, MatrixType::Identity(), true);
+    VERIFY_IS_EQUAL(schur.reorder([](const ComplexScalar& lambda) { return lambda.real() < Scalar(0); }), 0);
+    VERIFY_IS_EQUAL(schur.matrixT(), a);
   }
 
   // The discriminant must be formed without squaring the off-diagonal entries: highest/4 squares to infinity, and
@@ -619,6 +695,10 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_19(schur_reorder_rejected<double>());
   CALL_SUBTEST_21(schur_reorder_stability<float>());
   CALL_SUBTEST_21(schur_reorder_stability<double>());
+  CALL_SUBTEST_21(schur_reorder_far_from_normal<float>());
+  CALL_SUBTEST_21(schur_reorder_far_from_normal<double>());
+  CALL_SUBTEST_19(schur_reorder_subnormal<float>());
+  CALL_SUBTEST_19(schur_reorder_subnormal<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());
   CALL_SUBTEST_20(schur_reorder_overflow<double>());
 }
