@@ -546,6 +546,25 @@ void schur_reorder_far_from_normal() {
   }
 }
 
+// The pivots of the Sylvester equation span many orders of magnitude, but the swap is still backward stable.
+template <typename Scalar>
+void schur_reorder_graded() {
+  using MatrixType = Matrix<Scalar, 3, 3>;
+  using ComplexScalar = std::complex<Scalar>;
+  for (Scalar b = Scalar(1); b * b * NumTraits<Scalar>::epsilon() <= Scalar(1024); b *= Scalar(8)) {
+    MatrixType a;
+    a << Scalar(1), Scalar(1), Scalar(1),  //
+        Scalar(0), Scalar(0), b,           //
+        Scalar(0), Scalar(-1) / b, Scalar(0);
+    RealSchur<MatrixType> schur;
+    schur.computeFromHessenberg(a, MatrixType::Identity(), true);
+    if (numext::is_exactly_zero(schur.matrixT()(2, 1))) break;
+    VERIFY_IS_EQUAL(schur.reorder([](const ComplexScalar& lambda) { return lambda.real() < Scalar(0.5); }), 2);
+    const MatrixType& u = schur.matrixU();
+    VERIFY((a - u * schur.matrixT() * u.transpose()).norm() <= Scalar(100) * NumTraits<Scalar>::epsilon() * a.norm());
+  }
+}
+
 // The entries that a swap must make zero have an error of a few denorm_min() when the blocks are subnormal.
 template <typename Scalar>
 void schur_reorder_subnormal() {
@@ -609,7 +628,7 @@ void schur_reorder_overflow() {
   }
 
   {
-    // The rotation overflows in the rows that it combines, so the swap must be refused.
+    // The rotation overflows in the block itself, so the swap must be refused.
     MatrixType a;
     a << highest, highest, Scalar(0), -highest / 2;
     RealSchur<MatrixType> schur;
@@ -697,6 +716,8 @@ EIGEN_DECLARE_TEST(schur_real) {
   CALL_SUBTEST_21(schur_reorder_stability<double>());
   CALL_SUBTEST_21(schur_reorder_far_from_normal<float>());
   CALL_SUBTEST_21(schur_reorder_far_from_normal<double>());
+  CALL_SUBTEST_19(schur_reorder_graded<float>());
+  CALL_SUBTEST_19(schur_reorder_graded<double>());
   CALL_SUBTEST_19(schur_reorder_subnormal<float>());
   CALL_SUBTEST_19(schur_reorder_subnormal<double>());
   CALL_SUBTEST_20(schur_reorder_overflow<float>());

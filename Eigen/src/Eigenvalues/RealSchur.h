@@ -518,8 +518,9 @@ typename RealSchur<MatrixType>::ComplexScalar RealSchur<MatrixType>::blockEigenv
 
 /** \internal Solves \f$ A X - X B = -C \f$ for the p-by-q matrix X, given \p block holding [[A, C], [0, B]].
  *
- * The system is at most 4x4, so it is eliminated here rather than by pulling a dense solver into this header. A
- * vanishing pivot means that A and B share an eigenvalue, in which case the call reports failure. */
+ * The system is at most 4x4, so it is eliminated here rather than by pulling a dense solver into this header. The call
+ * fails only if a pivot is exactly zero. A tiny one does not mean that the swap is unstable, which the caller checks.
+ */
 template <typename MatrixType>
 bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q,
                                                   Matrix<Scalar, 4, 2>& solution) const {
@@ -535,9 +536,6 @@ bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& bl
       for (Index l = 0; l < q; ++l) system(row, i + p * l) -= block(p + l, p + j);
     }
 
-  const Scalar scale = system.cwiseAbs().maxCoeff();
-  if (numext::is_exactly_zero(scale)) return false;
-  const Scalar tolerance = NumTraits<Scalar>::epsilon() * Scalar(dim) * scale;
   for (Index col = 0; col < dim; ++col) {
     Index pivot = col;
     Scalar largest = numext::abs(system(col, col));
@@ -548,7 +546,7 @@ bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& bl
         pivot = row;
       }
     }
-    if (largest <= tolerance) return false;
+    if (!(largest > Scalar(0))) return false;
     if (pivot != col) {
       const Matrix<Scalar, 1, 4> swappedRow = system.row(pivot);
       system.row(pivot) = system.row(col);
@@ -653,7 +651,7 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
     block.applyOnTheRight(p, p + 1, secondRotation);
   }
   // The floor keeps the bound above the rounding errors of subnormal blocks.
-  Scalar scale = numext::maxi<Scalar>(block.cwiseAbs().maxCoeff(), (std::numeric_limits<Scalar>::min)());
+  Scalar scale = numext::maxi<Scalar>(block.cwiseAbs().maxCoeff(), internal::min_or_zero<Scalar>());
   Scalar bound = Scalar(10) * NumTraits<Scalar>::epsilon() * scale;
 
   // Two 1x1 blocks need no Sylvester solve: a Givens rotation built from the coupling and the eigenvalue difference
