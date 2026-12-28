@@ -531,7 +531,7 @@ EIGEN_DONT_INLINE void gemv_run_buffered_dest(std::true_type, Index rows, Index 
   if (rows == 0 || cols == 0 || is_identically_zero(alpha)) return;
   using ResScalar = typename Dest::Scalar;
   using ActualDest = std::conditional_t<Dest::IsVectorAtCompileTime, Dest, typename Dest::ColXpr>;
-  gemv_static_vector_if<ResScalar, ActualDest::SizeAtCompileTime, ActualDest::MaxSizeAtCompileTime, true> static_dest;
+  plain_copy_buffer<ActualDest> static_dest;
   ei_declare_aligned_stack_constructed_variable(ResScalar, tempDestPtr, dest.size(), static_dest.data());
   // dest can map several coefficients to one address (a repeated index, a zero inner stride). Adding a separate product
   // keeps every contribution there; accumulating into a copy of dest would keep only the last one.
@@ -582,12 +582,7 @@ EIGEN_DONT_INLINE void gemv_run_buffered_rhs(std::false_type, Index rows, Index 
 
 template <>
 struct gemv_dense_selector<OnTheRight, ColMajor, true> {
-  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
-    run_on_plain_copy(dest, [&](auto& plain) { run(lhs, rhs, plain, alpha); });
-  }
-
-  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
+  template <typename Lhs, typename Rhs, typename Dest>
   static inline void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
@@ -643,12 +638,7 @@ struct gemv_dense_selector<OnTheRight, ColMajor, true> {
 
 template <>
 struct gemv_dense_selector<OnTheRight, RowMajor, true> {
-  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
-    run_on_plain_copy(dest, [&](auto& plain) { run(lhs, rhs, plain, alpha); });
-  }
-
-  template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
+  template <typename Lhs, typename Rhs, typename Dest>
   static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
