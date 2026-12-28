@@ -1147,9 +1147,20 @@ void check_subnormal_complex_divisor() {
   const T minimum = (std::numeric_limits<T>::min)();
   volatile T tiny = minimum / T(4);
   const C near_min(minimum * T(0.75), minimum * T(0.75));
+  const T denorm = (std::numeric_limits<T>::denorm_min)();
+  const C divisors[] = {C(minimum, T(0.9) * minimum), C(T(16) * minimum, T(3.9) * minimum), C(T(3) * denorm, denorm),
+                        C(T(tiny), 0)};
   forEachFlushToZeroMode([&](FlushToZeroMode mode) {
-    if (flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) return;
     const T d = tiny;
+    if (flushToZeroModeIncludes(mode, FlushToZeroMode::Inputs)) {
+      VERIFY((numext::isinf)(numext::divide(C(minimum, 0), C(d, d))));
+      return;
+    }
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+    const C axis = numext::divide(C(T(1), -T(0)), C(denorm, -T(0)));
+    VERIFY_IS_EQUAL(axis.imag(), T(0));
+    VERIFY(!(std::signbit)(axis.imag()));
+#endif
     VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(d, 0)), C(4, 0));
     VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(0, d)), C(0, -4));
     VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(d, d)), C(2, -2));
@@ -1157,6 +1168,18 @@ void check_subnormal_complex_divisor() {
     // The Smith denominator can be normal even when both components are subnormal.
     VERIFY_IS_APPROX(numext::divide(C(d, d), near_min), C(T(1) / T(3), 0));
     VERIFY_IS_EQUAL(numext::divide(C(minimum, 0), C(minimum, 0)), C(1, 0));
+    using Values = Array<C, Dynamic, 1>;
+    const Index n = 2 * internal::packet_traits<C>::size + 1;
+    const Values lhs = Values::Constant(n, C(minimum, T(3) * minimum));
+    for (const C& divisor : divisors) {
+      const C scaled(divisor.real() / minimum, divisor.imag() / minimum);
+      const C expected = C(1, 3) / scaled;
+      VERIFY_IS_APPROX(numext::divide(lhs(0), divisor), expected);
+      Values rhs = Values::Constant(n, divisor);
+      rhs(1) = C(minimum, minimum);
+      const Values q = lhs / rhs;
+      for (Index i = 0; i < n; ++i) VERIFY_IS_APPROX(q(i), i == 1 ? C(2, 1) : expected);
+    }
   });
 }
 

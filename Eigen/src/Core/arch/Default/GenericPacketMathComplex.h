@@ -35,6 +35,21 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pdiv_complex(const Pa
   const RealPacket abs_y = pabs(y.v);
   const RealPacket abs_y_flip = pcplxflip(Packet(abs_y)).v;
 
+  // Reuse the scalar scaling path for packets containing a tiny divisor. Test before
+  // forming the ratio so a flushed denominator cannot cause a spurious division by zero.
+  EIGEN_IF_CONSTEXPR (has_iec559_binary_encoding<RealScalar>::value) {
+    const auto cutoff = numext::bit_cast<RealScalar>(tiny_divisor_cutoff<RealScalar>());
+    if (EIGEN_PREDICT_FALSE(predux_any(pcmp_lt(pmax(abs_y, abs_y_flip), pset1<RealPacket>(cutoff))))) {
+      using Scalar = typename unpacket_traits<Packet>::type;
+      constexpr int size = unpacket_traits<Packet>::size;
+      Scalar a[size], b[size];
+      pstoreu(a, x);
+      pstoreu(b, y);
+      for (int i = 0; i < size; ++i) a[i] = numext::divide(a[i], b[i]);
+      return ploadu<Packet>(a);
+    }
+  }
+
   const RealPacket mask = pcmp_lt(abs_y, abs_y_flip);  // |c| < |d|
   // min(|c|, |d|) / max(|c|, |d|) never divides by zero for a nonzero denominator, even in unused elements. Elements
   // with |c| == |d|, which include 0 / 0 and inf / inf, divide by 2 instead; they select 1 below. A divisor of 1 would

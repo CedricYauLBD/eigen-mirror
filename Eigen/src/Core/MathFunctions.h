@@ -1909,7 +1909,9 @@ template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE std::enable_if_t<
     (NumTraits<T>::IsSigned || !NumTraits<T>::IsInteger) && !NumTraits<T>::IsComplex, typename NumTraits<T>::Real>
 abs(const T& x) {
-  return internal::scalar_abs(x, internal::has_iec559_binary_encoding<T>());
+  using PreserveFloat =
+      internal::bool_constant<std::is_same<T, float>::value && internal::has_iec559_binary_encoding<T>::value>;
+  return internal::scalar_abs(x, PreserveFloat());
 }
 
 template <typename T>
@@ -1933,7 +1935,11 @@ SYCL_SPECIALIZE_FLOATING_TYPES_UNARY(abs, fabs)
 #if defined(EIGEN_GPUCC)
 template <>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE float abs(const float& x) {
+#if EIGEN_COMP_MSVC && !defined(EIGEN_GPU_COMPILE_PHASE)
+  return internal::scalar_abs(x, internal::has_iec559_binary_encoding<float>());
+#else
   return ::fabsf(x);
+#endif
 }
 
 template <>
@@ -2859,12 +2865,19 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> complex_divide_smith_large(c
   return std::complex<T>(real_quotient * unscale, imag_quotient * unscale);
 }
 
+// A flushed term in Smith's denominator costs up to min / max(|Re b|, |Im b|).
+// Round the exponent cutoff up to a power of two so the bitwise OR tests both components.
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr typename binary_floating_point_traits<T>::Bits tiny_divisor_cutoff() {
+  return sizeof(T) * CHAR_BIT * binary_floating_point_traits<T>::kExponentUnit;
+}
+
 template <typename T, std::enable_if_t<has_iec559_binary_encoding<T>::value, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_subnormal_divisor(const std::complex<T>& b) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool has_tiny_divisor(const std::complex<T>& b) {
   using Binary = binary_floating_point_traits<T>;
   // Shift both sign bits out before testing the combined exponents and fractions.
   const auto magnitude = (Binary::bits(b.real()) | Binary::bits(b.imag())) << 1;
-  return magnitude != 0 && magnitude < 2 * Binary::kExponentUnit;
+  return magnitude != 0 && magnitude < 2 * tiny_divisor_cutoff<T>();
 }
 
 template <typename T>
@@ -2883,7 +2896,7 @@ template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool smith_exceptional_denominator(const T& d, true_type) {
   using Binary = binary_floating_point_traits<T>;
   const auto magnitude = Binary::magnitude(d);
-  return magnitude < 2 * Binary::kExponentUnit || magnitude >= Binary::kExponentMask;
+  return magnitude < tiny_divisor_cutoff<T>() + Binary::kExponentUnit || magnitude >= Binary::kExponentMask;
 }
 
 template <typename T>
@@ -2924,8 +2937,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> complex_divide_smith(const
   // The numerators are at most 2 max(|a_r|, |a_i|) and the denominator lies in [m, 2 m] for m = max(|b_r|, |b_i|), so
   // any of them can overflow where the quotient does not, as in pdiv_complex, which this follows. Each is tested on its
   // own, by a test that raises no exception for a NaN: a test of their sum raises FE_OVERFLOW, and FE_INVALID
-  // for inf - inf, where no term overflows. A subnormal m gives |denominator| < 2 min, possibly zero under FTZ.
-  // Check that range together with overflow so ordinary divisions need no separate test of b.
+  // for inf - inf, where no term overflows. Allow one more exponent bit of range for the sum when testing for tiny
+  // divisors. Check that range together with overflow so ordinary divisions need no separate test of b.
   using Check = bool_constant<CheckTiny && has_iec559_binary_encoding<T>::value>;
   const int large_numerator = int((numext::isinf)(numerator_real)) | int((numext::isinf)(numerator_imag));
   if (EIGEN_PREDICT_FALSE((large_numerator | int(smith_exceptional_denominator(denominator, Check()))) != 0)) {
@@ -2940,8 +2953,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> complex_divide_smith(const
 template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> complex_divide_tiny(const std::complex<T>& a,
                                                                         const std::complex<T>& b) {
-  if (numext::is_exactly_zero(b.imag())) return std::complex<T>(a.real() / b.real(), a.imag() / b.real());
-  if (numext::is_exactly_zero(b.real())) return std::complex<T>(a.imag() / b.imag(), -a.real() / b.imag());
   const T scale = T(1) / (std::numeric_limits<T>::min)();
   const std::complex<T> scaled_b(b.real() * scale, b.imag() * scale);
   if (numext::abs(a.real()) <= T(1) && numext::abs(a.imag()) <= T(1)) {
@@ -2955,9 +2966,9 @@ template <typename T>
 EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> smith_exceptional_quotient(std::complex<T> a, std::complex<T> b,
                                                                                T rscale, T iscale, bool overflowed,
                                                                                true_type) {
-  if (has_subnormal_divisor(b)) return complex_divide_tiny(a, b);
+  if (has_tiny_divisor(b)) return complex_divide_tiny(a, b);
   if (overflowed) return complex_divide_smith_large(a, b, rscale, iscale);
-  // Zero, NaN and normal divisors near min retain the unscaled quotient.
+  // Zero, NaN and divisors above the scaling cutoff retain the unscaled quotient.
   return complex_divide_smith<false>(a, b);
 }
 
@@ -2982,6 +2993,7 @@ namespace numext {
  * For complex types, this evaluates a / b using Smith's method to prevent intermediate
  * overflow (c^2 + d^2) when b is near the boundary of the representable range, consistent
  * with the vectorized complex division path in GenericPacketMathComplex.h.
+ * Scaling tiny divisors does not protect a tiny numerator with an ordinary divisor under FTZ.
  */
 template <typename LhsScalar, typename RhsScalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto divide(const LhsScalar& a, const RhsScalar& b) -> decltype(a / b) {

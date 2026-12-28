@@ -39,7 +39,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_quotient(const RhsScalar& x,
 template <typename T, std::enable_if_t<has_iec559_binary_encoding<T>::value, int> = 0>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> diagonal_quotient(const std::complex<T>& x,
                                                                         const std::complex<T>& d) {
-  if (EIGEN_PREDICT_FALSE(has_subnormal_divisor(d))) return complex_divide_tiny(x, d);
+  if (EIGEN_PREDICT_FALSE(has_tiny_divisor(d))) return complex_divide_tiny(x, d);
   return x / d;
 }
 

@@ -1060,8 +1060,10 @@ template <typename T, int Size>
 void triangular_solve_complex_diagonal() {
   using C = std::complex<T>;
   Matrix<C, Size, Size> a(1, 1);
-  Matrix<C, Size, 1> x(1);
-  const C d(7, 13);
+  Matrix<C, Size, 1> x;
+  x.resize(1);
+  volatile T real = T(7);
+  const C d(T(real), 13);
   const C rhs = d * std::ldexp(T(1), 100);
   a(0, 0) = d;
   x(0) = rhs;
