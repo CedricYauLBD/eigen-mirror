@@ -432,7 +432,9 @@ void test_parallel_gemv() {
   using Matrix = Eigen::Matrix<Scalar, Dynamic, Dynamic, DataLayout>;
   using Vector = Eigen::Matrix<Scalar, Dynamic, 1>;
   using Dims = Eigen::array<Eigen::IndexPair<Index>, 2>;
-  const Index f0 = 33, f1 = 35, c0 = 17, c1 = 65;
+  const Index f0 = 33, f1 = 35, c0 = 17;
+  // A single column is split from 32 MB.
+  const Index c1 = (Index(1) << 25) / (f0 * f1 * c0 * static_cast<Index>(sizeof(Scalar))) + 1;
   const auto small_integer = []() { return Scalar(static_cast<float>(internal::random<int>(-8, 8))); };
   const Matrix free_rows = Matrix::NullaryExpr(f0 * f1, c0 * c1, small_integer);
   const Matrix contracted_rows = free_rows.transpose();
@@ -483,23 +485,32 @@ void test_parallel_gemv() {
 #endif
 }
 
-// An output with few rows is left to sharding by the inner dimension, which applies the output kernel once.
+// Evaluates a contraction to a single row or column of `rows` coefficients on 8 threads. Returns the number of chunks,
+// which is the number of calls of the output kernel.
 template <int DataLayout>
-void test_narrow_gemv() {
-  const Index rows = 8, depth = 1 << 18;
-  const bool vector_first = DataLayout == ColMajor;
+int gemv_chunks(bool single_row, Index rows, Index depth) {
+  // RowMajor contractions swap the operands, and with them a single row and a single column.
+  const bool vector_first = single_row == (DataLayout == ColMajor);
   Tensor<float, 2, DataLayout> lhs(vector_first ? 1 : rows, depth), rhs(depth, vector_first ? rows : 1);
   Tensor<float, 2, DataLayout> result(lhs.dimension(0), rhs.dimension(1));
   lhs.setConstant(1.0f);
   rhs.setConstant(2.0f);
-  TestAllocator allocator;
-  PoolDevice pool(8, &allocator);
+  PoolDevice pool(8);
   std::atomic<int> calls(0);
   const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
   result.device(pool.device) = lhs.contract(rhs, dims, PositionOutputKernel{&calls, false});
-  VERIFY_IS_EQUAL(calls.load(), 1);
-  VERIFY(allocator.alloc_count() > 0);
   for (Index i = 0; i < rows; ++i) VERIFY_IS_EQUAL(result.data()[i], static_cast<float>(2 * depth + i));
+  return calls;
+}
+
+template <int DataLayout>
+void test_gemv_chunks() {
+  // One thread is faster for a small single column. A small single row would be packed, so it is split.
+  VERIFY_IS_EQUAL(gemv_chunks<DataLayout>(/*single_row=*/false, 1024, 1024), 1);
+  VERIFY(gemv_chunks<DataLayout>(/*single_row=*/true, 1024, 1024) > 1);
+  // All threads take part from 32 MB, but a few coefficients are left to sharding by the inner dimension.
+  VERIFY_IS_EQUAL(gemv_chunks<DataLayout>(/*single_row=*/true, 32, 1 << 18), 8);
+  VERIFY_IS_EQUAL(gemv_chunks<DataLayout>(/*single_row=*/true, 4, 1 << 21), 1);
 }
 
 template <int DataLayout>
@@ -2255,8 +2266,10 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_14((test_parallel_gemv<float, RowMajor>()));
   CALL_SUBTEST_14((test_parallel_gemv<std::complex<float>, ColMajor>()));
   CALL_SUBTEST_14((test_parallel_gemv<double, RowMajor>()));
-  CALL_SUBTEST_14(test_narrow_gemv<ColMajor>());
-  CALL_SUBTEST_14(test_narrow_gemv<RowMajor>());
+#ifndef EIGEN_VECTORIZE_SME
+  CALL_SUBTEST_14(test_gemv_chunks<ColMajor>());
+  CALL_SUBTEST_14(test_gemv_chunks<RowMajor>());
+#endif
 
   // Force CMake to split this test.
   // EIGEN_SUFFIXES;1;2;3;4;5;6;7;8;9;10;11;12;13;14

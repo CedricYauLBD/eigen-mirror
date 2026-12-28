@@ -198,8 +198,8 @@ static void BM_ContractionTyped(benchmark::State& state) {
   ->Args({64, 64, 64, 0})->Args({256, 256, 256, 0})->Args({256, 256, 256, 4}) \
   ->Args({2, 10, 30000, 4})
 
-// Matrix-vector products: long outputs, the last just large enough for two threads, and single rows that are narrow
-// enough for sharding by the inner dimension.
+// Matrix-vector products with matrices below and above 32 MB, from which all threads take part, and with long and narrow
+// outputs.
 #define GEMV_SIZES \
   ->ArgsProduct({{2048}, {1}, {512}, {1, 4, 8, 16, 32}})->ArgsProduct({{16384}, {1}, {1024}, {1, 4, 8, 16, 32}}) \
   ->ArgsProduct({{1}, {2048}, {4096}, {1, 4, 8, 16, 32}})->Args({1024, 1, 400, 4}) \

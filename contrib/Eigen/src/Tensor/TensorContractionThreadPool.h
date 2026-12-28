@@ -168,8 +168,7 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       if (handled) return;
 
 #if !defined(EIGEN_USE_BLAS) && !defined(EIGEN_VECTORIZE_SME)
-      // A BLAS can run threads of its own, and cores share SME units. The size check saves small products the cost
-      // model.
+      // A BLAS can run threads of its own, and cores share SME units. The size check saves small products the call.
       if ((m == 1 || n == 1) && m * n * k >= (1 << 14) && evalParallelGemv(buffer)) return;
 #endif
     }
@@ -357,11 +356,16 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
     const Index n = this->m_j_size;
     const Index k = this->m_k_size;
     const bool matrix_is_right = m == 1;
+    // From 32 MB, which few caches hold, memory limits one thread and waking all others pays. A smaller single column
+    // is faster on one thread, which runs the same kernel. A smaller single row would be packed instead, so it is split
+    // over the threads of the cost model.
+    const bool large = m * n * k >= (Index(1) << 25) / static_cast<Index>(sizeof(Scalar));
+    if (!large && !matrix_is_right) return false;
     const bool col_major = matrix_is_right ? this->m_rhs_contracted_dims_trailing : this->m_lhs_inner_dim_contiguous;
     const bool row_major = matrix_is_right ? this->m_rhs_inner_dim_contiguous : this->m_lhs_contracted_dims_leading;
-    // Chunks consist of blocks of the rows that the kernel processes together.
+    // Chunks consist of blocks of rows: those that the column-major kernel processes together, or a whole row.
     const Index rows = matrix_is_right ? n : m;
-    const Index block_rows = col_major ? 8 * internal::packet_traits<Scalar>::size : 4;
+    const Index block_rows = col_major ? 8 * internal::packet_traits<Scalar>::size : 1;
     const Index num_blocks = rows / block_rows;
     // The vector is read with unit stride, which needs the RHS contracted dims in LHS order.
     if (!types_match || num_blocks < 2 || !(col_major || row_major) || this->m_rhs_inner_dim_reordered ||
@@ -369,13 +373,15 @@ struct TensorEvaluator<const TensorContractionOp<Indices, LeftArgType, RightArgT
       return false;
     }
 
-    const TensorOpCost cost = contractionCost(m, n, m, n, k, /*shard_by_col=*/matrix_is_right, /*prepacked=*/false);
-    const int num_threads =
-        TensorCostModel<ThreadPoolDevice>::numThreads(static_cast<double>(rows), cost, this->m_device.numThreads());
+    int num_threads = this->m_device.numThreads();
+    if (!large) {
+      const TensorOpCost cost = contractionCost(m, n, m, n, k, /*shard_by_col=*/true, /*prepacked=*/false);
+      num_threads = TensorCostModel<ThreadPoolDevice>::numThreads(static_cast<double>(rows), cost, num_threads);
+    }
     if (num_threads < 2) return false;
-    // A narrow output has few blocks. Sharding by the inner dimension can use more threads, but it packs the operands
-    // and adds up an output per thread, so it needs over twice as many to be faster.
-    if (matrix_is_right && num_blocks < num_threads && numThreadsInnerDim(m, n, k) > 2 * num_blocks) return false;
+    // Sharding by the inner dimension packs the operands, but can use all threads for a single row with few
+    // coefficients.
+    if (matrix_is_right && num_threads >= 2 * num_blocks) return false;
 
     const Index chunk_rows = numext::div_ceil<Index>(num_blocks, num_threads) * block_rows;
     const Index num_chunks = numext::div_ceil<Index>(num_blocks * block_rows, chunk_rows);
