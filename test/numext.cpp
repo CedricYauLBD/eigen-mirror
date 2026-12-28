@@ -1288,6 +1288,12 @@ void check_complex_divide_exceptions() {
     const int exceptions = complex_divide_exceptions(operands[0], operands[1]);
     if (exceptions >= 0) VERIFY_IS_EQUAL(exceptions, 0);
   }
+
+  // A zero divisor, whatever the signs of its zeros, raises no exception other than FE_DIVBYZERO.
+  for (const Complex b : {Complex(zero, zero), Complex(-zero, zero), Complex(zero, -zero), Complex(-zero, -zero)}) {
+    const int exceptions = complex_divide_exceptions(Complex(T(3), T(4)), b);
+    if (exceptions >= 0) VERIFY_IS_EQUAL(exceptions & ~FE_DIVBYZERO, 0);
+  }
 }
 
 // The exceptions numext::sign(z) raises, or -1 where the environment cannot be held.

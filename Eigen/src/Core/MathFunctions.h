@@ -2968,8 +2968,11 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE std::complex<T> smith_exceptional_quotient(s
                                                                                true_type) {
   if (has_tiny_divisor(b)) return complex_divide_tiny(a, b);
   if (overflowed) return complex_divide_smith_large(a, b, rscale, iscale);
-  // Zero, NaN and divisors above the scaling cutoff retain the unscaled quotient.
-  return complex_divide_smith<false>(a, b);
+  // Zero, NaN and divisors above the scaling cutoff retain the unscaled quotient. Its parts are divided one by one: a
+  // spare lane of a packed division can divide the denominator by itself, which raises FE_INVALID for a zero divisor.
+  const T denominator = b.real() * rscale + b.imag() * iscale;
+  return std::complex<T>(complex_divide_scalar_quotient(a.real() * rscale + a.imag() * iscale, denominator),
+                         complex_divide_scalar_quotient(a.imag() * rscale - a.real() * iscale, denominator));
 }
 
 template <typename T>

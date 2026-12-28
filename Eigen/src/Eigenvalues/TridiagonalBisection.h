@@ -396,8 +396,7 @@ Index tridiagonal_bisection(const DiagType& diag, const SubdiagType& subdiag, co
   const auto factors = safe_scaling<RealScalar>::scale_to(alpha, diag.array(), maxCoeff);
   if (n >= 2) {
     safe_scaling<RealScalar>::scale_to(beta_abs, subdiag.array(), maxCoeff, factors);
-    // |e| from the representation after scaling: MSVC's fabsf goes through double, and narrowing a subnormal result
-    // back to float flushes it to zero under FTZ.
+    // |e| after scaling: on the host, numext::abs preserves a subnormal under FTZ.
     for (Index i = 0; i < n - 1; ++i) beta_abs(i) = numext::abs(beta_abs(i));
   }
   const RealScalar scale = factors.scale;

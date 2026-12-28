@@ -42,11 +42,18 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pdiv_complex(const Pa
     if (EIGEN_PREDICT_FALSE(predux_any(pcmp_lt(pmax(abs_y, abs_y_flip), pset1<RealPacket>(cutoff))))) {
       using Scalar = typename unpacket_traits<Packet>::type;
       constexpr int size = unpacket_traits<Packet>::size;
-      Scalar a[size], b[size];
-      pstoreu(a, x);
+      Scalar b[static_cast<std::size_t>(size)];
       pstoreu(b, y);
-      for (int i = 0; i < size; ++i) a[i] = numext::divide(a[i], b[i]);
-      return ploadu<Packet>(a);
+      // A zero divisor also compares below the cutoff. It needs no scaling, and it fills the unused elements of every
+      // partial packet, so a packet without a tiny divisor continues below.
+      bool any_tiny = false;
+      for (int i = 0; i < size; ++i) any_tiny |= has_tiny_divisor(b[i]);
+      if (any_tiny) {
+        Scalar a[static_cast<std::size_t>(size)];
+        pstoreu(a, x);
+        for (int i = 0; i < size; ++i) a[i] = numext::divide(a[i], b[i]);
+        return ploadu<Packet>(a);
+      }
     }
   }
 
