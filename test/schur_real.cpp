@@ -571,8 +571,8 @@ void schur_reorder_subnormal() {
   using MatrixType = Matrix<Scalar, 5, 5>;
   using ComplexScalar = std::complex<Scalar>;
   Scalar smallest = (std::numeric_limits<Scalar>::min)();
-  // Flushing to zero leaves no blocks to swap.
-  if (numext::is_exactly_zero(smallest / Scalar(2))) return;
+  // Flushing to zero, in scalar or packet arithmetic, leaves no blocks to swap.
+  if (numext::is_exactly_zero(underflowProbe<Scalar>()) || packet_path_flushes_subnormals<Scalar>()) return;
   for (int i = 0; i < 100; ++i) {
     MatrixType a = MatrixType::Zero();
     a.template topRightCorner<2, 3>().setRandom();
