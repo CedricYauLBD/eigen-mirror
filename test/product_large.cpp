@@ -623,6 +623,70 @@ void bfloat16_products_above_stack_limit() {
   VERIFY_IS_CWISE_EQUAL(product.cast<float>(), FloatMatrix(C * B));
 }
 
+// Assigning a column-major product with few columns to a contiguous dynamic vector does not zero the vector first. It
+// must not read it, and must give bit for bit what accumulating onto zeros gives.
+template <typename Scalar>
+void gemv_overwrite() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  using Impl = internal::generic_product_impl<Mat, Vec, DenseShape, DenseShape, GemvProduct>;
+  STATIC_CHECK((Impl::template OverwritesDest<Vec>::value));
+  STATIC_CHECK((Impl::template OverwritesDest<VectorBlock<Vec>>::value));
+  STATIC_CHECK((!Impl::template OverwritesDest<Matrix<Scalar, 8, 1>>::value));
+  STATIC_CHECK((!Impl::template OverwritesDest<Map<Vec, 0, InnerStride<>>>::value));
+
+  const Scalar nan = std::numeric_limits<Scalar>::quiet_NaN(), inf = std::numeric_limits<Scalar>::infinity();
+  // From 64 packets of rows and up to 16 columns, the kernel overwrites blocks of 8 or 16 packets of rows. It zeroes
+  // the other rows.
+  const Index packet_size = internal::packet_traits<Scalar>::size, max_rows = 80 * packet_size;
+  Vec y(max_rows + 1);
+  for (Index cols : {0, 1, 16, 17}) {
+    const Mat A = Mat::Random(max_rows, cols);
+    const Vec x = Vec::Random(cols), zeros = Vec::Zero(cols), infs = Vec::Constant(cols, inf);
+    for (Index rows = 1; rows <= max_rows; rows = numext::maxi(rows + 1, 64 * packet_size - 1)) {
+      const auto a = A.topRows(rows);
+      const auto check = [&](const auto& product) {
+        Vec expected = Vec::Zero(rows);
+        expected.noalias() += product;
+        y.setConstant(nan);
+        y.head(rows).noalias() = product;
+        VERIFY(bitwise_equal(y.head(rows), expected));
+        VERIFY((numext::isnan)(y(rows)));
+      };
+      check(a * x);
+      check((cols > 0 ? Scalar(-2) : inf) * a * x);  // no columns give zero, not inf * 0
+      check(-a * zeros);                             // -0 + 0 is +0
+      check(Scalar(0) * a * infs);                   // a zero factor hides the operands
+    }
+  }
+}
+
+// The same sizes with a destination that repeats indices: += adds every contribution, and = keeps the last one.
+template <typename Scalar>
+void gemv_repeated_index() {
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Index rows = 80 * internal::packet_traits<Scalar>::size, cols = 16;
+  // Small integers, so the results are exact.
+  const Mat A = Mat::NullaryExpr(rows, cols, [](Index i, Index j) { return Scalar((3 * i + 5 * j) % 7 - 2); });
+  const Vec x = Vec::NullaryExpr(cols, [](Index j) { return Scalar(j % 5 - 1); });
+  std::vector<Index> idx;
+  Vec y = Vec::Constant(3, Scalar(100)), sum = y, last(3);
+  for (Index i = 0; i < rows; ++i) {
+    idx.push_back(i % 3);
+    last(i % 3) = Scalar(0);
+    for (Index j = 0; j < cols; ++j) last(i % 3) += A(i, j) * x(j);
+    sum(i % 3) += last(i % 3);
+  }
+  auto dest = y(idx);
+  using Impl = internal::generic_product_impl<Mat, Vec, DenseShape, DenseShape, GemvProduct>;
+  STATIC_CHECK((!Impl::template OverwritesDest<decltype(dest)>::value));
+  dest.noalias() += A * x;
+  VERIFY_IS_CWISE_EQUAL(y, sum);
+  dest.noalias() = A * x;
+  VERIFY_IS_CWISE_EQUAL(y, last);
+}
+
 EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_11(gemv_mapper_contiguity<0>());
   CALL_SUBTEST_11(bfloat16_products_above_stack_limit<0>());
@@ -635,6 +699,10 @@ EIGEN_DECLARE_TEST(product_large) {
 #endif
   CALL_SUBTEST_1(gemm_padded_scaled_product<float>());
   CALL_SUBTEST_2(gemm_padded_scaled_product<double>());
+  CALL_SUBTEST_1(gemv_overwrite<float>());
+  CALL_SUBTEST_2(gemv_overwrite<double>());
+  CALL_SUBTEST_1(gemv_repeated_index<float>());
+  CALL_SUBTEST_2(gemv_repeated_index<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(product(
         MatrixXf(internal::random<int>(1, EIGEN_TEST_MAX_SIZE), internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
