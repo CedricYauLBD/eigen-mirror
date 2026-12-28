@@ -325,7 +325,7 @@ struct TensorEvaluator<const TensorFFTOp<FFT, ArgType, FFTResultType, FFTDir>, D
         }
 
         if (stride == 1) {
-          if (FFTDir == FFT_REVERSE) {
+          EIGEN_IF_CONSTEXPR (FFTDir == FFT_REVERSE) {
             for (Index j = 0; j < line_len; ++j) {
               line_ptr[j] *= div_factor;
             }
@@ -505,7 +505,7 @@ struct TensorEvaluator<const TensorFFTOp<FFT, ArgType, FFTResultType, FFTDir>, D
     tmp_2[4] = tmp_1[4] + tmp_1[6];
     // omega_8^1 = (sqrt(2)/2, -sqrt(2)/2) for forward.
     constexpr RealScalar kSqrt2Div2 = RealScalar(0.7071067811865476);
-    if (Dir == FFT_FORWARD) {
+    EIGEN_IF_CONSTEXPR (Dir == FFT_FORWARD) {
       tmp_2[5] = internal::pmul(tmp_1[5] + tmp_1[7], ComplexScalar(kSqrt2Div2, -kSqrt2Div2));
       tmp_2[6] = mul_neg_i(tmp_1[4] - tmp_1[6]);
       tmp_2[7] = internal::pmul(tmp_1[5] - tmp_1[7], ComplexScalar(-kSqrt2Div2, -kSqrt2Div2));
@@ -668,7 +668,7 @@ struct TensorEvaluator<const TensorFFTOp<FFT, ArgType, FFTResultType, FFTDir>, D
   // By value: argmax() and argmin() build this evaluator from a temporary expression and use it afterwards.
   const FFT m_fft;
   Dimensions m_dimensions;
-  array<Index, NumDims> m_strides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_strides;
   TensorEvaluator<ArgType, Device> m_impl;
   EvaluatorPointerType m_data;
   const Device EIGEN_DEVICE_REF m_device;

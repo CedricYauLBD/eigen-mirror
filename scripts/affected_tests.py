@@ -156,7 +156,7 @@ HEADER_DEFINE_RE = re.compile(r'^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+[<"]([^>"]+
 # One pass over a test CMakeLists.txt, in source order, because what a
 # registration means depends on the state at that point: the source extension
 # comes from EIGEN_ADD_TEST_FILENAME_EXTENSION, which the CUDA and HIP blocks
-# set to "cu" and unset again, so gpu_basic is test/gpu_basic.cu while its
+# set to "cu" and unset again, so gpu_example is test/gpu_example.cu while its
 # neighbours are .cpp; and a name spelled ${var} resolves against the item list
 # of the enclosing foreach(), which is how the GPU module registers its
 # cusolver_* and cudss_* tests.
@@ -571,12 +571,8 @@ def main(argv=None):
     if selection.mode == "error":
         return 1
     if selection.mode == "targets":
-        print("  %d targets: %s" % (len(selection.targets),
-                                    " ".join(sorted(selection.targets))), file=sys.stderr)
-        if selection.ctest_names:
-            print("  %d CTest-only: %s" % (len(selection.ctest_names),
-                                           " ".join(sorted(selection.ctest_names))),
-                  file=sys.stderr)
+        print("  %d targets, %d CTest-only tests" % (len(selection.targets), len(selection.ctest_names)),
+              file=sys.stderr)
 
     if args.output_dir:
         os.makedirs(args.output_dir, exist_ok=True)

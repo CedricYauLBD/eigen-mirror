@@ -112,28 +112,8 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
       m_is_identity &= axis == i;
     }
 
-    EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
-      m_unshuffledInputStrides[0] = 1;
-      m_outputStrides[0] = 1;
-
-      for (std::size_t i = 1; i < NumDims; ++i) {
-        m_unshuffledInputStrides[i] = m_unshuffledInputStrides[i - 1] * input_dims[i - 1];
-        m_outputStrides[i] = m_outputStrides[i - 1] * m_dimensions[i - 1];
-        m_fastOutputStrides[i] =
-            internal::TensorIntDivisor<Index>(m_outputStrides[i] > 0 ? m_outputStrides[i] : Index(1));
-      }
-    } else {
-      m_unshuffledInputStrides[NumDims - 1] = 1;
-      m_outputStrides[NumDims - 1] = 1;
-      for (std::size_t i = NumDims; i > 1;) {
-        --i;
-        m_unshuffledInputStrides[i - 1] = m_unshuffledInputStrides[i] * input_dims[i];
-        m_outputStrides[i - 1] = m_outputStrides[i] * m_dimensions[i];
-        m_fastOutputStrides[i - 1] =
-            internal::TensorIntDivisor<Index>(m_outputStrides[i - 1] > 0 ? m_outputStrides[i - 1] : Index(1));
-      }
-    }
-
+    m_unshuffledInputStrides = internal::strides_impl<Layout, Index, NumDims>(input_dims);
+    m_outputStrides = internal::strides<Layout>(m_dimensions, m_fastOutputStrides);
     for (std::size_t i = 0; i < NumDims; ++i) {
       m_inputStrides[i] = m_unshuffledInputStrides[static_cast<std::size_t>(m_shuffle[i])];
     }
@@ -166,6 +146,8 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
         }
       }
     }
+#else
+    EIGEN_UNUSED_VARIABLE(data);
 #endif
     return true;
   }
@@ -219,7 +201,7 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE static PacketReturnType Run(const Self& self, Index base,
                                                                       Index inner_stride) {
       EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-      std::remove_const_t<CoeffReturnType> values[PacketSize];
+      std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
       EIGEN_UNROLL_LOOP
       for (int i = 0; i < PacketSize; ++i) {
         values[i] = self.m_impl.coeff(base + i * inner_stride);
@@ -237,7 +219,7 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
         return self.m_impl.template packet<Unaligned>(base);
       }
       EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-      std::remove_const_t<CoeffReturnType> values[PacketSize];
+      std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
       EIGEN_UNROLL_LOOP
       for (int i = 0; i < PacketSize; ++i) {
         values[i] = self.m_impl.coeff(base + i * inner_stride);
@@ -257,7 +239,7 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
 
     // The packet crosses an inner-run boundary: assemble it scalar by scalar.
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = self.coeff(index + i);
@@ -270,7 +252,7 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
     EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE static PacketReturnType Run(const Self& self, Index index) {
       if (self.m_is_identity) {
         EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-        std::remove_const_t<CoeffReturnType> values[PacketSize];
+        std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
         EIGEN_UNROLL_LOOP
         for (int i = 0; i < PacketSize; ++i) {
           values[i] = self.m_impl.coeff(index + i);
@@ -383,10 +365,10 @@ struct TensorEvaluator<const TensorShufflingOp<Shuffle, ArgType>, Device> {
   bool m_is_identity;
   DSizes<int, NumDims> m_shuffle;
   DSizes<int, NumDims> m_inverseShuffle;
-  array<Index, NumDims> m_outputStrides;
-  array<internal::TensorIntDivisor<Index>, NumDims> m_fastOutputStrides;
-  array<Index, NumDims> m_inputStrides;
-  array<Index, NumDims> m_unshuffledInputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_outputStrides;
+  array<internal::TensorIntDivisor<Index>, static_cast<std::size_t>(NumDims)> m_fastOutputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_inputStrides;
+  array<Index, static_cast<std::size_t>(NumDims)> m_unshuffledInputStrides;
 
   const Device EIGEN_DEVICE_REF m_device;
   TensorEvaluator<ArgType, Device> m_impl;
@@ -461,7 +443,7 @@ struct TensorEvaluator<TensorShufflingOp<Shuffle, ArgType>, Device>
         return;
       }
       EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-      std::remove_const_t<CoeffReturnType> values[PacketSize];
+      std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
       internal::pstore<CoeffReturnType, PacketReturnType>(values, x);
       EIGEN_UNROLL_LOOP
       for (int i = 0; i < PacketSize; ++i) {
@@ -472,7 +454,7 @@ struct TensorEvaluator<TensorShufflingOp<Shuffle, ArgType>, Device>
 
     // The packet crosses an inner-run boundary: scatter scalar by scalar.
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     internal::pstore<CoeffReturnType, PacketReturnType>(values, x);
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {

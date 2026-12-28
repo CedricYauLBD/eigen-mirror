@@ -126,7 +126,7 @@ struct evaluator<Solve<Decomposition, RhsType> >
 template <typename DstXprType, typename DecType, typename RhsType, typename Scalar>
 struct Assignment<DstXprType, Solve<DecType, RhsType>, internal::assign_op<Scalar, Scalar>, Dense2Dense> {
   using SrcXprType = Solve<DecType, RhsType>;
-  EIGEN_DEVICE_FUNC static void run(DstXprType &dst, const SrcXprType &src,
+  static EIGEN_DEVICE_FUNC void run(DstXprType &dst, const SrcXprType &src,
                                     const internal::assign_op<Scalar, Scalar> &func) {
     resize_if_allowed(dst, src, func);
 

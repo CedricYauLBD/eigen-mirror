@@ -382,9 +382,11 @@ struct visit_impl {
   // Preinitialized visitors opt into starting directly with packet traversal.
   static constexpr bool LinearAccess = (!ShortCircuitEvaluation || visitor_already_initialized<Visitor>::value) &&
                                        Evaluator::LinearAccess && visitor_has_linear_access<Visitor>::value;
-  static constexpr bool Vectorize = Evaluator::PacketAccess && static_cast<bool>(functor_traits<Visitor>::PacketAccess);
-
   static constexpr int PacketSize = packet_traits<Scalar>::size;
+  static constexpr bool Vectorize =
+      Evaluator::PacketAccess && static_cast<bool>(functor_traits<Visitor>::PacketAccess) &&
+      !reads_in_scalars<Scalar>(LinearAccess ? SizeAtCompileTime : InnerSizeAtCompileTime, PacketSize,
+                                DenseBase<Derived>::MaxSizeAtCompileTime, Evaluator::CoeffReadCost);
   static constexpr int VectorOps =
       Vectorize ? (LinearAccess ? (SizeAtCompileTime / PacketSize)
                                 : (OuterSizeAtCompileTime * (InnerSizeAtCompileTime / PacketSize)))
@@ -394,7 +396,8 @@ struct visit_impl {
   static constexpr int TotalOps = VectorOps + ScalarOps;
 
   static constexpr int UnrollCost = int(Evaluator::CoeffReadCost) + int(functor_traits<Visitor>::Cost);
-  static constexpr bool Unroll = (SizeAtCompileTime != Dynamic) && ((TotalOps * UnrollCost) <= EIGEN_UNROLLING_LIMIT);
+  static constexpr bool Unroll =
+      (SizeAtCompileTime != Dynamic) && (numext::int64_t(TotalOps) * UnrollCost <= EIGEN_UNROLLING_LIMIT);
   static constexpr int UnrollCount = Unroll ? int(SizeAtCompileTime) : Dynamic;
 
   using impl = visitor_impl<Visitor, Evaluator, UnrollCount, Vectorize, LinearAccess, ShortCircuitEvaluation>;

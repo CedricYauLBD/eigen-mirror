@@ -674,9 +674,8 @@ EIGEN_DEVICE_FUNC inline LLT<typename MatrixBase<Derived>::PlainObject> MatrixBa
  * \sa SelfAdjointView::llt()
  */
 template <typename MatrixType, unsigned int UpLo>
-EIGEN_DEVICE_FUNC inline LLT<typename SelfAdjointView<MatrixType, UpLo>::PlainObject, UpLo>
-SelfAdjointView<MatrixType, UpLo>::llt() const {
-  return LLT<PlainObject, UpLo>(m_matrix);
+EIGEN_DEVICE_FUNC inline auto SelfAdjointView<MatrixType, UpLo>::llt() const -> LLT<PlainObject, CholeskyUpLo> {
+  return LLT<PlainObject, CholeskyUpLo>(m_matrix);
 }
 
 }  // end namespace Eigen

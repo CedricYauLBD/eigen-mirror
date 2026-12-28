@@ -66,8 +66,11 @@ class gemm_packing_space {
     // scratch_malloc guarantees only EIGEN_STACK_ALIGN_BYTES, or malloc's alignment when that is 0.
     constexpr std::size_t base_alignment =
         EIGEN_STACK_ALIGN_BYTES > 0 ? EIGEN_STACK_ALIGN_BYTES : alignof(std::max_align_t);
-    if ((std::max)(alignof(LhsScalar), alignof(RhsScalar)) > base_alignment) return nullptr;
-    return allocateCombined(sizeA, sizeB, blockA, blockB);
+    EIGEN_IF_CONSTEXPR ((std::max)(alignof(LhsScalar), alignof(RhsScalar)) > base_alignment) {
+      return nullptr;
+    } else {
+      return allocateCombined(sizeA, sizeB, blockA, blockB);
+    }
 #endif
   }
 
@@ -403,21 +406,24 @@ EIGEN_ALWAYS_INLINE bool gemm_unpacked_wins(Index rows, Index cols, Index depth,
   // On Cortex-A76 packing pays again for dense products beyond L1.
   return false;
 #else
-  if (NumTraits<Scalar>::IsComplex) return false;
-  constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
+  EIGEN_IF_CONSTEXPR (NumTraits<Scalar>::IsComplex) {
+    return false;
+  } else {
+    constexpr Size kMaxInner = Size(1024 / sizeof(Scalar));
 #ifdef EIGEN_DEBUG_SMALL_PRODUCT_BLOCKS
-  const std::ptrdiff_t l2Bytes = 32 * 1024;
+    const std::ptrdiff_t l2Bytes = 32 * 1024;
 #else
-  const std::ptrdiff_t l2Bytes = l2CacheSize();
+    const std::ptrdiff_t l2Bytes = l2CacheSize();
 #endif
-  const std::ptrdiff_t denseBytes = numext::mini<std::ptrdiff_t>(l2Bytes / 4, 128 * 1024);
-  const Size most = numext::mini<Size>(Size(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
-  auto dense = [&](Size outer, Size stride, Size inner) {
-    return (outer == 1 || stride == inner) && inner <= kMaxInner && outer <= most && outer * inner <= most;
-  };
-  return dense(depth, lhsStride, rows) && dense(cols, resStride, rows) &&
-         (rhsDepthStride == 1 ? dense(cols, rhsColStride, depth)
-                              : rhsColStride == 1 && dense(depth, rhsDepthStride, cols));
+    const std::ptrdiff_t denseBytes = numext::mini<std::ptrdiff_t>(l2Bytes / 4, 128 * 1024);
+    const Size most = numext::mini<Size>(Size(denseBytes / std::ptrdiff_t(sizeof(Scalar))), kMaxSize);
+    auto dense = [&](Size outer, Size stride, Size inner) {
+      return (outer == 1 || stride == inner) && inner <= kMaxInner && outer <= most && outer * inner <= most;
+    };
+    return dense(depth, lhsStride, rows) && dense(cols, resStride, rows) &&
+           (rhsDepthStride == 1 ? dense(cols, rhsColStride, depth)
+                                : rhsColStride == 1 && dense(depth, rhsDepthStride, cols));
+  }
 #endif
 }
 // Runs the product on the unpacked kernel where that wins, and returns whether it did. The false overload keeps the
@@ -793,8 +799,8 @@ class gemm_blocking_space<StorageOrder, LhsScalar_, RhsScalar_, MaxRows, MaxCols
   static constexpr int SizeB = plain_enum_max(int(ActualCols) * MaxDepth, 1) + PacketSlack;
 
 #if EIGEN_MAX_STATIC_ALIGN_BYTES >= EIGEN_DEFAULT_ALIGN_BYTES
-  EIGEN_ALIGN_MAX LhsScalar m_staticA[SizeA > 0 ? SizeA : 1];
-  EIGEN_ALIGN_MAX RhsScalar m_staticB[SizeB > 0 ? SizeB : 1];
+  EIGEN_ALIGN_MAX LhsScalar m_staticA[static_cast<std::size_t>(SizeA > 0 ? SizeA : 1)];
+  EIGEN_ALIGN_MAX RhsScalar m_staticB[static_cast<std::size_t>(SizeB > 0 ? SizeB : 1)];
 #else
   EIGEN_ALIGN_MAX char m_staticA[(SizeA > 0 ? SizeA : 1) * sizeof(LhsScalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
   EIGEN_ALIGN_MAX char m_staticB[(SizeB > 0 ? SizeB : 1) * sizeof(RhsScalar) + EIGEN_DEFAULT_ALIGN_BYTES - 1];
@@ -915,12 +921,14 @@ namespace internal {
 // to 11 or 8 significand bits (#3158).
 template <typename LhsScalar, typename RhsScalar>
 struct gemm_accumulates_in_float : std::false_type {};
-template <>
-struct gemm_accumulates_in_float<half, half> : std::true_type {};
+template <typename Scalar>
+struct gemm_accumulates_in_float<Scalar, Scalar>
+    : bool_constant<!std::is_same<Scalar, float>::value &&
+                    std::is_same<typename scalar_accumulator<Scalar>::type, float>::value> {};
 // OpenBLAS's sbgemm already accumulates bfloat16 in float; Eigen/Core reaches it only under EIGEN_USE_BLAS.
-#if !(defined(EIGEN_USE_BLAS) && defined(EIGEN_USE_OPENBLAS_BFLOAT16) && EIGEN_USE_OPENBLAS_BFLOAT16)
+#if defined(EIGEN_USE_BLAS) && defined(EIGEN_USE_OPENBLAS_BFLOAT16) && EIGEN_USE_OPENBLAS_BFLOAT16
 template <>
-struct gemm_accumulates_in_float<bfloat16, bfloat16> : std::true_type {};
+struct gemm_accumulates_in_float<bfloat16, bfloat16> : std::false_type {};
 #endif
 
 // blas_traits of a GEMM operand, which also sees through a cast of a real operand with direct access: the packers then
@@ -956,17 +964,11 @@ struct gemm_operand_traits<
 template <typename Xpr>
 struct gemm_operand_traits<const Xpr> : gemm_operand_traits<Xpr> {};
 
-template <typename Xpr, int Order = Xpr::Flags & RowMajorBit>
-struct gemm_product_workspace {
-  static constexpr bool Fits =
-      Xpr::MaxSizeAtCompileTime != Dynamic &&
-      (EIGEN_STACK_ALLOCATION_LIMIT == 0 ||
-       std::size_t(Xpr::MaxSizeAtCompileTime) <= EIGEN_STACK_ALLOCATION_LIMIT / sizeof(typename Xpr::Scalar));
-  using type =
-      Matrix<typename Xpr::Scalar, Fits ? Xpr::RowsAtCompileTime : Dynamic, Fits ? Xpr::ColsAtCompileTime : Dynamic,
-             Fits && Xpr::RowsAtCompileTime == 1 && Xpr::ColsAtCompileTime != 1 ? RowMajor : Order,
-             Fits ? Xpr::MaxRowsAtCompileTime : Dynamic, Fits ? Xpr::MaxColsAtCompileTime : Dynamic>;
-};
+// The operand of a kernel that takes a matrix as a pointer and an outer stride, which requires a unit inner stride.
+// blas_traits also gives direct access to strided compile-time vectors; those are copied.
+template <typename Xpr, typename Access = typename blas_traits<Xpr>::DirectLinearAccessType>
+using outer_stride_access_t = std::conditional_t<inner_stride_at_compile_time<remove_all_t<Access>>::value == 1, Access,
+                                                 typename gemm_product_workspace<remove_all_t<Access>>::type>;
 
 template <typename Lhs, typename Rhs,
           bool Commutative = blas_product_is_commutative<typename Lhs::Scalar, typename Rhs::Scalar>::value>
@@ -1186,7 +1188,28 @@ struct gemm_product_impl<Lhs, Rhs, true>
  private:
   // One body for both: `overwrite` is a runtime flag, so that assignment and accumulation share one
   // instantiation.
-  template <typename Dest>
+
+  // The kernels write through a destination's data(), so without direct access they compute the product in a plain
+  // object. It is then assigned or added once, since dst can repeat an index: "=" keeps the last coefficient there, and
+  // "+=" every contribution. Never inlined: a stack buffer lives until the enclosing function returns.
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static EIGEN_DONT_INLINE void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha,
+                                                    bool overwrite) {
+    if (dst.size() == 0 || a_lhs.cols() == 0) {
+      if (overwrite) dst.setZero();
+      return;
+    }
+    plain_copy_buffer<Dest> buffer;
+    ei_declare_aligned_stack_constructed_variable(typename Dest::Scalar, plain_data, dst.size(), buffer.data());
+    Map<typename Dest::PlainObject> plain(plain_data, dst.rows(), dst.cols());
+    scaleAndEvalTo(plain, a_lhs, a_rhs, alpha);
+    if (overwrite)
+      call_assignment_no_alias(dst, plain);
+    else
+      call_assignment_no_alias(dst, plain, add_assign_op<typename Dest::Scalar, typename Dest::Scalar>());
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
   static void scaleAndAddOrEvalTo(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha, bool overwrite) {
     scaleAndAddOrEvalTo(gemm_accumulates_in_float<LhsScalar, RhsScalar>(), dst, a_lhs, a_rhs, alpha, overwrite);
   }

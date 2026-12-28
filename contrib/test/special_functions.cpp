@@ -60,7 +60,7 @@ void array_special_functions() {
   }
 
   // check special functions (comparing against numpy implementation)
-  if (!NumTraits<Scalar>::IsComplex) {
+  EIGEN_IF_CONSTEXPR (!NumTraits<Scalar>::IsComplex) {
     {
       ArrayType m1 = ArrayType::Random(rows, cols);
       ArrayType m2 = ArrayType::Random(rows, cols);
@@ -214,7 +214,7 @@ void array_special_functions() {
     ArrayType res;
     CALL_SUBTEST(verify_component_wise(ref, ref););
 
-    if (sizeof(RealScalar) >= 8) {  // double
+    EIGEN_IF_CONSTEXPR (sizeof(RealScalar) >= 8) {  // double
       // Reason for commented line: http://eigen.tuxfamily.org/bz/show_bug.cgi?id=1232
       //       CALL_SUBTEST( res = x.polygamma(n); verify_component_wise(res, ref); );
       CALL_SUBTEST(res = polygamma(n, x); verify_component_wise(res, ref););
@@ -571,7 +571,7 @@ void test_betainc_large_b() {
     double a, b, x, ref;
   };
   std::vector<Case> cases;
-  if (sizeof(Scalar) == 4) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) == 4) {
     cases = {{20.5, 1e10, 3e-9, 0.97205905127192506},
              {20, 1e10, 3e-9, 0.97812653455614376},
              {2.5, 1e9, 1e-8, 0.99875026943340965},
@@ -623,7 +623,7 @@ void test_polygamma_large_order() {
     double n, x, ref;
   };
   std::vector<Case> cases;
-  if (sizeof(Scalar) == 4) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) == 4) {
     cases = {{40, 50, -3.261035087314967e-22},  {35, 100, 3.499912459241533e-32},   {30, 30, -6.8043629582669342e-14},
              {34, 50, -2.0576445694243446e-21}, {20, 171, -2.8206264083990782e-28}, {36, 10, -38339.459700163335}};
   } else {
@@ -659,13 +659,13 @@ void test_polygamma_large_order() {
   // x < 0 where zeta(n + 1, x) cancels to exactly 0 and n! overflows: inf * 0 is not the answer. The true value
   // (-1)^(n+1) n! zeta(n + 1, 1 - x) underflows to a zero with the sign of (-1)^(n+1), here -0 for n = 200. (In float
   // zeta(201, 1/2) overflows and the result is NaN.)
-  if (sizeof(Scalar) == 8) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) == 8) {
     const Scalar v = numext::polygamma(Scalar(200), Scalar(-1e6 - 0.5));
     VERIFY_IS_EQUAL(v, Scalar(0));
     VERIFY((std::signbit)(v));
   }
   // Representable in double but not in float.
-  if (sizeof(Scalar) == 4) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) == 4) {
     VERIFY_IS_EQUAL(numext::polygamma(Scalar(170), Scalar(2)), -std::numeric_limits<Scalar>::infinity());
   }
 }
@@ -809,7 +809,7 @@ void test_zeta_underflowing_terms() {
       VERIFY(std::abs(v - pc[i].ref) <= tol * std::abs(pc[i].ref));
     }
   }
-  if (!is_float) {
+  EIGEN_IF_CONSTEXPR (!is_float) {
     // zeta(27, -1e12 - 1/2) = zeta(27, 1e12 + 3/2), subnormal.
     const double ref = 3.8461538460149259e-314;
     const double tol = 4 * eps * 27 * std::log(1e12);
@@ -1357,7 +1357,7 @@ void test_special_functions_edge_cases() {
   VERIFY((numext::isnan)(numext::betainc(Scalar(0.5), Scalar(0), nan)));
   VERIFY((numext::isnan)(numext::betainc(nan, Scalar(0.5), Scalar(0))));
 
-  if (sizeof(Scalar) < sizeof(double)) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) < sizeof(double)) {
     // MPFR-backed Boost.Math ibeta, 100 decimal digits. The result is exp(t) with
     // t = b log(1 - x) + a' log(x) + lgamma(a' + b) - lgamma(a') - lgamma(b) + log(cf / a'), a' = a + 1, summed in
     // Scalar: |t| ~ 90, but its first five terms add up to S ~ 330 in magnitude, so t carries an absolute rounding
@@ -1381,7 +1381,7 @@ void test_special_functions_edge_cases() {
     VERIFY_IS_APPROX(numext::zeta(Scalar(2), Scalar(-20.5)), Scalar(ref));
   }
 
-  if (sizeof(Scalar) >= 8) {
+  EIGEN_IF_CONSTEXPR (sizeof(Scalar) >= 8) {
     VERIFY_IS_EQUAL(numext::erf(Scalar(1e200)), Scalar(1.0));
     VERIFY_IS_EQUAL(numext::erf(Scalar(-1e200)), Scalar(-1.0));
     VERIFY_IS_EQUAL(numext::erfc(Scalar(1e200)), Scalar(0.0));
@@ -1432,6 +1432,34 @@ void test_special_functions_edge_cases() {
   verify_component_wise(erf_nan_res, erf_nan_ref);
 }
 
+// Small fixed sizes can be evaluated with packets narrower than packet_traits<Scalar>::type.
+template <typename Scalar, int Size>
+void test_fixed_size() {
+  using ArrayType = Array<Scalar, Size, 1>;
+  const ArrayType x = ArrayType::LinSpaced(Scalar(0.5), Scalar(8));
+  const ArrayType n = ArrayType::LinSpaced(Scalar(1), Scalar(Size));
+  const ArrayType s = x + Scalar(1);
+  const ArrayType p = x / Scalar(10);
+
+  verify_component_wise(x.erf().eval(), x.unaryExpr([](const Scalar& a) { return numext::erf(a); }));
+  verify_component_wise(x.erfc().eval(), x.unaryExpr([](const Scalar& a) { return numext::erfc(a); }));
+  verify_component_wise(x.lgamma().eval(), x.unaryExpr([](const Scalar& a) { return numext::lgamma(a); }));
+  verify_component_wise(x.digamma().eval(), x.unaryExpr([](const Scalar& a) { return numext::digamma(a); }));
+  verify_component_wise(p.ndtri().eval(), p.unaryExpr([](const Scalar& a) { return numext::ndtri(a); }));
+  verify_component_wise(zeta(s, x).eval(),
+                        s.binaryExpr(x, [](const Scalar& a, const Scalar& b) { return numext::zeta(a, b); }));
+  verify_component_wise(polygamma(n, x).eval(),
+                        n.binaryExpr(x, [](const Scalar& a, const Scalar& b) { return numext::polygamma(a, b); }));
+}
+
+template <typename Scalar>
+void test_fixed_sizes() {
+  test_fixed_size<Scalar, 2>();
+  test_fixed_size<Scalar, 4>();
+  test_fixed_size<Scalar, 7>();
+  test_fixed_size<Scalar, 8>();
+}
+
 EIGEN_DECLARE_TEST(special_functions) {
   CALL_SUBTEST_1(ndtri_tail_accuracy<float>());
   CALL_SUBTEST_1(array_special_functions<ArrayXf>());
@@ -1450,6 +1478,7 @@ EIGEN_DECLARE_TEST(special_functions) {
   CALL_SUBTEST_1(test_igamma_temme_regime<float>());
   CALL_SUBTEST_1(test_igamma_series_side<float>());
   CALL_SUBTEST_1(test_igamma_stirling_regime<float>());
+  CALL_SUBTEST_1(test_fixed_sizes<float>());
   CALL_SUBTEST_2(ndtri_tail_accuracy<double>());
   CALL_SUBTEST_2(array_special_functions<ArrayXd>());
   CALL_SUBTEST_2(test_special_functions_edge_cases<double>());
@@ -1467,10 +1496,13 @@ EIGEN_DECLARE_TEST(special_functions) {
   CALL_SUBTEST_2(test_igamma_temme_regime<double>());
   CALL_SUBTEST_2(test_igamma_series_side<double>());
   CALL_SUBTEST_2(test_igamma_stirling_regime<double>());
+  CALL_SUBTEST_2(test_fixed_sizes<double>());
   CALL_SUBTEST_3(scalar_ndtri<long double>());
   CALL_SUBTEST_4(scalar_erf_erfc<long double>());
   CALL_SUBTEST_5(custom_scalar_erf_erfc());
   CALL_SUBTEST_5(custom_scalar_special_functions());
+  CALL_SUBTEST_5(test_fixed_sizes<half>());
+  CALL_SUBTEST_5(test_fixed_sizes<bfloat16>());
   // TODO(cantonios): half/bfloat16 don't have enough precision to reproduce results above.
   // CALL_SUBTEST_4(array_special_functions<ArrayX<Eigen::half>>());
   // CALL_SUBTEST_5(array_special_functions<ArrayX<Eigen::bfloat16>>());

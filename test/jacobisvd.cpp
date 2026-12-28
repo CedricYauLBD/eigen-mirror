@@ -528,20 +528,21 @@ template <typename MatrixType, int QRPreconditioner>
 void jacobisvd_failed_reallocation() {
 #ifdef EIGEN_EXCEPTIONS
   // The allocation of huge x 4 coefficients must fail in any environment: their byte size overflows std::size_t.
-  if (sizeof(Index) < sizeof(std::size_t)) return;
-  const Index huge = NumTraits<Index>::highest() / 4;
-  using SVDType = JacobiSVD<MatrixType, QRPreconditioner>;
-  const MatrixType tall = MatrixType::Random(6, 4), wide = MatrixType::Random(4, 6);
-  const typename SVDType::SingularValuesType tallValues = SVDType(tall).singularValues();
-  const typename SVDType::SingularValuesType wideValues = SVDType(wide).singularValues();
+  EIGEN_IF_CONSTEXPR (sizeof(Index) >= sizeof(std::size_t)) {
+    const Index huge = NumTraits<Index>::highest() / 4;
+    using SVDType = JacobiSVD<MatrixType, QRPreconditioner>;
+    const MatrixType tall = MatrixType::Random(6, 4), wide = MatrixType::Random(4, 6);
+    const typename SVDType::SingularValuesType tallValues = SVDType(tall).singularValues();
+    const typename SVDType::SingularValuesType wideValues = SVDType(wide).singularValues();
 
-  SVDType svd(tall);
-  VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(huge, 4)); }));
-  VERIFY_IS_APPROX(svd.compute(tall).singularValues(), tallValues);
+    SVDType svd(tall);
+    VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(huge, 4)); }));
+    VERIFY_IS_APPROX(svd.compute(tall).singularValues(), tallValues);
 
-  svd.compute(wide);
-  VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(4, huge)); }));
-  VERIFY_IS_APPROX(svd.compute(wide).singularValues(), wideValues);
+    svd.compute(wide);
+    VERIFY(throws_bad_alloc([&] { svd.compute(MatrixType::Zero(4, huge)); }));
+    VERIFY_IS_APPROX(svd.compute(wide).singularValues(), wideValues);
+  }
 #endif
 }
 
@@ -677,7 +678,11 @@ EIGEN_DECLARE_TEST(jacobisvd) {
   CALL_SUBTEST_56(svd_underoverflow<void>());
   CALL_SUBTEST_56((svd_overflowing_modulus<MatrixXcf>(6)));
   CALL_SUBTEST_56((svd_overflowing_modulus<MatrixXcd>(6)));
-  CALL_SUBTEST_56(jacobisvd_power_of_two_scaling<>());
+  CALL_SUBTEST_76((svd_overflow_status<Matrix2d>(2, 2)));
+  CALL_SUBTEST_76((svd_overflow_status<Matrix<std::complex<float>, 3, 2>>(3, 2)));
+  CALL_SUBTEST_76((svd_overflow_status<MatrixXf>(5, 9)));
+  CALL_SUBTEST_76((svd_overflow_status<MatrixXcd>(6, 6)));
+  CALL_SUBTEST_79(jacobisvd_power_of_two_scaling<>());
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXf>(5, 4)));
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXd>(4, 5)));
   CALL_SUBTEST_65((jacobisvd_flushed_subnormal_matrix<MatrixXcf>(4, 4)));

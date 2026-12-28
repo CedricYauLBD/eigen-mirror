@@ -18,31 +18,6 @@ namespace Eigen {
 
 namespace internal {
 
-template <int Mode, typename Mat, typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename Mat::Scalar selfadjoint_mat_coeff(const Mat& m, Index i, Index j) {
-  using Scalar = typename Mat::Scalar;
-  if ((Mode & SelfAdjoint) == 0) return Scalar(m(i, j));
-  if (i == j) return Scalar(numext::real(m(i, i)));
-  const bool stored = ((Mode & Upper) == Upper) ? (i < j) : (i > j);
-  return stored ? Scalar(m(i, j)) : Scalar(numext::conj(m(j, i)));
-}
-
-template <int LhsMode, int RhsMode, typename Lhs, typename Rhs, typename Dst>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void selfadjoint_matmat_device(const Lhs& a_lhs, const Rhs& a_rhs, Dst& dst,
-                                                                     const typename Dst::Scalar& alpha) {
-  using Scalar = typename Dst::Scalar;
-  const Index rows = a_lhs.rows();
-  const Index inner = a_lhs.cols();
-  const Index cols = a_rhs.cols();
-  for (Index i = 0; i < rows; ++i)
-    for (Index j = 0; j < cols; ++j) {
-      Scalar acc(0);
-      for (Index k = 0; k < inner; ++k)
-        acc += selfadjoint_mat_coeff<LhsMode>(a_lhs, i, k) * selfadjoint_mat_coeff<RhsMode>(a_rhs, k, j);
-      dst(i, j) += alpha * acc;
-    }
-}
-
 // pack a selfadjoint block diagonal for use with the gebp_kernel
 //
 // The panel-width schedule and depth-major layout must match gemm_pack_lhs:
@@ -403,14 +378,38 @@ product_selfadjoint_matrix<Scalar, Index, LhsStorageOrder, false, ConjugateLhs, 
 
 namespace internal {
 
+// The coefficients of one factor of a self-adjoint product. Mode is 0 for the dense factor, and otherwise tells which
+// triangle of xpr is stored. The scalar factor of xpr is left out: it scales the mirrored triangle unconjugated.
+template <typename Xpr, int Mode>
+class selfadjoint_product_factor {
+  using BlasTraits = blas_traits<Xpr>;
+  using ActualType = typename BlasTraits::ExtractType;
+  using Scalar = typename Xpr::Scalar;
+
+ public:
+  EIGEN_DEVICE_FUNC explicit selfadjoint_product_factor(const Xpr& xpr)
+      : m_actual(BlasTraits::extract(xpr)), m_evaluator(m_actual) {}
+
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar coeff(Index row, Index col) const {
+    const bool mirrored = Mode != 0 && ((Mode & Upper) == Upper ? row > col : row < col);
+    const Scalar value = mirrored ? m_evaluator.coeff(col, row) : m_evaluator.coeff(row, col);
+    if (Mode != 0 && row == col) return Scalar(numext::real(value));
+    return mirrored != bool(BlasTraits::NeedToConjugate) ? numext::conj(value) : value;
+  }
+
+ private:
+  add_const_on_value_type_t<ActualType> m_actual;
+  evaluator<remove_all_t<ActualType>> m_evaluator;
+};
+
 template <typename Lhs, int LhsMode, typename Rhs, int RhsMode>
 struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
   using LhsBlasTraits = internal::blas_traits<Lhs>;
-  using ActualLhsType = typename LhsBlasTraits::DirectLinearAccessType;
+  using ActualLhsType = outer_stride_access_t<Lhs>;
   using RhsBlasTraits = internal::blas_traits<Rhs>;
-  using ActualRhsType = typename RhsBlasTraits::DirectLinearAccessType;
+  using ActualRhsType = outer_stride_access_t<Rhs>;
 
   enum {
     LhsIsUpper = (LhsMode & (Upper | Lower)) == Upper,
@@ -421,23 +420,50 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
 
   template <typename Dest>
   static EIGEN_DEVICE_FUNC void run(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
-#if defined(EIGEN_GPU_COMPILE_PHASE)
-    selfadjoint_matmat_device<LhsMode, RhsMode>(a_lhs, a_rhs, dst, alpha);
-#else
     EIGEN_INTERNAL_ASSERT_SAME_ROWS(dst, a_lhs);
     EIGEN_INTERNAL_ASSERT_SAME_COLS(dst, a_rhs);
 
     if (is_identically_zero(alpha) || LhsBlasTraits::hasZeroScalarFactor(a_lhs) ||
         RhsBlasTraits::hasZeroScalarFactor(a_rhs))
       return;
+    // Empty product, return early.  Otherwise, we get `nullptr` use errors below when we try to access
+    // coeffRef(0,0).
+    if (a_lhs.size() == 0 || a_rhs.size() == 0) return;
+#ifdef EIGEN_GPU_COMPILE_PHASE
+    run_coeff_based(dst, a_lhs, a_rhs, alpha);
+#else
+    run_packed(dst, a_lhs, a_rhs, alpha);
+#endif
+  }
+
+ private:
+  // The product in device code, which cannot run the packed kernel.
+  template <typename Dest>
+  static EIGEN_DEVICE_FUNC void run_coeff_based(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+    const Scalar actualAlpha = combine_scalar_factors(alpha, a_lhs, a_rhs);
+    const selfadjoint_product_factor<Lhs, LhsMode> lhs(a_lhs);
+    const selfadjoint_product_factor<Rhs, RhsMode> rhs(a_rhs);
+    for (Index j = 0; j < a_rhs.cols(); ++j) {
+      for (Index i = 0; i < a_lhs.rows(); ++i) {
+        Scalar sum(0);
+        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
+        for (Index k = 0; k < a_lhs.cols(); ++k) sum = sum + lhs.coeff(i, k) * rhs.coeff(k, j);
+        dst.coeffRef(i, j) = dst.coeff(i, j) + actualAlpha * sum;
+      }
+    }
+  }
+
+  template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
+  static void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
+    run_on_plain_copy(dst, [&](auto& plain) { run_packed(plain, a_lhs, a_rhs, alpha); });
+  }
+
+  template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>
+  static EIGEN_ALWAYS_INLINE void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const Scalar& alpha) {
     Scalar actualAlpha = alpha * LhsBlasTraits::extractScalarFactor(a_lhs) * RhsBlasTraits::extractScalarFactor(a_rhs);
 
     add_const_on_value_type_t<ActualLhsType> lhs = LhsBlasTraits::extract(a_lhs);
     add_const_on_value_type_t<ActualRhsType> rhs = RhsBlasTraits::extract(a_rhs);
-
-    // Empty product, return early.  Otherwise, we get `nullptr` use errors below when we try to access
-    // coeffRef(0,0).
-    if (lhs.size() == 0 || rhs.size() == 0) return;
 
     using BlockingType = internal::gemm_blocking_space<(Dest::Flags & RowMajorBit) ? RowMajor : ColMajor, Scalar,
                                                        Scalar, Lhs::MaxRowsAtCompileTime, Rhs::MaxColsAtCompileTime,
@@ -460,7 +486,6 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, RhsMode, false> {
                                              &dst.coeffRef(0, 0), dst.innerStride(), dst.outerStride(),  // result info
                                              actualAlpha, blocking                                       // alpha
     );
-#endif
   }
 };
 

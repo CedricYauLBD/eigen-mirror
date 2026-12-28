@@ -104,6 +104,13 @@ class SolverBase : public EigenBase<Derived> {
 
   /** Default constructor */
   EIGEN_DEVICE_FUNC SolverBase() = default;
+  // Explicit because the user-provided destructor deprecates the implicit ones (-Wdeprecated-copy-with-dtor).
+  EIGEN_DEVICE_FUNC SolverBase(const SolverBase&) = default;
+  EIGEN_DEVICE_FUNC SolverBase& operator=(const SolverBase&) = default;
+
+  // User-provided to keep the ABI of Eigen 5.0: a trivial destructor changes how functions take and return a
+  // fixed-size decomposition.
+  EIGEN_DEVICE_FUNC ~SolverBase() {}
 
   using Base::derived;
 

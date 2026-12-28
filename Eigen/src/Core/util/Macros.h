@@ -875,6 +875,15 @@
 #endif
 #endif
 
+// constexpr for a constructor that default-initializes its base and assigns the coefficients in its body. Before C++20,
+// a constexpr constructor must initialize every base. GCC and Clang do not diagnose this in a template; nvcc does when
+// the base has a trivial default constructor, as PlainObjectBase has under EIGEN_NO_DEBUG.
+#if EIGEN_COMP_NVCC && EIGEN_COMP_CXXVER < 20
+#define EIGEN_COEFF_CTOR_CONSTEXPR
+#else
+#define EIGEN_COEFF_CTOR_CONSTEXPR constexpr
+#endif
+
 // Does the compiler support the __int128 and __uint128_t extensions for 128-bit
 // integer arithmetic?
 //
@@ -968,6 +977,23 @@
 #define EIGEN_GCC15_SLP_BUG 1
 #else
 #define EIGEN_GCC15_SLP_BUG 0
+#endif
+
+// EIGEN_GCC15_NO_SLP protects a function from PR 124802: without SLP, and out of line because inlining would compile it
+// with the caller's options. EIGEN_GCC15_ISOLATE_COEFF(x) after a store of x is cheaper for a few coefficients, but
+// stops loop vectorization. The bug needs the FMADDSUB instructions of x86, which GCC enables at 512 bits for AVX512F
+// alone; EIGEN_DONT_VECTORIZE undefines EIGEN_VECTORIZE_FMA but does not avoid it. TopicVectorization.dox lists the
+// limits.
+#if EIGEN_GCC15_SLP_BUG && EIGEN_ARCH_i386_OR_x86_64 && (defined(__FMA__) || defined(__FMA4__) || defined(__AVX512F__))
+#define EIGEN_GCC15_FMADDSUB_BUG 1
+#define EIGEN_GCC15_NO_SLP __attribute__((noinline, optimize("no-tree-slp-vectorize")))
+#define EIGEN_GCC15_ISOLATE_COEFF(X)    \
+  Eigen::internal::gcc15_isolate_coeff( \
+      X, Eigen::internal::bool_constant<Eigen::NumTraits<std::decay_t<decltype(X)>>::IsComplex>())
+#else
+#define EIGEN_GCC15_FMADDSUB_BUG 0
+#define EIGEN_GCC15_NO_SLP
+#define EIGEN_GCC15_ISOLATE_COEFF(X) static_cast<void>(0)
 #endif
 
 #ifndef EIGEN_DONT_INLINE

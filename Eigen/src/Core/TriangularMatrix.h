@@ -19,9 +19,6 @@ namespace Eigen {
 
 namespace internal {
 
-template <int Side, typename TriangularType, typename Rhs>
-struct triangular_solve_retval;
-
 template <typename MatrixType, unsigned int Mode, bool IsSelfAdjoint = (int(Mode) & int(SelfAdjoint)) != 0>
 struct triangular_base_return_types {
   using MatrixConjugateReturnType = internal::remove_all_t<typename MatrixType::ConjugateReturnType>;
@@ -367,9 +364,19 @@ class TriangularBase : public EigenBase<Derived> {
 
   /** \returns the dense matrix product of \c *this by the triangular or self-adjoint view \a rhs.
    *
-   * The right factor is evaluated into a dense temporary and the product runs the kernel of \c *this times a
-   * dense matrix. The result is a plain dense expression even when the structure would be preserved, as for
-   * two upper triangular factors.
+   * The product of two triangular views of the same side, upper or lower, and the same scalar type is triangular. It is
+   * a dense expression whose other side is zero, computed in \f$ n^3/6 \f$ multiply-adds, and it keeps the triangular
+   * interface: \c solve() and \c solveInPlace() solve with the two factors in turn, and its product with a further view
+   * of that side, or with another such product, is triangular again. Assigning it to a triangular view of that side, as
+   * in <tt>R.triangularView<Upper>() = U1 * U2</tt>, does not access the other side of \c R. Views of matrices with
+   * direct access and a unit inner stride need no dense temporary, except for a scaled right factor, as in
+   * <tt>A.triangularView<Upper>() * (t*B).triangularView<Upper>()</tt>, and for a scaled left factor if its diagonal is
+   * unit, its scalars do not commute or the destination is a triangular view. The triangle of any other expression,
+   * such as \c A+B, is evaluated into one, and so is all of a dense product, such as \c A*B. A destination without
+   * direct access, such as \c R.reverse(), also needs a dense temporary.
+   *
+   * For any other pair of views, one factor is evaluated into a dense temporary and the product runs the kernel of the
+   * other one times a dense matrix.
    */
   template <typename OtherDerived>
   EIGEN_DEVICE_FUNC const Product<Derived, OtherDerived> operator*(const TriangularBase<OtherDerived>& rhs) const {
@@ -799,7 +806,7 @@ class TriangularViewImpl<MatrixType_, Mode_, Dense> : public TriangularBase<Tria
    * \sa TriangularView::solveInPlace()
    */
   template <int Side, typename Other>
-  inline const internal::triangular_solve_retval<Side, TriangularViewType, Other> solve(
+  EIGEN_DEVICE_FUNC inline const internal::triangular_solve_retval<Side, TriangularViewType, Other> solve(
       const MatrixBase<Other>& other) const;
 
   /** "in-place" version of TriangularView::solve() where the result is written in \a other
@@ -872,6 +879,39 @@ class TriangularViewImpl<MatrixType_, Mode_, Dense> : public TriangularBase<Tria
   EIGEN_DEFAULT_COPY_CONSTRUCTOR(TriangularViewImpl)
   EIGEN_DEFAULT_EMPTY_CONSTRUCTOR_AND_DESTRUCTOR(TriangularViewImpl)
 };
+
+/***************************************************************************
+ * Products of three or more triangular views of the same side
+ ***************************************************************************/
+
+// The product of two views of one side is a dense expression. As a factor of a further product with a view of that
+// side it is read as a triangular view, which keeps the whole chain triangular. These overloads are preferred to the
+// MatrixBase ones because triangular_product_base is derived from MatrixBase.
+
+template <
+    typename MatrixType, unsigned int Mode, typename Lhs, typename Rhs, int Option, unsigned int UpLo,
+    std::enable_if_t<
+        UpLo != 0 && internal::triangular_product_side<TriangularView<MatrixType, Mode>, Lhs>::value == UpLo, int> = 0>
+EIGEN_DEVICE_FUNC auto operator*(const TriangularView<MatrixType, Mode>& lhs,
+                                 const internal::triangular_product_base<Lhs, Rhs, Option, UpLo>& rhs) {
+  return lhs * rhs.derived().template triangularView<UpLo>();
+}
+
+template <
+    typename Lhs, typename Rhs, int Option, unsigned int UpLo, typename MatrixType, unsigned int Mode,
+    std::enable_if_t<
+        UpLo != 0 && internal::triangular_product_side<TriangularView<MatrixType, Mode>, Lhs>::value == UpLo, int> = 0>
+EIGEN_DEVICE_FUNC auto operator*(const internal::triangular_product_base<Lhs, Rhs, Option, UpLo>& lhs,
+                                 const TriangularView<MatrixType, Mode>& rhs) {
+  return lhs.derived().template triangularView<UpLo>() * rhs;
+}
+
+template <typename Lhs1, typename Rhs1, int Option1, typename Lhs2, typename Rhs2, int Option2, unsigned int UpLo,
+          std::enable_if_t<UpLo != 0 && internal::triangular_product_side<Lhs1, Lhs2>::value == UpLo, int> = 0>
+EIGEN_DEVICE_FUNC auto operator*(const internal::triangular_product_base<Lhs1, Rhs1, Option1, UpLo>& lhs,
+                                 const internal::triangular_product_base<Lhs2, Rhs2, Option2, UpLo>& rhs) {
+  return lhs.derived().template triangularView<UpLo>() * rhs.derived().template triangularView<UpLo>();
+}
 
 /***************************************************************************
  * Implementation of triangular evaluation/assignment
@@ -1173,7 +1213,8 @@ struct triangular_assignment_unrolls {
   static constexpr int Size = DstEvaluatorType::XprType::SizeAtCompileTime;
   static constexpr bool value =
       Size != Dynamic && SrcEvaluatorType::CoeffReadCost < HugeCost &&
-      Size * (int(DstEvaluatorType::CoeffReadCost) + int(SrcEvaluatorType::CoeffReadCost)) / 2 <= EIGEN_UNROLLING_LIMIT;
+      numext::int64_t(Size) * (int(DstEvaluatorType::CoeffReadCost) + int(SrcEvaluatorType::CoeffReadCost)) / 2 <=
+          EIGEN_UNROLLING_LIMIT;
 };
 
 /** \internal Specialization of the dense assignment kernel for triangular matrices.
@@ -1181,8 +1222,8 @@ struct triangular_assignment_unrolls {
  * functions. \tparam UpLo must be either Lower or Upper \tparam Mode must be either 0, UnitDiag, ZeroDiag, or
  * SelfAdjoint
  */
-template <int UpLo, int Mode, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT, typename Functor,
-          int Version = Specialized>
+template <unsigned int UpLo, unsigned int Mode, int SetOpposite, typename DstEvaluatorTypeT, typename SrcEvaluatorTypeT,
+          typename Functor, int Version = Specialized>
 class triangular_dense_assignment_kernel
     : public generic_dense_assignment_kernel<DstEvaluatorTypeT, SrcEvaluatorTypeT, Functor, Version> {
  protected:
@@ -1230,7 +1271,7 @@ class triangular_dense_assignment_kernel
   }
 };
 
-template <int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType, typename Functor>
+template <unsigned int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType, typename Functor>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXprType& dst, const SrcXprType& src,
                                                                            const Functor& func) {
   using DstEvaluatorType = evaluator<DstXprType>;
@@ -1248,11 +1289,17 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXp
   Kernel kernel(dstEvaluator, srcEvaluator, func, dst.const_cast_derived());
 
   constexpr bool unroll = triangular_assignment_unrolls<DstEvaluatorType, SrcEvaluatorType>::value;
-  triangular_assignment_loop<Kernel, Mode, unroll ? int(DstXprType::SizeAtCompileTime) : Dynamic, SetOpposite>::run(
-      kernel);
+  using Loop =
+      triangular_assignment_loop<Kernel, Mode, unroll ? int(DstXprType::SizeAtCompileTime) : Dynamic, SetOpposite>;
+#if EIGEN_GCC15_FMADDSUB_BUG
+  EIGEN_IF_CONSTEXPR (Kernel::AffectedByGcc15Bug)
+    gcc15_run_without_slp<Loop>(kernel);
+  else
+#endif
+    Loop::run(kernel);
 }
 
-template <int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType>
+template <unsigned int Mode, bool SetOpposite, typename DstXprType, typename SrcXprType>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void call_triangular_assignment_loop(DstXprType& dst, const SrcXprType& src) {
   call_triangular_assignment_loop<Mode, SetOpposite>(
       dst, src, internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>());
@@ -1374,8 +1421,8 @@ struct triangular_assignment_loop<Kernel, Mode, Dynamic, SetOpposite> {
   // Compile-time outer/inner to row/col mapping. These constant-fold away entirely:
   // ColMajor: row(outer,i) -> i, col(outer,i) -> outer
   // RowMajor: row(outer,i) -> outer, col(outer,i) -> i
-  static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
-  static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
+  EIGEN_DEVICE_FUNC static constexpr Index row(Index outer, Index inner) { return IsRowMajor ? outer : inner; }
+  EIGEN_DEVICE_FUNC static constexpr Index col(Index outer, Index inner) { return IsRowMajor ? inner : outer; }
 
   // Iterates in outer/inner order matching the storage layout for cache friendliness.
   // Unlike the old code (which always iterated outer=col, inner=row), this gives

@@ -318,13 +318,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
     const typename TensorEvaluator<KernelArgType, Eigen::SyclDevice>::Dimensions &kernel_dims =
         m_kernelImpl.dimensions();
 
-    m_dimensions = m_inputImpl.dimensions();
-    for (int i = 0; i < NumKernelDims; ++i) {
-      const Index index = op.indices()[i];
-      const Index input_dim = input_dims[index];
-      const Index kernel_dim = kernel_dims[i];
-      m_dimensions[index] = internal::checked_window_count<Index>(input_dim, kernel_dim, Index(1));
-    }
+    internal::convolution_dimensions<Index, NumKernelDims>(input_dims, kernel_dims, op.indices(), m_dimensions);
     // Throws if the number of output coefficients does not fit an Index.
     internal::checked_array_prod(m_dimensions);
   }
@@ -512,7 +506,7 @@ struct TensorEvaluator<const TensorConvolutionOp<Indices, InputArgType, KernelAr
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE TensorOpCost costPerCoeff(bool vectorized) const {
     // TODO(rmlarsen): For now, this is just a copy of the CPU cost
     // model.
-    const double kernel_size = m_kernelImpl.dimensions().TotalSize();
+    const double kernel_size = static_cast<double>(m_kernelImpl.dimensions().TotalSize());
     // We ignore the use of fused multiply-add.
     const double convolve_compute_cost = TensorOpCost::AddCost<Scalar>() + TensorOpCost::MulCost<Scalar>();
     const double firstIndex_compute_cost =

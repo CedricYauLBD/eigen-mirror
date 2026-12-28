@@ -93,7 +93,7 @@ struct triangular_solve_packet_kernel {
     using FloatTraits = binary_floating_point_traits<Scalar>;
     bool nonfinite = false;
     for (int p = 0; p < RhsPackets; ++p) {
-      Scalar values[PacketSize];
+      Scalar values[static_cast<std::size_t>(PacketSize)];
       pstoreu(values, x.packet[p]);
       EIGEN_FAST_MATH_CONSTANT_BARRIER(values);
       for (int c = 0; c < PacketSize; ++c)
@@ -175,7 +175,8 @@ struct triangular_solve_packet_kernel {
     constexpr int TileRows = Traits::tile_rows(RhsPackets);
     EIGEN_IF_CONSTEXPR (TileRows != Traits::RegisterRows) {
       for (; i + TileRows <= size; i += TileRows)
-        solve_block(i, a, inverse, work, IsLower ? i : size - i - 1, step, std::make_index_sequence<TileRows>{});
+        solve_block(i, a, inverse, work, IsLower ? i : size - i - 1, step,
+                    std::make_index_sequence<static_cast<std::size_t>(TileRows)>{});
     }
     for (; i + Traits::RegisterRows <= size; i += Traits::RegisterRows) {
       const Index r0 = IsLower ? i : size - i - 1;
@@ -407,10 +408,10 @@ trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride, S
         Scalar b1 = conj(rhs(col0 + 1, j));
         Scalar b2 = conj(rhs(col0 + 2, j));
         Scalar b3 = conj(rhs(col0 + 3, j));
-        Packet neg_pb0 = pset1<Packet>(-b0);
-        Packet neg_pb1 = pset1<Packet>(-b1);
-        Packet neg_pb2 = pset1<Packet>(-b2);
-        Packet neg_pb3 = pset1<Packet>(-b3);
+        Packet neg_pb0 = pset1_computed<Packet>(-b0);
+        Packet neg_pb1 = pset1_computed<Packet>(-b1);
+        Packet neg_pb2 = pset1_computed<Packet>(-b2);
+        Packet neg_pb3 = pset1_computed<Packet>(-b3);
         typename LhsMapper::LinearMapper a0 = lhs.getLinearMapper(0, col0);
         typename LhsMapper::LinearMapper a1 = lhs.getLinearMapper(0, col0 + 1);
         typename LhsMapper::LinearMapper a2 = lhs.getLinearMapper(0, col0 + 2);
@@ -432,7 +433,7 @@ trsmKernelR<Scalar, Index, Mode, Conjugate, TriStorageOrder, OtherInnerStride, S
       for (; k3 < k; ++k3) {
         Scalar b = conj(rhs(IsLower ? j + 1 + k3 : k3, j));
         typename LhsMapper::LinearMapper a = lhs.getLinearMapper(0, IsLower ? j + 1 + k3 : k3);
-        Packet neg_pb = pset1<Packet>(-b);
+        Packet neg_pb = pset1_computed<Packet>(-b);
         Index i = 0;
         for (; i + PS <= otherSize; i += PS) {
           Packet pr = r.template loadPacket<Packet>(i);

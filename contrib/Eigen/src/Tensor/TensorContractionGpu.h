@@ -638,7 +638,7 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal16x16(const L
         Index rhs_vert = k + (thread_x % 4) * 4;
     Index rhs_horiz0 = (thread_x >> 2) + thread_y * 4 + base_n;
 
-    if (!CHECK_RHS_BOUNDARY) {
+    EIGEN_IF_CONSTEXPR (!CHECK_RHS_BOUNDARY) {
       if ((rhs_vert + 3) < k_size) {
         // just CHECK_RHS_BOUNDARY
         rhs_pf0 = rhs.template loadPacket<float4, Unaligned>(rhs_vert, rhs_horiz0);
@@ -756,14 +756,14 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal16x16(const L
 #undef add_vals
 
   Index horiz_base = thread_y * 4 + base_n;
-  if (!CHECK_LHS_BOUNDARY && !CHECK_RHS_BOUNDARY) {
+  EIGEN_IF_CONSTEXPR (!CHECK_LHS_BOUNDARY && !CHECK_RHS_BOUNDARY) {
     for (int i = 0; i < 4; i++) {
       output(lhs_vert, horiz_base + i) = results[i].x;
       output(lhs_vert + 1, horiz_base + i) = results[i].y;
       output(lhs_vert + 2, horiz_base + i) = results[i].z;
       output(lhs_vert + 3, horiz_base + i) = results[i].w;
     }
-  } else if (!CHECK_RHS_BOUNDARY) {
+  } else EIGEN_IF_CONSTEXPR (!CHECK_RHS_BOUNDARY) {
     // CHECK LHS
     if (lhs_vert + 3 < m_size) {
       for (int i = 0; i < 4; i++) {
@@ -788,7 +788,7 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal16x16(const L
         output(lhs_vert, horiz_base + i) = results[i].x;
       }
     }
-  } else if (!CHECK_LHS_BOUNDARY) {
+  } else EIGEN_IF_CONSTEXPR (!CHECK_LHS_BOUNDARY) {
     // CHECK RHS
     for (int i = 0; i < 4; i++) {
       if (horiz_base + i < n_size) {
@@ -841,7 +841,7 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal(const LhsMap
     rhs_pf0 = internal::pset1<float4>(0);
     rhs_pf1 = internal::pset1<float4>(0);
 
-    if (!CHECK_LHS_BOUNDARY) {
+    EIGEN_IF_CONSTEXPR (!CHECK_LHS_BOUNDARY) {
       if ((thread_y / 4 + k + 24) < k_size) {
         lhs_pf0 = lhs.template loadPacket<float4, Unaligned>(lhs_vert, (thread_y / 4 + k));
         lhs_pf1 = lhs.template loadPacket<float4, Unaligned>(lhs_vert, (thread_y / 4 + k + 8));
@@ -959,7 +959,7 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal(const LhsMap
     Index rhs_vert = k + thread_x * 4;
     Index rhs_horiz0 = thread_y * 2 + base_n;
     Index rhs_horiz1 = thread_y * 2 + 1 + base_n;
-    if (!CHECK_RHS_BOUNDARY) {
+    EIGEN_IF_CONSTEXPR (!CHECK_RHS_BOUNDARY) {
       if ((rhs_vert + 3) < k_size) {
         // just CHECK_RHS_BOUNDARY
         rhs_pf0 = rhs.template loadPacket<float4, Unaligned>(rhs_vert, rhs_horiz0);
@@ -1118,14 +1118,14 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal(const LhsMap
 
   __syncthreads();
   Index horiz_base = (thread_y / 4) * 8 + base_n;
-  if (!CHECK_LHS_BOUNDARY && !CHECK_RHS_BOUNDARY) {
+  EIGEN_IF_CONSTEXPR (!CHECK_LHS_BOUNDARY && !CHECK_RHS_BOUNDARY) {
     for (int i = 0; i < 8; i++) {
       output(lhs_vert, horiz_base + i) = results[i].x;
       output(lhs_vert + 1, horiz_base + i) = results[i].y;
       output(lhs_vert + 2, horiz_base + i) = results[i].z;
       output(lhs_vert + 3, horiz_base + i) = results[i].w;
     }
-  } else if (!CHECK_RHS_BOUNDARY) {
+  } else EIGEN_IF_CONSTEXPR (!CHECK_RHS_BOUNDARY) {
     if (lhs_vert + 3 < m_size) {
       for (int i = 0; i < 8; i++) {
         output(lhs_vert, horiz_base + i) = results[i].x;
@@ -1149,7 +1149,7 @@ __device__ __forceinline__ void EigenFloatContractionKernelInternal(const LhsMap
         output(lhs_vert, horiz_base + i) = results[i].x;
       }
     }
-  } else if (!CHECK_LHS_BOUNDARY) {
+  } else EIGEN_IF_CONSTEXPR (!CHECK_LHS_BOUNDARY) {
     // CHECK BOUNDARY_B
     for (int i = 0; i < 8; i++) {
       if (horiz_base + i < n_size) {

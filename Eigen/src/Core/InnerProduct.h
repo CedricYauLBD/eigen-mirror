@@ -43,7 +43,9 @@ struct inner_product_evaluator {
 
   static constexpr bool Vectorize =
       bool(LhsFlags & RhsFlags & PacketAccessBit) && Func::PacketAccess &&
-      ((MaxSizeAtCompileTime == Dynamic) || (unpacket_traits<Packet>::size <= MaxSizeAtCompileTime));
+      ((MaxSizeAtCompileTime == Dynamic) || (unpacket_traits<Packet>::size <= MaxSizeAtCompileTime)) &&
+      !reads_in_scalars<Scalar>(SizeAtCompileTime, unpacket_traits<Packet>::size, MaxSizeAtCompileTime,
+                                int(evaluator<Lhs>::CoeffReadCost) + int(evaluator<Rhs>::CoeffReadCost));
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit inner_product_evaluator(const Lhs& lhs, const Rhs& rhs,
                                                                          Func func = Func())
@@ -326,6 +328,23 @@ struct inner_product_dispatch<Lhs, Rhs, Conj, true> {
     return Impl::run(a, b);
   }
 };
+
+// The inner product behind dot() and vector products, which sums in the accumulator of its result type and rounds once.
+template <typename Lhs, typename Rhs, bool Conj,
+          typename Scalar =
+              typename ScalarBinaryOpTraits<typename traits<Lhs>::Scalar, typename traits<Rhs>::Scalar>::ReturnType,
+          typename Accumulator = typename scalar_accumulator<Scalar>::type>
+struct accumulated_inner_product {
+  using WideLhs = remove_all_t<typename Lhs::template CastXpr<Accumulator>::Type>;
+  using WideRhs = remove_all_t<typename Rhs::template CastXpr<Accumulator>::Type>;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar run(const MatrixBase<Lhs>& a, const MatrixBase<Rhs>& b) {
+    return Scalar(inner_product_dispatch<WideLhs, WideRhs, Conj>::run(a.template cast<Accumulator>(),
+                                                                      b.template cast<Accumulator>()));
+  }
+};
+
+template <typename Lhs, typename Rhs, bool Conj, typename Scalar>
+struct accumulated_inner_product<Lhs, Rhs, Conj, Scalar, Scalar> : inner_product_dispatch<Lhs, Rhs, Conj> {};
 
 }  // namespace internal
 }  // namespace Eigen

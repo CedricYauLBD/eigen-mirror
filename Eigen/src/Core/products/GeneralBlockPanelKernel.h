@@ -988,7 +988,7 @@ template <typename Scalar, typename RealPacket, std::enable_if_t<(unpacket_trait
 EIGEN_DEVICE_FUNC void loadQuadToDoublePacket(const Scalar* b, DoublePacket<RealPacket>& dest) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   constexpr int kQuads = unpacket_traits<RealPacket>::size / 4;
-  RealScalar r[kQuads], i[kQuads];
+  RealScalar r[static_cast<std::size_t>(kQuads)], i[static_cast<std::size_t>(kQuads)];
   for (int j = 0; j < kQuads; ++j) {
     r[j] = numext::real(b[j / 2]);
     i[j] = numext::imag(b[j / 2]);
@@ -1283,6 +1283,10 @@ struct gebp_overwritable_scalar<std::complex<Real>> : bool_constant<std::is_arit
 template <typename LhsScalar, typename RhsScalar, typename Index, typename DataMapper, int mr, int nr,
           bool ConjugateLhs, bool ConjugateRhs>
 struct gebp_kernel {
+  // Callers need no padding: the x86 kernels read nothing past the packed data of blockA and blockB, and access res
+  // only inside rows x cols, which gebp_guard_page_tail in test/product_large.cpp checks. Both blocks must be aligned
+  // like the packed-block allocations: the kernels read blockA with pload, and SSE without AVX also reads blockB with
+  // it, in pbroadcast4.
   using Traits = gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target>;
   using HalfTraits =
       gebp_traits<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs, Architecture::Target, GEBPPacketHalf>;
@@ -1366,7 +1370,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_store_scalar_impl(std::true_type
   if (overwrite)
     dst = ResScalar(0) + alpha * c;
   else
-    dst += alpha * c;
+    internal::accumulate_product(dst, alpha, c);
 }
 template <bool CanOverwrite, typename ResScalar, typename Alpha, typename Acc>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_store_scalar(bool overwrite, ResScalar& dst, const Alpha& alpha,
@@ -1783,16 +1787,16 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& tra
   // With if constexpr (C++17) we use exact sizes; with plain if (C++14) we pad
   // to 3*NrCols so dead-branch array accesses in gebp_rhs_cols remain valid.
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  constexpr int CSize = MrPackets * NrCols;
+  constexpr std::size_t CSize = MrPackets * NrCols;
 #else
-  constexpr int CSize = 3 * NrCols > MrPackets * NrCols ? 3 * NrCols : MrPackets * NrCols;
+  constexpr std::size_t CSize = 3 * NrCols > MrPackets * NrCols ? 3 * NrCols : MrPackets * NrCols;
 #endif
   alignas(AccPacketLocal) AccPacketLocal C[CSize];
   EIGEN_GEBP_UNROLL_ACCUMULATORS
   for (int n = 0; n < MrPackets * NrCols; ++n) traits.initAcc(C[n]);
 
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  alignas(AccPacketLocal) AccPacketLocal D[use_double_accum ? NrCols : 1];
+  alignas(AccPacketLocal) AccPacketLocal D[static_cast<std::size_t>(use_double_accum ? NrCols : 1)];
 #else
   // Without if constexpr, we must allocate a larger array to satisfy the
   // compiler that D[n] is always in bounds for the use_double_accum path.
@@ -1811,7 +1815,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void gebp_micro_panel_impl(GEBPTraits& tra
 
   // LHS packet staging area. With if constexpr (C++17) we use exact sizes.
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+  alignas(LhsPacketLocal) LhsPacketLocal A[static_cast<std::size_t>(MrPackets)];
 #else
   alignas(LhsPacketLocal) LhsPacketLocal A[3];
 #endif
@@ -1960,7 +1964,8 @@ EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_paired_steps(std::true_type, GEBPTraits
                                                       AccArray& C) {
   using LhsPacketLocal = typename GEBPTraits::LhsPacket;
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  alignas(LhsPacketLocal) LhsPacketLocal A0[MrPackets], A1[MrPackets];
+  alignas(LhsPacketLocal) LhsPacketLocal A0[static_cast<std::size_t>(MrPackets)],
+      A1[static_cast<std::size_t>(MrPackets)];
 #else
   alignas(LhsPacketLocal) LhsPacketLocal A0[2], A1[2];
 #endif
@@ -1995,7 +2000,7 @@ EIGEN_ALWAYS_INLINE Index_ gebp_unpacked_unit_stride_steps(std::true_type, GEBPT
   using LhsPacketLocal = typename GEBPTraits::LhsPacket;
   constexpr int LhsProg = GEBPTraits::LhsProgress;
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+  alignas(LhsPacketLocal) LhsPacketLocal A[static_cast<std::size_t>(MrPackets)];
 #else
   alignas(LhsPacketLocal) LhsPacketLocal A[3];
 #endif
@@ -2039,10 +2044,10 @@ EIGEN_ALWAYS_INLINE void gebp_unpacked_micro_panel(GEBPTraits& traits, const Sca
 
   // Sized as in gebp_micro_panel_impl, so that the dead branches of gebp_unpacked_rhs_cols index in bounds in C++14.
 #ifdef EIGEN_HAS_CXX17_IFCONSTEXPR
-  constexpr int CSize = MrPackets * NrCols;
-  alignas(LhsPacketLocal) LhsPacketLocal A[MrPackets];
+  constexpr std::size_t CSize = MrPackets * NrCols;
+  alignas(LhsPacketLocal) LhsPacketLocal A[static_cast<std::size_t>(MrPackets)];
 #else
-  constexpr int CSize = 3 * NrCols;
+  constexpr std::size_t CSize = 3 * NrCols;
   alignas(LhsPacketLocal) LhsPacketLocal A[3];
 #endif
   alignas(AccPacketLocal) AccPacketLocal C[CSize];
@@ -2439,7 +2444,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
             blB += SwappedTraits::LhsProgress;
             blA += spk;
           }
-          if (SwappedTraits::LhsProgress == 8) {
+          EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 8) {
             // Special case where we have to first reduce the accumulation register C0
             using SResPacketHalf = std::conditional_t<SwappedTraits::LhsProgress >= 8,
                                                       typename unpacket_traits<SResPacket>::half, SResPacket>;
@@ -2466,7 +2471,7 @@ gebp_kernel<LhsScalar, RhsScalar, Index, DataMapper, mr, nr, ConjugateLhs, Conju
               straits.acc(predux_half(C0), alphav, R);
             }
             res.scatterPacket(i, j2, R);
-          } else if (SwappedTraits::LhsProgress == 16) {
+          } else EIGEN_IF_CONSTEXPR (SwappedTraits::LhsProgress == 16) {
             // Special case where we have to first reduce the
             // accumulation register C0. We specialize the block in
             // template form, so that LhsProgress < 16 paths don't

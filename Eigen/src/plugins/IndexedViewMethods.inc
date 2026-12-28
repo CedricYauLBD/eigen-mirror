@@ -42,7 +42,8 @@ public:
    return internal::IndexedViewSelector<Derived, RowIndices, ColIndices>::run(derived(), rowIndices, colIndices);
  }
 
- template <typename RowType, size_t RowSize, typename ColIndices, typename RowIndices = Array<RowType, RowSize, 1>,
+ template <typename RowType, size_t RowSize, typename ColIndices,
+           typename RowIndices = Array<RowType, static_cast<int>(RowSize), 1>,
            EnableOverload<RowIndices, ColIndices> = true>
  EIGEN_DEVICE_FUNC IndexedViewType<RowIndices, ColIndices> operator()(const RowType (&rowIndices)[RowSize],
                                                                       const ColIndices& colIndices) {
@@ -50,7 +51,8 @@ public:
                                                                               colIndices);
  }
 
- template <typename RowIndices, typename ColType, size_t ColSize, typename ColIndices = Array<ColType, ColSize, 1>,
+ template <typename RowIndices, typename ColType, size_t ColSize,
+           typename ColIndices = Array<ColType, static_cast<int>(ColSize), 1>,
            EnableOverload<RowIndices, ColIndices> = true>
  EIGEN_DEVICE_FUNC IndexedViewType<RowIndices, ColIndices> operator()(const RowIndices& rowIndices,
                                                                       const ColType (&colIndices)[ColSize]) {
@@ -59,7 +61,8 @@ public:
  }
 
  template <typename RowType, size_t RowSize, typename ColType, size_t ColSize,
-           typename RowIndices = Array<RowType, RowSize, 1>, typename ColIndices = Array<ColType, ColSize, 1>,
+           typename RowIndices = Array<RowType, static_cast<int>(RowSize), 1>,
+           typename ColIndices = Array<ColType, static_cast<int>(ColSize), 1>,
            EnableOverload<RowIndices, ColIndices> = true>
  EIGEN_DEVICE_FUNC IndexedViewType<RowIndices, ColIndices> operator()(const RowType (&rowIndices)[RowSize],
                                                                       const ColType (&colIndices)[ColSize]) {
@@ -78,7 +81,8 @@ EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const 
   return internal::IndexedViewSelector<Derived, RowIndices, ColIndices>::run(derived(), rowIndices, colIndices);
 }
 
-template <typename RowType, size_t RowSize, typename ColIndices, typename RowIndices = Array<RowType, RowSize, 1>,
+template <typename RowType, size_t RowSize, typename ColIndices,
+          typename RowIndices = Array<RowType, static_cast<int>(RowSize), 1>,
           EnableConstOverload<RowIndices, ColIndices> = true>
 EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const RowType (&rowIndices)[RowSize],
                                                                           const ColIndices& colIndices) const {
@@ -86,7 +90,8 @@ EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const 
                                                                              colIndices);
 }
 
-template <typename RowIndices, typename ColType, size_t ColSize, typename ColIndices = Array<ColType, ColSize, 1>,
+template <typename RowIndices, typename ColType, size_t ColSize,
+          typename ColIndices = Array<ColType, static_cast<int>(ColSize), 1>,
           EnableConstOverload<RowIndices, ColIndices> = true>
 EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const RowIndices& rowIndices,
                                                                           const ColType (&colIndices)[ColSize]) const {
@@ -95,7 +100,8 @@ EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const 
 }
 
 template <typename RowType, size_t RowSize, typename ColType, size_t ColSize,
-          typename RowIndices = Array<RowType, RowSize, 1>, typename ColIndices = Array<ColType, ColSize, 1>,
+          typename RowIndices = Array<RowType, static_cast<int>(RowSize), 1>,
+          typename ColIndices = Array<ColType, static_cast<int>(ColSize), 1>,
           EnableConstOverload<RowIndices, ColIndices> = true>
 EIGEN_DEVICE_FUNC ConstIndexedViewType<RowIndices, ColIndices> operator()(const RowType (&rowIndices)[RowSize],
                                                                           const ColType (&colIndices)[ColSize]) const {
@@ -116,7 +122,7 @@ EIGEN_DEVICE_FUNC VectorIndexedViewType<Indices> operator()(const Indices& indic
   return internal::VectorIndexedViewSelector<Derived, Indices>::run(derived(), indices);
 }
 
-template <typename IndexType, size_t Size, typename Indices = Array<IndexType, Size, 1>,
+template <typename IndexType, size_t Size, typename Indices = Array<IndexType, static_cast<int>(Size), 1>,
           EnableVectorOverload<Indices> = true>
 EIGEN_DEVICE_FUNC VectorIndexedViewType<Indices> operator()(const IndexType (&indices)[Size]) {
   EIGEN_STATIC_ASSERT_VECTOR_ONLY(Derived)
@@ -134,7 +140,7 @@ EIGEN_DEVICE_FUNC ConstVectorIndexedViewType<Indices> operator()(const Indices& 
   return internal::VectorIndexedViewSelector<Derived, Indices>::run(derived(), indices);
 }
 
-template <typename IndexType, size_t Size, typename Indices = Array<IndexType, Size, 1>,
+template <typename IndexType, size_t Size, typename Indices = Array<IndexType, static_cast<int>(Size), 1>,
           EnableConstVectorOverload<Indices> = true>
 EIGEN_DEVICE_FUNC ConstVectorIndexedViewType<Indices> operator()(const IndexType (&indices)[Size]) const {
   EIGEN_STATIC_ASSERT_VECTOR_ONLY(Derived)

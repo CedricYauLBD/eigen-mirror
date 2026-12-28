@@ -558,7 +558,7 @@ void test_determinant() {
   MultifrontalLDLT<Mat, Lower> lowerSolver;
   MultifrontalLDLT<Mat, Upper> upperSolver;
   // The SPD problems' determinants can be past float's range: one drawn with n = 27 was 9e44.
-  if (std::numeric_limits<RealScalar>::max_exponent10 > 44) {
+  EIGEN_IF_CONSTEXPR (std::numeric_limits<RealScalar>::max_exponent10 > 44) {
     check_sparse_spd_determinant(lowerSolver);
     check_sparse_spd_determinant(upperSolver);
     check_sparse_spd_log_abs_determinant(lowerSolver);
@@ -1316,7 +1316,7 @@ EIGEN_DECLARE_TEST(multifrontal_ldlt) {
 
   CALL_SUBTEST_23((test_failing_columns_before_pivots<float, int, ColMajor>()));
   CALL_SUBTEST_23((test_failing_columns_before_pivots<double, long int, RowMajor>()));
-  CALL_SUBTEST_23((test_failing_columns_before_pivots<std::complex<double>, int, ColMajor>()));
+  CALL_SUBTEST_27((test_failing_columns_before_pivots<std::complex<double>, int, ColMajor>()));
 
   CALL_SUBTEST_24((test_relaxed_fronts<float, int, ColMajor>()));
   CALL_SUBTEST_24((test_relaxed_fronts<double, long int, RowMajor>()));
