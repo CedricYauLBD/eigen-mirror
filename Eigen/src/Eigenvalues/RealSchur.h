@@ -259,9 +259,10 @@ class RealSchur {
    * few blocks move and \f$ O(n^3) \f$ in the worst case, the same order as LAPACK's \c xTRSEN. The cost of the
    * decomposition itself is unchanged.
    *
-   * Two adjacent blocks whose eigenvalues agree to working precision cannot be separated in floating point. Such a
-   * pair keeps the order the decomposition gave it, and the returned count then covers only the blocks that could be
-   * moved; the leading block still holds selected eigenvalues, just not all of them.
+   * Two real eigenvalues that agree to working precision keep their order. A swap that involves a complex pair is
+   * refused if the computed result would not be backward stable, which can happen when the blocks are close to each
+   * other or far from normal. The returned count then covers only the blocks that could be moved; the leading block
+   * still holds selected eigenvalues, just not all of them.
    *
    * Only #matrixT() is reordered when the decomposition was computed with \c computeU = \c false. This method
    * requires that #compute() or the constructor has completed successfully, that is #info() must be \c Success, but
@@ -377,6 +378,7 @@ class RealSchur {
   void applyRotation(Index k, const JacobiRotation<Scalar>& rotation);
   void splitRealPair(Index k);
   void splitRoundedPairs(const Scalar& maxCoeff);
+  static JacobiRotation<Scalar> equalDiagonalRotation(const Matrix<Scalar, 2, 2>& block);
   bool solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q, Matrix<Scalar, 4, 2>& solution) const;
   template <typename TMatrix, typename ReflectorType>
   static void applyReflectorOnTheLeft(TMatrix& matrix, Index k, Index m, const ReflectorType& reflector);
@@ -520,7 +522,7 @@ void RealSchur<MatrixType>::moveBlockUp(Index k, Index& leading) {
   const Index size = diagonalBlockSize(k);
   while (k > leading) {
     const Index previous = diagonalBlockStart(k - 1);
-    // Two blocks that share an eigenvalue to working precision have no defined order; leave them alone.
+    // A refused swap leaves both blocks in place, and the ones above are out of reach.
     if (!swapAdjacentBlocks(previous)) return;
     k = previous;
     if (size == 2 && diagonalBlockSize(k) == 1) {
@@ -612,8 +614,9 @@ void RealSchur<MatrixType>::splitRoundedPairs(const Scalar& maxCoeff) {
 
 /** \internal Solves \f$ A X - X B = -C \f$ for the p-by-q matrix X, given \p block holding [[A, C], [0, B]].
  *
- * The system is at most 4x4, so it is eliminated here rather than by pulling a dense solver into this header. A
- * vanishing pivot means that A and B share an eigenvalue, in which case the call reports failure. */
+ * The system is at most 4x4, so it is eliminated here rather than by pulling a dense solver into this header. The call
+ * fails only if a pivot is exactly zero. A tiny one does not mean that the swap is unstable, which the caller checks.
+ */
 template <typename MatrixType>
 bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& block, Index p, Index q,
                                                   Matrix<Scalar, 4, 2>& solution) const {
@@ -629,9 +632,6 @@ bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& bl
       for (Index l = 0; l < q; ++l) system(row, i + p * l) -= block(p + l, p + j);
     }
 
-  const Scalar scale = system.cwiseAbs().maxCoeff();
-  if (numext::is_exactly_zero(scale)) return false;
-  const Scalar tolerance = NumTraits<Scalar>::epsilon() * Scalar(dim) * scale;
   for (Index col = 0; col < dim; ++col) {
     Index pivot = col;
     Scalar largest = numext::abs(system(col, col));
@@ -642,7 +642,7 @@ bool RealSchur<MatrixType>::solveSylvesterForSwap(const Matrix<Scalar, 4, 4>& bl
         pivot = row;
       }
     }
-    if (largest <= tolerance) return false;
+    if (!(largest > Scalar(0))) return false;
     if (pivot != col) {
       const Matrix<Scalar, 1, 4> swappedRow = system.row(pivot);
       system.row(pivot) = system.row(col);
@@ -696,6 +696,25 @@ void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, I
   }
 }
 
+/** \internal Returns the rotation \f$ J \f$ for which \f$ J^T B J \f$ has two equal diagonal entries.
+ *
+ * With \f$ B = [a, b; c, d] \f$, its angle satisfies \f$ \tan 2 \theta = (a - d) / (b + c) \f$. */
+template <typename MatrixType>
+JacobiRotation<typename RealSchur<MatrixType>::Scalar> RealSchur<MatrixType>::equalDiagonalRotation(
+    const Matrix<Scalar, 2, 2>& block) {
+  JacobiRotation<Scalar> rotation(Scalar(1), Scalar(0));
+  Scalar scale = block.cwiseAbs().maxCoeff();
+  if (numext::is_exactly_zero(scale)) return rotation;
+  Scalar difference = block(0, 0) / scale - block(1, 1) / scale;
+  Scalar sum = block(0, 1) / scale + block(1, 0) / scale;
+  Scalar norm = numext::hypot(difference, sum);
+  if (numext::is_exactly_zero(difference) || !(norm > Scalar(0))) return rotation;
+  rotation.c() = numext::sqrt((Scalar(1) + numext::abs(sum) / norm) / Scalar(2));
+  rotation.s() = difference / (Scalar(2) * norm * rotation.c());
+  if (sum < Scalar(0)) rotation.s() = -rotation.s();
+  return rotation;
+}
+
 /** \internal Swaps the two adjacent diagonal blocks that start at row \p k.
  *
  * With A and B the two blocks and C the coupling above B, the swap wants the invariant subspace of
@@ -704,7 +723,10 @@ void RealSchur<MatrixType>::applyReflectorOnTheRight(TMatrix& matrix, Index k, I
  * A' are the orthogonal images of B and A and keep their shape. The work is done on a copy of the small block first,
  * so a swap that fails to separate the blocks is rejected before it reaches the matrix.
  *
- * Returns false, leaving the matrix untouched, when the blocks cannot be separated numerically. */
+ * Returns false, leaving the matrix untouched, when the computed swap is not backward stable: the entries that become
+ * zero must be O(eps) relative to the blocks (Z. Bai and J. W. Demmel, "On swapping diagonal blocks in real Schur
+ * form", Linear Algebra Appl. 186 (1993), 73-95). A 2x2 block far from normal would often miss that bound, so each one
+ * is first rotated to equal diagonal entries. */
 template <typename MatrixType>
 bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   const Index p = diagonalBlockSize(k);
@@ -716,7 +738,18 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   // The swap depends only on the ratios of the coefficients. At normal scale, neither the tests below underflow nor the
   // solution of the Sylvester equation, which can exceed the block by 1 / eps, overflows.
   internal::safe_scaling<Scalar>::scale_in_place(block, internal::safe_scaling<Scalar>::max_abs_component(block));
-  const Scalar scale = block.cwiseAbs().maxCoeff();
+  JacobiRotation<Scalar> firstRotation, secondRotation;
+  if (p == 2) {
+    firstRotation = equalDiagonalRotation(block.template block<2, 2>(0, 0));
+    block.applyOnTheLeft(0, 1, firstRotation.adjoint());
+    block.applyOnTheRight(0, 1, firstRotation);
+  }
+  if (q == 2) {
+    secondRotation = equalDiagonalRotation(block.template block<2, 2>(p, p));
+    block.applyOnTheLeft(p, p + 1, secondRotation.adjoint());
+    block.applyOnTheRight(p, p + 1, secondRotation);
+  }
+  const Scalar bound = Scalar(10) * NumTraits<Scalar>::epsilon() * block.cwiseAbs().maxCoeff();
 
   // Two 1x1 blocks need no Sylvester solve: a Givens rotation built from the coupling and the eigenvalue difference
   // exchanges them. The halves avoid overflowing the difference when both entries are near the largest scalar.
@@ -731,7 +764,7 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
     rotation.makeGivens(block(0, 1) / 2, difference);
     block.applyOnTheLeft(0, 1, rotation.adjoint());
     block.applyOnTheRight(0, 1, rotation);
-    if (!(numext::abs(block(1, 0)) <= numext::sqrt(NumTraits<Scalar>::epsilon()) * scale)) return false;
+    if (!(numext::abs(block(1, 0)) <= bound) || !block.allFinite()) return false;
     // Store the eigenvalues as they were, like LAPACK's xLAEXC: the rotation gives them an error of eps |block|.
     const Scalar previous = m_matT.coeff(k, k);
     const Scalar moved = m_matT.coeff(k + 1, k + 1);
@@ -783,9 +816,18 @@ bool RealSchur<MatrixType>::swapAdjacentBlocks(Index k) {
   if (q == 2) applyReflectorOnTheLeft(block, 0, m, secondReflector);
   applyReflectorOnTheRight(block, 0, m, firstReflector);
   if (q == 2) applyReflectorOnTheRight(block, 0, m, secondReflector);
-  if (!(block.block(q, 0, p, q).cwiseAbs().maxCoeff() <= numext::sqrt(NumTraits<Scalar>::epsilon()) * scale))
-    return false;
+  if (!(block.block(q, 0, p, q).cwiseAbs().maxCoeff() <= bound) || !block.allFinite()) return false;
 
+  if (p == 2) {
+    m_matT.rightCols(m_matT.cols() - k).applyOnTheLeft(k, k + 1, firstRotation.adjoint());
+    m_matT.topRows(k + m).applyOnTheRight(k, k + 1, firstRotation);
+    if (m_matUisUptodate) m_matU.applyOnTheRight(k, k + 1, firstRotation);
+  }
+  if (q == 2) {
+    m_matT.rightCols(m_matT.cols() - k - p).applyOnTheLeft(k + p, k + p + 1, secondRotation.adjoint());
+    m_matT.topRows(k + m).applyOnTheRight(k + p, k + p + 1, secondRotation);
+    if (m_matUisUptodate) m_matU.applyOnTheRight(k + p, k + p + 1, secondRotation);
+  }
   applyReflectorOnTheLeft(m_matT, k, m, firstReflector);
   if (q == 2) applyReflectorOnTheLeft(m_matT, k, m, secondReflector);
   applyReflectorOnTheRight(m_matT, k, m, firstReflector);
