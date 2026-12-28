@@ -139,12 +139,25 @@ void check_strided_realview_products(Index n) {
   verify_no_copy([&empty](auto& dst) { dst.noalias() = empty * empty.transpose(); });
 }
 
+// A product into a fixed-size vector without direct access is buffered: on the heap when its size exceeds the limit.
+void check_fixed_size_gemv_destination() {
+  const MatrixXd a = MatrixXd::Random(8, 3);
+  const VectorXd x = VectorXd::Random(3), product = a * x;
+  VectorXd y = VectorXd::Random(8);
+  Map<Matrix<double, 8, 1>> fixed(y.data());
+  fixed.reverse().noalias() = a * x;
+  VERIFY_IS_APPROX(y.reverse(), product);
+  fixed.reverse().noalias() += a * x;
+  VERIFY_IS_APPROX(y.reverse(), 2 * product);
+}
+
 EIGEN_DECLARE_TEST(stack_allocation_limit) {
   CALL_SUBTEST(check_stack_allocation_is_disabled());
   CALL_SUBTEST(check_approx_comparison_temporaries());
   CALL_SUBTEST(check_triangular_product_scratch<float>());
   CALL_SUBTEST(check_triangular_product_scratch<double>());
   CALL_SUBTEST(check_triangular_product_scratch<std::complex<double>>());
+  CALL_SUBTEST(check_fixed_size_gemv_destination());
   for (Index n : {4, 40}) {
     CALL_SUBTEST(check_strided_realview_products<float>(n));
     CALL_SUBTEST(check_strided_realview_products<double>(n));

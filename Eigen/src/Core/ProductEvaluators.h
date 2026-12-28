@@ -607,7 +607,7 @@ struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, GemvProduct>
                                                OnRight ? int(Dest::RowsAtCompileTime) : int(Dest::ColsAtCompileTime));
     constexpr int MaxSize = min_size_prefer_fixed(
         int(Plain::MaxSizeAtCompileTime), OnRight ? int(Dest::MaxRowsAtCompileTime) : int(Dest::MaxColsAtCompileTime));
-    gemv_static_vector_if<Scalar, Size, MaxSize, true> static_product;
+    plain_copy_buffer<Matrix<Scalar, Size, 1, 0, MaxSize, 1>> static_product;
     ei_declare_aligned_stack_constructed_variable(Scalar, buffer, dst.size(), static_product.data());
     gemv_construct_mapped_destination(dst, buffer).setZero();
     Map<Plain> product(buffer, dst.rows(), dst.cols());
