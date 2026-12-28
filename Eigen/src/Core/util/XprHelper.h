@@ -81,6 +81,22 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE Scalar scalar_from_index(IndexTy
   return Scalar(static_cast<Arg>(value));
 }
 
+// A sum or product of several Scalar terms is computed in type and rounded to Scalar once. A specialization promises
+// that every Scalar, and every product of two, is exact in type, barring overflow and underflow: 2 * 11 bits for half
+// and 2 * 8 bits for bfloat16 fit in the 24 bits of float.
+template <typename Scalar>
+struct scalar_accumulator {
+  using type = Scalar;
+};
+template <>
+struct scalar_accumulator<half> {
+  using type = float;
+};
+template <>
+struct scalar_accumulator<bfloat16> {
+  using type = float;
+};
+
 // true if both types are not valid index types
 template <typename RowIndices, typename ColIndices>
 struct valid_indexed_view_overload : bool_constant<!(internal::is_valid_index_type<RowIndices>::value &&
@@ -220,6 +236,16 @@ template <typename T>
 struct functor_traits {
   enum { Cost = 10, PacketAccess = false, IsRepeatable = false };
 };
+
+// Whether CwiseUnaryView<ViewOp, Xpr> may claim DirectAccessBit, data() and strides, which requires view(i) to be the
+// sub-object at byte offset c + i * stride * sizeof(Scalar) of the nested storage. A ViewOp that follows an index or a
+// pointer violates it, so the default is false; a functor opts in with `using IsFixedOffsetView = std::true_type;`.
+template <typename ViewOp, typename = void>
+struct view_functor_has_direct_access : std::false_type {};
+
+template <typename ViewOp>
+struct view_functor_has_direct_access<ViewOp, void_t<typename ViewOp::IsFixedOffsetView>>
+    : bool_constant<bool(ViewOp::IsFixedOffsetView::value)> {};
 
 // Marks a binary functor as commutative: f(a, b) == f(b, a). Reductions may then reorder
 // operands, not merely re-associate them, which enables faster accumulation. Deliberately a
@@ -607,8 +633,8 @@ struct nested_eval {
                                       //      solution could be to count the number of temps?
     NAsInteger = n == Dynamic ? HugeCost : n,
     CostEval = (NAsInteger + 1) * ScalarReadCost + CoeffReadCost,
-    CostNoEval = int(NAsInteger) * int(CoeffReadCost),
-    Evaluate = (int(evaluator<T>::Flags) & EvalBeforeNestingBit) || (int(CostEval) < int(CostNoEval))
+    Evaluate = (int(evaluator<T>::Flags) & EvalBeforeNestingBit) ||
+               (int(CostEval) < numext::int64_t(NAsInteger) * int(CoeffReadCost))
   };
 
   using type = std::conditional_t<Evaluate, PlainObject, typename ref_selector<T>::type>;
@@ -926,6 +952,38 @@ template <bool Vectorized>
 struct scalar_div_cost<unsigned long, Vectorized, std::conditional_t<sizeof(long) == 8, void, std::false_type>>
     : std::integral_constant<int, 21> {};
 
+// Arithmetic instructions a packet math function executes per packet for typical arguments, without moves and loads.
+// Functions without packets on CPUs (igamma, zeta, ...) give one total per coefficient as `others`.
+struct math_function_ops {
+  int madds;
+  int others;  // add, multiply, compare, logical, shift, convert
+  int divs;    // divisions and square roots
+};
+
+// Cost of a math function in units of an addition.
+//   - half and bfloat16 are evaluated in float.
+//   - A complex function evaluates about four real ones: exp(x + iy) needs exp(x), sin(y), cos(y) and two products.
+//   - The C library, which evaluates the types without packets, costs about as much.
+//   - The cost for a custom scalar is unknown; 20 multiplications is a placeholder.
+template <typename Scalar>
+constexpr int math_function_cost(math_function_ops float_ops, math_function_ops double_ops) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  EIGEN_IF_CONSTEXPR (!is_arithmetic<RealScalar>::value) return 20 * int(NumTraits<Scalar>::MulCost);
+#ifdef EIGEN_VECTORIZE_FMA
+  const int madd_cost = 1;
+#else
+  const int madd_cost = 2;
+#endif
+  const math_function_ops ops = sizeof(RealScalar) <= sizeof(float) ? float_ops : double_ops;
+  const int real_cost = madd_cost * ops.madds + ops.others +
+                        ops.divs * scalar_div_cost<RealScalar, packet_traits<RealScalar>::HasDiv>::value;
+  return NumTraits<Scalar>::IsComplex ? 4 * real_cost : real_cost;
+}
+
+// The CoeffReadCost of an evaluator that reads a fixed number of coefficients per result, as a reduction does.
+// It saturates at the cost of a runtime number of coefficients.
+constexpr int saturated_cost(numext::int64_t cost) { return cost < HugeCost ? int(cost) : HugeCost; }
+
 #ifdef EIGEN_DEBUG_ASSIGN
 std::string demangle_traversal(int t) {
   if (t == DefaultTraversal) return "DefaultTraversal";
@@ -971,8 +1029,8 @@ struct block_xpr_helper {
     return xpr;
   }
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE const BaseType& base(const XprType& xpr) { return xpr; }
-  static constexpr EIGEN_ALWAYS_INLINE Index row(const XprType& /*xpr*/, Index r) { return r; }
-  static constexpr EIGEN_ALWAYS_INLINE Index col(const XprType& /*xpr*/, Index c) { return c; }
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index row(const XprType& /*xpr*/, Index r) { return r; }
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index col(const XprType& /*xpr*/, Index c) { return c; }
 };
 
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
@@ -996,10 +1054,10 @@ struct block_xpr_helper<Block<XprType, BlockRows, BlockCols, InnerPanel>> {
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE const BaseType& base(const BlockXprType& xpr) {
     return NestedXprHelper::base(xpr.nestedExpression());
   }
-  static constexpr EIGEN_ALWAYS_INLINE Index row(const BlockXprType& xpr, Index r) {
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index row(const BlockXprType& xpr, Index r) {
     return xpr.startRow() + NestedXprHelper::row(xpr.nestedExpression(), r);
   }
-  static constexpr EIGEN_ALWAYS_INLINE Index col(const BlockXprType& xpr, Index c) {
+  static EIGEN_DEVICE_FUNC constexpr EIGEN_ALWAYS_INLINE Index col(const BlockXprType& xpr, Index c) {
     return xpr.startCol() + NestedXprHelper::col(xpr.nestedExpression(), c);
   }
 };

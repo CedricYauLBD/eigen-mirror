@@ -21,29 +21,6 @@ class DynamicSGroup {
   inline explicit DynamicSGroup() : m_numIndices(1), m_elements(), m_generators(), m_globalFlags(0) {
     m_elements.push_back(ge(Generator(0, 0, 0)));
   }
-  inline DynamicSGroup(const DynamicSGroup& o)
-      : m_numIndices(o.m_numIndices),
-        m_elements(o.m_elements),
-        m_generators(o.m_generators),
-        m_globalFlags(o.m_globalFlags) {}
-  inline DynamicSGroup(DynamicSGroup&& o)
-      : m_numIndices(o.m_numIndices), m_elements(), m_generators(o.m_generators), m_globalFlags(o.m_globalFlags) {
-    std::swap(m_elements, o.m_elements);
-  }
-  inline DynamicSGroup& operator=(const DynamicSGroup& o) {
-    m_numIndices = o.m_numIndices;
-    m_elements = o.m_elements;
-    m_generators = o.m_generators;
-    m_globalFlags = o.m_globalFlags;
-    return *this;
-  }
-  inline DynamicSGroup& operator=(DynamicSGroup&& o) {
-    m_numIndices = o.m_numIndices;
-    std::swap(m_elements, o.m_elements);
-    m_generators = o.m_generators;
-    m_globalFlags = o.m_globalFlags;
-    return *this;
-  }
 
   void add(int one, int two, int flags = 0);
 
@@ -61,7 +38,7 @@ class DynamicSGroup {
     eigen_assert(N >= m_numIndices &&
                  "Can only apply symmetry group to objects that have at least the required amount of indices.");
     for (std::size_t i = 0; i < size(); i++)
-      initial = Op::run(h_permute(i, idx, std::make_integer_sequence<int, N>{}), m_elements[i].flags, initial,
+      initial = Op::run(h_permute(i, idx, std::make_index_sequence<N>{}), m_elements[i].flags, initial,
                         std::forward<Args>(args)...);
     return initial;
   }
@@ -115,11 +92,11 @@ class DynamicSGroup {
   std::vector<Generator> m_generators;
   int m_globalFlags;
 
-  template <typename Index, std::size_t N, int... n>
+  template <typename Index, std::size_t N, std::size_t... n>
   inline std::array<Index, N> h_permute(std::size_t which, const std::array<Index, N>& idx,
-                                        std::integer_sequence<int, n...>) const {
+                                        std::index_sequence<n...>) const {
     return std::array<Index, N>{
-        {idx[static_cast<std::size_t>(n >= m_numIndices ? n : m_elements[which].representation[n])]...}};
+        {idx[n >= m_numIndices ? n : static_cast<std::size_t>(m_elements[which].representation[n])]...}};
   }
 
   template <typename Index>
@@ -168,16 +145,6 @@ template <typename... Gen>
 class DynamicSGroupFromTemplateArgs : public DynamicSGroup {
  public:
   inline DynamicSGroupFromTemplateArgs() : DynamicSGroup() { add_all(internal::type_list<Gen...>()); }
-  inline DynamicSGroupFromTemplateArgs(DynamicSGroupFromTemplateArgs const& other) = default;
-  inline DynamicSGroupFromTemplateArgs(DynamicSGroupFromTemplateArgs&& other) : DynamicSGroup(other) {}
-  inline DynamicSGroupFromTemplateArgs<Gen...>& operator=(const DynamicSGroupFromTemplateArgs<Gen...>& o) {
-    DynamicSGroup::operator=(o);
-    return *this;
-  }
-  inline DynamicSGroupFromTemplateArgs<Gen...>& operator=(DynamicSGroupFromTemplateArgs<Gen...>&& o) {
-    DynamicSGroup::operator=(o);
-    return *this;
-  }
 
  private:
   template <typename Gen1, typename... GenNext>
@@ -208,6 +175,9 @@ inline void DynamicSGroup::add(int one, int two, int flags) {
   eigen_assert(one >= 0);
   eigen_assert(two >= 0);
   eigen_assert(one != two);
+
+  // A move can leave the group without an identity, which would give the coset loop a zero step.
+  if (m_elements.empty()) *this = DynamicSGroup();
 
   if ((std::size_t)one >= m_numIndices || (std::size_t)two >= m_numIndices) {
     std::size_t newNumIndices = static_cast<std::size_t>((one > two) ? one : two) + 1;

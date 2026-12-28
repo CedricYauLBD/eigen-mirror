@@ -10,12 +10,25 @@
 #undef EIGEN_DEFAULT_DENSE_INDEX_TYPE
 #define EIGEN_DEFAULT_DENSE_INDEX_TYPE int
 
+#ifdef __clang__
+#pragma clang diagnostic push
+#if __has_warning("-Wtautological-type-limit-compare")
+#pragma clang diagnostic error "-Wtautological-type-limit-compare"
+#endif
+#endif
 #include "main.h"
 #include "exception_test_helpers.h"
 
 #include <complex>
 
 static_assert(std::is_same<Index, int>::value, "this test needs a 32-bit Index");
+
+static constexpr bool verify_check_strided_extent_constexpr() {
+  internal::check_strided_extent(2, 3, 1, 2);
+  internal::check_strided_extent(2, 3, 1, 2, 1);
+  return true;
+}
+static_assert(verify_check_strided_extent_constexpr(), "check_strided_extent must remain constexpr");
 
 // The storage order is spelled out, since EIGEN_DEFAULT_TO_ROW_MAJOR changes what MatrixXf means.
 using ColMajorMatrixXf = Matrix<float, Dynamic, Dynamic, ColMajor>;
@@ -230,28 +243,6 @@ void test_complex_views() {
   verify_rejected([&] { internal::evaluator<ConstRealXpr> e(large.real()); });
   verify_rejected([&] { internal::evaluator<ConstImagXpr> e(large.imag()); });
 
-  // A view of a member whose size does not divide the size of the coefficient: the stride is still exact where it
-  // is whole, and it is formed without the product 2^29 * 3.
-  struct Pair {
-    char first, second;
-  };
-  struct Pixel {
-    Pair pair;
-    char extra;
-  };
-  static_assert(sizeof(Pixel) == 3 && sizeof(Pair) == 2, "this case needs a size ratio of 3 / 2");
-  Pixel pixelBuffer[2] = {};
-  using PixelVector = Matrix<Pixel, Dynamic, 1>;
-  Map<PixelVector, 0, InnerStride<>> pixels(pixelBuffer, 2, InnerStride<>(Index(1) << 29));
-  auto pairs = pixels.unaryViewExpr([](Pixel& pixel) -> Pair& { return pixel.pair; });
-  VERIFY_IS_EQUAL(pairs.innerStride(), 3 * (Index(1) << 28));
-  // (2^31 - 1) * 3 / 2 is not an Index.
-  Map<PixelVector, 0, InnerStride<>> widePixels(pixelBuffer, 1, InnerStride<>(NumTraits<Index>::highest()));
-  verify_rejected([&] {
-    auto r = widePixels.unaryViewExpr([](Pixel& pixel) -> Pair& { return pixel.pair; });
-    EIGEN_UNUSED_VARIABLE(r);
-  });
-
   // realView() doubles the inner dimension, and 2^31 does not fit.
   Map<VectorXcf> fineMutable(p, maxSize - 1);
   Map<VectorXcf> largeMutable(p, maxSize);
@@ -299,9 +290,13 @@ void test_complex_views() {
 
 EIGEN_DECLARE_TEST(stride_extent_overflow) {
   // Where Index is as wide as std::ptrdiff_t, as on 32-bit targets, the checks compile away.
-  if (!internal::index_narrower_than_ptrdiff) return;
+  EIGEN_IF_CONSTEXPR (!internal::index_narrower_than_ptrdiff) return;
   CALL_SUBTEST_1(test_map());
   CALL_SUBTEST_2(test_derived_views());
   CALL_SUBTEST_3(test_complex_views());
   CALL_SUBTEST_4(test_ref());
 }
+
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif

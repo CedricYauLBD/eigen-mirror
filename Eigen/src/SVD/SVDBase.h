@@ -136,7 +136,7 @@ struct svd_traits : traits<MatrixType> {
  * Notice that thin \a U and \a V are all you need for (least squares) solving.
  *
  * The status of the computation can be retrieved using the \a info() method. Unless \a info() returns \a Success, the
- * results should be not considered well defined.
+ * results should be not considered well defined, except as info() describes for \a NumericalIssue.
  *
  * If the input matrix has inf or nan coefficients, the result of the computation is undefined, and \a info() will
  * return \a InvalidInput, but the computation is guaranteed to terminate in finite (and reasonable) time. \sa class
@@ -245,7 +245,7 @@ class SVDBase : public SolverBase<SVDBase<Derived> > {
     _check_compute_assertions();
     if (m_singularValues.size() == 0) return 0;
     RealScalar premultiplied_threshold =
-        numext::maxi<RealScalar>(m_singularValues.coeff(0) * threshold(), (std::numeric_limits<RealScalar>::min)());
+        numext::maxi<RealScalar>(m_singularValues.coeff(0) * threshold(), internal::min_or_zero<RealScalar>());
     Index i = m_nonzeroSingularValues - 1;
     while (i >= 0 && m_singularValues.coeff(i) < premultiplied_threshold) --i;
     return i + 1;
@@ -321,7 +321,16 @@ class SVDBase : public SolverBase<SVDBase<Derived> > {
 
   /** \brief Reports whether previous computation was successful.
    *
-   * \returns \c Success if computation was successful.
+   * \returns
+   * - \c Success if computation was successful;
+   * - \c InvalidInput if the input has an infinite or NaN coefficient;
+   * - \c NoConvergence if the iteration of BDCSVD did not converge;
+   * - \c NumericalIssue if a singular value of the finite input overflows the real scalar type. singularValues() then
+   *   holds an infinity; the finite singular values, \a U and \a V are as accurate as with \c Success. rank() and
+   *   solve() compare with the largest singular value and are not meaningful. A breakdown of BDCSVD's
+   *   divide-and-conquer also gives \c NumericalIssue, with singularValues() zero and \a U and \a V unusable.
+   *
+   * The LAPACKE bindings (\c EIGEN_USE_LAPACKE) report \c InvalidInput for an overflowing singular value.
    */
   EIGEN_DEVICE_FUNC ComputationInfo info() const {
     eigen_assert(m_isInitialized && "SVD is not initialized.");

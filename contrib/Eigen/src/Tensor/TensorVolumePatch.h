@@ -222,82 +222,43 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
       m_inputCols = input_dims[NumInputDims - 4];
     }
 
-    m_plane_strides = op.plane_strides();
-    m_row_strides = op.row_strides();
-    m_col_strides = op.col_strides();
+    const Index patch_planes = internal::checked_tensor_dimension<Index>(op.patch_planes());
+    const Index patch_rows = internal::checked_tensor_dimension<Index>(op.patch_rows());
+    const Index patch_cols = internal::checked_tensor_dimension<Index>(op.patch_cols());
+    m_plane_strides = internal::checked_tensor_dimension<Index>(op.plane_strides());
+    m_row_strides = internal::checked_tensor_dimension<Index>(op.row_strides());
+    m_col_strides = internal::checked_tensor_dimension<Index>(op.col_strides());
 
     // Input strides and effective input/patch size
-    m_in_plane_strides = op.in_plane_strides();
-    m_in_row_strides = op.in_row_strides();
-    m_in_col_strides = op.in_col_strides();
-    m_plane_inflate_strides = op.plane_inflate_strides();
-    m_row_inflate_strides = op.row_inflate_strides();
-    m_col_inflate_strides = op.col_inflate_strides();
+    m_in_plane_strides = internal::checked_tensor_dimension<Index>(op.in_plane_strides());
+    m_in_row_strides = internal::checked_tensor_dimension<Index>(op.in_row_strides());
+    m_in_col_strides = internal::checked_tensor_dimension<Index>(op.in_col_strides());
+    m_plane_inflate_strides = internal::checked_tensor_dimension<Index>(op.plane_inflate_strides());
+    m_row_inflate_strides = internal::checked_tensor_dimension<Index>(op.row_inflate_strides());
+    m_col_inflate_strides = internal::checked_tensor_dimension<Index>(op.col_inflate_strides());
 
     // The "effective" spatial size after inflating data with zeros.
-    m_input_planes_eff = (m_inputPlanes - 1) * m_plane_inflate_strides + 1;
-    m_input_rows_eff = (m_inputRows - 1) * m_row_inflate_strides + 1;
-    m_input_cols_eff = (m_inputCols - 1) * m_col_inflate_strides + 1;
-    m_patch_planes_eff = op.patch_planes() + (op.patch_planes() - 1) * (m_in_plane_strides - 1);
-    m_patch_rows_eff = op.patch_rows() + (op.patch_rows() - 1) * (m_in_row_strides - 1);
-    m_patch_cols_eff = op.patch_cols() + (op.patch_cols() - 1) * (m_in_col_strides - 1);
+    m_input_planes_eff = internal::checked_inflated_extent<Index>(m_inputPlanes, m_plane_inflate_strides);
+    m_input_rows_eff = internal::checked_inflated_extent<Index>(m_inputRows, m_row_inflate_strides);
+    m_input_cols_eff = internal::checked_inflated_extent<Index>(m_inputCols, m_col_inflate_strides);
+    m_patch_planes_eff = internal::checked_inflated_extent<Index>(patch_planes, m_in_plane_strides);
+    m_patch_rows_eff = internal::checked_inflated_extent<Index>(patch_rows, m_in_row_strides);
+    m_patch_cols_eff = internal::checked_inflated_extent<Index>(patch_cols, m_in_col_strides);
 
-    if (op.padding_explicit()) {
-      m_outputPlanes = static_cast<Index>(numext::ceil(
-          (static_cast<double>(m_input_planes_eff + op.padding_top_z() + op.padding_bottom_z() - m_patch_planes_eff) +
-           1.0) /
-          static_cast<double>(m_plane_strides)));
-      m_outputRows = static_cast<Index>(numext::ceil(
-          (static_cast<double>(m_input_rows_eff + op.padding_top() + op.padding_bottom() - m_patch_rows_eff) + 1.0) /
-          static_cast<double>(m_row_strides)));
-      m_outputCols = static_cast<Index>(numext::ceil(
-          (static_cast<double>(m_input_cols_eff + op.padding_left() + op.padding_right() - m_patch_cols_eff) + 1.0) /
-          static_cast<double>(m_col_strides)));
-      m_planePaddingTop = op.padding_top_z();
-      m_rowPaddingTop = op.padding_top();
-      m_colPaddingLeft = op.padding_left();
-    } else {
-      // Computing padding from the type
-      switch (op.padding_type()) {
-        case PADDING_VALID:
-          m_outputPlanes =
-              static_cast<Index>(numext::ceil((static_cast<double>(m_input_planes_eff - m_patch_planes_eff) + 1.0) /
-                                              static_cast<double>(m_plane_strides)));
-          m_outputRows = static_cast<Index>(numext::ceil(
-              (static_cast<double>(m_input_rows_eff - m_patch_rows_eff) + 1.0) / static_cast<double>(m_row_strides)));
-          m_outputCols = static_cast<Index>(numext::ceil(
-              (static_cast<double>(m_input_cols_eff - m_patch_cols_eff) + 1.0) / static_cast<double>(m_col_strides)));
-          m_planePaddingTop = 0;
-          m_rowPaddingTop = 0;
-          m_colPaddingLeft = 0;
-          break;
-        case PADDING_SAME: {
-          m_outputPlanes = static_cast<Index>(
-              numext::ceil(static_cast<double>(m_input_planes_eff) / static_cast<double>(m_plane_strides)));
-          m_outputRows = static_cast<Index>(
-              numext::ceil(static_cast<double>(m_input_rows_eff) / static_cast<double>(m_row_strides)));
-          m_outputCols = static_cast<Index>(
-              numext::ceil(static_cast<double>(m_input_cols_eff) / static_cast<double>(m_col_strides)));
-          const Index dz = (m_outputPlanes - 1) * m_plane_strides + m_patch_planes_eff - m_input_planes_eff;
-          const Index dy = (m_outputRows - 1) * m_row_strides + m_patch_rows_eff - m_input_rows_eff;
-          const Index dx = (m_outputCols - 1) * m_col_strides + m_patch_cols_eff - m_input_cols_eff;
-          // Clip negative padding to zero, as TensorFlow and the image-patch op do.
-          m_planePaddingTop = numext::maxi<Index>(0, dz) / 2;
-          m_rowPaddingTop = numext::maxi<Index>(0, dy) / 2;
-          m_colPaddingLeft = numext::maxi<Index>(0, dx) / 2;
-          break;
-        }
-        default: {
-          eigen_assert(false && "unexpected padding");
-          return;
-        }
-      }
-    }
+    m_outputPlanes =
+        internal::checked_patch_axis(op.padding_type(), m_input_planes_eff, m_patch_planes_eff, m_plane_strides,
+                                     op.padding_top_z(), op.padding_bottom_z(), m_planePaddingTop);
+    m_outputRows = internal::checked_patch_axis(op.padding_type(), m_input_rows_eff, m_patch_rows_eff, m_row_strides,
+                                                op.padding_top(), op.padding_bottom(), m_rowPaddingTop);
+    m_outputCols = internal::checked_patch_axis(op.padding_type(), m_input_cols_eff, m_patch_cols_eff, m_col_strides,
+                                                op.padding_left(), op.padding_right(), m_colPaddingLeft);
     eigen_assert(m_outputRows > 0);
     eigen_assert(m_outputCols > 0);
     eigen_assert(m_outputPlanes > 0);
 
     // Dimensions for result of extraction.
+    m_outputPlanesRows = internal::checked_extent_product<Index>(m_outputPlanes, m_outputRows);
+    const Index num_patches = internal::checked_extent_product<Index>(m_outputPlanesRows, m_outputCols);
     EIGEN_IF_CONSTEXPR (static_cast<int>(Layout) == static_cast<int>(ColMajor)) {
       // ColMajor
       // 0: depth
@@ -307,10 +268,10 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
       // 4: number of patches
       // 5 and beyond: anything else (such as batch).
       m_dimensions[0] = input_dims[0];
-      m_dimensions[1] = op.patch_planes();
-      m_dimensions[2] = op.patch_rows();
-      m_dimensions[3] = op.patch_cols();
-      m_dimensions[4] = m_outputPlanes * m_outputRows * m_outputCols;
+      m_dimensions[1] = patch_planes;
+      m_dimensions[2] = patch_rows;
+      m_dimensions[3] = patch_cols;
+      m_dimensions[4] = num_patches;
       for (int i = 5; i < NumDims; ++i) {
         m_dimensions[static_cast<std::size_t>(i)] = input_dims[static_cast<std::size_t>(i - 1)];
       }
@@ -323,13 +284,20 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
       // NumDims-5: number of patches
       // NumDims-6 and beyond: anything else (such as batch).
       m_dimensions[NumDims - 1] = input_dims[NumInputDims - 1];
-      m_dimensions[NumDims - 2] = op.patch_planes();
-      m_dimensions[NumDims - 3] = op.patch_rows();
-      m_dimensions[NumDims - 4] = op.patch_cols();
-      m_dimensions[NumDims - 5] = m_outputPlanes * m_outputRows * m_outputCols;
+      m_dimensions[NumDims - 2] = patch_planes;
+      m_dimensions[NumDims - 3] = patch_rows;
+      m_dimensions[NumDims - 4] = patch_cols;
+      m_dimensions[NumDims - 5] = num_patches;
       for (int i = NumDims - 6; i >= 0; --i) {
         m_dimensions[static_cast<std::size_t>(i)] = input_dims[static_cast<std::size_t>(i)];
       }
+    }
+
+    // Lazy consumers may never resize a Tensor. Validate the output here, before forming any stride.
+    if (internal::checked_array_prod(m_dimensions) == 0) {
+      m_rowStride = m_colStride = m_patchStride = m_otherStride = 0;
+      m_planeInputStride = m_rowInputStride = m_colInputStride = m_otherInputStride = 0;
+      return;
     }
 
     // Strides for the output tensor.
@@ -350,8 +318,6 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
     m_rowInputStride = m_inputDepth * m_inputPlanes;
     m_colInputStride = m_inputDepth * m_inputRows * m_inputPlanes;
     m_otherInputStride = m_inputDepth * m_inputRows * m_inputCols * m_inputPlanes;
-
-    m_outputPlanesRows = m_outputPlanes * m_outputRows;
 
     // Fast representations of different variables.
     m_fastOtherStride = internal::TensorIntDivisor<Index>(m_otherStride);
@@ -552,7 +518,7 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
 
     // Output coordinates of the block's corner.
     const DSizes<Index, NumDims> output_strides = internal::strides<Layout>(m_dimensions);
-    array<Index, NumDims> coords;
+    array<Index, static_cast<std::size_t>(NumDims)> coords;
     Index remaining = desc.offset();
     EIGEN_IF_CONSTEXPR (is_col_major) {
       for (std::size_t i = NumDims; i > 1;) {
@@ -589,9 +555,9 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
 
     // Odometer over the remaining (batch etc.) dimensions, tracking the input
     // offset they contribute.
-    array<Index, NumDims> other_sizes;
-    array<Index, NumDims> other_src_stride;
-    array<Index, NumDims> other_count;
+    array<Index, static_cast<std::size_t>(NumDims)> other_sizes;
+    array<Index, static_cast<std::size_t>(NumDims)> other_src_stride;
+    array<Index, static_cast<std::size_t>(NumDims)> other_count;
     int num_other = 0;
     Index src_other = 0;
     {
@@ -725,7 +691,7 @@ struct TensorEvaluator<const TensorVolumePatchOp<Planes, Rows, Cols, ArgType>, D
  protected:
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketReturnType packetWithPossibleZero(Index index) const {
     EIGEN_ALIGN_TO_BOUNDARY(internal::unpacket_traits<PacketReturnType>::alignment)
-    std::remove_const_t<CoeffReturnType> values[PacketSize];
+    std::remove_const_t<CoeffReturnType> values[static_cast<std::size_t>(PacketSize)];
     EIGEN_UNROLL_LOOP
     for (int i = 0; i < PacketSize; ++i) {
       values[i] = coeff(index + i);
