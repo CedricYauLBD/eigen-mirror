@@ -526,10 +526,16 @@ template <typename Lhs, typename Rhs, typename Derived>
 struct generic_product_impl_base {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
-  template <typename Dst>
+  template <typename Dst, std::enable_if_t<has_direct_access<Dst>::value, int> = 0>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
     dst.setZero();
     scaleAndAddTo(dst, lhs, rhs, Scalar(1));
+  }
+
+  // Zeroing dst and adding the product would sum the contributions to a repeated index.
+  template <typename Dst, std::enable_if_t<!has_direct_access<Dst>::value, int> = 0>
+  static EIGEN_DEVICE_FUNC void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
+    run_on_plain_product<assign_op>(dst, [&](auto& plain) { scaleAndAddTo(plain, lhs, rhs, Scalar(1)); });
   }
 
   template <typename Dst>

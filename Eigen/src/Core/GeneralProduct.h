@@ -445,27 +445,18 @@ using plain_copy_buffer =
                           true>;
 
 // The product kernels write through a destination's data() and strides. Without direct access these do not address its
-// coefficients, as in the RealView of a strided complex expression, or do not exist, as in a column of that view. Run
-// the kernel on a plain copy instead and write the result back.
-template <typename Dest, typename Kernel>
-void run_on_plain_copy(Dest& dst, const Kernel& kernel) {
+// coefficients, as in the RealView of a strided complex expression, or do not exist, as in a column of that view. Let
+// the kernel add the product to a zeroed plain object, and AssignOp assign or add that to dst once: dst can repeat an
+// index, where "=" keeps the last coefficient and "+=" every contribution. dst can also be a triangular view, which
+// limits the write to its triangle. Never inlined: a stack buffer lives until the enclosing function returns.
+template <template <typename, typename> class AssignOp, typename Dest, typename Kernel>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void run_on_plain_product(Dest& dst, const Kernel& kernel) {
   plain_copy_buffer<Dest> buffer;
   ei_declare_aligned_stack_constructed_variable(typename Dest::Scalar, plain_data, dst.size(), buffer.data());
   Map<typename Dest::PlainObject> plain(plain_data, dst.rows(), dst.cols());
-  plain = dst;
+  plain.setZero();
   kernel(plain);
-  dst = plain;
-}
-
-// The same for a kernel that updates one triangle: dst is read and written only in its UpLo part.
-template <unsigned int UpLo, typename Dest, typename Kernel>
-void run_on_plain_triangle_copy(Dest& dst, const Kernel& kernel) {
-  plain_copy_buffer<Dest> buffer;
-  ei_declare_aligned_stack_constructed_variable(typename Dest::Scalar, plain_data, dst.size(), buffer.data());
-  Map<typename Dest::PlainObject> plain(plain_data, dst.rows(), dst.cols());
-  plain.template triangularView<UpLo>() = dst.template triangularView<UpLo>();
-  kernel(plain);
-  dst.template triangularView<UpLo>() = plain.template triangularView<UpLo>();
+  call_assignment_no_alias(dst, plain, AssignOp<typename Dest::Scalar, typename Dest::Scalar>());
 }
 
 // The caller has already established commutative coefficient multiplication.

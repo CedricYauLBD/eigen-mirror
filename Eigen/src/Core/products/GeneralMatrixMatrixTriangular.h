@@ -321,7 +321,12 @@ struct general_product_to_triangular_selector<MatrixType, ProductType, UpLo, fal
  private:
   template <typename Dest, std::enable_if_t<!internal::has_direct_access<Dest>::value, bool> = true>
   static void run_packed(Dest& mat, const ProductType& prod, const typename Dest::Scalar& alpha, bool beta) {
-    internal::run_on_plain_triangle_copy<UpLo>(mat, [&](auto& plain) { run_packed(plain, prod, alpha, beta); });
+    auto view = mat.template triangularView<UpLo>();
+    const auto kernel = [&](auto& plain) { run_packed(plain, prod, alpha, true); };
+    if (beta)
+      internal::run_on_plain_product<internal::add_assign_op>(view, kernel);
+    else
+      internal::run_on_plain_product<internal::assign_op>(view, kernel);
   }
 
   template <typename Dest, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>

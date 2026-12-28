@@ -742,6 +742,74 @@ void gemm_repeated_destination_coefficients(Index cols) {
   VERIFY_IS_CWISE_EQUAL(z, last.transpose());
 }
 
+// Checks view(y(rows, cols)) +=, -= and = product, without a temporary matrix, against a loop over the coefficients in
+// the part UpLo of the evaluated product.
+template <int UpLo, int StorageOrder, typename View, typename Product>
+void check_indexed_destination(const std::vector<Index>& rows, const std::vector<Index>& cols, const View& view,
+                               const Product& product) {
+  using Scalar = typename Product::Scalar;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  const Mat p = product;
+  const Mat y0 = Mat::Constant(*std::max_element(rows.begin(), rows.end()) + 1,
+                               *std::max_element(cols.begin(), cols.end()) + 1, Scalar(100));
+  Mat sum = Mat::Zero(y0.rows(), y0.cols()), last = y0;
+  for (Index j = 0; j < p.cols(); ++j) {
+    for (Index i = 0; i < p.rows(); ++i) {
+      if ((i < j && !(UpLo & Upper)) || (i > j && !(UpLo & Lower)) || (i == j && (UpLo & ZeroDiag))) continue;
+      sum(rows[std::size_t(i)], cols[std::size_t(j)]) += p(i, j);
+      last(rows[std::size_t(i)], cols[std::size_t(j)]) = p(i, j);
+    }
+  }
+  Mat y = y0;
+  VERIFY_EVALUATION_COUNT(view(y(rows, cols)) += product, 0);
+  VERIFY_IS_CWISE_EQUAL(y, y0 + sum);
+  VERIFY_EVALUATION_COUNT(view(y(rows, cols)) -= product, 0);
+  VERIFY_IS_CWISE_EQUAL(y, y0);
+  VERIFY_EVALUATION_COUNT(view(y(rows, cols)) = product, 0);
+  VERIFY_IS_CWISE_EQUAL(y, last);
+}
+
+// The same for products with a structured factor and for updates of a triangle. idx repeats indices, or reverses them.
+template <typename Scalar, int StorageOrder, int FactorOrder>
+void structured_repeated_destination_coefficients(const Scalar& alpha, Index size, bool repeat) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, FactorOrder>;
+  const Mat R = Mat::NullaryExpr(size, size,
+                                 [](Index i, Index j) { return Scalar(static_cast<RealScalar>((3 * i + 5 * j) % 7)); });
+  const Mat A = R + alpha * R.transpose(), B = A.colwise().reverse();
+  const Matrix<Scalar, Dynamic, 1> x = B.col(1);
+  std::vector<Index> idx, all;
+  for (Index i = 0; i < size; ++i) {
+    idx.push_back(repeat ? (i * i) % 3 : size - 1 - i);
+    all.push_back(i);
+  }
+  const std::vector<Index> one(1, 0);
+
+  const auto noalias = [](auto&& dst) { return dst.noalias(); };
+  const auto check = [&](const std::vector<Index>& rows, const std::vector<Index>& cols, const auto& product) {
+    check_indexed_destination<Lower | Upper, StorageOrder>(rows, cols, noalias, product);
+  };
+  check(idx, all, A.template triangularView<Lower>() * B);
+  check(idx, all, (alpha * A).template triangularView<UnitUpper>() * B);
+  check(all, idx, B * A.template triangularView<StrictlyLower>());
+  check(idx, all, A.template selfadjointView<Lower>() * B);
+  check(all, idx, B * A.template selfadjointView<Upper>());
+  // Of the vector kernels, only the one for a row-major triangle takes an indexed view.
+  const Matrix<Scalar, Dynamic, Dynamic, RowMajor> T = A;
+  check(idx, one, T.template triangularView<Lower>() * x);
+  check(one, idx, x.transpose() * T.transpose().template triangularView<UnitLower>());
+
+  check_indexed_destination<Lower, StorageOrder>(
+      idx, idx, [](auto&& dst) { return dst.template triangularView<Lower>(); }, A * B);
+  check_indexed_destination<StrictlyUpper, StorageOrder>(
+      idx, idx, [](auto&& dst) { return dst.template triangularView<StrictlyUpper>(); }, A * B);
+  using Dst = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  Dst y = Dst::Constant(size, size, Scalar(100)), expected = y;
+  y(idx, idx).template selfadjointView<Lower>().rankUpdate(A, alpha);
+  expected(idx, idx).template triangularView<Lower>() += Dst(alpha * A * A.adjoint());
+  VERIFY_IS_CWISE_EQUAL(y, expected);
+}
+
 EIGEN_DECLARE_TEST(product_notemporary) {
   CALL_SUBTEST_5((triangular_product_with_initialized_scalar<6>()));
   CALL_SUBTEST_5((triangular_product_with_initialized_scalar<Dynamic>()));
@@ -763,6 +831,17 @@ EIGEN_DECLARE_TEST(product_notemporary) {
   CALL_SUBTEST_9((gemm_repeated_destination_coefficients<double, ColMajor>(20)));
   CALL_SUBTEST_9((gemm_repeated_destination_coefficients<double, RowMajor>(20)));
   CALL_SUBTEST_9((gemm_repeated_destination_coefficients<std::complex<float>, ColMajor>(20)));
+  // On both sides of the threshold of the coefficient-based path.
+  for (Index size : {5, 24}) {
+    for (bool repeat : {true, false}) {
+      CALL_SUBTEST_10((structured_repeated_destination_coefficients<double, ColMajor, RowMajor>(3.0, size, repeat)));
+      CALL_SUBTEST_10((structured_repeated_destination_coefficients<double, RowMajor, ColMajor>(3.0, size, repeat)));
+      CALL_SUBTEST_10((structured_repeated_destination_coefficients<std::complex<float>, ColMajor, ColMajor>(
+          std::complex<float>(2.0f, 3.0f), size, repeat)));
+      TEST_SET_BUT_UNUSED_VARIABLE(size);
+      TEST_SET_BUT_UNUSED_VARIABLE(repeat);
+    }
+  }
 
   int s;
   for (int i = 0; i < g_repeat; i++) {
