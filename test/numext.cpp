@@ -867,7 +867,7 @@ void check_complex_exp2() {
 template <typename T>
 std::enable_if_t<NumTraits<T>::IsInteger && NumTraits<T>::IsSigned, T> random_abs2_input() {
   const T safeAbs2Input = static_cast<T>(std::sqrt(static_cast<long double>(NumTraits<T>::highest())));
-  return internal::random<T>(-safeAbs2Input, safeAbs2Input);
+  return internal::random<T>(static_cast<T>(-safeAbs2Input), safeAbs2Input);
 }
 
 // Note: bool resolves here (IsInteger && !IsSigned), but check_abs<bool> is fully
@@ -1741,6 +1741,43 @@ void check_hypot() {
 }
 
 template <typename T>
+void check_rcbrt() {
+  for (int i = 0; i < 1000; ++i) {
+    const T x = internal::random<T>();
+    const T root = numext::rcbrt(x);
+    VERIFY_IS_APPROX(root * root * root, T(1) / x);
+  }
+}
+
+// The 16-bit types compute in float and round once, so the error is barely above half an ulp. Rounding cbrt(x) to T
+// before inverting it exceeds the bound.
+template <typename T>
+void check_rcbrt_16bit() {
+  for (int bits = 1; bits < 0x8000; ++bits) {
+    const T x = numext::bit_cast<T>(static_cast<numext::uint16_t>(bits));
+    if (!(numext::isfinite)(x)) break;
+    // 32-bit ARM can flush subnormals.
+    if (EIGEN_ARCH_ARM && x < (std::numeric_limits<T>::min)()) continue;
+    const double root = 1.0 / std::cbrt(static_cast<double>(static_cast<float>(x)));
+    const double ulp = std::ldexp(static_cast<double>(static_cast<float>(NumTraits<T>::epsilon())), std::ilogb(root));
+    VERIFY(std::abs(static_cast<double>(static_cast<float>(numext::rcbrt(x))) - root) <= 0.501 * ulp);
+  }
+}
+
+template <typename T>
+void check_rcbrt_real() {
+  check_rcbrt<T>();
+  const T zero = T(0);
+  const T inf = NumTraits<T>::infinity();
+  VERIFY_IS_EQUAL(numext::rcbrt(T(-8)), T(-0.5));
+  VERIFY_IS_EQUAL(numext::rcbrt(zero), inf);
+  VERIFY_IS_EQUAL(numext::rcbrt(-zero), -inf);
+  VERIFY(numext::rcbrt(inf) == zero && numext::signbit(numext::rcbrt(inf)) == zero);
+  VERIFY(numext::rcbrt(-inf) == zero && numext::signbit(numext::rcbrt(-inf)) != zero);
+  VERIFY((numext::isnan)(numext::rcbrt(NumTraits<T>::quiet_NaN())));
+}
+
+template <typename T>
 void check_rsqrt() {
   check_rsqrt_impl<T>::run();
 }
@@ -2067,7 +2104,7 @@ void check_partial_numeric_limits() {
   Matrix<S, 6, 6> l6 = Matrix<S, 6, 6>::Zero();
   for (Index i = 0; i < 6; ++i) {
     l6(i, i) = S(2.0 + 0.25 * static_cast<double>(i));
-    for (Index j = 0; j < i; ++j) l6(i, j) = S(0.125 * ((i + j) % 3 + 1));
+    for (Index j = 0; j < i; ++j) l6(i, j) = S(0.125 * static_cast<double>((i + j) % 3 + 1));
   }
   Matrix<S, 6, 2> rhs62;
   for (Index i = 0; i < 6; ++i) {
@@ -2218,7 +2255,7 @@ void check_binary_sign_no_flush() {
   check_binary_sign_no_flush_values<Scalar>();
 #if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__) && EIGEN_ARCH_i386_OR_x86_64 && \
     defined(_MM_SET_DENORMALS_ZERO_MODE)
-  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+  _mm_setcsr(_mm_getcsr() | _MM_DENORMALS_ZERO_ON);
   check_binary_sign_no_flush_values<Scalar>();
 #endif
 }
@@ -2476,6 +2513,15 @@ EIGEN_DECLARE_TEST(numext) {
     CALL_SUBTEST_1(check_rsqrt<double>());
     CALL_SUBTEST_1(check_rsqrt<std::complex<float>>());
     CALL_SUBTEST_1(check_rsqrt<std::complex<double>>());
+
+    CALL_SUBTEST_1(check_rcbrt_real<float>());
+    CALL_SUBTEST_1(check_rcbrt_real<double>());
+    CALL_SUBTEST_1(check_rcbrt_real<half>());
+    CALL_SUBTEST_1(check_rcbrt_real<bfloat16>());
+    CALL_SUBTEST_1(check_rcbrt_16bit<half>());
+    CALL_SUBTEST_1(check_rcbrt_16bit<bfloat16>());
+    CALL_SUBTEST_1(check_rcbrt<std::complex<float>>());
+    CALL_SUBTEST_1(check_rcbrt<std::complex<double>>());
 
     CALL_SUBTEST_1(check_hypot<float>());
     CALL_SUBTEST_1(check_hypot<double>());

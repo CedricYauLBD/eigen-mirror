@@ -167,6 +167,32 @@ constexpr bool index_narrower_than_ptrdiff = false;
 constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff_t);
 #endif
 
+template <typename IndexType, bool Narrow>
+struct check_strided_extent_impl {
+  EIGEN_DEVICE_FUNC static constexpr void run(std::ptrdiff_t, std::ptrdiff_t, std::ptrdiff_t, std::ptrdiff_t,
+                                              std::ptrdiff_t) {}
+};
+
+// Parameterized on IndexType so the narrowing comparisons stay dependent and are not instantiated or diagnosed as
+// tautological when index_narrower_than_ptrdiff is false (including in C++14, where EIGEN_IF_CONSTEXPR is a plain if).
+template <typename IndexType>
+struct check_strided_extent_impl<IndexType, true> {
+  EIGEN_DEVICE_FUNC static constexpr void run(std::ptrdiff_t innerCount, std::ptrdiff_t outerCount,
+                                              std::ptrdiff_t innerStride, std::ptrdiff_t outerStride,
+                                              std::ptrdiff_t slack) {
+    constexpr std::ptrdiff_t kMax = (std::numeric_limits<IndexType>::max)();
+    if (innerStride > kMax || innerStride < -kMax || outerStride > kMax || outerStride < -kMax) throw_std_bad_alloc();
+    if (innerCount <= 0 || outerCount <= 0) return;
+    if (innerCount > kMax || outerCount > kMax) throw_std_bad_alloc();
+    const std::ptrdiff_t innerSpan = (innerCount - 1) * innerStride;
+    const std::ptrdiff_t outerSpan = (outerCount - 1) * outerStride;
+    const std::ptrdiff_t highest = (innerSpan > 0 ? innerSpan : 0) + (outerSpan > 0 ? outerSpan : 0);
+    const std::ptrdiff_t lowest = (innerSpan < 0 ? innerSpan : 0) + (outerSpan < 0 ? outerSpan : 0);
+    if (highest > kMax - slack || lowest < -kMax) throw_std_bad_alloc();
+    if (innerCount * outerCount > kMax) throw_std_bad_alloc();
+  }
+};
+
 /** \internal Throws std::bad_alloc unless a strided view with \a innerCount by \a outerCount coefficients can be
  * addressed with Index arithmetic, which is when
  *   - both strides satisfy |stride| <= kMax, the largest Index (a derived outer stride is one of them),
@@ -178,20 +204,13 @@ constexpr bool index_narrower_than_ptrdiff = sizeof(Index) < sizeof(std::ptrdiff
  * in that order, so that each product is at most kMax^2 < 2^62 and the arithmetic in std::ptrdiff_t, which is exact
  * for the 32-bit-or-narrower Index this is called with, never overflows.
  * An empty view has no offsets or size to bound, but its strides are, as outerStride() is evaluated for it.
- * \a slack is the extra offset of a component inside a coefficient, e.g. the imaginary part of a complex number. */
+ * \a slack is the extra offset of a component inside a coefficient, e.g. the imaginary part of a complex number.
+ * No-op when index_narrower_than_ptrdiff is false. */
 EIGEN_DEVICE_FUNC constexpr void check_strided_extent(std::ptrdiff_t innerCount, std::ptrdiff_t outerCount,
                                                       std::ptrdiff_t innerStride, std::ptrdiff_t outerStride,
                                                       std::ptrdiff_t slack = 0) {
-  constexpr std::ptrdiff_t kMax = (std::numeric_limits<Index>::max)();
-  if (innerStride > kMax || innerStride < -kMax || outerStride > kMax || outerStride < -kMax) throw_std_bad_alloc();
-  if (innerCount <= 0 || outerCount <= 0) return;
-  if (innerCount > kMax || outerCount > kMax) throw_std_bad_alloc();
-  const std::ptrdiff_t innerSpan = (innerCount - 1) * innerStride;
-  const std::ptrdiff_t outerSpan = (outerCount - 1) * outerStride;
-  const std::ptrdiff_t highest = (innerSpan > 0 ? innerSpan : 0) + (outerSpan > 0 ? outerSpan : 0);
-  const std::ptrdiff_t lowest = (innerSpan < 0 ? innerSpan : 0) + (outerSpan < 0 ? outerSpan : 0);
-  if (highest > kMax - slack || lowest < -kMax) throw_std_bad_alloc();
-  if (innerCount * outerCount > kMax) throw_std_bad_alloc();
+  check_strided_extent_impl<Index, index_narrower_than_ptrdiff>::run(innerCount, outerCount, innerStride, outerStride,
+                                                                     slack);
 }
 
 /*****************************************************************************
@@ -1294,7 +1313,7 @@ class aligned_allocator {
 #endif
 #elif EIGEN_COMP_MSVC
 #if EIGEN_ARCH_i386_OR_x86_64
-#define EIGEN_CPUID(abcd, func, id) __cpuidex((int*)abcd, func, id)
+#define EIGEN_CPUID(abcd, func, id) __cpuidex((int*)abcd, static_cast<int>(func), id)
 #endif
 #endif
 #endif
@@ -1581,7 +1600,7 @@ struct CpuCacheTopology {
 
 /** \internal Reads the first line of the file at \a relative under the CPU topology directory \a root into
  * \a value. The directory is /sys/devices/system/cpu in production; tests substitute a fixture tree. */
-template <int Size>
+template <std::size_t Size>
 inline bool readSysfsLine(const char* root, const char* relative, char (&value)[Size]) {
   char path[512];
   const int length = std::snprintf(path, sizeof(path), "%s/%s", root, relative);
@@ -1600,7 +1619,7 @@ inline bool readSysfsLine(const char* root, const char* relative, char (&value)[
 }
 
 /** \internal Reads the first line of \a cpu's cache attribute \a name into \a value. */
-template <int Size>
+template <std::size_t Size>
 inline bool readCpuCacheAttribute(const char* root, int cpu, int index, const char* name, char (&value)[Size]) {
   char relative[64];
   const int length = std::snprintf(relative, sizeof(relative), "cpu%d/cache/index%d/%s", cpu, index, name);
@@ -1749,8 +1768,8 @@ inline CpuCacheTopology queryCpuCacheTopologySysfs(const char* root = "/sys/devi
   // with more CPU ids than cpu_set_t holds.
   cpu_set_t allowed;
   if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
-    return queryCpuCacheTopologySysfs(root,
-                                      [&allowed](int cpu) { return cpu < CPU_SETSIZE && CPU_ISSET(cpu, &allowed); });
+    return queryCpuCacheTopologySysfs(
+        root, [&allowed](int cpu) { return cpu < CPU_SETSIZE && CPU_ISSET(static_cast<std::size_t>(cpu), &allowed); });
   }
 #endif
   return queryCpuCacheTopologySysfs(root, [](int) { return true; });

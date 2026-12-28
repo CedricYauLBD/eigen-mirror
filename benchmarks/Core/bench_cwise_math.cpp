@@ -43,6 +43,9 @@ BENCH_CWISE_UNARY(Log2, a.log2(), 0.01, 100)
 BENCH_CWISE_UNARY(Exp2, a.exp2(), -10, 10)
 BENCH_CWISE_UNARY(Expm1, a.expm1(), -2, 2)
 BENCH_CWISE_UNARY(Cbrt, a.cbrt(), -100, 100)
+BENCH_CWISE_UNARY(Rcbrt, a.rcbrt(), -100, 100)
+// The expression that rcbrt() replaces.
+BENCH_CWISE_UNARY(CbrtInverse, a.cbrt().inverse(), -100, 100)
 
 // mode: 0 = ordinary inputs, 1 = subnormal inputs, 2 = one subnormal per 64 coefficients.
 template <typename Scalar>
@@ -75,6 +78,24 @@ static void BM_Sign(benchmark::State& state) {
     }
   }
   state.SetBytesProcessed(state.iterations() * n * sizeof(Scalar) * 2);
+}
+
+// A math function of a small fixed-size array, written `state.range(0)` coefficients past an aligned address.
+// The columns are 32 coefficients apart, so that they share this offset.
+template <typename Functor, typename Scalar, int Rows, int Cols>
+static void BM_FixedSize(benchmark::State& state) {
+  using Plain = Array<Scalar, Rows, Cols>;
+  using Destination = std::conditional_t<Cols == 1, Map<Plain>, Map<Plain, 0, OuterStride<32>>>;
+  const Plain a = Scalar(0.9) * Plain::Random();
+  Array<Scalar, Dynamic, 1> buffer(32 * Cols + 16);
+  Destination b(buffer.data() + state.range(0));
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(a.data());
+    b = a.unaryExpr(Functor());
+    benchmark::DoNotOptimize(b.data());
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations() * Rows * Cols);
 }
 
 // Trigonometric functions
@@ -342,6 +363,8 @@ BENCHMARK(BM_Rsqrt<float>) CWISE_SIZES ->Name("Rsqrt_float");
 BENCHMARK(BM_Exp2<float>) CWISE_SIZES ->Name("Exp2_float");
 BENCHMARK(BM_Expm1<float>) CWISE_SIZES ->Name("Expm1_float");
 BENCHMARK(BM_Cbrt<float>) CWISE_SIZES ->Name("Cbrt_float");
+BENCHMARK(BM_Rcbrt<float>) CWISE_SIZES ->Name("Rcbrt_float");
+BENCHMARK(BM_CbrtInverse<float>) CWISE_SIZES ->Name("CbrtInverse_float");
 BENCHMARK(BM_Sin<float>) CWISE_SIZES ->Name("Sin_float");
 BENCHMARK(BM_Cos<float>) CWISE_SIZES ->Name("Cos_float");
 BENCHMARK(BM_Tan<float>) CWISE_SIZES ->Name("Tan_float");
@@ -400,6 +423,8 @@ BENCHMARK(BM_Rsqrt<double>) CWISE_SIZES ->Name("Rsqrt_double");
 BENCHMARK(BM_Exp2<double>) CWISE_SIZES ->Name("Exp2_double");
 BENCHMARK(BM_Expm1<double>) CWISE_SIZES ->Name("Expm1_double");
 BENCHMARK(BM_Cbrt<double>) CWISE_SIZES ->Name("Cbrt_double");
+BENCHMARK(BM_Rcbrt<double>) CWISE_SIZES ->Name("Rcbrt_double");
+BENCHMARK(BM_CbrtInverse<double>) CWISE_SIZES ->Name("CbrtInverse_double");
 BENCHMARK(BM_Sin<double>) CWISE_SIZES ->Name("Sin_double");
 BENCHMARK(BM_Cos<double>) CWISE_SIZES ->Name("Cos_double");
 BENCHMARK(BM_Tan<double>) CWISE_SIZES ->Name("Tan_double");
@@ -458,3 +483,15 @@ BENCHMARK(BM_Div_complex<double>) CWISE_SIZES ->Name("Div_complexd");
 
 #undef CWISE_SIZES
 // clang-format on
+
+#define BENCH_FIXED_SIZE(FUNCTOR, SCALAR, ROWS, COLS) \
+  BENCHMARK_TEMPLATE(BM_FixedSize, internal::FUNCTOR<SCALAR>, SCALAR, ROWS, COLS)->Arg(0)->Arg(1);
+BENCH_FIXED_SIZE(scalar_exp_op, float, 9, 1)
+BENCH_FIXED_SIZE(scalar_exp_op, float, 5, 2)
+BENCH_FIXED_SIZE(scalar_exp_op, double, 3, 1)
+BENCH_FIXED_SIZE(scalar_exp_op, double, 9, 1)
+BENCH_FIXED_SIZE(scalar_atanh_op, float, 9, 1)
+BENCH_FIXED_SIZE(scalar_atanh_op, float, 5, 2)
+BENCH_FIXED_SIZE(scalar_atanh_op, double, 3, 1)
+BENCH_FIXED_SIZE(scalar_atanh_op, double, 9, 1)
+#undef BENCH_FIXED_SIZE
