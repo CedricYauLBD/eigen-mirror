@@ -126,11 +126,11 @@ bool ColPivHouseholderQR<MatrixType, PermutationIndex>::tryLapacke(std::true_typ
 
 // Only opt in the plain dynamic matrices and their default writable Refs. Keep the
 // factorization dependent so including Eigen/QR does not instantiate every backend.
-#define COLPIVQR_LAPACKE(EIGTYPE)                                                  \
-  template <>                                                                      \
-  struct internal::use_colpiv_qr_lapacke<EIGTYPE, lapack_int> : std::true_type {}; \
-  template <>                                                                      \
-  struct internal::use_colpiv_qr_lapacke<Ref<EIGTYPE>, lapack_int> : std::true_type {};
+#define COLPIVQR_LAPACKE(EIGTYPE)                                        \
+  template <>                                                            \
+  struct use_colpiv_qr_lapacke<EIGTYPE, lapack_int> : std::true_type {}; \
+  template <>                                                            \
+  struct use_colpiv_qr_lapacke<Ref<EIGTYPE>, lapack_int> : std::true_type {};
 
 using MatrixXfC = Matrix<float, Dynamic, Dynamic, ColMajor>;
 using MatrixXdC = Matrix<double, Dynamic, Dynamic, ColMajor>;
@@ -141,6 +141,8 @@ using MatrixXdR = Matrix<double, Dynamic, Dynamic, RowMajor>;
 using MatrixXcfR = Matrix<std::complex<float>, Dynamic, Dynamic, RowMajor>;
 using MatrixXcdR = Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>;
 
+// GCC before 7 rejects a specialization written outside the namespace of its template.
+namespace internal {
 COLPIVQR_LAPACKE(MatrixXfC)
 COLPIVQR_LAPACKE(MatrixXdC)
 COLPIVQR_LAPACKE(MatrixXcfC)
@@ -149,6 +151,7 @@ COLPIVQR_LAPACKE(MatrixXfR)
 COLPIVQR_LAPACKE(MatrixXdR)
 COLPIVQR_LAPACKE(MatrixXcfR)
 COLPIVQR_LAPACKE(MatrixXcdR)
+}  // end namespace internal
 
 #undef COLPIVQR_LAPACKE
 
