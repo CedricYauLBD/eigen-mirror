@@ -404,13 +404,18 @@ static void test_contraction_sharded_by_outer_dim() {
 }
 
 // A matrix-vector product is split into chunks of rows. Threads wait only for chunks that are already running, so those
-// of two pools can evaluate on each other's.
+// of two pools can evaluate on each other's. With a BLAS or SME it is not split, and two pools can deadlock.
 static void test_matrix_vector_contraction() {
+#if defined(EIGEN_USE_BLAS) || defined(EIGEN_VECTORIZE_SME)
+  const int max_pools = 1;
+#else
+  const int max_pools = 2;
+#endif
   Tensor<float, 2> x(1, 1024), a(1024, 4096);
   a.setConstant(1.0f);
   x.setConstant(2.0f);
   const Eigen::array<Eigen::IndexPair<Index>, 1> dims{{Eigen::IndexPair<Index>(1, 0)}};
-  for (bool two_pools : {false, true}) {
+  for (int pools = 1; pools <= max_pools; ++pools) {
     run_on_all_threads(
         "matrix-vector contraction",
         [&](const ThreadPoolDevice& device) {
@@ -418,7 +423,7 @@ static void test_matrix_vector_contraction() {
           y.device(device) = x.contract(a, dims);
           for (Index i = 0; i < y.size(); ++i) VERIFY_IS_EQUAL(y.data()[i], 2048.0f);
         },
-        two_pools);
+        pools == 2);
   }
 }
 

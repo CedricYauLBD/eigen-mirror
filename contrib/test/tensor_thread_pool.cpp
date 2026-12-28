@@ -451,7 +451,7 @@ void test_parallel_gemv() {
   std::atomic<int> calls(0);
   const PositionOutputKernel kernel{&calls, false};
   const auto verify = [&](bool parallel) {
-#ifndef EIGEN_VECTORIZE_SME
+#if !defined(EIGEN_USE_BLAS) && !defined(EIGEN_VECTORIZE_SME)
     if (parallel) {
       VERIFY(calls > 1);
       VERIFY_IS_EQUAL(allocator.alloc_count(), 0);
@@ -474,7 +474,7 @@ void test_parallel_gemv() {
   result.device(pool.device) = a.contract(reordered, Dims{{{2, 1}, {3, 0}}}, kernel);
   verify(false);
 
-#if defined(EIGEN_EXCEPTIONS) && !defined(EIGEN_VECTORIZE_SME)
+#if defined(EIGEN_EXCEPTIONS) && !defined(EIGEN_USE_BLAS) && !defined(EIGEN_VECTORIZE_SME)
   bool threw = false;
   try {
     result.device(pool.device) = a.contract(v, Dims{{{2, 0}, {3, 1}}}, PositionOutputKernel{&calls, true});
@@ -2265,7 +2265,7 @@ EIGEN_DECLARE_TEST(tensor_thread_pool) {
   CALL_SUBTEST_14((test_parallel_gemv<float, RowMajor>()));
   CALL_SUBTEST_14((test_parallel_gemv<std::complex<float>, ColMajor>()));
   CALL_SUBTEST_14((test_parallel_gemv<double, RowMajor>()));
-#ifndef EIGEN_VECTORIZE_SME
+#if !defined(EIGEN_USE_BLAS) && !defined(EIGEN_VECTORIZE_SME)
   CALL_SUBTEST_14(test_gemv_chunks<ColMajor>());
   CALL_SUBTEST_14(test_gemv_chunks<RowMajor>());
 #endif
