@@ -975,6 +975,7 @@ void packetmath_madd_complex_scalar() {
     Scalar a = draw(), b = draw(), c = draw();
     Scalar ab(numext::real(a) * numext::real(b) - numext::imag(a) * numext::imag(b),
               numext::real(a) * numext::imag(b) + numext::imag(a) * numext::real(b));
+    VERIFY_IS_EQUAL(internal::pmul(a, b), ab);
     VERIFY_IS_EQUAL(internal::pmadd(a, b, c), Scalar(ab + c));
     VERIFY_IS_EQUAL(internal::pmsub(a, b, c), Scalar(ab - c));
     VERIFY_IS_EQUAL(internal::pnmadd(a, b, c), Scalar(c - ab));
@@ -986,6 +987,7 @@ void packetmath_madd_complex_scalar() {
   auto parts_are_nan = [](const Scalar& x) {
     return (numext::isnan)(numext::real(x)) && (numext::isnan)(numext::imag(x));
   };
+  VERIFY(parts_are_nan(internal::pmul(a, b)));
   VERIFY(parts_are_nan(internal::pmadd(a, b, b)));
   VERIFY(parts_are_nan(internal::pmsub(a, b, b)));
   VERIFY(parts_are_nan(internal::pnmadd(a, b, b)));
