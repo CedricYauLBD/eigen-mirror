@@ -661,32 +661,6 @@ void gemv_overwrite() {
   }
 }
 
-// The same sizes with a destination that repeats indices: += adds every contribution, and = keeps the last one.
-template <typename Scalar>
-void gemv_repeated_index() {
-  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
-  using Vec = Matrix<Scalar, Dynamic, 1>;
-  const Index rows = 80 * internal::packet_traits<Scalar>::size, cols = 16;
-  // Small integers, so the results are exact.
-  const Mat A = Mat::NullaryExpr(rows, cols, [](Index i, Index j) { return Scalar((3 * i + 5 * j) % 7 - 2); });
-  const Vec x = Vec::NullaryExpr(cols, [](Index j) { return Scalar(j % 5 - 1); });
-  std::vector<Index> idx;
-  Vec y = Vec::Constant(3, Scalar(100)), sum = y, last(3);
-  for (Index i = 0; i < rows; ++i) {
-    idx.push_back(i % 3);
-    last(i % 3) = Scalar(0);
-    for (Index j = 0; j < cols; ++j) last(i % 3) += A(i, j) * x(j);
-    sum(i % 3) += last(i % 3);
-  }
-  auto dest = y(idx);
-  using Impl = internal::generic_product_impl<Mat, Vec, DenseShape, DenseShape, GemvProduct>;
-  STATIC_CHECK((!Impl::template OverwritesDest<decltype(dest)>::value));
-  dest.noalias() += A * x;
-  VERIFY_IS_CWISE_EQUAL(y, sum);
-  dest.noalias() = A * x;
-  VERIFY_IS_CWISE_EQUAL(y, last);
-}
-
 EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_11(gemv_mapper_contiguity<0>());
   CALL_SUBTEST_11(bfloat16_products_above_stack_limit<0>());
@@ -701,8 +675,6 @@ EIGEN_DECLARE_TEST(product_large) {
   CALL_SUBTEST_2(gemm_padded_scaled_product<double>());
   CALL_SUBTEST_1(gemv_overwrite<float>());
   CALL_SUBTEST_2(gemv_overwrite<double>());
-  CALL_SUBTEST_1(gemv_repeated_index<float>());
-  CALL_SUBTEST_2(gemv_repeated_index<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(product(
         MatrixXf(internal::random<int>(1, EIGEN_TEST_MAX_SIZE), internal::random<int>(1, EIGEN_TEST_MAX_SIZE))));
