@@ -554,17 +554,15 @@ class ThreadPoolTempl : public Eigen::ThreadPoolInterface {
   // notice claims between those two, and can return true with only two offers left, but waiting threads mostly take the
   // oldest first.
   static bool HasOpenOffers(ForkStack* st, size_t depth, const void* loop) {
-    auto is_open = [st, loop](size_t d) {
-      const ForkRecord& record = st->records[d];
-      return (record.state.load(std::memory_order_relaxed) & 1) == 0 &&
-             record.loop.load(std::memory_order_relaxed) == loop;
-    };
+    auto is_unclaimed = [st](size_t d) { return (st->records[d].state.load(std::memory_order_relaxed) & 1) == 0; };
+    auto is_in_loop = [st, loop](size_t d) { return st->records[d].loop.load(std::memory_order_relaxed) == loop; };
+    auto is_open = [&](size_t d) { return is_unclaimed(d) && is_in_loop(d); };
     if (st->newest_open < depth && is_open(st->newest_open) && is_open(st->oldest_open)) return true;
     st->newest_open = ForkStack::kMaxDepth;
     size_t newest = 0;
     int open = 0;
-    for (size_t d = depth; d > 0 && st->records[d - 1].loop.load(std::memory_order_relaxed) == loop; --d) {
-      if (!is_open(d - 1)) continue;
+    for (size_t d = depth; d > 0 && is_in_loop(d - 1); --d) {
+      if (!is_unclaimed(d - 1)) continue;
       if (++open == 1) newest = d - 1;
       if (open == kMinOpenOffers) {
         st->newest_open = newest;
