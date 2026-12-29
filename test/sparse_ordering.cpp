@@ -197,7 +197,7 @@ void check_amd_of_forest(const std::vector<int>& parent, const std::vector<int>&
   }
 }
 
-void test_amd_forest_has_no_fill_in() {
+void test_amd_spider_has_no_fill_in() {
   // Three paths of two nodes joined at node 0, in all numberings, so that the result does not hinge on how ties break.
   const std::vector<int> spider = {-1, 0, 0, 0, 1, 2, 3};
   std::vector<int> label(spider.size());
@@ -205,12 +205,14 @@ void test_amd_forest_has_no_fill_in() {
   do {
     check_amd_of_forest<int>(spider, label);
   } while (std::next_permutation(label.begin(), label.end()));
+}
 
+void test_amd_forest_has_no_fill_in() {
   // Random forests, which also have isolated nodes: their column holds only the diagonal entry.
   for (int k = 0; k < 100; ++k) {
     const int n = internal::random<int>(1, 100);
     std::vector<int> parent(static_cast<std::size_t>(n));
-    label.resize(parent.size());
+    std::vector<int> label(parent.size());
     std::iota(label.begin(), label.end(), 0);
     for (int j = 0; j < n; ++j) {
       parent[std::size_t(j)] = internal::random<int>(0, 9) == 0 ? -1 : internal::random<int>(0, j) - 1;
@@ -237,6 +239,12 @@ PermutationMatrix<Dynamic, Dynamic, Idx> amd_of_star(Idx n, Idx degree) {
   AMDOrdering<Idx> ord;
   ord(A, perm);
   return perm;
+}
+
+void test_amd_dense_threshold() {
+  // A node is dense when it has more than `dense` neighbors, not counting itself; dense = 200 for n = 400.
+  VERIFY_IS_EQUAL(amd_of_star<int>(400, 200).indices()(200), 0);
+  VERIFY_IS_EQUAL(amd_of_star<int>(400, 201).indices()(399), 0);
 }
 
 void test_amd_hash_overflow() {
@@ -402,9 +410,11 @@ EIGEN_DECLARE_TEST(sparse_ordering) {
     CALL_SUBTEST_3(test_amd_forest_has_no_fill_in());
     CALL_SUBTEST_4(test_colamd_mixed_index_types());
   }
+  CALL_SUBTEST_3(test_amd_spider_has_no_fill_in());
   CALL_SUBTEST_4(test_colamd_row_major_narrow_index());
   CALL_SUBTEST_4(test_pattern_offsets_overflow());
   CALL_SUBTEST_4(test_colamd_workspace_exceeds_index());
+  CALL_SUBTEST_5(test_amd_dense_threshold());
   CALL_SUBTEST_5(test_amd_hash_overflow());
   CALL_SUBTEST_5(test_amd_index_range());
   CALL_SUBTEST_6((test_colamd_size_overflow<int, int>()));
