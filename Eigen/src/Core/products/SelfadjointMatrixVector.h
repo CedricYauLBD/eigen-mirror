@@ -22,6 +22,28 @@ namespace internal {
 // [j, size) otherwise. They process 4 columns at once to reduce the number of loads and stores of the result vector.
 // In each block, t = alpha * rhs, res += A t and d = A^* rhs.
 
+// The diagonal block of the columns [j, j + 4): sets y to its product with t, where the diagonal is real, and adds the
+// products of the conjugate transpose of its strict triangle with rhs to d.
+template <bool IsUpper, bool ConjA, bool ConjAt, bool ConjRhs, typename Scalar, typename Index>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void symv_diagonal_block(const Scalar* const* A, Index j, const Scalar* t,
+                                                               const Scalar* rhs, Scalar* y, Scalar* d) {
+  conj_helper<Scalar, Scalar, ConjA, false> cj0;
+  conj_helper<Scalar, Scalar, ConjAt, ConjRhs> cj1;
+  conj_helper<typename NumTraits<Scalar>::Real, Scalar, false, false> cjd;
+  for (int k = 0; k < 4; ++k) y[k] = cjd.pmul(numext::real(A[k][j + k]), t[k]);
+  auto addPair = [&](int k, int l) EIGEN_LAMBDA_ALWAYS_INLINE {
+    int row = IsUpper ? k : l, col = IsUpper ? l : k;
+    y[row] = cj0.pmadd(A[col][j + row], t[col], y[row]);
+    d[col] = cj1.pmadd(A[col][j + row], rhs[j + row], d[col]);
+  };
+  addPair(0, 1);
+  addPair(0, 2);
+  addPair(0, 3);
+  addPair(1, 2);
+  addPair(1, 3);
+  addPair(2, 3);
+}
+
 // The kernel for real numbers, and for all others without packets of real and imaginary parts.
 template <typename Scalar, typename Index, bool IsUpper, bool ConjA, bool ConjAt, bool ConjRhs, bool ComplexPacket>
 struct symv_kernel {
@@ -45,23 +67,10 @@ struct symv_kernel {
       Scalar t[4] = {pmul(alpha, cjx(rhs[j])), pmul(alpha, cjx(rhs[j + 1])), pmul(alpha, cjx(rhs[j + 2])),
                      pmul(alpha, cjx(rhs[j + 3]))};
 
-      // The diagonal block.
-      Scalar y[4] = {cjd.pmul(numext::real(A[0][j]), t[0]), cjd.pmul(numext::real(A[1][j + 1]), t[1]),
-                     cjd.pmul(numext::real(A[2][j + 2]), t[2]), cjd.pmul(numext::real(A[3][j + 3]), t[3])};
-      Scalar d[4] = {Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
-      auto addPair = [&](int k, int l) EIGEN_LAMBDA_ALWAYS_INLINE {
-        int row = IsUpper ? k : l, col = IsUpper ? l : k;
-        y[row] = cj0.pmadd(A[col][j + row], t[col], y[row]);
-        d[col] = cj1.pmadd(A[col][j + row], rhs[j + row], d[col]);
-      };
-      addPair(0, 1);
-      addPair(0, 2);
-      addPair(0, 3);
-      addPair(1, 2);
-      addPair(1, 3);
-      addPair(2, 3);
+      Scalar y[4], d[4] = {Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
+      symv_diagonal_block<IsUpper, ConjA, ConjAt, ConjRhs>(A, j, t, rhs, y, d);
 
-      // The rows above or below it.
+      // The rows above or below the diagonal block.
       Index i = IsUpper ? 0 : j + 4;
       Index end = IsUpper ? j : size;
       auto scalarRows = [&](Index stop) EIGEN_LAMBDA_ALWAYS_INLINE {
@@ -232,20 +241,8 @@ struct symv_kernel<Scalar, Index, IsUpper, ConjA, ConjAt, ConjRhs, true> {
         d[3] = cj1.pmadd(a3, x, d[3]);
       }
 
-      // The diagonal block.
-      Scalar y[4] = {cjd.pmul(numext::real(A[0][j]), t[0]), cjd.pmul(numext::real(A[1][j + 1]), t[1]),
-                     cjd.pmul(numext::real(A[2][j + 2]), t[2]), cjd.pmul(numext::real(A[3][j + 3]), t[3])};
-      auto addPair = [&](int k, int l) EIGEN_LAMBDA_ALWAYS_INLINE {
-        int row = IsUpper ? k : l, col = IsUpper ? l : k;
-        y[row] = cj0.pmadd(A[col][j + row], t[col], y[row]);
-        d[col] = cj1.pmadd(A[col][j + row], rhs[j + row], d[col]);
-      };
-      addPair(0, 1);
-      addPair(0, 2);
-      addPair(0, 3);
-      addPair(1, 2);
-      addPair(1, 3);
-      addPair(2, 3);
+      Scalar y[4];
+      symv_diagonal_block<IsUpper, ConjA, ConjAt, ConjRhs>(A, j, t, rhs, y, d);
       res[j] += pmadd(alpha, d[0], y[0]);
       res[j + 1] += pmadd(alpha, d[1], y[1]);
       res[j + 2] += pmadd(alpha, d[2], y[2]);
