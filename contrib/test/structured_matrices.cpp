@@ -480,6 +480,14 @@ void test_hankel_solve(Index n) {
   VERIFY_IS_APPROX(X, dense.fullPivLu().solve(B).eval());
 }
 
+// Whether x solves A x = b with a normwise backward error of at most tol. Without the first test, an infinite x could
+// pass as inf <= inf.
+template <typename Scalar>
+bool structured_backward_stable(const Matrix<Scalar, Dynamic, Dynamic>& A, const Matrix<Scalar, Dynamic, 1>& x,
+                                const Matrix<Scalar, Dynamic, 1>& b, typename NumTraits<Scalar>::Real tol) {
+  return x.allFinite() && (A * x - b).norm() <= tol * (A.norm() * x.norm() + b.norm());
+}
+
 // A zero constant anti-diagonal makes the Toeplitz equivalent's diagonal zero, so
 // its 1x1 leading minor is singular and the solve must go through the look-ahead
 // init/block-step machinery. The recursion alone is only weakly stable and leaves
@@ -499,9 +507,8 @@ void test_hankel_solve_lookahead(Index n) {
   // Normwise backward error. The solver refines until its own value is at most eps; recomputed here from the
   // dense matrix, the worst of 3e6 draws with n from 15 to 1000 was 1.2 eps.
   const RealScalar tol = RealScalar(8) * NumTraits<RealScalar>::epsilon();
-  const RealScalar normH = dense.norm();
   auto backward_stable = [&](const Vec& x, const Vec& b) {
-    return x.allFinite() && (dense * x - b).norm() <= tol * (normH * x.norm() + b.norm());
+    return structured_backward_stable<Scalar>(dense, x, b, tol);
   };
 
   Vec b = dense * Vec::Ones(n);
@@ -516,13 +523,16 @@ void test_hankel_solve_lookahead(Index n) {
   for (Index j = 0; j < 3; ++j) VERIFY(backward_stable(X.col(j), B.col(j)));
   VERIFY((X.col(3).array() == Scalar(0)).all());
 
-  // The accuracy does not depend on the scale of H or b, even where the squares of their entries overflow or
-  // underflow. Scaling by a power of two is exact, so the solution is checked in the original scale.
+  // The accuracy does not depend on the scale of H or b, even where the squares or the sums of their entries overflow
+  // or underflow. Scaling by a power of two is exact, so the solution is checked in the original scale.
   const int e = std::numeric_limits<RealScalar>::max_exponent * 3 / 5;
-  for (const RealScalar scale : {numext::ldexp(RealScalar(1), e), numext::ldexp(RealScalar(1), -e)}) {
-    const Vec hs = h * scale;
-    VERIFY(backward_stable(Hankel<Scalar>(hs.head(n), hs.tail(n)).solve(b) * scale, b));
-    VERIFY(backward_stable(H.solve(b * scale) / scale, b));
+  const int top = std::numeric_limits<RealScalar>::max_exponent - 8;  // |b| <= n < 2^8
+  const int exponents[][2] = {{e, 0}, {-e, 0}, {0, e}, {0, -e}, {top, top}};
+  for (const auto& s : exponents) {
+    const Vec hs = h * numext::ldexp(RealScalar(1), s[0]);
+    const Vec bs = b * numext::ldexp(RealScalar(1), s[1]);
+    const Vec xs = Hankel<Scalar>(hs.head(n), hs.tail(n)).solve(bs);
+    VERIFY(backward_stable(xs * numext::ldexp(RealScalar(1), s[0] - s[1]), b));
   }
 }
 
@@ -1487,16 +1497,13 @@ void test_levinson_repeated_lookahead() {
     const Mat dense = T;
     LookAheadLevinson<Scalar> lev(T);
     VERIFY(lev.info() == Success);
-    auto backward_stable = [tol](const Mat& A, const Vec& x, const Vec& b) {
-      return x.allFinite() && (A * x - b).norm() <= tol * (A.norm() * x.norm() + b.norm());
-    };
 
     Vec b = dense * xt;
-    VERIFY(backward_stable(dense, lev.solve(b), b));
+    VERIFY(structured_backward_stable<Scalar>(dense, lev.solve(b), b, tol));
     b = dense.transpose() * xt;
-    VERIFY(backward_stable(dense.transpose(), lev.transpose().solve(b), b));
+    VERIFY(structured_backward_stable<Scalar>(dense.transpose(), lev.transpose().solve(b), b, tol));
     b = dense.adjoint() * xt;
-    VERIFY(backward_stable(dense.adjoint(), lev.adjoint().solve(b), b));
+    VERIFY(structured_backward_stable<Scalar>(dense.adjoint(), lev.adjoint().solve(b), b, tol));
   };
 
   check({0, -1, 0, -1, 1, -1}, {0, -1, 0, 1, 1, 0});
@@ -1505,6 +1512,38 @@ void test_levinson_repeated_lookahead() {
   check({1, 0, 2, -1, 2, -1, 0, 0}, {1, -1, -1, -2, 2, -1, 2, -2});
   check({-1, 0, 2, -1, 0, -1, -1, 0}, {-1, -1, 2, 0, -1, 1, 1, -1});
   check({1, -1, 0, 0, 0, -1, 1, 0, 1, 0, 0, 0}, {1, 1, 0, -1, 1, 0, -1, 0, -1, 0, -1, 1});
+}
+
+// A refinement step that does not reduce the backward error is undone. Without look-ahead, the pivot 2^-70 loses the
+// solution of this well-conditioned system: the recursion leaves a backward error of 0.19, and a step raises it to 1.
+template <typename = void>
+void test_levinson_undone_step() {
+  using Vec = Matrix<double, Dynamic, 1>;
+  Vec c = Vec::Ones(3), r = Vec::Ones(3);
+  c[0] = numext::ldexp(1.0, -70);
+  r[0] = NumTraits<double>::quiet_NaN();  // ignored: the diagonal comes from the column
+  Toeplitz<double> T(c, r);
+  LookAheadLevinson<double> lev;
+  lev.setMaxBlockSize(1).compute(T);
+  const Vec b = Vec::Unit(3, 0);
+  VERIFY(structured_backward_stable<double>(T, lev.solve(b), b, 0.25));
+}
+
+// info() compares the condition estimate with the epsilon of Scalar, also for float, whose factorization runs in
+// double. The Toeplitz equivalent of the 8 x 8 Hilbert matrix is numerically singular in float only.
+template <typename = void>
+void test_levinson_float_info() {
+  using Vec = Matrix<double, Dynamic, 1>;
+  const Index n = 8;
+  Vec c(n), r(n);
+  for (Index k = 0; k < n; ++k) {
+    c[k] = 1.0 / double(n + k);
+    r[k] = 1.0 / double(n - k);
+  }
+  VERIFY(LookAheadLevinson<double>(Toeplitz<double>(c, r)).info() == Success);
+  LookAheadLevinson<float> lev(Toeplitz<float>(c.cast<float>(), r.cast<float>()));
+  VERIFY(lev.info() == NumericalIssue);
+  VERIFY(lev.conditionEstimate() < float(1 / NumTraits<double>::epsilon()));
 }
 
 // Fixed-size Toeplitz operators also feed the solver.
@@ -1596,10 +1635,11 @@ void test_levinson_breakdown_solves(const Matrix<Scalar, Dynamic, 1>& c, const M
   VERIFY(structured_all_nan(Vec(lev.transpose().solve(b))));
   VERIFY(structured_all_nan(Mat(lev.adjoint().solve(B))));
 
-  // A Hankel system is the column-reversed Toeplitz system.
+  // A Hankel system is the column-reversed Toeplitz system, solved with the default block size. Only a non-finite
+  // entry is a breakdown for every block size.
   Hankel<Scalar> H(r.reverse().eval(), c);  // H.toToeplitz() == T
   VERIFY_IS_EQUAL(Vec(H.solve(b)).size(), n);
-  VERIFY(structured_all_nan(Vec(H.solve(b))));
+  if (!(c.allFinite() && r.allFinite())) VERIFY(structured_all_nan(Vec(H.solve(b))));
 }
 
 // A non-finite generator entry, anywhere and for any block size, is a breakdown: info() is NumericalIssue and every
@@ -1633,10 +1673,9 @@ void test_levinson_breakdown() {
 }
 
 // A finite generator whose breakdown is certain on every platform. With the maximum block size 1 the factorization
-// starts from the 1 x 1 block [c_0] and y = -r_1 / c_0 = -2 highest overflows to -inf by one division (or by the
-// reciprocal 1 / c_0 = 4 times r_1; either overflows, whatever the contraction). Then muY = inf, and the candidate's
-// psi = |c_0 + c_1 y| / max(1, muY, ...) is inf / inf = NaN, so no step can be taken. Not for float, whose
-// factorization runs in double and does not overflow here.
+// starts from the 1 x 1 block [c_0], and y = -r_1 / c_0 = -2 highest overflows to -inf however T is scaled. Then
+// muY = inf, and the candidate's psi = |c_0 + c_1 y| / max(1, muY, ...) is inf / inf = NaN, so no step can be taken.
+// Not for float, whose factorization runs in double and does not overflow here.
 template <typename Scalar>
 void test_levinson_finite_overflow() {
   using Real = typename NumTraits<Scalar>::Real;
@@ -1646,6 +1685,8 @@ void test_levinson_finite_overflow() {
   r[1] = Scalar(NumTraits<Real>::highest() / Real(2));
   VERIFY(c.allFinite() && r.allFinite());
   test_levinson_breakdown_solves<Scalar>(c, r, 1);
+  // A larger block steps over c_0 and reports the condition number instead.
+  VERIFY(LookAheadLevinson<Scalar>(Toeplitz<Scalar>(c, r)).info() == NumericalIssue);
 }
 
 // An ill-conditioned matrix that does not break down (generator 1.5^i, n = 100): the condition estimate is about
@@ -1942,6 +1983,8 @@ EIGEN_DECLARE_TEST(structured_matrices) {
     CALL_SUBTEST_5((test_levinson_wellcond<double>(60)));
     CALL_SUBTEST_11((test_levinson_wellcond<float>(40)));
     CALL_SUBTEST_11(test_levinson_repeated_lookahead<float>());
+    CALL_SUBTEST_11(test_levinson_float_info<>());
+    CALL_SUBTEST_11(test_levinson_breakdown<float>());
     CALL_SUBTEST_11((test_hankel_solve_lookahead<float>(20)));
     CALL_SUBTEST_11((test_hankel_solve_lookahead<float>(200)));
     CALL_SUBTEST_12((test_levinson_wellcond<std::complex<double>>(30)));
@@ -1949,6 +1992,7 @@ EIGEN_DECLARE_TEST(structured_matrices) {
     CALL_SUBTEST_12(test_levinson_repeated_lookahead<std::complex<double>>());
     CALL_SUBTEST_13(test_levinson_lookahead<>());
     CALL_SUBTEST_13(test_levinson_repeated_lookahead<double>());
+    CALL_SUBTEST_13(test_levinson_undone_step<>());
     CALL_SUBTEST_13(test_levinson_fixed<>());
     CALL_SUBTEST_13(test_levinson_singular<>());
     CALL_SUBTEST_24(test_levinson_breakdown<double>());

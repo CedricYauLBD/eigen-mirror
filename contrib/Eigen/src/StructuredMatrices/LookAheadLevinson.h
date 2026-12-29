@@ -86,7 +86,8 @@ struct levinson_work_scalar<std::complex<float>> {
  *
  * For \c float and \c std::complex<float>, the factorization and the solves run in
  * double precision, since the same loss leaves no correct digit in single
- * precision. Only the solution is rounded, and a solve rarely takes a step.
+ * precision. Only the solution is rounded, and a solve rarely takes a step. The
+ * factorization stores about n^2 double-precision scalars.
  *
  * The class derives from \c SolverBase and follows the usual decomposition style;
  * transposed and adjoint systems reuse the factorization of \c T through the
@@ -180,8 +181,11 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
    * the way in and out for the adjoint -- reusing the factorization of T as is. */
   template <bool Conjugate, typename RhsType, typename DstType>
   void _solve_impl_transposed(const RhsType& rhs, DstType& dst) const {
-    const WorkMatrix reversed = rhs.template conjugateIf<Conjugate>().colwise().reverse().template cast<WorkScalar>();
-    dst = solveForward(reversed).colwise().reverse().template conjugateIf<Conjugate>().template cast<Scalar>();
+    dst = solveForward(rhs.template conjugateIf<Conjugate>().colwise().reverse().template cast<WorkScalar>())
+              .colwise()
+              .reverse()
+              .template conjugateIf<Conjugate>()
+              .template cast<Scalar>();
   }
 #endif
 
@@ -191,9 +195,9 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
    * cannot proceed at all (a non-finite generator entry, for every block size, or
    * an overflow that leaves no acceptable candidate block), conditionEstimate() is
    * infinite and every solve returns NaN. A finite generator whose overflow still
-   * leaves an accepted block, possible with setMaxBlockSize(p), p >= 2, is also
-   * reported as \c NumericalIssue with a large or infinite estimate, but its
-   * solutions are unspecified and may be only partly NaN (the rest zeros). */
+   * leaves an accepted block is also reported as \c NumericalIssue with a large or
+   * infinite estimate, but its solutions are unspecified and may be only partly NaN
+   * (the rest zeros). */
   ComputationInfo info() const {
     eigen_assert(m_isInitialized && "LookAheadLevinson is not initialized.");
     return m_info;
@@ -219,12 +223,21 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
 
   /** \internal \returns the solution of the forward system \c T*x = b: the
    * recursion, then iterative refinement. */
-  WorkMatrix solveForward(const Ref<const WorkMatrix>& b) const {
+  WorkMatrix solveForward(WorkMatrix b) const {
     if (!m_complete) return WorkMatrix::Constant(m_n, b.cols(), WorkScalar(NumTraits<WorkReal>::quiet_NaN()));
+    // Scale each column to a largest entry near 1, like the stored T, so that the scale of b alone cannot make a norm
+    // below overflow or underflow.
+    ArrayXi exponents(b.cols());
+    for (Index j = 0; j < b.cols(); ++j) {
+      auto bj = b.col(j);
+      exponents[j] = internal::structured_exponent_bound(bj);
+      internal::structured_ldexp_entries(bj, -exponents[j], exponents[j]);
+    }
     // The recursion is only weakly stable: it leaves backward errors above 1e6 eps on well-conditioned T
-    // (issue #3446). Refine each column with the stopping rule of LAPACK's xGERFS, on the normwise backward error w:
+    // (issue #3446). Refine each column with the stopping rule of LAPACK's xGERFS, on the normwise backward error
+    //   w = ||b - T x|| / (||T||_F ||x|| + ||b||):
     // stop once w <= eps, once a step fails to halve w, or after maxSteps steps. Unlike xGERFS, undo a step that does
-    // not reduce w: the factorization is not backward stable, so a step can increase w.
+    // not reduce w: the factorization is not backward stable, so a step can increase w or overflow.
     const WorkReal eps = WorkReal(NumTraits<RealScalar>::epsilon());
     const int maxSteps = 5;
     WorkMatrix x = applySteps(b), previous, residual;
@@ -234,7 +247,9 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
       subtractProduct(residual, x);
       bool refine = false;
       for (Index j = 0; j < x.cols(); ++j) {
-        const WorkReal w = backwardError(residual.col(j), x.col(j), b.col(j));
+        const WorkReal scale = m_frobeniusNorm * x.col(j).norm() + b.col(j).norm();
+        // NaN when the last step overflowed, which fails every comparison below.
+        const WorkReal w = numext::is_exactly_zero(scale) ? WorkReal(0) : residual.col(j).norm() / scale;
         if (step > 0 && !(w < wPrev[j])) x.col(j) = previous.col(j);
         if (step < maxSteps && w > eps && WorkReal(2) * w <= wPrev[j]) {
           wPrev[j] = w;
@@ -245,24 +260,20 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
           residual.col(j).setZero();
         }
       }
-      if (!refine) return x;
+      if (!refine) break;
       previous = x;
       x += applySteps(residual);
     }
-  }
-
-  /** \internal \returns ||r|| / (||T||_F ||x|| + ||b||) for r = b - T*x. The
-   * norms are scaled, and dividing by ||T||_F first keeps the denominator close to
-   * ||x||, so the scales of T and b do not matter. */
-  WorkReal backwardError(const Ref<const WorkVector>& r, const Ref<const WorkVector>& x,
-                         const Ref<const WorkVector>& b) const {
-    const WorkReal scale = x.stableNorm() + b.stableNorm() / m_frobeniusNorm;
-    return scale > WorkReal(0) ? (r.stableNorm() / m_frobeniusNorm) / scale : WorkReal(0);
+    for (Index j = 0; j < x.cols(); ++j) {
+      auto xj = x.col(j);
+      internal::structured_ldexp_entries(xj, exponents[j] - m_exponent);
+    }
+    return x;
   }
 
   /** \internal \returns the solution of \c T*x = b by advancing x through the
    * recorded steps of the factorization. */
-  WorkMatrix applySteps(const Ref<const WorkMatrix>& b) const {
+  WorkMatrix applySteps(const WorkMatrix& b) const {
     const Index nrhs = b.cols();
     WorkMatrix x = m_luInit.solve(b.topRows(m_k0));
     WorkMatrix rhs, a, xn;
@@ -292,10 +303,10 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
 
   // Per accepted block step, the b-independent data needed to advance x in solve().
   struct Step {
-    Index k;            // order before the step
-    Index p;            // block size
-    WorkMatrix EkYp;    // E_k Y_p          (k x p)
-    WorkMatrix WspEk;   // S_p^T E_k        (p x k)
+    Index k;           // order before the step
+    Index p;           // block size
+    WorkMatrix EkYp;   // E_k Y_p          (k x p)
+    WorkMatrix WspEk;  // S_p^T E_k        (p x k)
     FullPivLU<WorkMatrix> luGamma;
   };
 
@@ -326,6 +337,7 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
   Index m_maxBlockSize;
   Index m_n;
   Index m_k0;
+  int m_exponent;                  // T is stored and factorized as 2^-m_exponent T
   WorkVector m_col, m_row;         // first column and first row of T
   WorkSymbol m_symbol;             // symbol of T, empty where its products are direct
   FullPivLU<WorkMatrix> m_luInit;  // LU of the leading T_{k0}
@@ -350,12 +362,16 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
   const Index n = T.rows();
   m_col = T.column().template cast<WorkScalar>();
   m_row = T.row().template cast<WorkScalar>();
-  if (n <= internal::structured_direct_threshold())
-    m_symbol.resize(0);
-  else if (std::is_same<WorkScalar, Scalar>::value)
-    m_symbol = T.symbol().template cast<std::complex<WorkReal>>();
-  else
+  m_row[0] = m_col[0];  // the diagonal comes from the column
+  // Scale the largest entry close to 1: the recursion and the norms of T then do not overflow or underflow only
+  // because of the scale of T.
+  m_exponent = numext::maxi(internal::structured_exponent_bound(m_col), internal::structured_exponent_bound(m_row));
+  internal::structured_ldexp_entries_exact(m_col, -m_exponent);
+  internal::structured_ldexp_entries_exact(m_row, -m_exponent);
+  if (n > internal::structured_direct_threshold())
     m_symbol = Toeplitz<WorkScalar>(m_col, m_row).symbol();
+  else
+    m_symbol.resize(0);
   const WorkVector& c = m_col;  // (rho_0, sigma_1, ..., sigma_{n-1})
   const WorkVector& r = m_row;  // (rho_0, rho_1,   ..., rho_{n-1})
   const WorkScalar rho0 = c[0];
@@ -366,9 +382,9 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
   m_info = Success;
   m_normEst = c.cwiseAbs().sum() + r.cwiseAbs().sum();  // cheap upper bound on ||T||_2
   // Diagonal k of T holds n - k copies of its generator entry.
-  const ArrayX<WorkReal> weights = ArrayX<WorkReal>::LinSpaced(n, WorkReal(n), WorkReal(1)).sqrt();
-  m_frobeniusNorm = numext::hypot((weights * c.array()).matrix().stableNorm(),
-                                  (weights.tail(n - 1) * r.tail(n - 1).array()).matrix().stableNorm());
+  const ArrayX<WorkReal> copies = ArrayX<WorkReal>::LinSpaced(n, WorkReal(n), WorkReal(1));
+  m_frobeniusNorm =
+      numext::sqrt((copies * c.array().abs2()).sum() + (copies.tail(n - 1) * r.tail(n - 1).array().abs2()).sum());
 
   if (!(c.allFinite() && r.allFinite())) {
     // A non-finite entry of T is a breakdown whatever the block size: a block with a NaN entry has the computed

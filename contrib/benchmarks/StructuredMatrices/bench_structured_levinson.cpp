@@ -7,7 +7,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include <benchmark/benchmark.h>
-#include <cstdlib>
 #include <Eigen/Dense>
 #include <contrib/Eigen/StructuredMatrices>
 
@@ -30,7 +29,7 @@ static void wellConditionedToeplitz(Index n, Vec& c, Vec& r) {
 // refinement step. Seeded: the conditioning must not change from one run to
 // the next.
 static void generalToeplitz(Index n, Vec& c, Vec& r) {
-  std::srand(1);
+  Eigen::setRandomSeed(1);
   c = Vec::Random(n);
   r = Vec::Random(n);
   r[0] = c[0] = 0.0;
