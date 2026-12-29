@@ -795,7 +795,7 @@ void structured_repeated_destination_coefficients(const Scalar& alpha, Index siz
   check(idx, all, A.template selfadjointView<Lower>() * B);
   check(all, idx, B * A.template selfadjointView<Upper>());
   // Of the vector kernels, only the one for a row-major triangle takes an indexed view.
-  const Matrix<Scalar, Dynamic, Dynamic, RowMajor> T = A;
+  const Matrix<Scalar, Dynamic, Dynamic, RowMajor> T = alpha * A;
   check(idx, one, T.template triangularView<Lower>() * x);
   check(one, idx, x.transpose() * T.transpose().template triangularView<UnitLower>());
 
