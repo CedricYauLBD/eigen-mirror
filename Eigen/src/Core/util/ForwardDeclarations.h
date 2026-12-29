@@ -47,6 +47,9 @@ struct evaluator_traits;
 template <typename T>
 struct evaluator;
 
+template <typename Dst>
+EIGEN_DEVICE_FUNC constexpr void check_for_repeated_indices(const Dst& dst);
+
 }  // end namespace internal
 
 template <typename T>

@@ -1223,6 +1223,23 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment(
     call_assignment_no_alias(dst, src, assign);
 }
 
+// Specialized in IndexedView.h for the expressions that can select from an indexed view.
+template <typename Dst>
+struct repeated_index_check {
+  static constexpr bool HasIndexedView = false;
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE constexpr void run(const Dst&) {}
+};
+
+// Asserts that no two coefficients of dst are the same coefficient of an indexed view.
+template <typename Dst>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE constexpr void check_for_repeated_indices(const Dst& dst) {
+#ifndef EIGEN_NO_DEBUG
+  if (!is_constant_evaluated()) repeated_index_check<Dst>::run(dst);
+#else
+  EIGEN_UNUSED_VARIABLE(dst);
+#endif
+}
+
 // by-pass "assume-aliasing"
 // When there is no aliasing, we require that 'dst' has been properly resized
 template <typename Dst, template <typename> class StorageBase, typename Src, typename Func>
@@ -1239,6 +1256,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr void call_assignment_no_alias(Ds
                        (int(Dst::ColsAtCompileTime) == 1 && int(Src::RowsAtCompileTime) == 1)) &&
                       int(Dst::SizeAtCompileTime) != 1
   };
+
+  check_for_repeated_indices(dst);
 
   using ActualDstTypeCleaned = std::conditional_t<NeedToTranspose, Transpose<Dst>, Dst>;
   using ActualDstType = std::conditional_t<NeedToTranspose, Transpose<Dst>, Dst&>;

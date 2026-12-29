@@ -854,6 +854,7 @@ class TriangularViewImpl<MatrixType_, Mode_, Dense> : public TriangularBase<Tria
 #endif
   {
     EIGEN_STATIC_ASSERT_LVALUE(OtherDerived);
+    internal::check_for_repeated_indices(other.derived());
     call_assignment(derived(), other.const_cast_derived(), internal::swap_assign_op<Scalar>());
   }
 
@@ -862,6 +863,7 @@ class TriangularViewImpl<MatrixType_, Mode_, Dense> : public TriangularBase<Tria
   /** \deprecated */
   EIGEN_DEPRECATED EIGEN_DEVICE_FUNC void swap(MatrixBase<OtherDerived> const& other) {
     EIGEN_STATIC_ASSERT_LVALUE(OtherDerived);
+    internal::check_for_repeated_indices(other.derived());
     call_assignment(derived(), other.const_cast_derived(), internal::swap_assign_op<Scalar>());
   }
 

@@ -218,6 +218,18 @@ static void test_throw_from_calling_thread() {
 }
 #endif
 
+// Threads that write to the same coefficient race, so indices must not repeat.
+static void test_threaded_indexed_destination() {
+  ThreadPool pool(4);
+  CoreThreadPoolDevice device(pool);
+  const VectorXd b = VectorXd::LinSpaced(4, 1, 4);
+  VectorXd y = VectorXd::Zero(6);
+  const std::vector<int> repeated = {4, 0, 4, 2}, distinct = {4, 0, 5, 2};
+  VERIFY_RAISES_ASSERT(y(repeated).device(device) += b);
+  y(distinct).device(device) += b;
+  VERIFY_IS_CWISE_EQUAL(VectorXd(y(distinct)), b);
+}
+
 EIGEN_DECLARE_TEST(assignment_threaded) {
 #ifdef EIGEN_TEST_CAN_FORK
   // Forked while this process has no threads of its own.
@@ -225,6 +237,7 @@ EIGEN_DECLARE_TEST(assignment_threaded) {
 #endif
   CALL_SUBTEST(test_threaded_cast_underaligned_dst());
   CALL_SUBTEST(test_threaded_assignment_from_pool_worker());
+  CALL_SUBTEST(test_threaded_indexed_destination());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST(test_threaded_assignment(MatrixXd(), 123, 123));
     CALL_SUBTEST(test_threaded_assignment(MatrixXcf(), 123, 123));
