@@ -253,9 +253,8 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar max_preserving_subnormals(const Sca
   return max_preserving_subnormals_impl(a, b, bool_constant<use_subnormal_preserving_scaling<Scalar, Scalar>::value>());
 }
 
-// |value| and value < 0 of a finite real scalar, from the representation for float and double: a comparison reads a
-// negative subnormal as zero under DAZ, and an abs() that widens (MSVC 19.29 takes abs(float) through double) flushes
-// a subnormal result under FTZ when it narrows back.
+// |value| of a finite real scalar, from the representation for float and double: in device code numext::abs(float) is
+// fabsf, which flushes a subnormal under nvcc -ftz=true.
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar abs_preserving_subnormals_impl(const Scalar& value, true_type) {
   return numext::bit_cast<Scalar>(binary_floating_point_traits<Scalar>::magnitude(value));
@@ -270,6 +269,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Scalar abs_preserving_subnormals(const Sca
                                         bool_constant<use_subnormal_preserving_scaling<Scalar, Scalar>::value>());
 }
 
+// A comparison reads a negative subnormal as zero under DAZ.
 template <typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool is_negative_preserving_subnormals_impl(const Scalar& value, true_type) {
   using Binary = binary_floating_point_traits<Scalar>;
@@ -406,7 +406,9 @@ struct safe_scaling_operations {
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void with_scaled_impl(const Src& src, const Scalar& maxCoeff,
                                                                      const Factors& factors, const Func& func,
                                                                      true_type) {
-    if (!is_identity(factors) && needs_subnormal_recovery(maxCoeff))
+    // A scale clamped at the upper exponent boundary leaves a maximum in [2, 4), which func may scale again. Fast-math
+    // would merge the two factors into a subnormal one, which FTZ/DAZ hardware flushes to zero.
+    if (!is_identity(factors) && (needs_subnormal_recovery(maxCoeff) || maxCoeff >= Scalar(2) * factors.scale))
       func(src.unaryExpr(scale_by_power_of_two_op<Scalar>(factors.invScale)));
     else
       with_scaled_impl(src, maxCoeff, factors, func, false_type());
