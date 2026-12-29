@@ -658,8 +658,9 @@ void test_cref_small_scalar_copy() {
   CRef copied(strided.row(1));
   VERIFY(copied.data() != &strided.coeffRef(1, 0));
   VERIFY_IS_CWISE_EQUAL(copied, m);
+  const typename MatrixType::Scalar *copied_data = copied.data();
   CRef moved(std::move(copied));
-  VERIFY(moved.data() != copied.data());
+  VERIFY(moved.data() != copied_data);
   VERIFY_IS_CWISE_EQUAL(moved, m);
 }
 
