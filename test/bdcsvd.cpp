@@ -27,6 +27,7 @@
 #define SVD_FOR_MIN_NORM(M) BDCSVD<M>
 #define SVD_STATIC_OPTIONS(M, O) BDCSVD<M, O>
 #include "svd_common.h"
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void bdcsvd_method() {
@@ -1074,6 +1075,9 @@ void bdcsvd_bidiagonal_overflow_status(Index n) {
   }
 }
 
+template <typename MatrixType>
+using ThinBDCSVD = BDCSVD<MatrixType, ComputeThinU | ComputeThinV>;
+
 EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_60((svd_normal_equation_roundoff<float, ColMajor>()));
   CALL_SUBTEST_72((svd_normal_equation_roundoff<double, RowMajor>()));
@@ -1259,4 +1263,11 @@ EIGEN_DECLARE_TEST(bdcsvd) {
   CALL_SUBTEST_65((bdcsvd_moved_from_bidiagonal<ComputeThinU | ComputeThinV>(8)));
   CALL_SUBTEST_65((bdcsvd_allocation_size_overflow<>()));
   CALL_SUBTEST_65((bdcsvd_output_size_overflow<>()));
+
+  CALL_SUBTEST_101((solver_torture::torture_solver<ThinBDCSVD, MatrixXd, solver_torture::AnyShape, false>()));
+  // Complex row-major would take 4.6 GB to compile.
+  CALL_SUBTEST_102((solver_torture::torture_solver<ThinBDCSVD, Matrix<float, Dynamic, Dynamic, RowMajor>,
+                                                   solver_torture::AnyShape, false>()));
+  CALL_SUBTEST_103((solver_torture::torture_exceptions<ThinBDCSVD, solver_torture::AnyShape>(
+      [](const auto& dec) -> solver_torture::ThrowingMatrix { return dec.matrixU(); }, 25)));
 }

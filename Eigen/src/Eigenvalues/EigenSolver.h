@@ -415,6 +415,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::compute(const EigenBase<InputT
   check_template_parameters();
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
+  m_isInitialized = false;
   m_realSchur.m_matT = matrix.derived();
   return computeInStorage(computeEigenvectors);
 }
@@ -429,6 +430,8 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeE
   const auto factors = m_realSchur.scaleIfTiny(matT, maxCoeff);
   m_realSchur.compute(matT, computeEigenvectors);
   computeFromSchur(computeEigenvectors);
+  // The eigenvalues are those of the scaled matrix until they are scaled back.
+  m_isInitialized = false;
   for (Index i = 0; i < m_eivalues.size(); ++i) {
     auto lambda = m_eivalues.segment(i, 1);
     const Scalar imag = numext::imag(lambda.coeff(0));
@@ -439,6 +442,7 @@ EigenSolver<MatrixType>& EigenSolver<MatrixType>::computeInStorage(bool computeE
       lambda.coeffRef(0) = ComplexScalar(numext::real(lambda.coeff(0)), imag > Scalar(0) ? tiny : -tiny);
     }
   }
+  m_isInitialized = true;
   return *this;
 }
 

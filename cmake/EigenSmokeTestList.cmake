@@ -29,6 +29,7 @@ set(ei_smoke_test_list
   bunchkaufman_5
   BVH
   cholesky_1
+  cholesky_12
   cholmod_support_21
   cholmod_support_22
   conservative_resize_1
@@ -156,6 +157,7 @@ set(ei_smoke_test_list
   trig_reduction_fastmath
   type_alias
   lu_9
+  lu_23
   umeyama_3
   unalignedcount
   vectorwiseop_1

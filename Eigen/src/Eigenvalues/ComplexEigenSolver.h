@@ -300,6 +300,7 @@ ComplexEigenSolver<MatrixType>& ComplexEigenSolver<MatrixType>::compute(const Ei
   // this code is inspired from Jampack
   EIGEN_INTERNAL_ASSERT_SQUARE(matrix);
 
+  m_isInitialized = false;
   // Do a complex Schur decomposition, A = U T U^*
   // The eigenvalues are on the diagonal of T.
   // The eigenvectors do not depend on the scale of A, so compute them at normal scale and scale only the eigenvalues

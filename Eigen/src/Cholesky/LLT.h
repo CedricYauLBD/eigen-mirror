@@ -503,15 +503,16 @@ template <typename InputType>
 LLT<MatrixType, UpLo_>& LLT<MatrixType, UpLo_>::compute(const EigenBase<InputType>& a) {
   EIGEN_INTERNAL_ASSERT_SQUARE(a);
   const Index size = a.rows();
+  m_isInitialized = false;
   m_matrix.resize(size, size);
   if (!internal::is_same_dense(m_matrix, a.derived())) m_matrix = a.derived();
 
   // Compute matrix L1 norm = max abs column sum over the implicit self-adjoint matrix.
   m_l1_norm = m_matrix.template selfadjointView<UpLo_>().l1Norm();
 
-  m_isInitialized = true;
   bool ok = Traits::inplace_decomposition(m_matrix);
   m_info = ok ? Success : NumericalIssue;
+  m_isInitialized = true;
 
   return *this;
 }

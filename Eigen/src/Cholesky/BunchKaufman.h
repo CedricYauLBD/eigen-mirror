@@ -1039,6 +1039,7 @@ template <typename MatrixType, int UpLo_>
 template <typename InputType>
 BunchKaufman<MatrixType, UpLo_>& BunchKaufman<MatrixType, UpLo_>::compute(const EigenBase<InputType>& a) {
   EIGEN_INTERNAL_ASSERT_SQUARE(a);
+  m_isInitialized = false;
   m_matrix = a.derived();
   return computeInPlace();
 }
@@ -1054,7 +1055,6 @@ BunchKaufman<MatrixType, UpLo_>& BunchKaufman<MatrixType, UpLo_>::computeInPlace
 
   m_transpositions.resize(size);
   m_subdiag.resize(size);
-  m_isInitialized = false;
 
   Index info = internal::bunch_kaufman<UpLo>::blocked(m_matrix, m_transpositions, m_subdiag, m_workspace);
   m_info = (info == 0) ? Success : NumericalIssue;

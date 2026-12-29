@@ -19,6 +19,7 @@
 #include <Eigen/Eigenvalues>
 #include "fp_control.h"
 #include "solverbase.h"
+#include "solver_torture.h"
 
 // Reconstruct the block-diagonal D from vectorD() / subDiagonal() and check that
 // P^T L D L^* P == A and that matrixL()/matrixU() are consistent.
@@ -841,6 +842,11 @@ void bunchkaufman_no_malloc() {
   VERIFY(bk.info() == Success);
 }
 
+template <typename MatrixType>
+using LowerBunchKaufman = BunchKaufman<MatrixType, Lower>;
+template <typename MatrixType>
+using UpperBunchKaufman = BunchKaufman<MatrixType, Upper>;
+
 EIGEN_DECLARE_TEST(bunchkaufman) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(bunchkaufman(Matrix<double, 1, 1>()));
@@ -942,4 +948,13 @@ EIGEN_DECLARE_TEST(bunchkaufman) {
   CALL_SUBTEST_8((bunchkaufman_no_malloc<std::complex<double>, Lower>()));
   CALL_SUBTEST_8((bunchkaufman_no_malloc<double, Upper>()));
   CALL_SUBTEST_8((bunchkaufman_no_malloc<std::complex<double>, Upper>()));
+
+  CALL_SUBTEST_9((solver_torture::torture_solver<LowerBunchKaufman, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_9((solver_torture::torture_solver<UpperBunchKaufman, MatrixXd, solver_torture::Definite>()));
+  CALL_SUBTEST_10(
+      (solver_torture::torture_solver<LowerBunchKaufman, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_10(
+      (solver_torture::torture_solver<UpperBunchKaufman, solver_torture::RowMajorXcf, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver_exceptions<LowerBunchKaufman, solver_torture::Definite>()));
+  CALL_SUBTEST_11((solver_torture::torture_solver_exceptions<UpperBunchKaufman, solver_torture::Definite>()));
 }

@@ -171,6 +171,7 @@ class Tridiagonalization {
    */
   template <typename InputType>
   Tridiagonalization& compute(const EigenBase<InputType>& matrix) {
+    m_isInitialized = false;
     m_matrix = matrix.derived();
     m_hCoeffs.resize(hCoeffsSize(matrix.rows()), 1);
     internal::tridiagonalization_inplace(m_matrix, m_hCoeffs);

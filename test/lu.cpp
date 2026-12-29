@@ -13,6 +13,7 @@
 #include <Eigen/QR>
 #include "solverbase.h"
 #include "fp_control.h"
+#include "solver_torture.h"
 using namespace std;
 
 template <typename MatrixType>
@@ -698,6 +699,11 @@ void lu_rank_pivots_at_subnormal_scale() {
   }
 }
 
+template <typename MatrixType>
+using PartialLU = PartialPivLU<MatrixType>;
+template <typename MatrixType>
+using FullLU = FullPivLU<MatrixType>;
+
 EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_16((lu_subspace_expressions<float, ColMajor>()));
   CALL_SUBTEST_16((lu_subspace_expressions<double, RowMajor>()));
@@ -789,4 +795,11 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_19((lu_partial_piv_fixed<std::complex<float>, 9, RowMajor>()));
   CALL_SUBTEST_19((lu_partial_piv_fixed<std::complex<double>, 12, RowMajor>()));
   CALL_SUBTEST_19((lu_partial_piv_fixed<std::complex<float>, 11, ColMajor>()));
+
+  CALL_SUBTEST_21((solver_torture::torture_solver<PartialLU, MatrixXd, solver_torture::Square>()));
+  CALL_SUBTEST_22((solver_torture::torture_solver<PartialLU, solver_torture::RowMajorXcf, solver_torture::Square>()));
+  CALL_SUBTEST_23((solver_torture::torture_solver_exceptions<PartialLU, solver_torture::Square>()));
+  CALL_SUBTEST_24((solver_torture::torture_solver<FullLU, MatrixXd, solver_torture::AnyShape>()));
+  CALL_SUBTEST_25((solver_torture::torture_solver<FullLU, solver_torture::RowMajorXcf, solver_torture::AnyShape>()));
+  CALL_SUBTEST_26((solver_torture::torture_solver_exceptions<FullLU, solver_torture::AnyShape>()));
 }

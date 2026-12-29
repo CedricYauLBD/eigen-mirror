@@ -275,6 +275,7 @@ void ComplexQZ<MatrixType_>::compute(const EigenBase<InputTypeA>& A, const Eigen
   EIGEN_INTERNAL_ASSERT_SQUARE_MSG(A, "A is not a square matrix");
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE_MSG(A, B, "B is not a square matrix or B is not of the same size as A");
   // Copy A and B, these will be the matrices on which we operate later
+  m_isInitialized = false;
   m_S = A.derived();
   m_T = B.derived();
   computeInPlace(computeQZ);
@@ -289,7 +290,6 @@ void ComplexQZ<MatrixType_>::computeInPlace(bool computeQZ) {
   EIGEN_INTERNAL_ASSERT_SQUARE_MSG(m_S, "A is not a square matrix");
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE_MSG(m_S, m_T, "B is not a square matrix or B is not of the same size as A");
 
-  m_isInitialized = true;
   m_global_iter = 0;
   m_info = Success;
 
@@ -327,6 +327,7 @@ void ComplexQZ<MatrixType_>::computeInPlace(bool computeQZ) {
   const bool finiteInput = (numext::isfinite)(maxS) && (numext::isfinite)(maxT);
   // Where Q^* A Z or Q^* B Z is not representable, unscaling overflows; Success has to mean that S and T are usable.
   if (m_info == Success && !(finiteInput && m_S.allFinite() && m_T.allFinite())) m_info = NumericalIssue;
+  m_isInitialized = true;
 }
 
 // This is basically taken from Eigen3::RealQZ

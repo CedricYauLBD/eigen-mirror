@@ -610,6 +610,7 @@ RealQZ<MatrixType>& RealQZ<MatrixType>::compute(const EigenBase<InputTypeA>& A_i
                                                 bool computeQZ) {
   EIGEN_INTERNAL_ASSERT_SQUARE_MSG(A_in, "Need square matrices of the same dimension");
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE_MSG(A_in, B_in, "Need square matrices of the same dimension");
+  m_isInitialized = false;
   m_S = A_in.derived();
   m_T = B_in.derived();
   return computeInPlace(computeQZ);
@@ -623,7 +624,6 @@ RealQZ<MatrixType>& RealQZ<MatrixType>::computeInPlace(bool computeQZ) {
   EIGEN_INTERNAL_ASSERT_SQUARE_MSG(m_S, "Need square matrices of the same dimension");
   EIGEN_INTERNAL_ASSERT_SAME_SHAPE_MSG(m_S, m_T, "Need square matrices of the same dimension");
 
-  m_isInitialized = true;
   m_computeQZ = computeQZ;
   m_workspace.resize(dim * 2);
   m_global_iter = 0;
@@ -727,6 +727,7 @@ RealQZ<MatrixType>& RealQZ<MatrixType>::computeInPlace(bool computeQZ) {
   Scaling::unscale_in_place(m_T, maxT, factorsT);
   // Where Q^T A Z or Q^T B Z is not representable, unscaling overflows; Success has to mean that S and T are usable.
   if (m_info == Success && !(m_S.allFinite() && m_T.allFinite())) m_info = NumericalIssue;
+  m_isInitialized = true;
   return *this;
 }  // end compute
 

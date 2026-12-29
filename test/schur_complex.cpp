@@ -14,6 +14,7 @@
 #include <limits>
 #include <vector>
 #include <Eigen/Eigenvalues>
+#include "solver_torture.h"
 
 template <typename MatrixType>
 void schur(int size = MatrixType::ColsAtCompileTime) {
@@ -480,6 +481,15 @@ void schur_empty_hessenberg() {
   }
 }
 
+// Verifies a = q * form * q^*.
+struct CheckSimilarity {
+  template <typename Decomposition, typename MatrixType>
+  void operator()(const std::string& what, const Decomposition& dec, const MatrixType& a) const {
+    MatrixType q = dec.matrixU(), form = dec.matrixT();
+    solver_torture::verify_close(what, MatrixType(q * form * q.adjoint()), a);
+  }
+};
+
 EIGEN_DECLARE_TEST(schur_complex) {
   CALL_SUBTEST_1((schur<Matrix4cd>()));
   CALL_SUBTEST_2((schur<MatrixXcf>(internal::random<int>(1, EIGEN_TEST_MAX_SIZE / 4))));
@@ -540,4 +550,10 @@ EIGEN_DECLARE_TEST(schur_complex) {
   CALL_SUBTEST_13(schur_reorder_repeated<std::complex<float>>());
   CALL_SUBTEST_14(schur_reorder_overflow<double>());
   CALL_SUBTEST_14(schur_reorder_overflow<float>());
+
+  CALL_SUBTEST_15(
+      (solver_torture::torture_decomposition<ComplexSchur, MatrixXcd, solver_torture::Square>(CheckSimilarity())));
+  CALL_SUBTEST_16(
+      (solver_torture::torture_decomposition<ComplexSchur, solver_torture::RowMajorXcf, solver_torture::Square>(
+          CheckSimilarity())));
 }
