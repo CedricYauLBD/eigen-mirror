@@ -26,7 +26,9 @@ EIGEN_DEVICE_FUNC inline const typename Derived::Scalar bruteforce_det3_helper(c
 
 template <typename Derived, int DeterminantType = Derived::RowsAtCompileTime>
 struct determinant_impl {
-  static inline typename traits<Derived>::Scalar run(const Derived& m) { return internal::partial_lu_determinant(m); }
+  static inline EIGEN_DEVICE_FUNC typename traits<Derived>::Scalar run(const Derived& m) {
+    return internal::partial_lu_determinant(m);
+  }
 };
 
 template <typename Derived>

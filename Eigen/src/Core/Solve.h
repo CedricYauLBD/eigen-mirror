@@ -139,7 +139,8 @@ template <typename DstXprType, typename DecType, typename RhsType, typename Scal
 struct Assignment<DstXprType, Solve<Transpose<const DecType>, RhsType>, internal::assign_op<Scalar, Scalar>,
                   Dense2Dense> {
   using SrcXprType = Solve<Transpose<const DecType>, RhsType>;
-  static void run(DstXprType &dst, const SrcXprType &src, const internal::assign_op<Scalar, Scalar> &func) {
+  EIGEN_DEVICE_FUNC static void run(DstXprType &dst, const SrcXprType &src,
+                                    const internal::assign_op<Scalar, Scalar> &func) {
     resize_if_allowed(dst, src, func);
 
     src.dec().nestedExpression().template _solve_impl_transposed<false>(src.rhs(), dst);
@@ -150,13 +151,14 @@ struct Assignment<DstXprType, Solve<Transpose<const DecType>, RhsType>, internal
 template <typename DstXprType, typename DecType, typename RhsType, typename Scalar>
 struct Assignment<
     DstXprType,
-    Solve<CwiseUnaryOp<internal::scalar_conjugate_op<typename DecType::Scalar>, const Transpose<const DecType> >,
+    Solve<CwiseUnaryOp<internal::scalar_conjugate_op<typename DecType::Scalar>, const Transpose<const DecType>>,
           RhsType>,
     internal::assign_op<Scalar, Scalar>, Dense2Dense> {
   using SrcXprType =
       Solve<CwiseUnaryOp<internal::scalar_conjugate_op<typename DecType::Scalar>, const Transpose<const DecType>>,
             RhsType>;
-  static void run(DstXprType &dst, const SrcXprType &src, const internal::assign_op<Scalar, Scalar> &func) {
+  EIGEN_DEVICE_FUNC static void run(DstXprType &dst, const SrcXprType &src,
+                                    const internal::assign_op<Scalar, Scalar> &func) {
     resize_if_allowed(dst, src, func);
 
     src.dec().nestedExpression().nestedExpression().template _solve_impl_transposed<true>(src.rhs(), dst);

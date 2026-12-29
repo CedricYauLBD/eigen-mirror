@@ -775,6 +775,9 @@ if(EIGEN_GPU_TEST_MODE MATCHES "^(cuda|hip)")
     set_property(SOURCE ${gpu_test}.cu APPEND PROPERTY COMPILE_OPTIONS
                  "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>")
   endforeach()
+  ei_add_test(gpu_matrix)
+  ei_add_test(gpu_cholesky)
+  ei_add_test(gpu_lu)
   ei_add_test(gpu_no_debug)
   # Without the option, nvcc warns about every constexpr function that device code can reach (20013 and 20015).
   set(EIGEN_GPU_TEST_WITHOUT_RELAXED_CONSTEXPR ON)

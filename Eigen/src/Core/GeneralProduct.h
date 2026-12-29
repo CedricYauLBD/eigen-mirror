@@ -472,7 +472,7 @@ void run_on_plain_triangle_copy(Dest& dst, const Kernel& kernel) {
 template <int StorageOrder, bool BlasCompatible>
 struct gemv_dense_selector<OnTheLeft, StorageOrder, BlasCompatible> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  EIGEN_DEVICE_FUNC static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     Transpose<Dest> destT(dest);
     enum { OtherStorageOrder = StorageOrder == RowMajor ? ColMajor : RowMajor };
     gemv_dense_selector<OnTheRight, OtherStorageOrder, BlasCompatible>::run(rhs.transpose(), lhs.transpose(), destT,
@@ -482,8 +482,9 @@ struct gemv_dense_selector<OnTheLeft, StorageOrder, BlasCompatible> {
 
 // Keep the shortcut's expression out of the general GEMV caller's inlining budget.
 template <bool ConjugateLhs, typename LhsScalar, typename RhsScalar, typename Dest>
-EIGEN_DONT_INLINE void gemv_single_column_update(const LhsScalar* data, Index rows, Index stride, RhsScalar rhsValue,
-                                                 typename Dest::Scalar alpha, Dest& dest) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void gemv_single_column_update(const LhsScalar* data, Index rows, Index stride,
+                                                                   RhsScalar rhsValue, typename Dest::Scalar alpha,
+                                                                   Dest& dest) {
   using Column = Matrix<LhsScalar, Dynamic, 1>;
   // A runtime stride of one must be visible to the assignment evaluator to enable packets.
   // Preserve alpha * (lhs * rhs): folding alpha into rhs can overflow before the product.
@@ -499,7 +500,7 @@ EIGEN_DONT_INLINE void gemv_single_column_update(const LhsScalar* data, Index ro
 template <bool Enable, bool ConjugateLhs, bool ConjugateRhs>
 struct gemv_single_column {
   template <typename Lhs, typename Rhs, typename Scalar, typename Dest>
-  static EIGEN_STRONG_INLINE bool run(const Lhs&, const Rhs&, const Scalar&, Dest&, bool) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(const Lhs&, const Rhs&, const Scalar&, Dest&, bool) {
     return false;
   }
 };
@@ -507,7 +508,8 @@ struct gemv_single_column {
 template <bool ConjugateLhs, bool ConjugateRhs>
 struct gemv_single_column<true, ConjugateLhs, ConjugateRhs> {
   template <typename Lhs, typename Rhs, typename Scalar, typename Dest>
-  static EIGEN_STRONG_INLINE bool run(const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Dest& dest, bool eligible) {
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE bool run(const Lhs& lhs, const Rhs& rhs, const Scalar& alpha, Dest& dest,
+                                                        bool eligible) {
     if (!eligible || lhs.cols() != 1) return false;
     if (!is_identically_zero(alpha)) {
       gemv_single_column_update<ConjugateLhs>(lhs.data(), lhs.rows(), lhs.col(0).innerStride(),
@@ -596,7 +598,8 @@ EIGEN_DONT_INLINE void gemv_run_buffered_rhs(std::false_type, Index rows, Index 
 template <>
 struct gemv_dense_selector<OnTheRight, ColMajor, true> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static inline void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  EIGEN_DEVICE_FUNC static inline void run(const Lhs& lhs, const Rhs& rhs, Dest& dest,
+                                           const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
     using ResScalar = typename Dest::Scalar;
@@ -652,7 +655,7 @@ struct gemv_dense_selector<OnTheRight, ColMajor, true> {
 template <>
 struct gemv_dense_selector<OnTheRight, RowMajor, true> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  EIGEN_DEVICE_FUNC static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     using LhsScalar = typename Lhs::Scalar;
     using RhsScalar = typename Rhs::Scalar;
     using ResScalar = typename Dest::Scalar;
@@ -704,7 +707,7 @@ struct gemv_dense_selector<OnTheRight, RowMajor, true> {
 template <>
 struct gemv_dense_selector<OnTheRight, ColMajor, false> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  EIGEN_DEVICE_FUNC static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     EIGEN_STATIC_ASSERT((!nested_eval<Lhs, 1>::Evaluate),
                         EIGEN_INTERNAL_COMPILATION_ERROR_OR_YOU_MADE_A_PROGRAMMING_MISTAKE);
     // TODO: if rhs is large enough it might be beneficial to make sure that dest is sequentially stored in memory,
@@ -718,7 +721,7 @@ struct gemv_dense_selector<OnTheRight, ColMajor, false> {
 template <>
 struct gemv_dense_selector<OnTheRight, RowMajor, false> {
   template <typename Lhs, typename Rhs, typename Dest>
-  static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
+  EIGEN_DEVICE_FUNC static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     EIGEN_STATIC_ASSERT((!nested_eval<Lhs, 1>::Evaluate),
                         EIGEN_INTERNAL_COMPILATION_ERROR_OR_YOU_MADE_A_PROGRAMMING_MISTAKE);
     typename nested_eval<Rhs, Lhs::RowsAtCompileTime>::type actual_rhs(rhs);
