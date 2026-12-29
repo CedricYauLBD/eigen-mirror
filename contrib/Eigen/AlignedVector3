@@ -73,11 +73,11 @@ class AlignedVector3 : public MatrixBase<AlignedVector3<Scalar_> > {
 
   inline Scalar& coeffRef(Index index) { return m_coeffs.coeffRef(index); }
 
-  inline AlignedVector3() {}
+  AlignedVector3() = default;
 
   inline AlignedVector3(const Scalar& x, const Scalar& y, const Scalar& z) : m_coeffs(x, y, z, Scalar(0)) {}
 
-  inline AlignedVector3(const AlignedVector3& other) : Base(), m_coeffs(other.m_coeffs) {}
+  AlignedVector3(const AlignedVector3&) = default;
 
   template <typename XprType, int Size = XprType::SizeAtCompileTime>
   struct generic_assign_selector {};

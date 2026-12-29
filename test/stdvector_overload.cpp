@@ -57,4 +57,7 @@ EIGEN_DECLARE_TEST(stdvector_overload) {
   // some Quaternion
   CALL_SUBTEST_5(check_stl_container_quaternion<TestContainer>(Quaternionf()));
   CALL_SUBTEST_5(check_stl_container_quaternion<TestContainer>(Quaterniond()));
+
+  CALL_SUBTEST_6(check_stl_container_move<TestContainer>(Vector4f::Random().eval()));
+  CALL_SUBTEST_6(check_stl_container_move<TestContainer>(Quaterniond::UnitRandom()));
 }

@@ -39,13 +39,12 @@
     template <typename InputIterator>                                                             \
     deque(InputIterator first, InputIterator last, const allocator_type& a = allocator_type())    \
         : deque_base(first, last, a) {}                                                           \
-    deque(const deque& c) : deque_base(c) {}                                                      \
+    deque(const deque&) = default;                                                                \
+    deque(deque&&) = default;                                                                     \
     explicit deque(size_type num, const value_type& val = value_type()) : deque_base(num, val) {} \
     deque(iterator start_, iterator end_) : deque_base(start_, end_) {}                           \
-    deque& operator=(const deque& x) {                                                            \
-      deque_base::operator=(x);                                                                   \
-      return *this;                                                                               \
-    }                                                                                             \
+    deque& operator=(const deque&) = default;                                                     \
+    deque& operator=(deque&&) = default;                                                          \
   };                                                                                              \
   }
 

@@ -15,7 +15,7 @@
 #include <Eigen/SparseCholesky>
 
 // A non-trivial copy constructor, move constructor or destructor changes how functions take and return a type by value,
-// so these values must match Eigen 5.0.
+// so apart from the last group these values must match Eigen 5.0.
 template <typename T>
 constexpr bool is_trivial_for_calls() {
   return std::is_trivially_copy_constructible<T>::value && std::is_trivially_move_constructible<T>::value &&
@@ -31,11 +31,6 @@ static_assert(!is_trivial_for_calls<Map<PermutationMatrix<3>>>(), "Map of a perm
 static_assert(!is_trivial_for_calls<Ref<VectorXd>>(), "Ref of a vector changed its ABI");
 static_assert(!is_trivial_for_calls<Ref<MatrixXd>>(), "Ref of a matrix changed its ABI");
 static_assert(!is_trivial_for_calls<AlignedBox3d>(), "AlignedBox changed its ABI");
-static_assert(!is_trivial_for_calls<Hyperplane<double, 3>>(), "Hyperplane changed its ABI");
-static_assert(!is_trivial_for_calls<ParametrizedLine<double, 3>>(), "ParametrizedLine changed its ABI");
-// Only the move constructor of Quaternion is non-trivial.
-static_assert(!is_trivial_for_calls<Quaternionf>(), "Quaternion changed its ABI");
-static_assert(!is_trivial_for_calls<Quaterniond>(), "Quaternion changed its ABI");
 static_assert(!is_trivial_for_calls<LLT<Matrix3d>>(), "Fixed-size LLT changed its ABI");
 static_assert(!is_trivial_for_calls<PartialPivLU<Matrix3d>>(), "Fixed-size PartialPivLU changed its ABI");
 static_assert(!is_trivial_for_calls<HouseholderQR<Matrix3d>>(), "Fixed-size HouseholderQR changed its ABI");
@@ -43,6 +38,12 @@ static_assert(is_trivial_for_calls<Matrix3d>(), "Fixed-size Matrix changed its A
 static_assert(is_trivial_for_calls<AngleAxisd>(), "AngleAxis changed its ABI");
 static_assert(is_trivial_for_calls<Translation3d>(), "Translation changed its ABI");
 static_assert(is_trivial_for_calls<Affine3d>(), "Transform changed its ABI");
+// These changed in 6.0.
+static_assert(is_trivial_for_calls<Quaternionf>(), "Quaternion should be passed like its members");
+static_assert(is_trivial_for_calls<Quaterniond>(), "Quaternion should be passed like its members");
+static_assert(is_trivial_for_calls<Hyperplane<double, 3>>(), "Hyperplane should be passed like its members");
+static_assert(is_trivial_for_calls<ParametrizedLine<double, 3>>(),
+              "ParametrizedLine should be passed like its members");
 
 // Copying these types can allocate, so a move that falls back to a copy is not noexcept.
 template <typename T>
@@ -61,6 +62,27 @@ static_assert(std::is_nothrow_copy_constructible<Ref<VectorXd>>::value, "Ref sho
 constexpr Stride<Dynamic, Dynamic> stride_source(2, 3);
 constexpr Stride<Dynamic, Dynamic> stride_copy(stride_source);
 static_assert(stride_copy.outer() == 2 && stride_copy.inner() == 3, "Stride should be constexpr copyable");
+
+static_assert(std::is_trivial<Rotation2D<double>>::value, "Rotation2D should be trivial");
+static_assert(std::is_trivial<UniformScaling<double>>::value, "UniformScaling should be trivial");
+static_assert(std::is_trivial<JacobiRotation<double>>::value, "JacobiRotation should be trivial");
+
+static_assert(std::is_trivially_copy_constructible<DiagonalMatrix<double, 3>>::value,
+              "DiagonalMatrix should be trivially copy constructible");
+static_assert(std::is_trivially_copy_constructible<SkewSymmetricMatrix3<double>>::value,
+              "SkewSymmetricMatrix3 should be trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<SkewSymmetricMatrix3<double>>::value,
+              "SkewSymmetricMatrix3 should be trivially move constructible");
+static_assert(std::is_trivially_move_constructible<Quaterniond>::value,
+              "Quaternion should be trivially move constructible");
+static_assert(std::is_trivially_copyable<HouseholderSequence<Matrix3d, Vector3d>>::value,
+              "HouseholderSequence should be trivially copyable");
+static_assert(std::is_trivially_copy_constructible<SparseMatrix<double>::InnerIterator>::value,
+              "SparseMatrix::InnerIterator should be trivially copy constructible");
+static_assert(std::is_trivially_move_constructible<SparseMatrix<double>::InnerIterator>::value,
+              "SparseMatrix::InnerIterator should be trivially move constructible");
+static_assert(std::is_trivially_copy_constructible<SparseVector<double>::InnerIterator>::value,
+              "SparseVector::InnerIterator should be trivially copy constructible");
 
 static_assert(std::is_move_constructible<SimplicialLLT<SparseMatrix<double>>>::value,
               "SimplicialLLT should be move constructible");
@@ -153,9 +175,34 @@ void test_move_initialized_iterative_solver() {
   VERIFY_IS_APPROX(actual, expected);
 }
 
+// A copy taken mid-iteration visits the same remaining entries as the original.
+template <typename SparseType>
+void test_copied_inner_iterator(const SparseType& sparse) {
+  typename SparseType::InnerIterator it(sparse, 0);
+  ++it;
+  typename SparseType::InnerIterator copy(it);
+  for (; it; ++it, ++copy) {
+    VERIFY(copy);
+    VERIFY_IS_EQUAL(copy.index(), it.index());
+    VERIFY_IS_EQUAL(copy.value(), it.value());
+  }
+  VERIFY(!copy);
+}
+
+template <typename = void>
+void test_copied_inner_iterators() {
+  SparseVector<double> vector(6);
+  vector.insert(0) = 1.0;
+  vector.insert(2) = 2.0;
+  vector.insert(5) = 3.0;
+  test_copied_inner_iterator(vector);
+  test_copied_inner_iterator(make_spd_matrix());
+}
+
 EIGEN_DECLARE_TEST(special_members) {
   CALL_SUBTEST_1(test_move_initialized_bdcsvd<>());
   CALL_SUBTEST_2(test_move_initialized_simplicial_llt<>());
   CALL_SUBTEST_3((test_move_initialized_iterative_solver<ConjugateGradient<SparseMatrix<double>, Lower | Upper>>()));
   CALL_SUBTEST_4((test_move_initialized_iterative_solver<BiCGSTAB<SparseMatrix<double>>>()));
+  CALL_SUBTEST_5(test_copied_inner_iterators<>());
 }

@@ -33,4 +33,19 @@ static_assert(default_cost.bytes_loaded() == 0.0, "TensorOpCost default bytes_lo
 static_assert(default_cost.bytes_stored() == 0.0, "TensorOpCost default bytes_stored should be zero");
 static_assert(default_cost.compute_cycles() == 0.0, "TensorOpCost default compute_cycles should be zero");
 
-EIGEN_DECLARE_TEST(tensor_special_members) {}
+using FixedTensor = TensorFixedSize<float, Sizes<2, 3>>;
+static_assert(std::is_trivially_move_constructible<FixedTensor>::value,
+              "TensorFixedSize should be trivially move constructible");
+static_assert(std::is_nothrow_move_constructible<FixedTensor>::value, "TensorFixedSize should be nothrow movable");
+
+template <typename = void>
+void test_move_fixed_size_tensor() {
+  FixedTensor source;
+  source.setValues({{1.f, 2.f, 3.f}, {4.f, 5.f, 6.f}});
+  const FixedTensor expected = source;
+  FixedTensor moved(std::move(source));
+  for (Index i = 0; i < 2; ++i)
+    for (Index j = 0; j < 3; ++j) VERIFY_IS_EQUAL(moved(i, j), expected(i, j));
+}
+
+EIGEN_DECLARE_TEST(tensor_special_members) { CALL_SUBTEST(test_move_fixed_size_tensor<>()); }

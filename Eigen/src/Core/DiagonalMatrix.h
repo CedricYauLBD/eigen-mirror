@@ -257,7 +257,7 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
   EIGEN_DEVICE_FUNC constexpr inline DiagonalVectorType& diagonal() { return m_diagonal; }
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalMatrix() {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix() = default;
 
   /** Constructs a diagonal matrix with given dimension  */
   EIGEN_DEVICE_FUNC constexpr explicit inline DiagonalMatrix(Index dim) : m_diagonal(dim) {}
@@ -298,8 +298,8 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
       : m_diagonal(other.diagonal()) {}
 
 #ifndef EIGEN_PARSED_BY_DOXYGEN
-  /** copy constructor. prevent a default copy constructor from hiding the other templated constructor */
-  EIGEN_DEVICE_FUNC inline DiagonalMatrix(const DiagonalMatrix& other) : m_diagonal(other.diagonal()) {}
+  /** Copy constructor. Declared because the declared move constructor would otherwise delete it. */
+  EIGEN_DEVICE_FUNC DiagonalMatrix(const DiagonalMatrix&) = default;
 #endif
 
   /** Move constructor. Moves the stored diagonal vector. */

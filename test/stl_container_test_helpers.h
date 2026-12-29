@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -101,6 +102,19 @@ void check_stl_container_indexed(Container& values, Container& other, const type
     VERIFY(stl_container_coeffs(stl_container_at(values, i)) ==
            stl_container_coeffs(stl_container_at(other, (i - 23) % other.size())));
   }
+}
+
+// Moving a container takes over its elements.
+template <template <typename> class Container, typename Value>
+void check_stl_container_move(const Value& value) {
+  Container<Value> source(20, value);
+  const Value* first = &*source.begin();
+  Container<Value> moved(std::move(source));
+  VERIFY(&*moved.begin() == first);
+  Container<Value> assigned;
+  assigned = std::move(moved);
+  VERIFY(&*assigned.begin() == first);
+  VERIFY_IS_EQUAL(assigned.size(), std::size_t(20));
 }
 
 template <template <typename> class Container, typename MatrixType>

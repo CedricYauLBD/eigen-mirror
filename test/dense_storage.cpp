@@ -16,6 +16,7 @@
 #include "SafeScalar.h"
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <new>
 
 using DenseStorageD3x3 = Eigen::DenseStorage<double, 9, 3, 3, 0>;
@@ -37,6 +38,23 @@ static_assert(std::is_standard_layout<ArrayXXf>::value, "ArrayXXf not standard_l
 // all fixed-size, fixed-dimension plain object types are trivially default constructible
 static_assert(std::is_trivially_default_constructible<Matrix4f>::value, "Matrix4f not trivially_default_constructible");
 static_assert(std::is_trivially_default_constructible<Array4f>::value, "Array4f not trivially_default_constructible");
+// and so are the fixed-size types that hold only such objects
+static_assert(std::is_trivially_default_constructible<DiagonalMatrix<float, 4>>::value,
+              "DiagonalMatrix not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<SkewSymmetricMatrix3<float>>::value,
+              "SkewSymmetricMatrix3 not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<Transpositions<4>>::value,
+              "Transpositions not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<Quaternionf>::value,
+              "Quaternion not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<AngleAxisf>::value,
+              "AngleAxis not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<Translation3f>::value,
+              "Translation not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<Hyperplane<float, 3>>::value,
+              "Hyperplane not trivially_default_constructible");
+static_assert(std::is_trivially_default_constructible<ParametrizedLine<float, 3>>::value,
+              "ParametrizedLine not trivially_default_constructible");
 // all fixed-size, fixed-dimension plain object types are trivially move constructible
 static_assert(std::is_trivially_move_constructible<Matrix4f>::value, "Matrix4f not trivially_move_constructible");
 static_assert(std::is_trivially_move_constructible<Array4f>::value, "Array4f not trivially_move_constructible");

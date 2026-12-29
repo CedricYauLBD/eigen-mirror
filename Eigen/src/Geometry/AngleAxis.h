@@ -69,7 +69,7 @@ class AngleAxis : public RotationBase<AngleAxis<Scalar_>, 3> {
 
  public:
   /** Default constructor without initialization. */
-  EIGEN_DEVICE_FUNC AngleAxis() {}
+  EIGEN_DEVICE_FUNC AngleAxis() = default;
   /** Constructs and initialize the angle-axis rotation from an \a angle in radian
    * and an \a axis which \b must \b be \b normalized.
    *

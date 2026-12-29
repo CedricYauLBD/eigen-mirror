@@ -43,7 +43,7 @@ class ParametrizedLine {
   using VectorType = Matrix<Scalar, AmbientDimAtCompileTime, 1, Options>;
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC inline ParametrizedLine() {}
+  EIGEN_DEVICE_FUNC ParametrizedLine() = default;
 
   template <int OtherOptions>
   EIGEN_DEVICE_FUNC ParametrizedLine(const ParametrizedLine<Scalar, AmbientDimAtCompileTime, OtherOptions>& other)
@@ -67,14 +67,6 @@ class ParametrizedLine {
   EIGEN_DEVICE_FUNC static inline ParametrizedLine Through(const VectorType& p0, const VectorType& p1) {
     return ParametrizedLine(p0, (p1 - p0).normalized());
   }
-
-  // User-provided to keep the ABI of Eigen 5.0: a trivial destructor changes how functions take and return the line.
-  EIGEN_DEVICE_FUNC ~ParametrizedLine() {}
-  // Explicit because the destructor suppresses the implicit moves, and copying a dynamic dimension allocates.
-  EIGEN_DEVICE_FUNC ParametrizedLine(const ParametrizedLine&) = default;
-  EIGEN_DEVICE_FUNC ParametrizedLine(ParametrizedLine&&) = default;
-  EIGEN_DEVICE_FUNC ParametrizedLine& operator=(const ParametrizedLine&) = default;
-  EIGEN_DEVICE_FUNC ParametrizedLine& operator=(ParametrizedLine&&) = default;
 
   /** \returns the dimension in which the line holds */
   EIGEN_DEVICE_FUNC inline Index dim() const { return m_direction.size(); }

@@ -180,7 +180,7 @@ class Transpositions
   using StorageIndex = typename IndicesType::Scalar;
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW_IF(bool(IndicesType::NeedsToAlign))
 
-  inline Transpositions() {}
+  Transpositions() = default;
 
   /** Copy constructor. */
   template <typename OtherDerived>
