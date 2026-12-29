@@ -431,7 +431,7 @@ struct triangular_product_impl<Mode, LhsIsTriangular, Lhs, false, Rhs, false> {
 
   template <typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
   static void run_packed(Dest& dst, const Lhs& a_lhs, const Rhs& a_rhs, const typename Dest::Scalar& alpha) {
-    run_on_plain_copy(dst, [&](auto& plain) { run_packed(plain, a_lhs, a_rhs, alpha); });
+    run_on_plain_product<add_assign_op>(dst, [&](auto& plain) { run_packed(plain, a_lhs, a_rhs, alpha); });
   }
 
   template <typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>

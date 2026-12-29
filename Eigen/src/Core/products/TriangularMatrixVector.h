@@ -359,16 +359,14 @@ struct trmv_selector<Mode, ColMajor> {
 template <int Mode>
 struct trmv_selector<Mode, RowMajor> {
   // The kernel steps through dest.data() with dest.innerStride(), which address the coefficients only of a destination
-  // with direct access. The RealView of a strided complex vector reports both without it, so evaluate into a plain
-  // object there.
+  // with direct access. The RealView of a strided complex vector reports both without it, so run on a plain object
+  // there.
   template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<!has_direct_access<Dest>::value, bool> = true>
   static void run(const Lhs& lhs, const Rhs& rhs, Dest& dest, const typename Dest::Scalar& alpha) {
     // Settle a zero factor before the temporary is allocated.
     if (is_identically_zero(alpha)) return;
     if (triangular_product_zero_scale<Mode, true>(dest, lhs, rhs, alpha)) return;
-    typename Dest::PlainObject actualDest(dest);
-    run(lhs, rhs, actualDest, alpha);
-    dest = actualDest;
+    run_on_plain_product<add_assign_op>(dest, [&](auto& plain) { run(lhs, rhs, plain, alpha); });
   }
 
   template <typename Lhs, typename Rhs, typename Dest, std::enable_if_t<has_direct_access<Dest>::value, bool> = true>

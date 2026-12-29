@@ -254,7 +254,9 @@ struct selfadjoint_product_selector<MatrixType, OtherType, UpLo, false> {
  private:
   template <typename Dest, std::enable_if_t<!internal::has_direct_access<Dest>::value, bool> = true>
   static void run_packed(Dest& mat, const OtherType& other, const typename Dest::Scalar& alpha) {
-    internal::run_on_plain_triangle_copy<UpLo>(mat, [&](auto& plain) { run_packed(plain, other, alpha); });
+    auto view = mat.template triangularView<UpLo>();
+    internal::run_on_plain_product<internal::add_assign_op>(view,
+                                                            [&](auto& plain) { run_packed(plain, other, alpha); });
   }
 
   template <typename Dest, std::enable_if_t<internal::has_direct_access<Dest>::value, bool> = true>
