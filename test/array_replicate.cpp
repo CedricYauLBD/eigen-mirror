@@ -408,6 +408,7 @@ void replicate_fixed_vector_expressions() {
 // A tile without direct access can be too large for a copy on the stack, while a tile with direct access needs none.
 template <typename Scalar>
 void replicate_large_fixed_vector() {
+#if EIGEN_STACK_ALLOCATION_LIMIT
   constexpr int Size = int(EIGEN_STACK_ALLOCATION_LIMIT / sizeof(Scalar)) + 1;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   using Tile = Map<const Matrix<Scalar, Size, 1>>;
@@ -418,6 +419,7 @@ void replicate_large_fixed_vector() {
   verify_replicated(copies, v);
   const Vec reversed = tile.reverse().replicate(2, 1);
   verify_replicated(reversed, v.reverse());
+#endif
 }
 
 // Assigns copies of a vector of fixed size to vectors of run-time and of fixed size.
