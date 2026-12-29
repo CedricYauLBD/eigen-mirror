@@ -12,7 +12,6 @@
 
 #include "main.h"
 #include <Eigen/LU>
-#include <Eigen/SparseCore>
 
 using Eigen::placeholders::all;
 using Eigen::placeholders::last;
@@ -1276,90 +1275,6 @@ void check_indexed_view_alignment() {
   }
 }
 
-// Writing through repeated indices is undefined, which an assertion reports.
-template <int>
-void check_repeated_destination_indices() {
-  const std::vector<int> repeated = {4, 0, 4}, distinct = {4, 0, 2}, outside = {0, 7, 1};
-  VectorXd y = VectorXd::Zero(5);
-  VectorXcd z = VectorXcd::Zero(5);
-  const VectorXd b = VectorXd::LinSpaced(3, 1, 3), x = VectorXd::Ones(3);
-  const MatrixXd A = MatrixXd::Ones(3, 3);
-  MatrixXd Y = MatrixXd::Zero(5, 5);
-  SparseMatrix<double> S = A.sparseView();
-  SparseMatrix<double, RowMajor> R = S;
-  VERIFY_RAISES_ASSERT(y(repeated) = b);
-  VERIFY_RAISES_ASSERT(y(repeated) += b);
-  VERIFY_RAISES_ASSERT(y(repeated) *= 2);
-  VERIFY_RAISES_ASSERT(y(repeated).array() += 1);
-  VERIFY_RAISES_ASSERT(y(repeated).transpose() -= b.transpose());
-  VERIFY_RAISES_ASSERT(y(repeated).noalias() = A * x);
-  VERIFY_RAISES_ASSERT(y(repeated).noalias() += A * x);
-  VERIFY_RAISES_ASSERT(y(repeated).noalias() += R * x);
-  VERIFY_RAISES_ASSERT(y(repeated).transpose().noalias() += x.transpose() * S);
-  VERIFY_RAISES_ASSERT(y(repeated).swap(y(distinct)));
-  VERIFY_RAISES_ASSERT(y(distinct).swap(y(repeated)));
-  VERIFY_RAISES_ASSERT(y(repeated).setZero());
-  VERIFY_RAISES_ASSERT(y(repeated).setConstant(1));
-  VERIFY_RAISES_ASSERT(y(repeated).head(3) += b);
-  VERIFY_RAISES_ASSERT(y(repeated).reverse() += b);
-  VERIFY_RAISES_ASSERT(y(repeated)(Eigen::placeholders::all) += b);
-  VERIFY_RAISES_ASSERT(y(distinct)(std::vector<int>(3, 1)) += b);
-  VERIFY_RAISES_ASSERT(z(repeated).real() += b);
-  VERIFY_RAISES_ASSERT(z(repeated).imag() += b);
-  VERIFY_RAISES_ASSERT(Y(repeated, distinct).col(1) += b);
-  VERIFY_RAISES_ASSERT(Y(distinct, repeated).transpose().topRows(3) += A);
-  VERIFY_RAISES_ASSERT(Y(repeated, distinct) += A);
-  VERIFY_RAISES_ASSERT(Y(distinct, repeated) += A);
-  VERIFY_RAISES_ASSERT(Y(repeated, distinct).noalias() += A * A);
-  VERIFY_RAISES_ASSERT(Y(repeated, distinct).noalias() += x * b.transpose());
-  VERIFY_RAISES_ASSERT(Y(repeated, seqN(0, 1)).noalias() += A * MatrixXd(x));
-  VERIFY_RAISES_ASSERT(Y(repeated, distinct) = S);
-  VERIFY_RAISES_ASSERT(Y(repeated, repeated).triangularView<Lower>() = A);
-  VERIFY_RAISES_ASSERT(Y(repeated, repeated).triangularView<Lower>() += A * A);
-
-  // Distinct indices in any order, an empty destination, and indices that repeat only in an expression that is read.
-  y.setZero();
-  y(distinct) += b;
-  VERIFY_IS_CWISE_EQUAL(y, (VectorXd(5) << 2, 0, 3, 0, 1).finished());
-  Y(repeated, std::vector<int>()) += MatrixXd(3, 0);
-  VERIFY_IS_CWISE_EQUAL(VectorXd(y(repeated)), (VectorXd(3) << 1, 2, 1).finished());
-
-  // Views that leave out the repeated index, and an index out of range, which the evaluator reports.
-  y.setZero();
-  y(repeated).head(2) += b.head(2);
-  y(repeated)(seqN(1, 2)) += b.head(2);
-  y(repeated).reverse().tail(2) += b.head(2);
-  y(repeated)(std::vector<int>{2, 1}).setConstant(y(0));
-  VERIFY_IS_CWISE_EQUAL(y, (VectorXd(5) << 4, 0, 0, 0, 4).finished());
-  Y.setZero();
-  Y(repeated, distinct).row(2) += b.transpose();
-  Y(repeated, distinct).bottomRows(2).col(1) += b.head(2);
-  VERIFY_IS_CWISE_EQUAL(VectorXd(Y.row(4)), (VectorXd(5) << 4, 0, 3, 0, 1).finished());
-  VERIFY_RAISES_ASSERT(y(distinct)(outside) = b);
-  VERIFY_RAISES_ASSERT(y(outside) = b);
-
-  // Each way to compare the indices: few, or few in a large range, pairwise; others in a bitmap.
-  const auto distinct_indices = [](const auto& idx, Index n) {
-    return internal::has_distinct_indices(n, [&](Index i) { return Index(idx[internal::index_position(idx, i)]); });
-  };
-  for (Index size : {2000, 100000, 10000000}) {
-    for (Index n : {3, 100, 2000}) {
-      std::vector<Index> idx(static_cast<std::size_t>(n));
-      for (Index i = 0; i < n; ++i) idx[std::size_t(i)] = i % 2 == 0 ? i / 2 : size - 1 - i / 2;
-      VERIFY(distinct_indices(idx, n));
-      const Index last = idx.back();
-      idx.back() = idx[1];
-      VERIFY(!distinct_indices(idx, n));
-      idx.back() = last;
-      std::swap(idx[0], idx[1]);
-      idx.back() = idx[1];
-      VERIFY(!distinct_indices(idx, n));
-    }
-  }
-  VERIFY(distinct_indices(seqN(9, 4, -2), 4));
-  VERIFY(!distinct_indices(seqN(3, 4, 0), 4));
-}
-
 EIGEN_DECLARE_TEST(indexed_view) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_indexed_view<0>());
@@ -1378,7 +1293,6 @@ EIGEN_DECLARE_TEST(indexed_view) {
   CALL_SUBTEST_1(check_lastN_index_arithmetic<0>());
   CALL_SUBTEST_1(check_indexed_view_alignment<float>());
   CALL_SUBTEST_1(check_indexed_view_alignment<double>());
-  CALL_SUBTEST_1(check_repeated_destination_indices<0>());
 
   // static checks of some internals:
   STATIC_CHECK((internal::is_valid_index_type<int>::value));

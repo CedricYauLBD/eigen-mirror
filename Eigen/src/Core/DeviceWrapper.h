@@ -78,7 +78,6 @@ struct AssignmentWithDevice<DstXprType, SrcXprType, Functor, Device, Dense2Dense
 #ifndef EIGEN_NO_DEBUG
     internal::check_for_aliasing(dst, src);
 #endif
-    check_for_repeated_indices(dst);
 
     call_dense_assignment_loop(dst, src, func, device);
   }

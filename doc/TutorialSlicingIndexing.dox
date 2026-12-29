@@ -223,7 +223,7 @@ When passing an object with a compile-time size such as `Array4i`, `std::array<i
 
 An index can repeat in an expression that is only read: `A(all, {0, 0, 1})` contains the first column of `A` twice.
 The indices of an expression that is written to must be distinct. Otherwise, the result is undefined, for `=` as well as for `+=` and the other compound assignments.
-Most assignments check this with an assertion, unless assertions are disabled.
+Eigen does not check this.
 To add several values to the same coefficient, write a loop:
 \code
 for (Index i = 0; i < b.size(); ++i) y(idx[i]) += b(i);  // not y(idx) += b

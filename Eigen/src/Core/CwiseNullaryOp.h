@@ -340,7 +340,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void DenseBase<Derived>::fill(const Scalar
  */
 template <typename Derived>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Derived& DenseBase<Derived>::setConstant(const Scalar& val) {
-  internal::check_for_repeated_indices(derived());
   internal::eigen_fill_impl<Derived>::run(derived(), val);
   return derived();
 }
@@ -529,7 +528,6 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const typename DenseBase<Derived>::ZeroRet
  */
 template <typename Derived>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Derived& DenseBase<Derived>::setZero() {
-  internal::check_for_repeated_indices(derived());
   internal::eigen_zero_impl<Derived>::run(derived());
   return derived();
 }
