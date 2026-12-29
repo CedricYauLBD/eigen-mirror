@@ -1899,20 +1899,20 @@ EIGEN_ALWAYS_INLINE std::complex<long double> pmul(const std::complex<long doubl
 template <typename RealScalar>
 struct complex_pmadd_impl {
   using Scalar = std::complex<RealScalar>;
-  static EIGEN_ALWAYS_INLINE Scalar pmadd(const Scalar& a, const Scalar& b, const Scalar& c) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar pmadd(const Scalar& a, const Scalar& b, const Scalar& c) {
     EIGEN_IF_CONSTEXPR (scalar_madd_uses_fma<RealScalar>::value) {
       return Scalar(numext::fma(a.real(), b.real(), numext::fma(RealScalar(-a.imag()), b.imag(), c.real())),
                     numext::fma(a.real(), b.imag(), numext::fma(a.imag(), b.real(), c.imag())));
     }
     return pmul(a, b) + c;
   }
-  static EIGEN_ALWAYS_INLINE Scalar pmsub(const Scalar& a, const Scalar& b, const Scalar& c) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar pmsub(const Scalar& a, const Scalar& b, const Scalar& c) {
     return pmadd(a, b, Scalar(-c));
   }
-  static EIGEN_ALWAYS_INLINE Scalar pnmadd(const Scalar& a, const Scalar& b, const Scalar& c) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar pnmadd(const Scalar& a, const Scalar& b, const Scalar& c) {
     return pmadd(Scalar(-a), b, c);
   }
-  static EIGEN_ALWAYS_INLINE Scalar pnmsub(const Scalar& a, const Scalar& b, const Scalar& c) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar pnmsub(const Scalar& a, const Scalar& b, const Scalar& c) {
     return pmadd(Scalar(-a), b, Scalar(-c));
   }
 };
