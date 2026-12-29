@@ -61,7 +61,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void symv_diagonal_block(const Scalar* con
   conj_helper<Scalar, Scalar, ConjA, false> cj0;
   conj_helper<Scalar, Scalar, ConjAt, ConjRhs> cj1;
   conj_helper<typename NumTraits<Scalar>::Real, Scalar, false, false> cjd;
-  for (int k = 0; k < 4; ++k) y[k] = cjd.pmul(numext::real(A[k][j + k]), t[k]);
+  y[0] = cjd.pmul(numext::real(A[0][j]), t[0]);
+  y[1] = cjd.pmul(numext::real(A[1][j + 1]), t[1]);
+  y[2] = cjd.pmul(numext::real(A[2][j + 2]), t[2]);
+  y[3] = cjd.pmul(numext::real(A[3][j + 3]), t[3]);
   auto addPair = [&](int k, int l) EIGEN_LAMBDA_ALWAYS_INLINE {
     int row = IsUpper ? k : l, col = IsUpper ? l : k;
     y[row] = cj0.pmadd(A[col][j + row], t[col], y[row]);
@@ -92,7 +95,8 @@ struct symv_kernel {
     conj_helper<Packet, Packet, ConjA, false> pcj0;
     conj_helper<Packet, Packet, ConjAt, ConjRhs> pcj1;
     conj_if<ConjRhs> cjx;
-    constexpr int LineSize = plain_enum_max(PacketSize, 64 / sizeof(Scalar));
+    // The packets in a cache line, but at most 4.
+    constexpr int LinePackets = plain_enum_min(4, plain_enum_max(1, 64 / int(sizeof(Scalar) * PacketSize)));
 
     Index blocksEnd = numext::round_down(colEnd, 4);
     for (Index j = colBegin; j < blocksEnd; j += 4) {
@@ -137,9 +141,16 @@ struct symv_kernel {
         i += PacketSize;
       };
       EIGEN_IF_CONSTEXPR (Prefetch) {
-        while (i + LineSize <= end) {
-          for (int k = 0; k < 4; ++k) prefetch(A[k] + i + 4 * lhsStride);
-          for (int k = 0; k < LineSize; k += PacketSize) packetRows();
+        // The prefetches and packets are written out, as GCC does not unroll short loops at -O2.
+        while (i + LinePackets * PacketSize <= end) {
+          prefetch(A[0] + i + 4 * lhsStride);
+          prefetch(A[1] + i + 4 * lhsStride);
+          prefetch(A[2] + i + 4 * lhsStride);
+          prefetch(A[3] + i + 4 * lhsStride);
+          packetRows();
+          EIGEN_IF_CONSTEXPR (LinePackets > 1) packetRows();
+          EIGEN_IF_CONSTEXPR (LinePackets > 2) packetRows();
+          EIGEN_IF_CONSTEXPR (LinePackets > 3) packetRows();
         }
       }
       while (i + PacketSize <= end) packetRows();
