@@ -200,13 +200,39 @@ struct block_vector_start {
   }
 };
 
+/** \internal The start passed to the holder of a block's start. Along an extent the block spans whole the start is a
+ * compile-time 0, which the holder would check with eigen_plain_assert; passing 0 leaves a wrong start to the bounds
+ * check of Block, which uses eigen_assert. */
+template <typename XprType, int BlockRows, int BlockCols>
+struct block_held_start {
+  static constexpr bool FullRows = block_start_at_compile_time(XprType::RowsAtCompileTime, BlockRows) == 0;
+  static constexpr bool FullCols = block_start_at_compile_time(XprType::ColsAtCompileTime, BlockCols) == 0;
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index row(Index startRow) { return FullRows ? 0 : startRow; }
+  EIGEN_DEVICE_FUNC static constexpr EIGEN_ALWAYS_INLINE Index col(Index startCol) { return FullCols ? 0 : startCol; }
+};
+
+/** \internal The start row and column, and the rows and columns, of a block without direct access. */
+template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
+using block_region = block_start_array<typename dense_xpr_base<Block<XprType, BlockRows, BlockCols, InnerPanel>>::type,
+                                       typename XprType::StorageIndex, XprType, BlockRows, BlockCols,
+                                       traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::RowsAtCompileTime,
+                                       traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::ColsAtCompileTime>;
+
+/** \internal The start row and column, and the outer stride, of a block with direct access. */
+template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
+using block_start_and_stride =
+    block_start_array<MapBase<Block<XprType, BlockRows, BlockCols, InnerPanel>>, Index, XprType, BlockRows, BlockCols,
+                      traits<Block<XprType, BlockRows, BlockCols, InnerPanel>>::OuterStrideAtCompileTime>;
+
 /** \internal Internal implementation of dense Blocks in the general case. Coefficient and packet access go through
  * DenseCoeffsBase and evaluator<Block>. */
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel, bool HasDirectAccess>
-class BlockImpl_dense : public internal::dense_xpr_base<Block<XprType, BlockRows, BlockCols, InnerPanel>>::type {
+class BlockImpl_dense : public block_region<XprType, BlockRows, BlockCols, InnerPanel> {
   using BlockType = Block<XprType, BlockRows, BlockCols, InnerPanel>;
   using XprTypeNested = typename internal::ref_selector<XprType>::non_const_type;
   using VectorStart = block_vector_start<XprType, BlockRows, BlockCols>;
+  using HeldStart = block_held_start<XprType, BlockRows, BlockCols>;
+  using Region = block_region<XprType, BlockRows, BlockCols, InnerPanel>;
 
  public:
   using Base = typename internal::dense_xpr_base<BlockType>::type;
@@ -216,25 +242,24 @@ class BlockImpl_dense : public internal::dense_xpr_base<Block<XprType, BlockRows
   /** Column or Row constructor
    */
   EIGEN_DEVICE_FUNC constexpr BlockImpl_dense(XprType& xpr, Index i)
-      : m_xpr(xpr),
-        m_startRow(VectorStart::row(i)),
-        m_startCol(VectorStart::col(i)),
-        m_blockRows(BlockRows == Dynamic ? xpr.rows() : Index(BlockRows)),
-        m_blockCols(BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)) {}
+      : Region(HeldStart::row(VectorStart::row(i)), HeldStart::col(VectorStart::col(i)),
+               BlockRows == Dynamic ? xpr.rows() : Index(BlockRows),
+               BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)),
+        m_xpr(xpr) {}
 
   /** Fixed-size constructor
    */
   EIGEN_DEVICE_FUNC constexpr BlockImpl_dense(XprType& xpr, Index startRow, Index startCol)
-      : m_xpr(xpr), m_startRow(startRow), m_startCol(startCol), m_blockRows(BlockRows), m_blockCols(BlockCols) {}
+      : Region(HeldStart::row(startRow), HeldStart::col(startCol), BlockRows, BlockCols), m_xpr(xpr) {}
 
   /** Dynamic-size constructor
    */
   EIGEN_DEVICE_FUNC constexpr BlockImpl_dense(XprType& xpr, Index startRow, Index startCol, Index blockRows,
                                               Index blockCols)
-      : m_xpr(xpr), m_startRow(startRow), m_startCol(startCol), m_blockRows(blockRows), m_blockCols(blockCols) {}
+      : Region(HeldStart::row(startRow), HeldStart::col(startCol), blockRows, blockCols), m_xpr(xpr) {}
 
-  EIGEN_DEVICE_FUNC constexpr Index rows() const { return m_blockRows.value(); }
-  EIGEN_DEVICE_FUNC constexpr Index cols() const { return m_blockCols.value(); }
+  EIGEN_DEVICE_FUNC constexpr Index rows() const { return Region::template heldValue<2>(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const { return Region::template heldValue<3>(); }
 
 #ifdef EIGEN_PARSED_BY_DOXYGEN
   /** \sa MapBase::data() */
@@ -249,27 +274,23 @@ class BlockImpl_dense : public internal::dense_xpr_base<Block<XprType, BlockRows
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE XprType& nestedExpression() { return m_xpr; }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept { return m_startRow.value(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept { return Region::template heldValue<0>(); }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept { return m_startCol.value(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept { return Region::template heldValue<1>(); }
 
  protected:
   XprTypeNested m_xpr;
-  const internal::variable_if_dynamic<StorageIndex, (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic>
-      m_startRow;
-  const internal::variable_if_dynamic<StorageIndex, (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic>
-      m_startCol;
-  const internal::variable_if_dynamic<StorageIndex, RowsAtCompileTime> m_blockRows;
-  const internal::variable_if_dynamic<StorageIndex, ColsAtCompileTime> m_blockCols;
 };
 
 /** \internal Internal implementation of dense Blocks in the direct access case.*/
 template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
 class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
-    : public MapBase<Block<XprType, BlockRows, BlockCols, InnerPanel>> {
+    : public block_start_and_stride<XprType, BlockRows, BlockCols, InnerPanel> {
   using BlockType = Block<XprType, BlockRows, BlockCols, InnerPanel>;
   using XprTypeNested = typename internal::ref_selector<XprType>::non_const_type;
   using VectorStart = block_vector_start<XprType, BlockRows, BlockCols>;
+  using HeldStart = block_held_start<XprType, BlockRows, BlockCols>;
+  using StartAndStride = block_start_and_stride<XprType, BlockRows, BlockCols, InnerPanel>;
 
   /** \internal An empty block gets a null pointer: its start can lie past the end of xpr's storage. So does a block of
    * a null xpr, since offsetting nullptr is undefined behavior. */
@@ -284,10 +305,8 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
 #endif
       return data;
     }
-    constexpr bool fullRows = BlockRows != Dynamic && BlockRows == XprType::RowsAtCompileTime;
-    constexpr bool fullCols = BlockCols != Dynamic && BlockCols == XprType::ColsAtCompileTime;
-    EIGEN_IF_CONSTEXPR (!fullRows) data += startRow * xpr.rowStride();
-    EIGEN_IF_CONSTEXPR (!fullCols) data += startCol * xpr.colStride();
+    EIGEN_IF_CONSTEXPR (!HeldStart::FullRows) data += startRow * xpr.rowStride();
+    EIGEN_IF_CONSTEXPR (!HeldStart::FullCols) data += startCol * xpr.colStride();
     return data;
   }
 
@@ -299,34 +318,28 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
   /** Column or Row constructor
    */
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE BlockImpl_dense(XprType& xpr, Index i)
-      : Base(block_data(xpr, VectorStart::row(i), VectorStart::col(i),
-                        BlockRows == Dynamic ? xpr.rows() : Index(BlockRows),
-                        BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)),
-             BlockRows == Dynamic ? xpr.rows() : Index(BlockRows),
-             BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)),
-        m_xpr(xpr),
-        m_startRow(VectorStart::row(i)),
-        m_startCol(VectorStart::col(i)),
-        m_outerStride(outer_stride(xpr)) {}
+      : StartAndStride(HeldStart::row(VectorStart::row(i)), HeldStart::col(VectorStart::col(i)), outer_stride(xpr),
+                       block_data(xpr, VectorStart::row(i), VectorStart::col(i),
+                                  BlockRows == Dynamic ? xpr.rows() : Index(BlockRows),
+                                  BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)),
+                       BlockRows == Dynamic ? xpr.rows() : Index(BlockRows),
+                       BlockCols == Dynamic ? xpr.cols() : Index(BlockCols)),
+        m_xpr(xpr) {}
 
   /** Fixed-size constructor
    */
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE BlockImpl_dense(XprType& xpr, Index startRow, Index startCol)
-      : Base(block_data(xpr, startRow, startCol, BlockRows, BlockCols)),
-        m_xpr(xpr),
-        m_startRow(startRow),
-        m_startCol(startCol),
-        m_outerStride(outer_stride(xpr)) {}
+      : StartAndStride(HeldStart::row(startRow), HeldStart::col(startCol), outer_stride(xpr),
+                       block_data(xpr, startRow, startCol, BlockRows, BlockCols)),
+        m_xpr(xpr) {}
 
   /** Dynamic-size constructor
    */
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE BlockImpl_dense(XprType& xpr, Index startRow, Index startCol, Index blockRows,
                                                         Index blockCols)
-      : Base(block_data(xpr, startRow, startCol, blockRows, blockCols), blockRows, blockCols),
-        m_xpr(xpr),
-        m_startRow(startRow),
-        m_startCol(startCol),
-        m_outerStride(outer_stride(xpr)) {}
+      : StartAndStride(HeldStart::row(startRow), HeldStart::col(startCol), outer_stride(xpr),
+                       block_data(xpr, startRow, startCol, blockRows, blockCols), blockRows, blockCols),
+        m_xpr(xpr) {}
 
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const internal::remove_all_t<XprTypeNested>& nestedExpression() const noexcept {
     return m_xpr;
@@ -341,11 +354,15 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
   }
 
   /** \sa MapBase::outerStride() */
-  EIGEN_DEVICE_FUNC constexpr Index outerStride() const noexcept { return m_outerStride; }
+  EIGEN_DEVICE_FUNC constexpr Index outerStride() const noexcept { return StartAndStride::template heldValue<2>(); }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept { return m_startRow.value(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startRow() const noexcept {
+    return StorageIndex(StartAndStride::template heldValue<0>());
+  }
 
-  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept { return m_startCol.value(); }
+  EIGEN_DEVICE_FUNC constexpr StorageIndex startCol() const noexcept {
+    return StorageIndex(StartAndStride::template heldValue<1>());
+  }
 
  protected:
   EIGEN_DEVICE_FUNC static constexpr Index outer_stride(const XprType& xpr) {
@@ -354,11 +371,6 @@ class BlockImpl_dense<XprType, BlockRows, BlockCols, InnerPanel, true>
   }
 
   XprTypeNested m_xpr;
-  const internal::variable_if_dynamic<StorageIndex, (XprType::RowsAtCompileTime == 1 && BlockRows == 1) ? 0 : Dynamic>
-      m_startRow;
-  const internal::variable_if_dynamic<StorageIndex, (XprType::ColsAtCompileTime == 1 && BlockCols == 1) ? 0 : Dynamic>
-      m_startCol;
-  Index m_outerStride;
 };
 
 }  // end namespace internal

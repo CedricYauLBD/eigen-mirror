@@ -94,23 +94,28 @@ struct traits<Map<PlainObjectType, MapOptions, StrideType> > : public traits<Pla
  * \sa PlainObjectBase::Map(), \ref TopicStorageOrders
  */
 template <typename PlainObjectType, int MapOptions, typename StrideType>
-class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
+class Map : public internal::variable_if_dynamic_array<MapBase<Map<PlainObjectType, MapOptions, StrideType>>, Index,
+                                                       StrideType::OuterStrideAtCompileTime,
+                                                       StrideType::InnerStrideAtCompileTime> {
+  using HeldStrides = internal::variable_if_dynamic_array<MapBase<Map>, Index, StrideType::OuterStrideAtCompileTime,
+                                                          StrideType::InnerStrideAtCompileTime>;
+
  public:
   using Base = MapBase<Map>;
   EIGEN_DENSE_PUBLIC_INTERFACE(Map)
 
   using PointerType = typename Base::PointerType;
   using PointerArgType = PointerType;
-  EIGEN_DEVICE_FUNC constexpr inline PointerType cast_to_pointer_type(PointerArgType ptr) const { return ptr; }
+  EIGEN_DEVICE_FUNC static constexpr inline PointerType cast_to_pointer_type(PointerArgType ptr) { return ptr; }
 
   EIGEN_DEVICE_FUNC constexpr Index innerStride() const {
-    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return m_stride.inner();
+    EIGEN_IF_CONSTEXPR (StrideType::InnerStrideAtCompileTime == Dynamic) return HeldStrides::template heldValue<1>();
     return StrideType::InnerStrideAtCompileTime == 0 ? 1 : Index(StrideType::InnerStrideAtCompileTime);
   }
 
   EIGEN_DEVICE_FUNC constexpr Index outerStride() const {
     EIGEN_IF_CONSTEXPR (Base::OuterStrideAtCompileTime != Dynamic) return Base::OuterStrideAtCompileTime;
-    return StrideType::OuterStrideAtCompileTime != 0 ? m_stride.outer()
+    return StrideType::OuterStrideAtCompileTime != 0 ? HeldStrides::template heldValue<0>()
            : IsVectorAtCompileTime                   ? (this->size() * innerStride())
            : int(Flags) & RowMajorBit                ? (this->cols() * innerStride())
                                                      : (this->rows() * innerStride());
@@ -122,7 +127,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr explicit inline Map(PointerArgType dataPtr, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr)), m_stride(stride) {
+      : HeldStrides(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr)) {
     checkStrideExtent();
   }
 
@@ -133,7 +138,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
    * \param stride optional Stride object, passing the strides.
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index size, const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), size), m_stride(stride) {
+      : HeldStrides(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr), size) {
     checkStrideExtent();
   }
 
@@ -146,7 +151,7 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
    */
   EIGEN_DEVICE_FUNC constexpr inline Map(PointerArgType dataPtr, Index rows, Index cols,
                                          const StrideType& stride = StrideType())
-      : Base(cast_to_pointer_type(dataPtr), rows, cols), m_stride(stride) {
+      : HeldStrides(stride.outer(), stride.inner(), cast_to_pointer_type(dataPtr), rows, cols) {
     checkStrideExtent();
   }
 
@@ -168,8 +173,6 @@ class Map : public MapBase<Map<PlainObjectType, MapOptions, StrideType> > {
       internal::check_strided_extent(innerCount, outerCount, inner, outer);
     }
   }
-
-  StrideType m_stride;
 };
 
 }  // end namespace Eigen

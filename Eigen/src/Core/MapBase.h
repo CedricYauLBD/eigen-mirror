@@ -39,7 +39,14 @@ namespace Eigen {
  * \sa class Map, class Block
  */
 template <typename Derived>
-class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Derived>::type {
+class MapBase<Derived, ReadOnlyAccessors>
+    : public internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
+                                                 internal::traits<Derived>::RowsAtCompileTime,
+                                                 internal::traits<Derived>::ColsAtCompileTime> {
+  using HeldSizes = internal::variable_if_dynamic_array<typename internal::dense_xpr_base<Derived>::type, Index,
+                                                        internal::traits<Derived>::RowsAtCompileTime,
+                                                        internal::traits<Derived>::ColsAtCompileTime>;
+
  public:
   using Base = typename internal::dense_xpr_base<Derived>::type;
   enum {
@@ -84,9 +91,9 @@ class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Deri
   using CoeffReturnType = typename Base::CoeffReturnType;
 
   /** \copydoc DenseBase::rows() */
-  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return m_rows.value(); }
+  EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return HeldSizes::template heldValue<0>(); }
   /** \copydoc DenseBase::cols() */
-  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return m_cols.value(); }
+  EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return HeldSizes::template heldValue<1>(); }
 
   /** Returns a pointer to the first coefficient of the matrix or vector.
    *
@@ -133,16 +140,16 @@ class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Deri
 
   /** \internal Constructor for fixed size matrices or vectors */
   EIGEN_DEVICE_FUNC constexpr explicit inline MapBase(PointerType dataPtr)
-      : m_data(dataPtr), m_rows(RowsAtCompileTime), m_cols(ColsAtCompileTime) {
+      : HeldSizes(RowsAtCompileTime, ColsAtCompileTime), m_data(dataPtr) {
     EIGEN_STATIC_ASSERT_FIXED_SIZE(Derived)
     checkSanity<Derived>();
   }
 
   /** \internal Constructor for dynamically sized vectors */
   EIGEN_DEVICE_FUNC constexpr inline MapBase(PointerType dataPtr, Index vecSize)
-      : m_data(dataPtr),
-        m_rows(RowsAtCompileTime == Dynamic ? vecSize : Index(RowsAtCompileTime)),
-        m_cols(ColsAtCompileTime == Dynamic ? vecSize : Index(ColsAtCompileTime)) {
+      : HeldSizes(RowsAtCompileTime == Dynamic ? vecSize : Index(RowsAtCompileTime),
+                  ColsAtCompileTime == Dynamic ? vecSize : Index(ColsAtCompileTime)),
+        m_data(dataPtr) {
     EIGEN_STATIC_ASSERT_VECTOR_ONLY(Derived)
     eigen_assert(vecSize >= 0);
     eigen_assert(dataPtr == 0 || SizeAtCompileTime == Dynamic || SizeAtCompileTime == vecSize);
@@ -153,7 +160,7 @@ class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Deri
 
   /** \internal Constructor for dynamically sized matrices */
   EIGEN_DEVICE_FUNC constexpr inline MapBase(PointerType dataPtr, Index rows, Index cols)
-      : m_data(dataPtr), m_rows(rows), m_cols(cols) {
+      : HeldSizes(rows, cols), m_data(dataPtr) {
     eigen_assert((dataPtr == 0) || (rows >= 0 && (RowsAtCompileTime == Dynamic || RowsAtCompileTime == rows) &&
                                     cols >= 0 && (ColsAtCompileTime == Dynamic || ColsAtCompileTime == cols)));
     // As in PlainObjectBase::resize(): kernels size fixed buffers from the compile-time bounds of the type.
@@ -169,6 +176,8 @@ class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Deri
  protected:
   EIGEN_DEFAULT_COPY_CONSTRUCTOR(MapBase)
   EIGEN_DEFAULT_EMPTY_CONSTRUCTOR_AND_DESTRUCTOR(MapBase)
+  // A map is not rebound by assignment.
+  MapBase& operator=(const MapBase&) = delete;
 
   template <typename T, std::enable_if_t<(internal::traits<T>::Alignment > 0), int> = 0>
   EIGEN_DEVICE_FUNC void checkSanity() const {
@@ -199,8 +208,6 @@ class MapBase<Derived, ReadOnlyAccessors> : public internal::dense_xpr_base<Deri
   }
 
   PointerType m_data;
-  const internal::variable_if_dynamic<Index, RowsAtCompileTime> m_rows;
-  const internal::variable_if_dynamic<Index, ColsAtCompileTime> m_cols;
 };
 
 /** \ingroup Core_Module

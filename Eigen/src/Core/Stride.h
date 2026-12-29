@@ -53,40 +53,38 @@ namespace Eigen {
  * \sa class InnerStride, class OuterStride, \ref TopicStorageOrders
  */
 template <int OuterStrideAtCompileTime_, int InnerStrideAtCompileTime_>
-class Stride {
+class Stride : private internal::variable_if_dynamic_array<
+                   internal::empty_holder_base<Stride<OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>>,
+                   Eigen::Index, OuterStrideAtCompileTime_, InnerStrideAtCompileTime_> {
+  using HeldStrides = internal::variable_if_dynamic_array<internal::empty_holder_base<Stride>, Eigen::Index,
+                                                          OuterStrideAtCompileTime_, InnerStrideAtCompileTime_>;
+
  public:
   using Index = Eigen::Index;  ///< \deprecated since Eigen 3.3
   enum { InnerStrideAtCompileTime = InnerStrideAtCompileTime_, OuterStrideAtCompileTime = OuterStrideAtCompileTime_ };
 
   /** Default constructor, for use when strides are fixed at compile time */
-  EIGEN_DEVICE_FUNC constexpr Stride() : m_outer(OuterStrideAtCompileTime), m_inner(InnerStrideAtCompileTime) {
+  EIGEN_DEVICE_FUNC constexpr Stride() : HeldStrides(OuterStrideAtCompileTime, InnerStrideAtCompileTime) {
     eigen_assert(InnerStrideAtCompileTime != Dynamic && OuterStrideAtCompileTime != Dynamic);
   }
 
   /** Constructor allowing to pass the strides at runtime */
-  EIGEN_DEVICE_FUNC constexpr Stride(Index outerStride, Index innerStride)
-      : m_outer(outerStride), m_inner(innerStride) {}
+  EIGEN_DEVICE_FUNC constexpr Stride(Index outerStride, Index innerStride) : HeldStrides(outerStride, innerStride) {}
 
   /** Copy constructor */
-  // User-provided to keep the ABI of Eigen 5.0: with a trivial one, functions take Stride, Map and non-const Ref
-  // arguments in registers or on the stack, and return the small ones in registers, instead of through a pointer.
-  EIGEN_DEVICE_FUNC constexpr Stride(const Stride& other) noexcept : m_outer(other.m_outer), m_inner(other.m_inner) {}
+  EIGEN_DEVICE_FUNC constexpr Stride(const Stride& other) = default;
 
   /** Copy assignment operator */
   EIGEN_DEVICE_FUNC constexpr Stride& operator=(const Stride& other) {
-    m_outer.setValue(other.outer());
-    m_inner.setValue(other.inner());
+    HeldStrides::template setHeldValue<0>(other.outer());
+    HeldStrides::template setHeldValue<1>(other.inner());
     return *this;
   }
 
   /** \returns the outer stride */
-  EIGEN_DEVICE_FUNC constexpr Index outer() const { return m_outer.value(); }
+  EIGEN_DEVICE_FUNC constexpr Index outer() const { return HeldStrides::template heldValue<0>(); }
   /** \returns the inner stride */
-  EIGEN_DEVICE_FUNC constexpr Index inner() const { return m_inner.value(); }
-
- protected:
-  internal::variable_if_dynamic<Index, OuterStrideAtCompileTime> m_outer;
-  internal::variable_if_dynamic<Index, InnerStrideAtCompileTime> m_inner;
+  EIGEN_DEVICE_FUNC constexpr Index inner() const { return HeldStrides::template heldValue<1>(); }
 };
 
 /** \brief Convenience specialization of Stride to specify only an inner stride
