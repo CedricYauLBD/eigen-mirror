@@ -148,6 +148,14 @@ submatrix, which general (indefinite, nonsymmetric) Toeplitz matrices often have
 up to $`p_{\max} - 1`$ consecutive ill-conditioned leading submatrices with a block step, and remains weakly stable
 when there are no longer runs.
 
+Weak stability is not enough for a small residual: the recursion alone can lose about half of the working precision on
+a well-conditioned $`T`$. Each solve therefore ends with iterative refinement in working precision [15], which
+repeats $`x \leftarrow x + T^{-1}(b - Tx)`$ with the same factorization until the normwise backward error
+$`\|b - Tx\|_2 / (\|T\|_F \|x\|_2 + \|b\|_2)`$ is at most $`\varepsilon`$, a step fails to halve it, or five
+steps are done. Each test of that error costs a product with $`T`$, and each refinement step another pass over the
+factorization. A solve typically takes one step, and none where the recursion is accurate by itself, as it is for a
+diagonally dominant $`T`$.
+
 | Member | Meaning |
 |---|---|
 | `setMaxBlockSize(p)` | $`p_{\max}`$, default 4; call before `compute()` |

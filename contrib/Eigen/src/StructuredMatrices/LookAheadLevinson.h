@@ -59,6 +59,15 @@ Matrix<Scalar, Dynamic, 1> structured_upshift(const Matrix<Scalar, Dynamic, 1>& 
  * a block step (up to \ref maxBlockSize) over it. As a by-product it produces an
  * estimate of the matrix condition number (\ref conditionEstimate).
  *
+ * The recursion alone can lose about half of the working precision on a
+ * well-conditioned \c T. Each solve therefore refines its result iteratively in
+ * working precision, until the normwise backward error
+ * \f$ \|b - Tx\|_2 / (\|T\|_F \|x\|_2 + \|b\|_2) \f$ is at most the machine
+ * epsilon, a step fails to halve it, or five steps are done. Each test of that
+ * error costs a product with \c T, and each refinement step another pass over
+ * the factorization. A solve typically takes one step, and none where the
+ * recursion is accurate by itself, as it is for a diagonally dominant \c T.
+ *
  * The class derives from \c SolverBase and follows the usual decomposition style;
  * transposed and adjoint systems reuse the factorization of \c T through the
  * persymmetry \f$ T^T = E T E \f$ (with \c E the exchange matrix), so all three
@@ -178,12 +187,44 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
   }
 
  private:
-  /** \internal \returns the solution of the forward system \c T*x = b by advancing
-   * x through the recorded steps of the factorization. */
-  template <typename Rhs>
-  DenseMatrix solveForward(const Rhs& b) const {
+  /** \internal \returns the solution of the forward system \c T*x = b: the
+   * recursion, then iterative refinement in working precision. */
+  DenseMatrix solveForward(const Ref<const DenseMatrix>& b) const {
+    if (!m_complete) return DenseMatrix::Constant(m_n, b.cols(), Scalar(NumTraits<RealScalar>::quiet_NaN()));
+    DenseMatrix x = applySteps(b);
+    // The recursion is only weakly stable: it leaves backward errors above 1e6 eps on well-conditioned T
+    // (issue #3446). Refine each column with the stopping rule of LAPACK's xGERFS, on the normwise backward error
+    //   w = ||b - T x|| / (||T||_F ||x|| + ||b||):
+    // stop once w <= eps, once a step fails to halve w, or after maxSteps steps.
+    const int maxSteps = 5;
+    ArrayX<RealScalar> wPrev = ArrayX<RealScalar>::Constant(x.cols(), NumTraits<RealScalar>::highest());
+    DenseMatrix residual;
+    for (int step = 0; step < maxSteps; ++step) {
+      residual = b;
+      subtractProduct(residual, x);
+      bool refine = false;
+      for (Index j = 0; j < x.cols(); ++j) {
+        const RealScalar scale = m_frobeniusNorm * x.col(j).norm() + b.col(j).norm();
+        const RealScalar w = scale > RealScalar(0) ? residual.col(j).norm() / scale : RealScalar(0);
+        if (w > NumTraits<RealScalar>::epsilon() && RealScalar(2) * w <= wPrev[j]) {
+          wPrev[j] = w;
+          refine = true;
+        } else {
+          // This column is settled: a zero residual gives it a zero correction, now and in later steps.
+          wPrev[j] = RealScalar(0);
+          residual.col(j).setZero();
+        }
+      }
+      if (!refine) break;
+      x += applySteps(residual);
+    }
+    return x;
+  }
+
+  /** \internal \returns the solution of \c T*x = b by advancing x through the
+   * recorded steps of the factorization. */
+  DenseMatrix applySteps(const Ref<const DenseMatrix>& b) const {
     const Index nrhs = b.cols();
-    if (!m_complete) return DenseMatrix::Constant(m_n, nrhs, Scalar(NumTraits<RealScalar>::quiet_NaN()));
     DenseMatrix x = m_luInit.solve(b.topRows(m_k0));
     DenseMatrix rhs, a, xn;
     for (const Step& s : m_steps) {
@@ -195,6 +236,19 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
       x = xn;
     }
     return x;
+  }
+
+  /** \internal Computes \c dst -= T * x, with the direct or the FFT product as
+   * \ref Toeplitz chooses between them. */
+  void subtractProduct(DenseMatrix& dst, const DenseMatrix& x) const {
+    if (m_symbol.size() > 0) {
+      internal::structured_fft_apply(dst, m_symbol, m_n, x, Scalar(-1));
+      return;
+    }
+    for (Index j = 0; j < m_n; ++j) {
+      dst.topRows(j).noalias() -= m_row.segment(1, j).reverse() * x.row(j);
+      dst.bottomRows(m_n - j).noalias() -= m_col.head(m_n - j) * x.row(j);
+    }
   }
 
   // Per accepted block step, the b-independent data needed to advance x in solve().
@@ -233,6 +287,8 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
   Index m_maxBlockSize;
   Index m_n;
   Index m_k0;
+  DenseVector m_col, m_row;                               // first column and first row of T
+  Matrix<std::complex<RealScalar>, Dynamic, 1> m_symbol;  // symbol of T, empty where its products are direct
   FullPivLU<DenseMatrix> m_luInit;  // LU of the leading T_{k0}
   std::vector<Step> m_steps;
   bool m_complete = false;  // the steps reach order n; else every solve is NaN
@@ -240,6 +296,7 @@ class LookAheadLevinson : public SolverBase<LookAheadLevinson<Scalar_>> {
   ComputationInfo m_info;
   RealScalar m_sMin;
   RealScalar m_normEst;
+  RealScalar m_frobeniusNorm;
 };
 
 template <typename Scalar_>
@@ -252,8 +309,14 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
                              YOU_MIXED_MATRICES_OF_DIFFERENT_SIZES,
                              internal::square_dimensions<Toeplitz<Scalar, Rows_, Cols_>>);
   const Index n = T.rows();
-  const DenseVector& c = T.column();  // (rho_0, sigma_1, ..., sigma_{n-1})
-  const DenseVector& r = T.row();     // (rho_0, rho_1,   ..., rho_{n-1})
+  m_col = T.column();
+  m_row = T.row();
+  if (n > internal::structured_direct_threshold())
+    m_symbol = T.symbol();
+  else
+    m_symbol.resize(0);
+  const DenseVector& c = m_col;  // (rho_0, sigma_1, ..., sigma_{n-1})
+  const DenseVector& r = m_row;  // (rho_0, rho_1,   ..., rho_{n-1})
   const Scalar rho0 = c[0];
 
   m_n = n;
@@ -261,6 +324,10 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
   m_complete = true;
   m_info = Success;
   m_normEst = c.cwiseAbs().sum() + r.cwiseAbs().sum();  // cheap upper bound on ||T||_2
+  // Diagonal k of T holds n - k copies of its generator entry.
+  const ArrayX<RealScalar> copies = ArrayX<RealScalar>::LinSpaced(n, RealScalar(n), RealScalar(1));
+  m_frobeniusNorm =
+      numext::sqrt((copies * c.array().abs2()).sum() + (copies.tail(n - 1) * r.tail(n - 1).array().abs2()).sum());
 
   if (!(c.allFinite() && r.allFinite())) {
     // A non-finite entry of T is a breakdown whatever the block size: a block with a NaN entry has the computed
@@ -297,7 +364,6 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
   Index kp = 0, pp = 0;
   DenseMatrix Ypp, Zpp;
   FullPivLU<DenseMatrix> luGammaPP;
-  DenseVector y_kp_1, z_kp_1;
 
   if (k < n) {
     y = m_luInit.transpose().solve((-r.segment(1, k)).eval());  // T_k^T y = -r_k
@@ -315,8 +381,6 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
       Ypp = DenseMatrix::Zero(0, k);
       Zpp = DenseMatrix::Zero(0, k);
       luGammaPP = m_luInit;
-      y_kp_1 = DenseVector::Zero(0);
-      z_kp_1 = DenseVector::Zero(0);
     }
   }
 
@@ -339,28 +403,17 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
         h_k[k - 1] = Scalar(1);
         h_k /= gammaPrev;
       } else {
-        // Theorem 2: y_{k,1}, z_{k,1} (eqs 47-49), then g_k, h_k (eq 50).
-        DenseVector rhs_y = -r.segment(kp + 2, pp);
-        DenseVector rhs_z = -c.segment(kp + 2, pp);
-        if (kp > 0) {
-          const DenseMatrix Rpp = shiftBlock(r, 1, kp, pp);
-          const DenseMatrix Spp = shiftBlock(c, 1, kp, pp);
-          rhs_y.noalias() -= Rpp.transpose() * y_kp_1.reverse();
-          rhs_z.noalias() -= Spp.transpose() * z_kp_1.reverse();
-        }
-        const DenseVector a_y = luGammaPP.transpose().solve(rhs_y);
-        const DenseVector a_z = luGammaPP.solve(rhs_z);
-        DenseVector yk1 = DenseVector::Zero(k), zk1 = DenseVector::Zero(k);
-        if (kp > 0) {
-          yk1.head(kp) = y_kp_1 + (Zpp * a_y).reverse();
-          zk1.head(kp) = z_kp_1 + (Ypp * a_z).reverse();
-        }
-        yk1.tail(pp) = a_y;
-        zk1.tail(pp) = a_z;
-        const Scalar c1 = -r[k + 1] - structured_tdot(r.segment(1, k), Ek_y);
-        const Scalar d1 = -c[k + 1] - structured_tdot(c.segment(1, k), Ek_z);
-        g_k = (yk1 - structured_upshift<Scalar>(y) + y[0] * y) / c1;
-        h_k = (zk1 - structured_upshift<Scalar>(z) + z[0] * z) / d1;
+        // The last block step, of size pp from order kp, left T_k [E Y; I] = [0; Gamma] and
+        // T_k^T [E Z; I] = [0; Gamma^T], so h_k = [E Y; I] Gamma^{-1} e_pp and g_k = [E Z; I] Gamma^{-T} e_pp.
+        // Eq (50) of Theorem 2 obtains the same vectors by dividing by a scalar that can be zero for a
+        // well-conditioned T with nonsingular T_k (issue #3446).
+        const DenseVector e_pp = DenseVector::Unit(pp, pp - 1);
+        g_k.resize(k);
+        h_k.resize(k);
+        g_k.tail(pp) = luGammaPP.transpose().solve(e_pp);
+        h_k.tail(pp) = luGammaPP.solve(e_pp);
+        g_k.head(kp) = (Zpp * g_k.tail(pp)).reverse();
+        h_k.head(kp) = (Ypp * h_k.tail(pp)).reverse();
       }
       gh_ready = true;
     };
@@ -467,8 +520,6 @@ LookAheadLevinson<Scalar_>& LookAheadLevinson<Scalar_>::compute(const Toeplitz<S
         Ypp = Yp.leftCols(p);
         Zpp = Zp.leftCols(p);
         luGammaPP = luG;
-        y_kp_1 = Yp.col(1);
-        z_kp_1 = Zp.col(1);
       }
     }
     k = K;

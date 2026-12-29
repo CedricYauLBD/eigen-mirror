@@ -482,8 +482,9 @@ void test_hankel_solve(Index n) {
 
 // A zero constant anti-diagonal makes the Toeplitz equivalent's diagonal zero, so
 // its 1x1 leading minor is singular and the solve must go through the look-ahead
-// init/block-step machinery. Verified through the residual (the look-ahead
-// Levinson algorithm is weakly stable).
+// init/block-step machinery. The recursion alone is only weakly stable and leaves
+// backward errors above 1e6 eps here; the bound holds through the refinement in
+// the solve (issue #3446).
 template <typename Scalar>
 void test_hankel_solve_lookahead(Index n) {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -495,10 +496,25 @@ void test_hankel_solve_lookahead(Index n) {
   Hankel<Scalar> H(h.head(n), h.tail(n));
   Mat dense = reference_hankel<Scalar>(h, n, n);
 
+  // Normwise backward error. The solver refines until its own value is at most eps; recomputed here from the
+  // dense matrix, the worst of 3e6 draws with n from 15 to 1000 was 1.2 eps.
+  const RealScalar tol = RealScalar(8) * NumTraits<RealScalar>::epsilon();
+  const RealScalar normH = dense.norm();
+  auto backward_stable = [&](const Vec& x, const Vec& b) {
+    return (dense * x - b).norm() <= tol * (normH * x.norm() + b.norm());
+  };
+
   Vec b = dense * Vec::Ones(n);
-  Vec x = H.solve(b);
-  const RealScalar tol = RealScalar(5e6) * NumTraits<RealScalar>::epsilon();  // ~1e-9 in double
-  VERIFY((dense * x - b).norm() <= tol * b.norm());
+  VERIFY(backward_stable(H.solve(b), b));
+
+  // Every right-hand side is refined at its own scale, and a zero one stays zero.
+  Mat B = Mat::Random(n, 4);
+  B.col(1) *= RealScalar(1e-12);
+  B.col(2) *= RealScalar(1e12);
+  B.col(3).setZero();
+  Mat X = H.solve(B);
+  for (Index j = 0; j < 3; ++j) VERIFY(backward_stable(X.col(j), B.col(j)));
+  VERIFY((X.col(3).array() == Scalar(0)).all());
 }
 
 // The Hilbert matrix is the canonical ill-conditioned Hankel matrix: H(i,j) =
@@ -1423,6 +1439,66 @@ void test_levinson_lookahead() {
   }
 }
 
+// The imaginary unit for a complex Scalar, 1 for a real one.
+template <typename Scalar>
+Scalar levinson_unit_phase(std::true_type) {
+  return Scalar(0, 1);
+}
+template <typename Scalar>
+Scalar levinson_unit_phase(std::false_type) {
+  return Scalar(1);
+}
+
+// Integer Toeplitz matrices on which the look-ahead runs twice in a row: a block step ends at an order whose
+// single step is rejected too, so the next block needs T_k^{-1} e_k and T_k^{-T} e_k. The formula formerly used
+// for them divides by a scalar that is zero here in exact arithmetic, although each matrix has a condition number
+// below 50 and at most 2 consecutive singular leading principal submatrices: the solver reported NumericalIssue
+// for the first three and returned a wrong solution with Success for the others (issue #3446).
+template <typename Scalar>
+void test_levinson_repeated_lookahead() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  // Normwise backward error, as in test_hankel_solve_lookahead.
+  const RealScalar tol = RealScalar(8) * NumTraits<RealScalar>::epsilon();
+  auto check = [tol](std::initializer_list<int> col, std::initializer_list<int> row) {
+    const Index n = Index(col.size());
+    // A complex Scalar tests D T D^{-1} with D = diag(i^k). It is the Toeplitz matrix with generators i^k c_k and
+    // i^{-k} r_k, and its leading blocks have the singular values of those of T.
+    const Scalar unit = levinson_unit_phase<Scalar>(internal::bool_constant<bool(NumTraits<Scalar>::IsComplex)>());
+    Scalar phase(1);
+    Vec c(n), r(n), xt(n);
+    for (Index k = 0; k < n; ++k) {
+      c[k] = phase * RealScalar(col.begin()[k]);
+      r[k] = numext::conj(phase) * RealScalar(row.begin()[k]);
+      xt[k] = Scalar(RealScalar(k + 1));
+      phase *= unit;
+    }
+    Toeplitz<Scalar> T(c, r);
+    const Mat dense = T;
+    const RealScalar normT = dense.norm();
+    LookAheadLevinson<Scalar> lev(T);
+    VERIFY(lev.info() == Success);
+
+    Vec b = dense * xt;
+    Vec x = lev.solve(b);
+    VERIFY((dense * x - b).norm() <= tol * (normT * x.norm() + b.norm()));
+    b = dense.transpose() * xt;
+    x = lev.transpose().solve(b);
+    VERIFY((dense.transpose() * x - b).norm() <= tol * (normT * x.norm() + b.norm()));
+    b = dense.adjoint() * xt;
+    x = lev.adjoint().solve(b);
+    VERIFY((dense.adjoint() * x - b).norm() <= tol * (normT * x.norm() + b.norm()));
+  };
+
+  check({0, -1, 0, -1, 1, -1}, {0, -1, 0, 1, 1, 0});
+  check({-1, -1, 1, 1, 0, -1}, {-1, -1, 1, 1, 1, 1});
+  check({0, -1, 0, 0, -2, 2}, {0, 0, 2, 0, 0, 1});
+  check({1, 0, 2, -1, 2, -1, 0, 0}, {1, -1, -1, -2, 2, -1, 2, -2});
+  check({-1, 0, 2, -1, 0, -1, -1, 0}, {-1, -1, 2, 0, -1, 1, 1, -1});
+  check({1, -1, 0, 0, 0, -1, 1, 0, 1, 0, 0, 0}, {1, 1, 0, -1, 1, 0, -1, 0, -1, 0, -1, 1});
+}
+
 // Fixed-size Toeplitz operators also feed the solver.
 template <typename = void>
 void test_levinson_fixed() {
@@ -1859,6 +1935,9 @@ EIGEN_DECLARE_TEST(structured_matrices) {
     CALL_SUBTEST_12((test_levinson_wellcond<std::complex<double>>(30)));
     CALL_SUBTEST_12((test_levinson_solve_in_expression<std::complex<double>>(16)));
     CALL_SUBTEST_13(test_levinson_lookahead<>());
+    CALL_SUBTEST_13(test_levinson_repeated_lookahead<double>());
+    CALL_SUBTEST_13(test_levinson_repeated_lookahead<float>());
+    CALL_SUBTEST_13(test_levinson_repeated_lookahead<std::complex<double>>());
     CALL_SUBTEST_13(test_levinson_fixed<>());
     CALL_SUBTEST_13(test_levinson_singular<>());
     CALL_SUBTEST_24(test_levinson_breakdown<double>());
@@ -1909,6 +1988,7 @@ EIGEN_DECLARE_TEST(structured_matrices) {
     CALL_SUBTEST_23((test_hankel_solve<std::complex<double>>(24)));
     CALL_SUBTEST_23((test_hankel_solve<float>(16)));
     CALL_SUBTEST_21((test_hankel_solve_lookahead<double>(20)));
+    CALL_SUBTEST_21((test_hankel_solve_lookahead<double>(200)));
     CALL_SUBTEST_21((test_hankel_solve_lookahead<std::complex<double>>(15)));
     CALL_SUBTEST_21(test_hankel_hilbert<>());
     CALL_SUBTEST_22((test_hankel_least_squares<double>(60, 40)));
