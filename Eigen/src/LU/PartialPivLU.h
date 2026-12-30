@@ -424,31 +424,14 @@ struct unrolled_partial_lu<true, Size> {
   }
 };
 
-// The pivot score in lu_panel_kernel: scalar_score_coeff_op if it handles packets.
-template <typename Scalar, bool IsComplex = NumTraits<Scalar>::IsComplex>
-struct lu_panel_score : scalar_score_coeff_op<Scalar> {
-  using Base = scalar_score_coeff_op<Scalar>;
-  static constexpr bool Supported =
-      functor_traits<Base>::PacketAccess && std::is_same<typename Base::result_type, Scalar>::value;
-};
-template <typename Scalar>
-struct functor_traits<lu_panel_score<Scalar, false>> : functor_traits<scalar_score_coeff_op<Scalar>> {};
-// |Re x| + |Im x|, as in LAPACK's IxAMAX, replaces the default score |x| of complex x. packetOp() returns the score of
-// a coefficient in both of its lanes.
-template <typename Scalar>
-struct lu_panel_score<Scalar, true> {
-  using RealScalar = typename NumTraits<Scalar>::Real;
-  static constexpr bool Supported =
-      std::is_base_of<scalar_abs_op<Scalar>, scalar_score_coeff_op<Scalar>>::value && packet_traits<RealScalar>::HasAbs;
-  EIGEN_ALWAYS_INLINE RealScalar operator()(const Scalar& x) const {
-    return numext::abs(numext::real(x)) + numext::abs(numext::imag(x));
-  }
-  template <typename Packet>
-  EIGEN_ALWAYS_INLINE typename real_view<Packet>::type packetOp(const Packet& x) const {
-    using RealPacket = typename real_view<Packet>::type;
-    return padd(pabs(RealPacket(x.v)), pabs(RealPacket(pcplxflip(x).v)));
-  }
-};
+// Whether lu_panel_kernel can use Score::packetOp(): it returns a packet of real scores, for complex Scalar the one of
+// scalar_score_coeff_op<std::complex>.
+template <typename Scalar, typename Score, typename = void>
+struct lu_panel_score_access
+    : bool_constant<functor_traits<Score>::PacketAccess && std::is_same<typename Score::result_type, Scalar>::value> {};
+template <typename Scalar, typename Score>
+struct lu_panel_score_access<Scalar, Score, typename Score::Score_is_norm1>
+    : bool_constant<packet_traits<typename Score::result_type>::HasAbs> {};
 
 // LU with partial pivoting of a column-major panel. Steps are taken in groups of G = GroupSize columns k .. k + G - 1:
 //   step k + n - 1 updates column k + n alone, by columns k .. k + n - 1, and
@@ -458,7 +441,7 @@ struct lu_panel_score<Scalar, true> {
 //
 // The loops over rows are compiled for each number n of columns. Columns<n>() passes n as the pack L = 0 .. n - 1:
 // {f(L)...} lists f(0), ..., f(n - 1), and (f(L), ...) evaluates them in this order.
-template <typename Scalar, typename PivIndex, typename Score = lu_panel_score<Scalar>>
+template <typename Scalar, typename PivIndex, typename Score = scalar_score_coeff_op<Scalar>>
 struct lu_panel_kernel {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Packet = typename packet_traits<Scalar>::type;
@@ -484,19 +467,8 @@ struct lu_panel_kernel {
   Scalar* col(Index j) const { return data + j * stride; }
 
   Index find_pivot(Index j) const {
-    Index row = 0;
-    if constexpr (IsComplex) {
-      RealScalar biggest(-1);
-      for (Index i = j; i < rows; ++i) {
-        RealScalar s = Score()(col(j)[i]);
-        if (s > biggest) {
-          biggest = s;
-          row = i - j;
-        }
-      }
-    } else {
-      Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).unaryExpr(Score()).maxCoeff(&row);
-    }
+    Index row;
+    Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).unaryExpr(Score()).maxCoeff(&row);
     return j + row;
   }
 
@@ -734,10 +706,11 @@ struct generic_partial_lu_impl {
   // gcc's unrolled code is slower than the loop.
   static constexpr int UnrolledBound = 12;
   static constexpr bool UnrolledAtCompileTime = UnBlockedAtCompileTime && SizeAtCompileTime <= UnrolledBound;
-  static constexpr bool UsePanelKernel =
-      StorageOrder == ColMajor && !UnBlockedAtCompileTime && !NumTraits<Scalar>::IsInteger &&
-      packet_traits<Scalar>::Vectorizable && packet_traits<Scalar>::HasSub && packet_traits<Scalar>::HasMul &&
-      packet_traits<typename NumTraits<Scalar>::Real>::HasMax && lu_panel_score<Scalar>::Supported;
+  static constexpr bool UsePanelKernel = StorageOrder == ColMajor && !UnBlockedAtCompileTime &&
+                                         !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::Vectorizable &&
+                                         packet_traits<Scalar>::HasSub && packet_traits<Scalar>::HasMul &&
+                                         packet_traits<typename NumTraits<Scalar>::Real>::HasMax &&
+                                         lu_panel_score_access<Scalar, scalar_score_coeff_op<Scalar>>::value;
   // Remaining rows and columns at compile-time:
   static constexpr int RRows = SizeAtCompileTime == 2 ? 1 : Dynamic;
   static constexpr int RCols = SizeAtCompileTime == 2 ? 1 : Dynamic;

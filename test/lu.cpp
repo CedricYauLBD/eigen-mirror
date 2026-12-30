@@ -586,6 +586,23 @@ void lu_panel_kernel_selection() {
   STATIC_CHECK((!lu_uses_panel_kernel<AnnoyingScalar, ColMajor>()));
 }
 
+// All pivot searches score a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
+template <typename Scalar>
+void lu_complex_score() {
+  Matrix<Scalar, 3, 3> a;
+  a << Scalar(1.2f), Scalar(0), Scalar(0), Scalar(0), Scalar(0.1f), Scalar(0), Scalar(0.8f, 0.8f), Scalar(0),
+      Scalar(0.1f);
+  Matrix<Scalar, Dynamic, Dynamic> col_major = a;
+  Matrix<Scalar, Dynamic, Dynamic, RowMajor> row_major = a;
+  VERIFY_IS_EQUAL(a.partialPivLu().permutationP().indices()[2], 0);
+  VERIFY_IS_EQUAL(col_major.partialPivLu().permutationP().indices()[2], 0);
+  VERIFY_IS_EQUAL(row_major.partialPivLu().permutationP().indices()[2], 0);
+  FullPivLU<Matrix<Scalar, 3, 3>> full(a);
+  VERIFY_IS_EQUAL(full.permutationP().indices()[2], 0);
+  // Thresholds still compare absolute values.
+  VERIFY_IS_APPROX(full.maxPivot(), numext::abs(a(2, 0)));
+}
+
 // A NaN must not lead to a pivot row outside of the matrix, nor pass for a zero pivot in the panel kernel.
 template <typename Scalar>
 void lu_panel_nan() {
@@ -683,7 +700,9 @@ typename MatrixType::RealScalar check_partial_piv_factors(const Lu& lu, const Ma
   const MatrixType upper = lu.matrixLU().template triangularView<Upper>();
   const RealScalar bound = tolerance * (lower.cwiseAbs() * upper.cwiseAbs()).norm();
   VERIFY((numext::isfinite)(bound));
-  VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + RealScalar(4) * eps);
+  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|.
+  const RealScalar largest = NumTraits<Scalar>::IsComplex ? numext::sqrt(RealScalar(2)) : RealScalar(1);
+  VERIFY(lower.cwiseAbs().maxCoeff() <= largest + RealScalar(4) * eps);
   VERIFY((lu.permutationP() * a - lower * upper).norm() <= bound);
   const Scalar det = Scalar(RealScalar(lu.permutationP().determinant())) * upper.diagonal().prod();
   VERIFY(numext::abs(lu.determinant() - det) <= tolerance * numext::abs(det));
@@ -955,11 +974,13 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_3(lu_panels<float>());
   CALL_SUBTEST_4(lu_panels<double>());
   CALL_SUBTEST_5(lu_panels<std::complex<float>>());
+  CALL_SUBTEST_5(lu_complex_score<std::complex<float>>());
   CALL_SUBTEST_5(lu_panel_nan<std::complex<float>>());
   if (lu_uses_panel_kernel<std::complex<float>, ColMajor>()) {
     CALL_SUBTEST_5(lu_panel_equal_rows<std::complex<float>>());
   }
   CALL_SUBTEST_6(lu_panels<std::complex<double>>());
+  CALL_SUBTEST_6(lu_complex_score<std::complex<double>>());
   CALL_SUBTEST_6(lu_panel_nan<std::complex<double>>());
   if (lu_uses_panel_kernel<std::complex<double>, ColMajor>()) {
     CALL_SUBTEST_6(lu_panel_equal_rows<std::complex<double>>());

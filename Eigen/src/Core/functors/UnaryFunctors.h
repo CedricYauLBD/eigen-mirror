@@ -75,6 +75,31 @@ struct scalar_score_coeff_op : scalar_abs_op<Scalar> {
 template <typename Scalar>
 struct functor_traits<scalar_score_coeff_op<Scalar>> : functor_traits<scalar_abs_op<Scalar>> {};
 
+/** \internal
+ * \brief The score |Re x| + |Im x| of a complex x, as in LAPACK's IxAMAX: |x| <= score <= sqrt(2) |x|, without a square
+ * root
+ */
+template <typename RealScalar>
+struct scalar_score_coeff_op<std::complex<RealScalar>> {
+  using Score_is_norm1 = void;
+  using result_type = RealScalar;
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type operator()(const std::complex<RealScalar>& a) const {
+    return numext::abs(numext::real(a)) + numext::abs(numext::imag(a));
+  }
+  // Returns the score of a coefficient in both of its lanes. Expressions of real scalars cannot use this layout, so
+  // that PacketAccess is false.
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename real_view<Packet>::type packetOp(const Packet& a) const {
+    using RealPacket = typename real_view<Packet>::type;
+    return padd(pabs(RealPacket(a.v)), pabs(RealPacket(pcplxflip(a).v)));
+  }
+};
+template <typename RealScalar>
+struct functor_traits<scalar_score_coeff_op<std::complex<RealScalar>>> {
+  static constexpr bool PacketAccess = false;
+  static constexpr int Cost = 3 * NumTraits<RealScalar>::AddCost;
+};
+
 /* Avoid recomputing abs when we know the score and they are the same. Not a true Eigen functor.  */
 template <typename Scalar, typename = void>
 struct abs_knowing_score {
