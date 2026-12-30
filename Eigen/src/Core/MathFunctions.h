@@ -2852,9 +2852,9 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> complex_divide_smith_quoti
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<float> complex_divide_smith_quotient(float numerator_real,
                                                                                         float numerator_imag,
                                                                                         float denominator) {
-#if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__) && \
-    (EIGEN_COMP_GNUC || (defined(__clang__) && defined(_MSC_VER)))
-#if EIGEN_ARCH_i386_OR_x86_64 && defined(__SSE2__) && (EIGEN_COMP_CLANG || EIGEN_COMP_GNUC_STRICT)
+#if !defined(EIGEN_GPU_COMPILE_PHASE) && !defined(__SYCL_DEVICE_ONLY__) && EIGEN_COMP_CLANG && \
+    EIGEN_ARCH_i386_OR_x86_64 && defined(__SSE2__)
+#if !defined(__FAST_MATH__) && !(defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) && !defined(_M_FP_FAST)
   // Under -fno-trapping-math, Clang's SLP vectorizer widens two float divisions into a 4-lane divps whose spare lanes
   // can divide 0 / 0 (movsldup on SSE3-AVX, or a flushed-to-zero denominator when CheckTiny is false), raising
   // FE_INVALID. Fill the spare lanes with 0 / 1 and pin both vectors with a volatile asm so the division stays after
@@ -2865,15 +2865,12 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<float> complex_divide_smith_q
   __asm__ __volatile__("" : "+x"(num), "+x"(den));
   const Float4 q = num / den;
   return std::complex<float>(q[0], q[1]);
-#elif EIGEN_ARCH_ARM64 && defined(__ARM_FP)
-  // AArch64 has a native 2-lane float division with no spare lanes; the barrier only keeps it after the check.
-  volatile_barrier(denominator);
-  return std::complex<float>(numerator_real / denominator, numerator_imag / denominator);
 #else
-  // Keep the two float quotients as separate scalar divisions after the caller's check so targets whose float vectors
-  // are wider than two lanes cannot divide spare lanes. The first barrier keeps the real quotient after the check,
-  // the second forces it to complete before the third, and the third redefines the denominator so the imaginary
-  // quotient cannot be scheduled beside it.
+  // Under fast-math (or no-infinities combined with reciprocal-math), Clang lowers a 4-lane float division to rcpps
+  // plus a Newton step, flushing subnormal reciprocals (|denominator| > 2^126) to zero. Barrier-separate the two
+  // scalar divisions (also pinning real_quotient so Clang cannot pack them back into divps) to emit divss instead of
+  // widening or sharing 1 / denominator. Partial flag combinations such as -ffast-math -fhonor-nans or
+  // -fno-honor-infinities -freciprocal-math set none of the macros above and still take the 4-lane rcpps path.
   volatile_barrier(denominator);
   float real_quotient = numerator_real / denominator;
   volatile_barrier(real_quotient);
