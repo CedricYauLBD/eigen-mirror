@@ -13,6 +13,7 @@
 #include <Eigen/QR>
 #include "solverbase.h"
 #include "fp_control.h"
+#include "AnnoyingScalar.h"
 using namespace std;
 
 template <typename MatrixType>
@@ -446,79 +447,135 @@ void lu_blocking_boundary() {
   }
 }
 
-// Test PartialPivLU with RowMajor storage order at blocking boundaries.
-// Panels of all shapes up to 16 columns, or 16 rows, against P A = L U. The sizes cover each step of a group of columns
-// and each remainder of rows.
+// Factors a panel and checks P A = L U, the multipliers, the transpositions and the first zero pivot.
+template <typename Scalar>
+void check_lu_panel(Index rows, Index cols, typename NumTraits<Scalar>::Real scale) {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  Index size = numext::mini(rows, cols), zero_column = rows % 5;
+  MatrixType a = MatrixType::Random(rows, cols) * scale;
+  bool singular = rows % 3 == 0 && zero_column < size;
+  if (singular) a.col(zero_column).setZero();
+
+  // The rows below the panel must not change.
+  MatrixType storage = MatrixType::Constant(rows + 3, cols, Scalar(7));
+  storage.topRows(rows) = a;
+  Ref<MatrixType> lu(storage.topRows(rows));
+  Transpositions<Dynamic> transpositions(size);
+  int count = -1;
+  Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
+      rows, cols, lu.data(), lu.outerStride(), transpositions.indices().data(), count);
+  VERIFY((storage.bottomRows(3).array() == Scalar(7)).all());
+
+  // Subnormal results have few digits, so that other pivots can vanish too.
+  if (numext::equal_strict(scale, RealScalar(1))) VERIFY_IS_EQUAL(zero_pivot, singular ? zero_column : Index(-1));
+
+  int swaps = 0;
+  for (Index i = 0; i < size; ++i) {
+    VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+    if (transpositions.coeff(i) != i) ++swaps;
+    a.row(i).swap(a.row(transpositions.coeff(i)));
+  }
+  VERIFY_IS_EQUAL(count, swaps);
+
+  MatrixType lower = MatrixType::Identity(rows, size);
+  lower.template triangularView<StrictlyLower>() = lu.leftCols(size);
+  MatrixType upper = (lu.topRows(size) / scale).template triangularView<Upper>();
+  a /= scale;
+  // At scale = min / 16, results round to multiples of 16 * epsilon * scale.
+  RealScalar tolerance =
+      RealScalar(scale < RealScalar(1) ? 128 : 8) * RealScalar(size) * NumTraits<RealScalar>::epsilon();
+  VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + tolerance);
+  VERIFY((lower * upper - a).norm() <= tolerance * (lower.norm() * upper.norm()));
+}
+
+// The sizes cover each step of a group of columns, each remainder of rows, and more than one block of the pivot search.
 template <typename Scalar>
 void lu_panels() {
-  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
   using RealScalar = typename NumTraits<Scalar>::Real;
   RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
   Matrix<RealScalar, Dynamic, 1> halves = Matrix<RealScalar, Dynamic, 1>::Constant(16, smallest);
   halves /= RealScalar(2);
   bool has_subnormals = (halves.array() > RealScalar(0)).all();
-  // The reciprocals of pivots below smallest / 4 overflow. Results round to multiples of smallest * epsilon there.
-  for (RealScalar scale : {RealScalar(1), smallest / RealScalar(16)}) {
-    if (scale < smallest && !has_subnormals) continue;
-    for (Index rows = 1; rows <= 41; ++rows) {
-      for (Index cols = 1; cols <= (rows <= 16 ? 21 : 16); ++cols) {
-        Index size = numext::mini(rows, cols), zero_column = rows % 5;
-        MatrixType a = MatrixType::Random(rows, cols) * scale;
-        bool singular = rows % 3 == 0 && zero_column < size;
-        if (singular) a.col(zero_column).setZero();
+  for (Index rows = 1; rows <= 41; ++rows) {
+    for (Index cols = 1; cols <= (rows <= 16 ? 21 : 16); ++cols) {
+      check_lu_panel<Scalar>(rows, cols, RealScalar(1));
+      // The reciprocals of pivots below min / 4 overflow.
+      if (has_subnormals) check_lu_panel<Scalar>(rows, cols, smallest / RealScalar(16));
+    }
+  }
+  Index search_rows = 32 * Index(internal::packet_traits<Scalar>::size);
+  for (Index blocks : {1, 2, 3})
+    for (Index extra : {-1, 0, 1, 2, 5, 17}) check_lu_panel<Scalar>(blocks * search_rows + extra, 16, RealScalar(1));
+}
 
-        // The rows below the panel must not change.
-        MatrixType storage = MatrixType::Constant(rows + 3, cols, Scalar(7));
-        storage.topRows(rows) = a;
-        Ref<MatrixType> lu(storage.topRows(rows));
-        Transpositions<Dynamic> transpositions(size);
-        int count = -1;
-        Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
-            rows, cols, lu.data(), lu.outerStride(), transpositions.indices().data(), count);
-        VERIFY_IS_EQUAL(zero_pivot, singular ? zero_column : Index(-1));
-        VERIFY((storage.bottomRows(3).array() == Scalar(7)).all());
-
-        int swaps = 0;
-        for (Index i = 0; i < size; ++i) {
-          VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
-          if (transpositions.coeff(i) != i) ++swaps;
-          a.row(i).swap(a.row(transpositions.coeff(i)));
-        }
-        VERIFY_IS_EQUAL(count, swaps);
-
-        MatrixType lower = MatrixType::Identity(rows, size);
-        lower.template triangularView<StrictlyLower>() = lu.leftCols(size);
-        MatrixType upper = (lu.topRows(size) / scale).template triangularView<Upper>();
-        a /= scale;
-        RealScalar tolerance = RealScalar((scale < smallest ? 128 : 8) * size) * NumTraits<RealScalar>::epsilon();
-        VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + tolerance);
-        VERIFY((lower * upper - a).norm() <= tolerance * (lower.norm() * upper.norm()));
-      }
+// Of two equal rows, one becomes exactly zero if all steps round alike and x / x = 1.
+template <typename Scalar>
+void lu_panel_equal_rows() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  for (Index size = 2; size <= 16; ++size) {
+    for (int repeat = 0; repeat < 20; ++repeat) {
+      MatrixType a = (MatrixType::Random(size, size) * Scalar(100)).array().round();
+      Index first = internal::random<Index>(0, size - 2), second = internal::random<Index>(first + 1, size - 1);
+      a.row(second) = a.row(first);
+      VERIFY_IS_EQUAL(PartialPivLU<MatrixType>(a).determinant(), Scalar(0));
     }
   }
 }
 
-// A NaN must not lead to a pivot row outside of the matrix.
+template <typename Scalar, int StorageOrder, int Size = Dynamic>
+constexpr bool lu_uses_panel_kernel() {
+  return internal::generic_partial_lu_impl<Scalar, StorageOrder, int, Size>::UsePanelKernel;
+}
+
+void lu_panel_kernel_selection() {
+  STATIC_CHECK((lu_uses_panel_kernel<float, ColMajor>() == bool(internal::packet_traits<float>::Vectorizable)));
+  STATIC_CHECK((lu_uses_panel_kernel<double, ColMajor>() == bool(internal::packet_traits<double>::Vectorizable)));
+  STATIC_CHECK((!lu_uses_panel_kernel<double, RowMajor>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<double, ColMajor, 16>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<std::complex<double>, ColMajor>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<long double, ColMajor>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<AnnoyingScalar, ColMajor>()));
+}
+
+// A NaN must not lead to a pivot row outside of the matrix, nor pass for a zero pivot in the panel kernel.
 template <typename Scalar>
 void lu_panel_nan() {
-  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
-  for (Index rows = 1; rows <= 41; ++rows) {
+  for (Index rows = 2; rows <= 41; ++rows) {
     Index cols = numext::mini<Index>(rows, 16);
-    for (bool all : {false, true}) {
+    for (int kind = 0; kind < 3; ++kind) {
       MatrixType a = MatrixType::Random(rows, cols);
-      if (all)
+      Index row = internal::random<Index>(1, rows - 1), col = internal::random<Index>(1, cols - 1);
+      if (kind == 0) {
+        a(row, col) = nan;
+      } else if (kind == 1) {
         a.setConstant(nan);
-      else
-        a(internal::random<Index>(0, rows - 1), internal::random<Index>(0, cols - 1)) = nan;
+      } else {
+        // Zeros and a NaN are left in column 1 after the first step.
+        a.row(0).setZero();
+        a(0, 0) = Scalar(2);
+        a.col(1).setZero();
+        a(row, 1) = nan;
+      }
       Transpositions<Dynamic> transpositions(cols);
-      int count;
-      internal::partial_lu_inplace(a, transpositions, count);
-      for (Index i = 0; i < cols; ++i) VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+      int count = -1;
+      Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
+          rows, cols, a.data(), a.outerStride(), transpositions.indices().data(), count);
+      // The loop for other types finds a zero pivot if the NaN is not in the first of the remaining rows.
+      if (kind == 2 && lu_uses_panel_kernel<Scalar, ColMajor>()) VERIFY_IS_EQUAL(zero_pivot, Index(-1));
+      int swaps = 0;
+      for (Index i = 0; i < cols; ++i) {
+        VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+        if (transpositions.coeff(i) != i) ++swaps;
+      }
+      VERIFY_IS_EQUAL(count, swaps);
     }
   }
 }
 
+// Test PartialPivLU with RowMajor storage order at blocking boundaries.
 template <typename Scalar>
 void lu_rowmajor_boundary() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -851,7 +908,10 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_4(lu_panels<double>());
   CALL_SUBTEST_6(lu_panels<std::complex<double>>());
   CALL_SUBTEST_3(lu_panel_nan<float>());
+  CALL_SUBTEST_3(lu_panel_equal_rows<float>());
+  CALL_SUBTEST_3(lu_panel_kernel_selection());
   CALL_SUBTEST_4(lu_panel_nan<double>());
+  CALL_SUBTEST_4(lu_panel_equal_rows<double>());
 
   CALL_SUBTEST_3(lu_blocking_boundary<float>());
   CALL_SUBTEST_4(lu_blocking_boundary<double>());
