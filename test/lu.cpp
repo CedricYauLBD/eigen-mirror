@@ -528,6 +528,48 @@ void lu_panel_equal_rows() {
   }
 }
 
+// The first coefficient with |x| >= 1 is as good a pivot as any larger one.
+template <typename Scalar>
+struct capped_score {
+  Scalar operator()(const Scalar& x) const { return numext::mini(numext::abs(x), Scalar(1)); }
+  template <typename Packet>
+  Packet packetOp(const Packet& x) const {
+    return internal::pmin(internal::pabs(x), internal::pset1<Packet>(Scalar(1)));
+  }
+};
+namespace Eigen {
+namespace internal {
+template <typename Scalar>
+struct functor_traits<capped_score<Scalar>> {
+  static constexpr bool PacketAccess = true;
+  static constexpr int Cost = 2;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+// The panel kernel selects its pivots by the score that it is given.
+template <typename Scalar>
+void lu_panel_custom_score() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  for (Index rows : {5, 16, 41, 300}) {
+    Index cols = numext::mini<Index>(rows, 16);
+    MatrixType a = MatrixType::Random(rows, cols) * Scalar(3), lu = a;
+    VectorXi transpositions(cols);
+    int count;
+    internal::lu_panel_kernel<Scalar, int, capped_score<Scalar>> kernel{lu.data(), rows, cols, rows};
+    VERIFY_IS_EQUAL(kernel.run(transpositions.data(), count), Index(-1));
+    for (Index k = 0; k < cols; ++k) {
+      Index pivot;
+      a.col(k).tail(rows - k).unaryExpr(capped_score<Scalar>()).maxCoeff(&pivot);
+      VERIFY_IS_EQUAL(Index(transpositions[k]), k + pivot);
+      a.row(k).swap(a.row(k + pivot));
+      a.col(k).tail(rows - k - 1) /= a(k, k);
+      a.bottomRightCorner(rows - k - 1, cols - k - 1).noalias() -=
+          a.col(k).tail(rows - k - 1) * a.row(k).tail(cols - k - 1);
+    }
+  }
+}
+
 template <typename Scalar, int StorageOrder, int Size = Dynamic>
 constexpr bool lu_uses_panel_kernel() {
   return internal::generic_partial_lu_impl<Scalar, StorageOrder, int, Size>::UsePanelKernel;
@@ -924,9 +966,15 @@ EIGEN_DECLARE_TEST(lu) {
   }
   CALL_SUBTEST_3(lu_panel_nan<float>());
   CALL_SUBTEST_3(lu_panel_equal_rows<float>());
+  if (lu_uses_panel_kernel<float, ColMajor>()) {
+    CALL_SUBTEST_3(lu_panel_custom_score<float>());
+  }
   CALL_SUBTEST_3(lu_panel_kernel_selection());
   CALL_SUBTEST_4(lu_panel_nan<double>());
   CALL_SUBTEST_4(lu_panel_equal_rows<double>());
+  if (lu_uses_panel_kernel<double, ColMajor>()) {
+    CALL_SUBTEST_4(lu_panel_custom_score<double>());
+  }
 
   CALL_SUBTEST_3(lu_blocking_boundary<float>());
   CALL_SUBTEST_4(lu_blocking_boundary<double>());
