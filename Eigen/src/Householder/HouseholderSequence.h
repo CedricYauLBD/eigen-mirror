@@ -367,9 +367,11 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
       dst.setIdentity(rows(), rows());
       const bool blocksOnTheLeft = evaluatesWithBlocksOnTheLeft<Dest>();
       if (evaluatesOnTheRight(blocksOnTheLeft)) {
-        applyThisOnTheRight(dst, workspace, true);
+        applyReflectorsOnTheRight<true>(dst, workspace);
+#ifndef EIGEN_GPU_COMPILE_PHASE
       } else if (blocksOnTheLeft) {
         applyThisOnTheLeft(dst, workspace, true);
+#endif
       } else {
         for (Index k = vecs - 1; k >= 0; --k) {
           Index cornerSize = rows() - k - m_shift;
@@ -381,32 +383,64 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
   }
 
  public:
-  /** \internal \a inputIsLowerTriangular promises that every coefficient of \a dst above the diagonal is zero. */
-  template <typename Dest>
-  inline void applyThisOnTheRight(Dest& dst, bool inputIsLowerTriangular = false) const {
+  /** \internal \a InputIsLowerTriangular promises that every coefficient of \a dst above the diagonal is zero. */
+  template <bool InputIsLowerTriangular = false, typename Dest>
+  inline void applyThisOnTheRight(Dest& dst) const {
     Matrix<Scalar, 1, Dest::RowsAtCompileTime, RowMajor, 1, Dest::MaxRowsAtCompileTime> workspace(dst.rows());
-    applyThisOnTheRight(dst, workspace, inputIsLowerTriangular);
+    applyThisOnTheRight<InputIsLowerTriangular>(dst, workspace);
   }
 
   /** \internal */
-  template <typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC inline void applyThisOnTheRight(Dest& dst, Workspace& workspace,
-                                                    bool inputIsLowerTriangular = false) const {
-    applyThisOnTheRightImpl(dst, workspace, inputIsLowerTriangular,
-                            internal::hseq_applies_to_complex_parts<Scalar, Dest>());
+  template <bool InputIsLowerTriangular = false, typename Dest, typename Workspace>
+  inline void applyThisOnTheRight(Dest& dst, Workspace& workspace) const {
+    applyThisOnTheRightImpl<InputIsLowerTriangular>(dst, workspace,
+                                                    internal::hseq_applies_to_complex_parts<Scalar, Dest>());
   }
 
  private:
   /** \internal A real sequence applied to a complex matrix acts on its real and imaginary parts separately. */
-  template <typename Dest, typename Workspace>
-  void applyThisOnTheRightImpl(Dest& dst, Workspace&, bool inputIsLowerTriangular, std::true_type) const {
+  template <bool InputIsLowerTriangular, typename Dest, typename Workspace>
+  void applyThisOnTheRightImpl(Dest& dst, Workspace&, std::true_type) const {
     typename internal::hseq_real_part_type<Scalar, Dest>::type part = dst.real();
-    applyThisOnTheRight(part, inputIsLowerTriangular);
+    applyThisOnTheRight<InputIsLowerTriangular>(part);
     dst.real() = part;
     part = dst.imag();
-    applyThisOnTheRight(part, inputIsLowerTriangular);
+    applyThisOnTheRight<InputIsLowerTriangular>(part);
     dst.imag() = part;
   }
+
+  template <bool InputIsLowerTriangular, typename Dest, typename Workspace>
+  void applyThisOnTheRightImpl(Dest& dst, Workspace& workspace, std::false_type) const {
+    constexpr bool kMayBeSingleRow = Dest::RowsAtCompileTime == 1 || Dest::RowsAtCompileTime == Dynamic;
+    // In the forward order H_0 comes first and fills every row.
+    const bool skipsZeroRows = InputIsLowerTriangular && m_reverse;
+    if (skipsZeroRows)
+      applyReflectorsOnTheRight<InputIsLowerTriangular>(dst, workspace);
+    else if (kMayBeSingleRow && dst.rows() == 1 && rightBlockSize<false, Dest>(1, m_length))
+      applyReflectorsToRowCopy(dst, internal::bool_constant<kMayBeSingleRow>());
+    else
+      applyReflectorsOnTheRight<false>(dst, workspace);
+  }
+
+  // Applies the reflectors one at a time on the right of a single row, where more rows take blocks: b reflectors of
+  // length n take 2 b n multiply-adds, and forming the triangular factor of their block alone takes b^2 n / 2. The copy
+  // has the compile-time unit stride that dot products and updates need to use packets. Out of line, so that a loop
+  // over rows releases the stack buffer each time.
+  template <typename Dest>
+  EIGEN_DONT_INLINE void applyReflectorsToRowCopy(Dest& dst, std::true_type) const {
+    ei_declare_aligned_stack_constructed_variable(Scalar, buffer, dst.cols(), nullptr);
+    Map<Matrix<Scalar, 1, Dynamic, RowMajor>> row(buffer, dst.cols());
+    Matrix<Scalar, 1, 1> workspace;
+    row = dst;
+    for (Index k = 0; k < m_length; ++k) {
+      const Index actual_k = m_reverse ? m_length - k - 1 : k;
+      row.tail(rows() - m_shift - actual_k)
+          .applyHouseholderOnTheRight(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
+    }
+    dst = row;
+  }
+  template <typename Dest>
+  void applyReflectorsToRowCopy(Dest&, std::false_type) const {}
 
   // Whether the products H_k * (... * I) that evaluate the sequence into Dest pay for block reflectors.
   template <typename Dest>
@@ -425,11 +459,12 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     return m_reverse && (!blocksOnTheLeft || 2 * m_length >= rows() - m_shift);
   }
 
-  // Whether block reflectors are permitted: they and their products take temporaries from the heap past
-  // EIGEN_STACK_ALLOCATION_LIMIT, whatever workspace the caller supplied for single reflectors.
+  // Whether block reflectors and the copy of a single row are permitted: they take temporaries from the heap past
+  // EIGEN_STACK_ALLOCATION_LIMIT, whatever workspace the caller supplied for single reflectors, and device code cannot
+  // call them.
   template <typename Dest>
   EIGEN_DEVICE_FUNC static bool blockReflectorsMayAllocate(Index length) {
-#ifdef EIGEN_NO_MALLOC
+#if defined(EIGEN_NO_MALLOC) || defined(EIGEN_GPU_COMPILE_PHASE)
     EIGEN_UNUSED_VARIABLE(length);
     return false;
 #else
@@ -442,18 +477,22 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
 
   // Width of the block reflectors that apply the first length reflectors on the right of a matrix with dstRows rows,
   // or 0 to apply them one at a time. The width leaves at least two blocks.
-  template <typename Dest>
-  EIGEN_DEVICE_FUNC Index rightBlockSize(Index dstRows, Index length, bool dstIsLowerTriangular) const {
+  template <bool SkipsZeroRows, typename Dest>
+  Index rightBlockSize(Index dstRows, Index length) const {
     if (!blockReflectorsMayAllocate<Dest>(length)) return 0;
-    if (dstIsLowerTriangular) {
+    if (SkipsZeroRows) {
       // Measured on square matrices with SSE4.2, where level 3 is no faster than level 2 per multiply-add, NEON, AVX2
       // and AVX-512: the wider the packet, the more rows it takes for blocks to beat single reflectors. The best width
-      // grows from 16 at those sizes to 48 at 1024 rows.
-      constexpr bool kFastLevel3 = internal::block_householder_min_length_on_the_left<Scalar>() == 0;
+      // grows from 16 at those sizes to 48 at 1024 rows. For half and bfloat16, level 3 is also the more accurate of
+      // the two: GEMM sums in float, where a single reflector rounds every operation to 16 bits.
+      constexpr bool kFastLevel3 = internal::gemm_accumulates_in_float<Scalar, Scalar>::value ||
+                                   internal::block_householder_min_length_on_the_left<Scalar>() == 0;
+      // With NEON, half needs 96 rows despite its 16-byte packets.
+      constexpr Index kMinRows16 = std::is_same<Scalar, half>::value ? 96 : 64;
       constexpr Index kPacketBytes = Index(internal::packet_traits<Scalar>::size) * Index(sizeof(Scalar));
       const Index minLength = kFastLevel3 ? 32 : Index(BlockSize);
       const Index minRows = !kFastLevel3         ? Index(4 * BlockSize)
-                            : kPacketBytes <= 16 ? 64
+                            : kPacketBytes <= 16 ? kMinRows16
                             : kPacketBytes <= 32 ? 96
                                                  : 128;
       if (length < minLength || rows() - m_shift < minRows) return 0;
@@ -467,43 +506,44 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     return numext::mini<Index>((length + 1) / 2, BlockSize);
   }
 
-  template <typename Dest, typename Workspace>
-  EIGEN_DEVICE_FUNC inline void applyThisOnTheRightImpl(Dest& dst, Workspace& workspace, bool inputIsLowerTriangular,
-                                                        std::false_type) const {
-    // H_k acts on the columns from s = k + m_shift on. In dst * H_{n-1} * ... * H_0 with dst(i, j) = 0 for i < j, those
-    // columns vanish above row s when H_k is reached, so H_k changes the corner dst(s:, s:) only, and nothing if
-    // s >= dst.rows(). In the forward order H_0 comes first and fills every row.
-    if (!m_reverse) inputIsLowerTriangular = false;
+  // Applies the reflectors on the right of dst. H_k acts on the columns from s = k + m_shift on. SkipsZeroRows requires
+  // m_reverse and dst(i, j) = 0 for i < j: those columns then vanish above row s when dst * H_{n-1} * ... * H_0 reaches
+  // H_k, so H_k changes the corner dst(s:, s:) only, and nothing if s >= dst.rows().
+  template <bool SkipsZeroRows, typename Dest, typename Workspace>
+  EIGEN_DEVICE_FUNC void applyReflectorsOnTheRight(Dest& dst, Workspace& workspace) const {
+    using SubDst = std::conditional_t<SkipsZeroRows, Block<Dest, Dynamic, Dynamic>, typename Dest::ColsBlockXpr>;
+    eigen_internal_assert(!SkipsZeroRows || m_reverse);
     const Index length =
-        inputIsLowerTriangular ? numext::mini(m_length, numext::maxi<Index>(0, dst.rows() - m_shift)) : m_length;
-    const Index blockSize = rightBlockSize<Dest>(dst.rows(), length, inputIsLowerTriangular);
+        SkipsZeroRows ? numext::mini(m_length, numext::maxi<Index>(0, dst.rows() - m_shift)) : m_length;
+#ifndef EIGEN_GPU_COMPILE_PHASE
+    const Index blockSize = rightBlockSize<SkipsZeroRows, Dest>(dst.rows(), length);
     if (blockSize) {
-      applyBlockOnTheRight(dst, length, blockSize, inputIsLowerTriangular);
-    } else {
-      workspace.resize(dst.rows());
-      for (Index k = 0; k < length; ++k) {
-        const Index actual_k = m_reverse ? length - k - 1 : k;
-        const Index start = actual_k + m_shift;
-        const Index vecCols = rows() - start;
-        if (inputIsLowerTriangular) {
-          // Zero rows that complete a packet take less time than the scalar code for a partial one.
-          constexpr Index kRowStep = Dest::IsRowMajor ? 1 : Index(internal::packet_traits<Scalar>::size);
-          const Index dstRows = numext::mini(dst.rows(), internal::first_multiple<Index>(dst.rows() - start, kRowStep));
-          Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dstRows, vecCols);
-          sub_dst.applyHouseholderOnTheRight(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
-        } else {
-          auto sub_dst = dst.rightCols(vecCols);
-          sub_dst.applyHouseholderOnTheRight(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
-        }
+      applyBlockOnTheRight<SkipsZeroRows>(dst, length, blockSize);
+      return;
+    }
+#endif
+    workspace.resize(dst.rows());
+    for (Index k = 0; k < length; ++k) {
+      const Index actual_k = m_reverse ? length - k - 1 : k;
+      const Index start = actual_k + m_shift;
+      const Index vecCols = rows() - start;
+      Index dstRows = dst.rows();
+      if (SkipsZeroRows) {
+        // Zero rows that complete a packet take less time than the scalar code for a partial one.
+        constexpr Index kRowStep = Dest::IsRowMajor ? 1 : Index(internal::packet_traits<Scalar>::size);
+        const Index paddedRows = internal::first_multiple<Index>(dstRows - start, kRowStep);
+        dstRows = paddedRows <= dstRows ? paddedRows : dstRows - start;
       }
+      SubDst sub_dst(dst, dst.rows() - dstRows, start, dstRows, vecCols);
+      sub_dst.applyHouseholderOnTheRight(essentialVector(actual_k), m_coeffs.coeff(actual_k), workspace.data());
     }
   }
 
   /** \internal Block Householder application of the first \a length reflectors on the right, kept out-of-line
    * to avoid template bloat pessimizing the scalar path above. */
-  template <typename Dest>
-  EIGEN_DONT_INLINE void applyBlockOnTheRight(Dest& dst, Index length, Index blockSize,
-                                              bool inputIsLowerTriangular) const {
+  template <bool SkipsZeroRows, typename Dest>
+  EIGEN_DONT_INLINE void applyBlockOnTheRight(Dest& dst, Index length, Index blockSize) const {
+    using SubDst = std::conditional_t<SkipsZeroRows, Block<Dest, Dynamic, Dynamic>, typename Dest::ColsBlockXpr>;
     for (Index i = 0; i < length; i += blockSize) {
       // Right-side application processes blocks in opposite order to left-side:
       // forward (m_reverse=false): first block first; reversed: last block first.
@@ -518,14 +558,9 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
                                Side == OnTheRight ? m_vectors.cols() - start : bs);
       std::conditional_t<Side == OnTheRight, Transpose<SubVectorsType>, SubVectorsType&> sub_vecs(sub_vecs1);
 
-      Index dstCols = rows() - m_shift - k;
-      if (inputIsLowerTriangular) {
-        Block<Dest, Dynamic, Dynamic> sub_dst = dst.bottomRightCorner(dst.rows() - start, dstCols);
-        internal::apply_block_householder_on_the_right(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
-      } else {
-        auto sub_dst = dst.rightCols(dstCols);
-        internal::apply_block_householder_on_the_right(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
-      }
+      const Index startRow = SkipsZeroRows ? start : 0;
+      SubDst sub_dst(dst, startRow, start, dst.rows() - startRow, rows() - start);
+      internal::apply_block_householder_on_the_right(sub_dst, sub_vecs, m_coeffs.segment(k, bs), !m_reverse);
     }
   }
 
@@ -797,7 +832,7 @@ typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, O
   typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived, false>::Type res(
       other.template cast<typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, OtherDerived,
                                                                            false>::ResultScalar>());
-  h.applyThisOnTheRight(res, internal::is_identity<OtherDerived>::value);
+  h.template applyThisOnTheRight<internal::is_identity<OtherDerived>::value>(res);
   return res;
 }
 
@@ -833,7 +868,7 @@ typename internal::matrix_type_times_scalar_type<typename VectorsType::Scalar, O
       (int(OtherDerived::Mode) & (int(Upper) | int(Lower) | int(SelfAdjoint))) == int(Lower);
   ResultType res;
   internal::assign_householder_operand(res, other);
-  h.applyThisOnTheRight(res, kLowerTriangular);
+  h.template applyThisOnTheRight<kLowerTriangular>(res);
   return res;
 }
 

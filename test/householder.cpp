@@ -1837,19 +1837,26 @@ void householder_structured_products_noncommutative() {
   VERIFY(result == expected);
 }
 
+// Checks result against expected = mat * H. A reflection on the right transforms each row on its own, so the error of
+// row i is relative to row i of mat. A norm over all rows hides an error in the first rows of a lower triangular mat.
+template <typename Result, typename Expected, typename MatrixX, typename RealScalar>
+void verify_rowwise_error(const Result& result, const Expected& expected, const MatrixX& mat,
+                          RealScalar relativeBound) {
+  VERIFY(((result - expected).rowwise().norm().array() <= relativeBound * mat.rowwise().norm().array()).all());
+}
+
 // Views of a in the triangular mode Mode times hseq and its adjoint and transpose. reference(mat, adjoint) applies the
 // reflections of hseq to a dense matrix one at a time.
 template <unsigned int Mode, typename MatrixX, typename Sequence, typename Reference, typename RealScalar>
 void verify_triangular_times_householder_sequence(const MatrixX& a, const Sequence& hseq, const Reference& reference,
                                                   RealScalar relativeBound) {
   const MatrixX t = a.template triangularView<Mode>();
-  const RealScalar bound = relativeBound * t.norm();
   MatrixX result = a.template triangularView<Mode>() * hseq.adjoint();
-  VERIFY((result - reference(t, true)).norm() <= bound);
+  verify_rowwise_error(result, reference(t, true), t, relativeBound);
   result = a.template triangularView<Mode>() * hseq.transpose();
-  VERIFY((result - reference(t.conjugate(), true).conjugate()).norm() <= bound);
+  verify_rowwise_error(result, reference(t.conjugate(), true).conjugate(), t, relativeBound);
   result = a.template triangularView<Mode>() * hseq;
-  VERIFY((result - reference(t, false)).norm() <= bound);
+  verify_rowwise_error(result, reference(t, false), t, relativeBound);
 }
 
 // The products that skip the zeros above the diagonal when a reversed sequence H_{length-1} ... H_0 is applied on the
@@ -1909,42 +1916,84 @@ void householder_sequence_right_structured() {
     verify_triangular_times_householder_sequence<Lower>(a, hseqRows, reference, relativeBound);
     const MatrixX thinIdentity = MatrixX::Identity(rows, cols);
     const MatrixX expected = reference(thinIdentity, true);
-    const RealScalar bound = relativeBound * thinIdentity.norm();
     MatrixX result = MatrixX::Identity(rows, cols) * hseq.adjoint();
-    VERIFY((result - expected).norm() <= bound);
+    verify_rowwise_error(result, expected, thinIdentity, relativeBound);
     if (rows != cols) continue;
 
     // A self-adjoint view of the lower triangle is dense.
     const MatrixX selfadjoint = a.template selfadjointView<Lower>();
     result = a.template selfadjointView<Lower>() * hseq.adjoint();
-    VERIFY((result - reference(selfadjoint, true)).norm() <= relativeBound * selfadjoint.norm());
+    verify_rowwise_error(result, reference(selfadjoint, true), selfadjoint, relativeBound);
 
     result = hseq.adjoint();
-    VERIFY((result - expected).norm() <= bound);
+    verify_rowwise_error(result, expected, thinIdentity, relativeBound);
     result = hseqRows.adjoint();
-    VERIFY((result - expected).norm() <= bound);
+    verify_rowwise_error(result, expected, thinIdentity, relativeBound);
     result = hseq.transpose();
-    VERIFY((result - expected.conjugate()).norm() <= bound);
+    verify_rowwise_error(result, expected.conjugate(), thinIdentity, relativeBound);
     const RowMajorMatrixX rowMajor = hseq.adjoint();
-    VERIFY((rowMajor - expected).norm() <= bound);
+    verify_rowwise_error(rowMajor, expected, thinIdentity, relativeBound);
 
     // Every coefficient of D and P is at most sqrt(2) in magnitude.
     const DiagonalMatrix<Scalar, Dynamic> d(VectorX::Random(cols));
     PermutationMatrix<Dynamic> p(cols);
     randomPermutationVector(p.indices(), cols);
     result = d * hseq.adjoint();
-    VERIFY((result - d * expected).norm() <= RealScalar(2) * bound);
+    verify_rowwise_error(result, d * expected, thinIdentity, RealScalar(2) * relativeBound);
     result = hseq.adjoint() * d;
-    VERIFY((result - expected * d).norm() <= RealScalar(2) * bound);
+    verify_rowwise_error(result, expected * d, thinIdentity, RealScalar(2) * relativeBound);
     result = p * hseq.adjoint();
-    VERIFY((result - p * expected).norm() <= bound);
+    verify_rowwise_error(result, p * expected, thinIdentity, relativeBound);
     result = hseq.adjoint() * p;
-    VERIFY((result - expected * p).norm() <= bound);
+    verify_rowwise_error(result, expected * p, thinIdentity, relativeBound);
     result = p.inverse() * hseq.adjoint();
-    VERIFY((result - p.inverse() * expected).norm() <= bound);
+    verify_rowwise_error(result, p.inverse() * expected, thinIdentity, relativeBound);
     result = hseq.adjoint() * p.inverse();
-    VERIFY((result - expected * p.inverse()).norm() <= bound);
+    verify_rowwise_error(result, expected * p.inverse(), thinIdentity, relativeBound);
   }
+}
+
+// GEMM sums products of half or bfloat16 in float and rounds once, where a single reflector rounds every operation. H
+// is evaluated through blocks at this size, and H^* must be too: through single reflectors its error is about twice
+// that of H.
+template <typename Scalar>
+void householder_sequence_low_precision_adjoint() {
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+  const HouseholderQR<MatrixXf> qr(MatrixXf::Random(191, 96).eval());
+  const MatrixX vectors = qr.matrixQR().template cast<Scalar>();
+  const VectorX coeffs = qr.hCoeffs().template cast<Scalar>();
+  const MatrixXf floatVectors = vectors.template cast<float>();
+  const VectorXf floatCoeffs = coeffs.template cast<float>();
+  const MatrixXf expected = HouseholderSequence<MatrixXf, VectorXf>(floatVectors, floatCoeffs);
+  const HouseholderSequence<MatrixX, VectorX> h(vectors, coeffs);
+  const MatrixX q = h, qAdjoint = h.adjoint();
+  const float error = (q.template cast<float>() - expected).norm();
+  const float adjointError = (qAdjoint.template cast<float>() - expected.transpose()).norm();
+  VERIFY(adjointError <= 1.3f * error);
+}
+
+// If size >= 4 * 48 and reflections >= 48, a single row takes single reflectors on a contiguous copy, and the three
+// rows it is compared with take blocks.
+template <typename Scalar, int Options>
+void householder_sequence_right_single_row(Index size, Index reflections) {
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic, Options>;
+  const HouseholderQR<MatrixX> qr(MatrixX::Random(size, reflections).eval());
+  const auto h = qr.householderQ();
+  const MatrixX rows = MatrixX::Random(3, size), row = rows.row(1);
+  const MatrixX expected = rows * h, expectedAdjoint = rows * h.adjoint();
+  VERIFY_IS_APPROX(row * h, expected.row(1));
+  VERIFY_IS_APPROX(row * h.adjoint(), expectedAdjoint.row(1));
+  const Matrix<Scalar, 1, Dynamic> vector = row;
+  VERIFY_IS_APPROX(vector * h, expected.row(1));
+  VERIFY_IS_APPROX(vector * h.adjoint(), expectedAdjoint.row(1));
+
+  MatrixX actual = rows;
+  actual.row(1).applyOnTheRight(h);
+  VERIFY_IS_APPROX(actual.row(1), expected.row(1));
+  actual.middleRows(2, 1).applyOnTheRight(h.adjoint());
+  VERIFY_IS_APPROX(actual.row(2), expectedAdjoint.row(2));
+  VERIFY_IS_EQUAL(actual.row(0), rows.row(0));
 }
 
 // A double that counts multiplications.
@@ -2606,4 +2655,11 @@ EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_38(householder_sequence_right_structured<std::complex<float>>());
   CALL_SUBTEST_38(householder_sequence_right_structured<std::complex<double>>());
   CALL_SUBTEST_39(householder_sequence_right_structured_cost<>());
+  CALL_SUBTEST_39((householder_sequence_right_single_row<float, ColMajor>(200, 200)));
+  CALL_SUBTEST_39((householder_sequence_right_single_row<std::complex<double>, ColMajor>(200, 60)));
+  CALL_SUBTEST_39((householder_sequence_right_single_row<double, RowMajor>(200, 60)));
+  CALL_SUBTEST_39((householder_sequence_right_single_row<std::complex<float>, ColMajor>(9, 5)));
+  CALL_SUBTEST_39((householder_sequence_right_single_row<double, ColMajor>(1, 1)));
+  CALL_SUBTEST_39(householder_sequence_low_precision_adjoint<half>());
+  CALL_SUBTEST_39(householder_sequence_low_precision_adjoint<bfloat16>());
 }

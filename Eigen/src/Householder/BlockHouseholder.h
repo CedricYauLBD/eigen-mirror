@@ -263,6 +263,25 @@ EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, cons
   }
 }
 
+// Whether add_matrix_times_triangular() can call the matrix kernel directly.
+template <typename Dest, typename Lhs, typename Rhs>
+struct has_matrix_times_triangular_kernel
+    : bool_constant<Dest::RowsAtCompileTime != 1 && !needs_ordered_structured_product<Lhs, Rhs, Dest>::value> {};
+
+// dst += alpha * lhs * rhs for a triangular rhs. A product expression would also compile the vector kernels, for a dst
+// that turns out to have one row at run time; HouseholderSequence uses no blocks for such a dst.
+template <typename Dest, typename Lhs, typename Rhs,
+          std::enable_if_t<has_matrix_times_triangular_kernel<Dest, Lhs, Rhs>::value, bool> = true>
+void add_matrix_times_triangular(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
+  triangular_product_impl<Rhs::Mode, false, Lhs, false, typename Rhs::MatrixType, false>::run(
+      dst, lhs, rhs.nestedExpression(), alpha);
+}
+template <typename Dest, typename Lhs, typename Rhs,
+          std::enable_if_t<!has_matrix_times_triangular_kernel<Dest, Lhs, Rhs>::value, bool> = true>
+void add_matrix_times_triangular(Dest& dst, const Lhs& lhs, const Rhs& rhs, const typename Dest::Scalar& alpha) {
+  dst.noalias() += alpha * (lhs * rhs);
+}
+
 /** \internal
  * if forward then perform   mat = mat * H0 * H1 * H2
  * otherwise perform         mat = mat * H2 * H1 * H0
@@ -299,19 +318,22 @@ EIGEN_DONT_INLINE void apply_block_householder_on_the_right(MatrixType& mat, con
 
   // tmp = mat * V, split along V's top/bottom partition (see the left-apply for context).
   Map<ProductType> tmp(buffer + factorSize, mat.rows(), nbVecs);
-  tmp.noalias() = mat.leftCols(nbVecs) * V_top.template triangularView<UnitLower>();
+  auto matLeft = mat.leftCols(nbVecs);
+  tmp.setZero();
+  add_matrix_times_triangular(tmp, matLeft, V_top.template triangularView<UnitLower>(), Scalar(1));
   if (nbBelow > 0) {
     tmp.noalias() += mat.rightCols(nbBelow) * vectors.bottomRows(nbBelow);
   }
 
   Map<ProductType> scaled(buffer + factorSize + productSize, mat.rows(), nbVecs);
+  scaled.setZero();
   if (forward)
-    scaled.noalias() = tmp * T.template triangularView<Upper>();
+    add_matrix_times_triangular(scaled, tmp, T.template triangularView<Upper>(), Scalar(1));
   else
-    scaled.noalias() = tmp * T.template triangularView<Upper>().adjoint();
+    add_matrix_times_triangular(scaled, tmp, T.template triangularView<Upper>().adjoint(), Scalar(1));
 
   // mat -= scaled * V^*, split along the same partition.
-  mat.leftCols(nbVecs).noalias() -= scaled * V_top.template triangularView<UnitLower>().adjoint();
+  add_matrix_times_triangular(matLeft, scaled, V_top.template triangularView<UnitLower>().adjoint(), Scalar(-1));
   if (nbBelow > 0) {
     mat.rightCols(nbBelow).noalias() -= scaled * vectors.bottomRows(nbBelow).adjoint();
   }
