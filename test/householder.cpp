@@ -1821,8 +1821,204 @@ void householder_structured_products_noncommutative() {
   Mat expected(size, size);
   for (Index c = 0; c < size; ++c)
     for (Index r = 0; r < size; ++r) expected(r, c) = d.diagonal()(r) * hDense(r, c);
-  const Mat result = d * h;
+  Mat result = d * h;
   VERIFY(result == expected);
+
+  // The adjoint H_{n-1}^* ... H_0^* is evaluated from the left factor to the right one.
+  const Mat hAdjoint = h.adjoint();
+  VERIFY(hAdjoint == Mat(hDense.adjoint()));
+  for (Index c = 0; c < size; ++c)
+    for (Index r = 0; r < size; ++r) expected(r, c) = d.diagonal()(r) * hAdjoint(r, c);
+  result = d * h.adjoint();
+  VERIFY(result == expected);
+  for (Index c = 0; c < size; ++c)
+    for (Index r = 0; r < size; ++r) expected(r, c) = hAdjoint(r, c) * d.diagonal()(c);
+  result = h.adjoint() * d;
+  VERIFY(result == expected);
+}
+
+// Views of a in the triangular mode Mode times hseq and its adjoint and transpose. reference(mat, adjoint) applies the
+// reflections of hseq to a dense matrix one at a time.
+template <unsigned int Mode, typename MatrixX, typename Sequence, typename Reference, typename RealScalar>
+void verify_triangular_times_householder_sequence(const MatrixX& a, const Sequence& hseq, const Reference& reference,
+                                                  RealScalar relativeBound) {
+  const MatrixX t = a.template triangularView<Mode>();
+  const RealScalar bound = relativeBound * t.norm();
+  MatrixX result = a.template triangularView<Mode>() * hseq.adjoint();
+  VERIFY((result - reference(t, true)).norm() <= bound);
+  result = a.template triangularView<Mode>() * hseq.transpose();
+  VERIFY((result - reference(t.conjugate(), true).conjugate()).norm() <= bound);
+  result = a.template triangularView<Mode>() * hseq;
+  VERIFY((result - reference(t, false)).norm() <= bound);
+}
+
+// The products that skip the zeros above the diagonal when a reversed sequence H_{length-1} ... H_0 is applied on the
+// right, one reflector at a time and in blocks.
+template <typename Scalar>
+void householder_sequence_right_structured() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  using RowMajorMatrixX = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+
+  struct Shape {
+    Index rows, cols, length, shift;  // the triangular operand is rows x cols, the sequence cols x cols
+  };
+  const Shape shapes[] = {
+      {1, 1, 1, 0},       {40, 40, 40, 0},   {47, 40, 37, 3},   {130, 130, 130, 0},
+      {200, 200, 200, 0}, {200, 200, 60, 5}, {210, 140, 33, 0},  // too short for two blocks of full width
+      {230, 200, 150, 0},                                        // tall
+      {70, 200, 199, 1},                                         // wide: reflectors 69 to 198 act on zero rows only
+      {20, 200, 200, 0},                                         // too few reflectors are left for a block
+      {3, 40, 30, 5}};                                           // every reflector acts on zero rows only
+  for (const Shape& shape : shapes) {
+    const Index rows = shape.rows, cols = shape.cols, length = shape.length, shift = shape.shift;
+    const HouseholderQR<MatrixX> qr(MatrixX::Random(cols - shift, length).eval());
+    MatrixX packed = MatrixX::Random(cols, length);
+    packed.bottomRows(cols - shift) = qr.matrixQR();
+    const VectorX hCoeffs = qr.hCoeffs().conjugate();
+    HouseholderSequence<MatrixX, VectorX> hseq(packed, hCoeffs);
+    hseq.setLength(length).setShift(shift);
+    // The same sequence with its vectors stored in rows.
+    const MatrixX packedRows = packed.transpose();
+    HouseholderSequence<MatrixX, VectorX, OnTheRight> hseqRows(packedRows, hCoeffs);
+    hseqRows.setLength(length).setShift(shift);
+
+    // H_k = I - tau_k v_k v_k^*, v_k = [0; 1; packed(k + shift + 1 .. cols - 1, k)]: H = H_0 ... H_{length-1}.
+    const auto reference = [&](const MatrixX& mat, bool adjoint) {
+      MatrixX result = mat;
+      VectorX v(cols);
+      for (Index step = 0; step < length; ++step) {
+        const Index k = adjoint ? length - step - 1 : step;
+        v.setZero();
+        v(k + shift) = Scalar(1);
+        v.tail(cols - k - shift - 1) = packed.col(k).tail(cols - k - shift - 1);
+        const Scalar tau = adjoint ? numext::conj(hCoeffs(k)) : hCoeffs(k);
+        result -= (result * v).eval() * (tau * v.adjoint());
+      }
+      return result;
+    };
+
+    // The error model of householder_sequence_left_blocking().
+    const RealScalar relativeBound = RealScalar(4 * length * cols) * NumTraits<RealScalar>::epsilon();
+    const MatrixX a = MatrixX::Random(rows, cols);
+    verify_triangular_times_householder_sequence<Lower>(a, hseq, reference, relativeBound);
+    verify_triangular_times_householder_sequence<UnitLower>(a, hseq, reference, relativeBound);
+    verify_triangular_times_householder_sequence<StrictlyLower>(a, hseq, reference, relativeBound);
+    verify_triangular_times_householder_sequence<Upper>(a, hseq, reference, relativeBound);
+    verify_triangular_times_householder_sequence<Lower>(a, hseqRows, reference, relativeBound);
+    const MatrixX thinIdentity = MatrixX::Identity(rows, cols);
+    const MatrixX expected = reference(thinIdentity, true);
+    const RealScalar bound = relativeBound * thinIdentity.norm();
+    MatrixX result = MatrixX::Identity(rows, cols) * hseq.adjoint();
+    VERIFY((result - expected).norm() <= bound);
+    if (rows != cols) continue;
+
+    // A self-adjoint view of the lower triangle is dense.
+    const MatrixX selfadjoint = a.template selfadjointView<Lower>();
+    result = a.template selfadjointView<Lower>() * hseq.adjoint();
+    VERIFY((result - reference(selfadjoint, true)).norm() <= relativeBound * selfadjoint.norm());
+
+    result = hseq.adjoint();
+    VERIFY((result - expected).norm() <= bound);
+    result = hseqRows.adjoint();
+    VERIFY((result - expected).norm() <= bound);
+    result = hseq.transpose();
+    VERIFY((result - expected.conjugate()).norm() <= bound);
+    const RowMajorMatrixX rowMajor = hseq.adjoint();
+    VERIFY((rowMajor - expected).norm() <= bound);
+
+    // Every coefficient of D and P is at most sqrt(2) in magnitude.
+    const DiagonalMatrix<Scalar, Dynamic> d(VectorX::Random(cols));
+    PermutationMatrix<Dynamic> p(cols);
+    randomPermutationVector(p.indices(), cols);
+    result = d * hseq.adjoint();
+    VERIFY((result - d * expected).norm() <= RealScalar(2) * bound);
+    result = hseq.adjoint() * d;
+    VERIFY((result - expected * d).norm() <= RealScalar(2) * bound);
+    result = p * hseq.adjoint();
+    VERIFY((result - p * expected).norm() <= bound);
+    result = hseq.adjoint() * p;
+    VERIFY((result - expected * p).norm() <= bound);
+    result = p.inverse() * hseq.adjoint();
+    VERIFY((result - p.inverse() * expected).norm() <= bound);
+    result = hseq.adjoint() * p.inverse();
+    VERIFY((result - expected * p.inverse()).norm() <= bound);
+  }
+}
+
+// A double that counts multiplications.
+struct MultiplicationCounter {
+  double value;
+  static Index count;
+  MultiplicationCounter(double v = 0) : value(v) {}
+  MultiplicationCounter operator+(const MultiplicationCounter& b) const { return value + b.value; }
+  MultiplicationCounter operator-(const MultiplicationCounter& b) const { return value - b.value; }
+  MultiplicationCounter operator-() const { return -value; }
+  MultiplicationCounter operator*(const MultiplicationCounter& b) const {
+    ++count;
+    return value * b.value;
+  }
+  MultiplicationCounter& operator+=(const MultiplicationCounter& b) { return *this = *this + b; }
+  MultiplicationCounter& operator-=(const MultiplicationCounter& b) { return *this = *this - b; }
+  MultiplicationCounter& operator*=(const MultiplicationCounter& b) { return *this = *this * b; }
+  bool operator==(const MultiplicationCounter& b) const { return value == b.value; }
+  bool operator!=(const MultiplicationCounter& b) const { return value != b.value; }
+};
+Index MultiplicationCounter::count = 0;
+
+namespace Eigen {
+template <>
+struct NumTraits<MultiplicationCounter> : NumTraits<double> {
+  using Real = MultiplicationCounter;
+  using NonInteger = MultiplicationCounter;
+  using Nested = MultiplicationCounter;
+  using Literal = double;
+};
+}  // namespace Eigen
+
+// Applying H^* on the right of a dense n x n matrix takes sum_k 2 (n - k) n ~ n^3 multiplications, and
+// sum_k 2 (n - k)^2 ~ 2/3 n^3 when the zeros above the diagonal are skipped. Blocks add lower-order terms to both, so
+// the dense and the structured product must both take single reflectors, as at n = 40, or both take blocks, as at 200.
+template <typename = void>
+void householder_sequence_right_structured_cost() {
+  using Scalar = MultiplicationCounter;
+  using MatrixX = Matrix<Scalar, Dynamic, Dynamic>;
+  using VectorX = Matrix<Scalar, Dynamic, 1>;
+  // The threads of a parallel product would race on the count.
+  const int threads = nbThreads();
+  setNbThreads(1);
+  for (Index n : {40, 200}) {
+    const HouseholderQR<MatrixXd> qr(MatrixXd::Random(n, n).eval());
+    const MatrixX vectors = qr.matrixQR().cast<Scalar>();
+    const VectorX coeffs = qr.hCoeffs().cast<Scalar>();
+    const HouseholderSequence<MatrixX, VectorX> h(vectors, coeffs);
+    const MatrixX a = MatrixXd::Random(n, n).cast<Scalar>();
+    const DiagonalMatrix<Scalar, Dynamic> d(coeffs);
+    PermutationMatrix<Dynamic> p(n);
+    randomPermutationVector(p.indices(), n);
+
+    MatrixX result(n, n);
+    Scalar::count = 0;
+    result = a * h.adjoint();
+    const Index bound = Scalar::count * 3 / 4;
+#define VERIFY_STRUCTURED_COST(PRODUCT) \
+  Scalar::count = 0;                    \
+  result = PRODUCT;                     \
+  VERIFY(Scalar::count > 0 && Scalar::count <= bound)
+    VERIFY_STRUCTURED_COST(h.adjoint());
+    VERIFY_STRUCTURED_COST(a.triangularView<Lower>() * h.adjoint());
+    VERIFY_STRUCTURED_COST(a.triangularView<UnitLower>() * h.transpose());
+    VERIFY_STRUCTURED_COST(MatrixX::Identity(n, n) * h.adjoint());
+    VERIFY_STRUCTURED_COST(d * h.adjoint());
+    VERIFY_STRUCTURED_COST(h.adjoint() * d);
+    VERIFY_STRUCTURED_COST(p * h.adjoint());
+    VERIFY_STRUCTURED_COST(h.adjoint() * p);
+    VERIFY_STRUCTURED_COST(p.inverse() * h.adjoint());
+    VERIFY_STRUCTURED_COST(h.adjoint() * p.inverse());
+#undef VERIFY_STRUCTURED_COST
+  }
+  setNbThreads(threads);
 }
 
 // A real sequence times a complex matrix, from either side, acts on the real and imaginary parts: the result is the
@@ -1848,6 +2044,10 @@ void householder_real_sequence_complex_matrix(Index size) {
   evaluated.setZero();
   evaluated = sequence;
   VERIFY_IS_APPROX(evaluated, Q);
+  evaluated = sequence.adjoint();
+  VERIFY_IS_APPROX(evaluated, Q.adjoint());
+  const ComplexMatrix lower = M.template triangularView<Lower>();
+  VERIFY_IS_APPROX(ComplexMatrix(M.template triangularView<Lower>() * sequence.adjoint()), lower * Q.adjoint());
   // The complex sequence times a real matrix keeps working.
   const ComplexMatrix Qc = ComplexMatrix::Random(size, size);
   const HouseholderQR<ComplexMatrix> cqr(Qc);
@@ -2388,4 +2588,9 @@ EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_33(householder_sequence_left_blocking<double>());
   CALL_SUBTEST_35(householder_sequence_left_blocking<std::complex<float>>());
   CALL_SUBTEST_35(householder_sequence_left_blocking<std::complex<double>>());
+  CALL_SUBTEST_37(householder_sequence_right_structured<float>());
+  CALL_SUBTEST_37(householder_sequence_right_structured<double>());
+  CALL_SUBTEST_38(householder_sequence_right_structured<std::complex<float>>());
+  CALL_SUBTEST_38(householder_sequence_right_structured<std::complex<double>>());
+  CALL_SUBTEST_39(householder_sequence_right_structured_cost<>());
 }
