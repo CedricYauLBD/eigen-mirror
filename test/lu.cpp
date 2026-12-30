@@ -447,6 +447,78 @@ void lu_blocking_boundary() {
 }
 
 // Test PartialPivLU with RowMajor storage order at blocking boundaries.
+// Panels of all shapes up to 16 columns, or 16 rows, against P A = L U. The sizes cover each step of a group of columns
+// and each remainder of rows.
+template <typename Scalar>
+void lu_panels() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  Matrix<RealScalar, Dynamic, 1> halves = Matrix<RealScalar, Dynamic, 1>::Constant(16, smallest);
+  halves /= RealScalar(2);
+  bool has_subnormals = (halves.array() > RealScalar(0)).all();
+  // The reciprocals of pivots below smallest / 4 overflow. Results round to multiples of smallest * epsilon there.
+  for (RealScalar scale : {RealScalar(1), smallest / RealScalar(16)}) {
+    if (scale < smallest && !has_subnormals) continue;
+    for (Index rows = 1; rows <= 41; ++rows) {
+      for (Index cols = 1; cols <= (rows <= 16 ? 21 : 16); ++cols) {
+        Index size = numext::mini(rows, cols), zero_column = rows % 5;
+        MatrixType a = MatrixType::Random(rows, cols) * scale;
+        bool singular = rows % 3 == 0 && zero_column < size;
+        if (singular) a.col(zero_column).setZero();
+
+        // The rows below the panel must not change.
+        MatrixType storage = MatrixType::Constant(rows + 3, cols, Scalar(7));
+        storage.topRows(rows) = a;
+        Ref<MatrixType> lu(storage.topRows(rows));
+        Transpositions<Dynamic> transpositions(size);
+        int count = -1;
+        Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
+            rows, cols, lu.data(), lu.outerStride(), transpositions.indices().data(), count);
+        VERIFY_IS_EQUAL(zero_pivot, singular ? zero_column : Index(-1));
+        VERIFY((storage.bottomRows(3).array() == Scalar(7)).all());
+
+        int swaps = 0;
+        for (Index i = 0; i < size; ++i) {
+          VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+          if (transpositions.coeff(i) != i) ++swaps;
+          a.row(i).swap(a.row(transpositions.coeff(i)));
+        }
+        VERIFY_IS_EQUAL(count, swaps);
+
+        MatrixType lower = MatrixType::Identity(rows, size);
+        lower.template triangularView<StrictlyLower>() = lu.leftCols(size);
+        MatrixType upper = (lu.topRows(size) / scale).template triangularView<Upper>();
+        a /= scale;
+        RealScalar tolerance = RealScalar((scale < smallest ? 128 : 8) * size) * NumTraits<RealScalar>::epsilon();
+        VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + tolerance);
+        VERIFY((lower * upper - a).norm() <= tolerance * (lower.norm() * upper.norm()));
+      }
+    }
+  }
+}
+
+// A NaN must not lead to a pivot row outside of the matrix.
+template <typename Scalar>
+void lu_panel_nan() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
+  for (Index rows = 1; rows <= 41; ++rows) {
+    Index cols = numext::mini<Index>(rows, 16);
+    for (bool all : {false, true}) {
+      MatrixType a = MatrixType::Random(rows, cols);
+      if (all)
+        a.setConstant(nan);
+      else
+        a(internal::random<Index>(0, rows - 1), internal::random<Index>(0, cols - 1)) = nan;
+      Transpositions<Dynamic> transpositions(cols);
+      int count;
+      internal::partial_lu_inplace(a, transpositions, count);
+      for (Index i = 0; i < cols; ++i) VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+    }
+  }
+}
+
 template <typename Scalar>
 void lu_rowmajor_boundary() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -775,6 +847,12 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<std::complex<double>, RowMajor>()));
 
   // Blocking and vectorization boundary tests (deterministic, outside g_repeat).
+  CALL_SUBTEST_3(lu_panels<float>());
+  CALL_SUBTEST_4(lu_panels<double>());
+  CALL_SUBTEST_6(lu_panels<std::complex<double>>());
+  CALL_SUBTEST_3(lu_panel_nan<float>());
+  CALL_SUBTEST_4(lu_panel_nan<double>());
+
   CALL_SUBTEST_3(lu_blocking_boundary<float>());
   CALL_SUBTEST_4(lu_blocking_boundary<double>());
   CALL_SUBTEST_5(lu_blocking_boundary<std::complex<float> >());

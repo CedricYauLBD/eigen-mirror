@@ -424,6 +424,192 @@ struct unrolled_partial_lu<true, Size> {
   }
 };
 
+// LU with partial pivoting of a column-major panel. Steps are taken in groups of four columns k .. k + 3:
+//   step k + l updates column k + l + 1 alone, by columns k .. k + l, and
+//   step k + 3 updates all later columns, by columns k .. k + 3.
+// The loop that updates the next column also divides the pivot column and finds the next pivot, so each step reads the
+// panel once.
+template <typename Scalar, typename PivIndex>
+struct lu_panel_kernel {
+  using Packet = typename packet_traits<Scalar>::type;
+  static constexpr Index PacketSize = unpacket_traits<Packet>::size;
+  static constexpr int GroupSize = 4;
+  // Rows between two reductions of the largest coefficient.
+  static constexpr Index SearchRows = 32 * PacketSize;
+
+  Scalar* data;
+  Index rows;
+  Index cols;
+  Index stride;
+
+  Scalar* col(Index j) const { return data + j * stride; }
+
+  Index find_pivot(Index j) const {
+    Index row;
+    Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).cwiseAbs().maxCoeff(&row);
+    return j + row;
+  }
+
+  // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
+  void solve(Index k, int n, Index j, Scalar* u) const {
+    for (int i = 0; i < n; ++i) {
+      u[i] = col(j)[k + i];
+      for (int l = 0; l < i; ++l) u[i] -= col(k + l)[k + i] * u[l];
+      col(j)[k + i] = u[i];
+    }
+  }
+
+  // col(j) -= sum_{l < 4} col(k + l) * u[l] below row k + 3.
+  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar* u) const {
+    const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + 2), *x3 = col(k + 3);
+    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]), u3 = pset1<Packet>(u[3]);
+    Scalar* y = col(j);
+    Index i = k + GroupSize;
+    for (; i <= rows - PacketSize; i += PacketSize) {
+      Packet p = ploadu<Packet>(y + i);
+      p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
+      p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
+      p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
+      p = pnmadd(ploadu<Packet>(x3 + i), u3, p);
+      pstoreu(y + i, p);
+    }
+    for (; i < rows; ++i) y[i] = y[i] - x0[i] * u[0] - x1[i] * u[1] - x2[i] * u[2] - x3[i] * u[3];
+  }
+
+  // With last = k + N - 1 and j = k + N, below row `last`:
+  //   col(last) *= scale,  col(j) -= sum_{l < N} col(k + l) * u[l].
+  // Returns the row of the largest |col(j)|.
+  template <int N>
+  EIGEN_DONT_INLINE Index update_next(Index k, Scalar scale, const Scalar* u) const {
+    const Scalar *x0 = col(k), *x1 = col(k + (N > 2 ? 1 : 0)), *x2 = col(k + (N > 3 ? 2 : 0));
+    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[N > 2 ? 1 : 0]), u2 = pset1<Packet>(u[N > 3 ? 2 : 0]);
+    Packet u_last = pset1<Packet>(u[N - 1]), packet_scale = pset1<Packet>(scale);
+    Scalar *last = col(k + N - 1), *y = col(k + N);
+    auto update_packet = [&](Index i) {
+      Packet p = ploadu<Packet>(y + i);
+      if (N > 1) p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
+      if (N > 2) p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
+      if (N > 3) p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
+      Packet scaled = pmul(ploadu<Packet>(last + i), packet_scale);
+      pstoreu(last + i, scaled);
+      p = pnmadd(scaled, u_last, p);
+      pstoreu(y + i, p);
+      return pabs(p);
+    };
+
+    // The largest coefficient of the packets lies in [found, found + SearchRows).
+    Index i = k + N, found = i;
+    Scalar biggest(-1);
+    while (i <= rows - PacketSize) {
+      Index begin = i, end = numext::mini(rows - PacketSize + 1, i + SearchRows);
+      Packet max0 = pzero(u0), max1 = max0;
+      for (; i < end - PacketSize; i += 2 * PacketSize) {
+        max0 = pmax(max0, update_packet(i));
+        max1 = pmax(max1, update_packet(i + PacketSize));
+      }
+      if (i < end) {
+        max0 = pmax(max0, update_packet(i));
+        i += PacketSize;
+      }
+      Scalar score = predux_max(pmax(max0, max1));
+      if (score > biggest) {
+        biggest = score;
+        found = begin;
+      }
+    }
+    Index tail = i;
+    for (; i < rows; ++i) {
+      if (N > 1) y[i] -= x0[i] * u[0];
+      if (N > 2) y[i] -= x1[i] * u[1];
+      if (N > 3) y[i] -= x2[i] * u[2];
+      last[i] *= scale;
+      y[i] -= last[i] * u[N - 1];
+      if (numext::abs(y[i]) > biggest) {
+        biggest = numext::abs(y[i]);
+        found = i;
+      }
+    }
+    if (found < tail)
+      for (Index row = found; row < tail; ++row)
+        if (numext::abs(y[row]) == biggest) return row;
+    // Without a match, a NaN hides the largest coefficient, and any row will do.
+    return found;
+  }
+
+  // As generic_partial_lu_impl::unblocked_lu().
+  Index run(PivIndex* row_transpositions, PivIndex& nb_transpositions) const {
+    Index size = numext::mini(rows, cols), first_zero_pivot = -1, pivot_row = find_pivot(0);
+    nb_transpositions = 0;
+    for (Index step = 0; step < size; ++step) {
+      row_transpositions[step] = PivIndex(pivot_row);
+      Scalar pivot = col(step)[pivot_row], scale(1);
+      if (numext::is_exactly_zero(pivot)) {
+        if (first_zero_pivot == -1) first_zero_pivot = step;
+      } else {
+        if (pivot_row != step) {
+          ++nb_transpositions;
+          for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
+        }
+        if (has_safe_reciprocal(pivot))
+          scale = Scalar(1) / pivot;
+        else
+          Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
+      }
+
+      Index next = step + 1;
+      Index k = step - step % GroupSize;
+      int n = int(next - k);
+      Scalar u[GroupSize];
+      if (next == rows) {
+        for (Index j = next; j < cols; ++j) solve(k, n, j, u);
+      } else if (next == cols) {
+        Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) *= scale;
+      } else {
+        solve(k, n, next, u);
+        switch (n) {
+          case 1:
+            pivot_row = update_next<1>(k, scale, u);
+            break;
+          case 2:
+            pivot_row = update_next<2>(k, scale, u);
+            break;
+          case 3:
+            pivot_row = update_next<3>(k, scale, u);
+            break;
+          default:
+            pivot_row = update_next<4>(k, scale, u);
+            for (Index j = next + 1; j < cols; ++j) {
+              solve(k, n, j, u);
+              update(k, j, u);
+            }
+        }
+      }
+    }
+    return first_zero_pivot;
+  }
+};
+
+/** \internal Runs lu_panel_kernel when Enable is set; returns whether it did. */
+template <bool Enable>
+struct panel_partial_lu {
+  template <typename MatrixTypeRef, typename PivIndex>
+  static EIGEN_STRONG_INLINE bool run(MatrixTypeRef&, PivIndex*, PivIndex&, Index&) {
+    return false;
+  }
+};
+
+template <>
+struct panel_partial_lu<true> {
+  template <typename MatrixTypeRef, typename PivIndex>
+  static EIGEN_STRONG_INLINE bool run(MatrixTypeRef& lu, PivIndex* row_transpositions, PivIndex& nb_transpositions,
+                                      Index& first_zero_pivot) {
+    lu_panel_kernel<typename MatrixTypeRef::Scalar, PivIndex> kernel = {lu.data(), lu.rows(), lu.cols(),
+                                                                        lu.outerStride()};
+    first_zero_pivot = kernel.run(row_transpositions, nb_transpositions);
+    return true;
+  }
+};
+
 /** \internal This is the blocked version of unblocked_lu() */
 template <typename Scalar, int StorageOrder, typename PivIndex, int SizeAtCompileTime = Dynamic>
 struct generic_partial_lu_impl {
@@ -435,6 +621,10 @@ struct generic_partial_lu_impl {
   // gcc's unrolled code is slower than the loop.
   static constexpr int UnrolledBound = 12;
   static constexpr bool UnrolledAtCompileTime = UnBlockedAtCompileTime && SizeAtCompileTime <= UnrolledBound;
+  static constexpr bool UsePanelKernel = StorageOrder == ColMajor && !UnBlockedAtCompileTime &&
+                                         !NumTraits<Scalar>::IsComplex && !NumTraits<Scalar>::IsInteger &&
+                                         packet_traits<Scalar>::Vectorizable && packet_traits<Scalar>::HasMax &&
+                                         packet_traits<Scalar>::HasAbs;
   // Remaining rows and columns at compile-time:
   static constexpr int RRows = SizeAtCompileTime == 2 ? 1 : Dynamic;
   static constexpr int RCols = SizeAtCompileTime == 2 ? 1 : Dynamic;
@@ -471,6 +661,8 @@ struct generic_partial_lu_impl {
       Index first_zero_pivot;
       if (unrolled_partial_lu<UnrolledAtCompileTime, SizeAtCompileTime>::run(lu, row_transpositions, nb_transpositions,
                                                                              first_zero_pivot))
+        return first_zero_pivot;
+      if (panel_partial_lu<UsePanelKernel>::run(lu, row_transpositions, nb_transpositions, first_zero_pivot))
         return first_zero_pivot;
     }
     const Index rows = lu.rows();
