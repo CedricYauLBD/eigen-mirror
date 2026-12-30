@@ -8,7 +8,7 @@
 // with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
-// For block_householder_stack_buffer(), which forbids heap allocation around one call.
+// For block_householder_stack_buffer(), which forbids heap allocation around the calls it tests.
 #define EIGEN_RUNTIME_NO_MALLOC
 #include "main.h"
 #include "fp_control.h"
@@ -2473,6 +2473,19 @@ void block_householder_stack_buffer() {
       MatrixX actual = mat;
       internal::set_is_malloc_allowed(false);
       internal::apply_block_householder_on_the_left(actual, vectors, hCoeffs, forward);
+      internal::set_is_malloc_allowed(true);
+      VERIFY((actual - expected).norm() <= bound);
+
+      // forward: mat^T * H_0 ... H_{nbVecs-1}, otherwise mat^T * H_{nbVecs-1} ... H_0.
+      expected = mat.transpose();
+      for (Index i = 0; i < nbVecs; ++i) {
+        const Index k = forward ? i : nbVecs - i - 1;
+        expected.rightCols(rows - k).applyHouseholderOnTheRight(vectors.col(k).tail(rows - k - 1), hCoeffs(k),
+                                                                workspace.data());
+      }
+      actual = mat.transpose();
+      internal::set_is_malloc_allowed(false);
+      internal::apply_block_householder_on_the_right(actual, vectors, hCoeffs, forward);
       internal::set_is_malloc_allowed(true);
       VERIFY((actual - expected).norm() <= bound);
     }

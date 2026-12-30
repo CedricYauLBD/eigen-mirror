@@ -425,8 +425,8 @@ class HouseholderSequence : public EigenBase<HouseholderSequence<VectorsType, Co
     return m_reverse && (!blocksOnTheLeft || 2 * m_length >= rows() - m_shift);
   }
 
-  // Whether block reflectors are permitted: they and their products take temporaries from the heap, on the left only
-  // past EIGEN_STACK_ALLOCATION_LIMIT, whatever workspace the caller supplied for single reflectors.
+  // Whether block reflectors are permitted: they and their products take temporaries from the heap past
+  // EIGEN_STACK_ALLOCATION_LIMIT, whatever workspace the caller supplied for single reflectors.
   template <typename Dest>
   EIGEN_DEVICE_FUNC static bool blockReflectorsMayAllocate(Index length) {
 #ifdef EIGEN_NO_MALLOC

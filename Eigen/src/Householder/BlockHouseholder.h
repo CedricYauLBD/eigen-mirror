@@ -267,40 +267,53 @@ EIGEN_DONT_INLINE void apply_block_householder_on_the_left(MatrixType& mat, cons
  * if forward then perform   mat = mat * H0 * H1 * H2
  * otherwise perform         mat = mat * H2 * H1 * H0
  */
+// Out of line, so that the stack buffer is released when each block is done.
 template <typename MatrixType, typename VectorsType, typename CoeffsType>
-void apply_block_householder_on_the_right(MatrixType& mat, const VectorsType& vectors, const CoeffsType& hCoeffs,
-                                          bool forward) {
-  enum { TFactorSize = VectorsType::ColsAtCompileTime };
+EIGEN_DONT_INLINE void apply_block_householder_on_the_right(MatrixType& mat, const VectorsType& vectors,
+                                                            const CoeffsType& hCoeffs, bool forward) {
+  using Scalar = typename MatrixType::Scalar;
+  using TFactorType = Matrix<Scalar, VectorsType::ColsAtCompileTime, VectorsType::ColsAtCompileTime, RowMajor>;
+  using ProductType =
+      Matrix<Scalar, MatrixType::RowsAtCompileTime, VectorsType::ColsAtCompileTime,
+             (VectorsType::MaxColsAtCompileTime == 1 && MatrixType::MaxRowsAtCompileTime != 1) ? ColMajor : RowMajor,
+             MatrixType::MaxRowsAtCompileTime, VectorsType::MaxColsAtCompileTime>;
   const Index nbVecs = vectors.cols();
   const Index nbBelow = vectors.rows() - nbVecs;
-  Matrix<typename MatrixType::Scalar, TFactorSize, TFactorSize, RowMajor> T(nbVecs, nbVecs);
+  eigen_assert(mat.cols() == vectors.rows());
+
+  // buffer = [T, row workspace | mat V | mat V T], each part starting on a multiple of kAlign scalars. It is on the
+  // stack up to EIGEN_STACK_ALLOCATION_LIMIT.
+  constexpr Index kAlign = 16;
+  const Index factorSize = first_multiple<Index>(nbVecs * (nbVecs + 1), kAlign);
+  const Index productSize = first_multiple<Index>(mat.rows() * nbVecs, kAlign);
+  ei_declare_aligned_stack_constructed_variable(Scalar, buffer, factorSize + 2 * productSize, nullptr);
+  Map<TFactorType> T(buffer, nbVecs, nbVecs);
+  Scalar* const rowWorkspace = buffer + nbVecs * nbVecs;
 
   if (forward)
-    make_block_householder_triangular_factor(T, vectors, hCoeffs);
+    make_block_householder_triangular_factor(T, vectors, hCoeffs, rowWorkspace);
   else
-    make_block_householder_triangular_factor(T, vectors, hCoeffs.conjugate());
+    make_block_householder_triangular_factor(T, vectors, hCoeffs.conjugate(), rowWorkspace);
 
   const auto V_top = vectors.topRows(nbVecs);
 
   // tmp = mat * V, split along V's top/bottom partition (see the left-apply for context).
-  Matrix<typename MatrixType::Scalar, MatrixType::RowsAtCompileTime, VectorsType::ColsAtCompileTime,
-         (VectorsType::MaxColsAtCompileTime == 1 && MatrixType::MaxRowsAtCompileTime != 1) ? ColMajor : RowMajor,
-         MatrixType::MaxRowsAtCompileTime, VectorsType::MaxColsAtCompileTime>
-      tmp(mat.rows(), nbVecs);
+  Map<ProductType> tmp(buffer + factorSize, mat.rows(), nbVecs);
   tmp.noalias() = mat.leftCols(nbVecs) * V_top.template triangularView<UnitLower>();
   if (nbBelow > 0) {
     tmp.noalias() += mat.rightCols(nbBelow) * vectors.bottomRows(nbBelow);
   }
 
+  Map<ProductType> scaled(buffer + factorSize + productSize, mat.rows(), nbVecs);
   if (forward)
-    tmp = (tmp * T.template triangularView<Upper>()).eval();
+    scaled.noalias() = tmp * T.template triangularView<Upper>();
   else
-    tmp = (tmp * T.template triangularView<Upper>().adjoint()).eval();
+    scaled.noalias() = tmp * T.template triangularView<Upper>().adjoint();
 
-  // mat -= tmp * V^*, split along the same partition.
-  mat.leftCols(nbVecs).noalias() -= tmp * V_top.template triangularView<UnitLower>().adjoint();
+  // mat -= scaled * V^*, split along the same partition.
+  mat.leftCols(nbVecs).noalias() -= scaled * V_top.template triangularView<UnitLower>().adjoint();
   if (nbBelow > 0) {
-    mat.rightCols(nbBelow).noalias() -= tmp * vectors.bottomRows(nbBelow).adjoint();
+    mat.rightCols(nbBelow).noalias() -= scaled * vectors.bottomRows(nbBelow).adjoint();
   }
 }
 
