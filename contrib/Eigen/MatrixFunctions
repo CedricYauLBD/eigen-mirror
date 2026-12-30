@@ -18,6 +18,7 @@
 #include "../../Eigen/Core"
 #include "../../Eigen/LU"
 #include "../../Eigen/Eigenvalues"
+#include "../../Eigen/SparseCore"
 
 /**
  * \defgroup MatrixFunctions_Module Matrix functions module
@@ -58,6 +59,7 @@
 
 // IWYU pragma: begin_exports
 #include "src/MatrixFunctions/MatrixExponential.h"
+#include "src/MatrixFunctions/MatrixExponentialAction.h"
 #include "src/MatrixFunctions/MatrixFunction.h"
 #include "src/MatrixFunctions/MatrixSquareRoot.h"
 #include "src/MatrixFunctions/MatrixLogarithm.h"
