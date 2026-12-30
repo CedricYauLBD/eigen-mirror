@@ -57,6 +57,22 @@ void check_nonnormal() {
   VERIFY(action.products() < 1000);
 }
 
+void check_reuse() {
+  MatrixXd A(2, 2);
+  A << 1.0, 10000.0, 0.0, -1.0;
+  const VectorXd b = VectorXd::Ones(2);
+  MatrixExponentialAction<MatrixXd> action(A);
+  action.apply(b, 10.0);
+  const Index first = action.estimationProducts();
+  VERIFY(first > 0);
+  action.apply(b, 10.0);
+  VERIFY_IS_EQUAL(action.estimationProducts(), first);
+  action.compute(A);
+  VERIFY_IS_EQUAL(action.estimationProducts(), Index(0));
+  action.apply(b, 10.0);
+  VERIFY_IS_EQUAL(action.estimationProducts(), first);
+}
+
 void check_edges() {
   const MatrixXd Z = MatrixXd::Zero(3, 3);
   const VectorXd b = VectorXd::Random(3);
@@ -77,4 +93,5 @@ EIGEN_DECLARE_TEST(matrix_exponential_action) {
   CALL_SUBTEST_1(check_nonnormal<double>());
   CALL_SUBTEST_3(check_nonnormal<std::complex<double>>());
   CALL_SUBTEST_1(check_edges());
+  CALL_SUBTEST_1(check_reuse());
 }

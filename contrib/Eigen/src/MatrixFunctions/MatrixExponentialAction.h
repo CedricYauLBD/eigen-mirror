@@ -144,6 +144,7 @@ class MatrixExponentialAction {
     m_norm = A.rows() == 0 ? RealScalar(0)
                            : RealVector(m_shifted.cwiseAbs().transpose() * RealVector::Ones(A.rows())).maxCoeff();
     m_haveAlpha = false;
+    m_estimationProducts = 0;
     m_initialized = true;
     return *this;
   }
@@ -196,7 +197,7 @@ class MatrixExponentialAction {
   Index steps() const { return m_steps; }
   /** \returns the matrix-vector products (block products count once) of the Taylor series of the last apply(). */
   Index products() const { return m_products; }
-  /** \returns the products used so far to estimate the norms of the powers of the shifted matrix. */
+  /** \returns the products used since compute() to estimate the norms of the powers of the shifted matrix. */
   Index estimationProducts() const { return m_estimationProducts; }
 
  private:
