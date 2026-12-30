@@ -91,17 +91,20 @@ struct symv_kernel {
       Packet t0 = pset1<Packet>(t[0]), t1 = pset1<Packet>(t[1]), t2 = pset1<Packet>(t[2]), t3 = pset1<Packet>(t[3]);
       Packet d0 = pset1<Packet>(Scalar(0)), d1 = d0, d2 = d0, d3 = d0;
       for (; i + PacketSize <= end; i += PacketSize) {
-        Packet a0 = ploadu<Packet>(A[0] + i), a1 = ploadu<Packet>(A[1] + i);
-        Packet a2 = ploadu<Packet>(A[2] + i), a3 = ploadu<Packet>(A[3] + i);
+        // One column at a time takes 11 registers, and all four at once 14: Clang then spills with the 16 of AVX2.
         Packet x = ploadu<Packet>(rhs + i), r = ploadu<Packet>(res + i);
-        r = pcj0.pmadd(a0, t0, r);
-        r = pcj0.pmadd(a1, t1, r);
-        r = pcj0.pmadd(a2, t2, r);
-        r = pcj0.pmadd(a3, t3, r);
-        d0 = pcj1.pmadd(a0, x, d0);
-        d1 = pcj1.pmadd(a1, x, d1);
-        d2 = pcj1.pmadd(a2, x, d2);
-        d3 = pcj1.pmadd(a3, x, d3);
+        Packet a = ploadu<Packet>(A[0] + i);
+        r = pcj0.pmadd(a, t0, r);
+        d0 = pcj1.pmadd(a, x, d0);
+        a = ploadu<Packet>(A[1] + i);
+        r = pcj0.pmadd(a, t1, r);
+        d1 = pcj1.pmadd(a, x, d1);
+        a = ploadu<Packet>(A[2] + i);
+        r = pcj0.pmadd(a, t2, r);
+        d2 = pcj1.pmadd(a, x, d2);
+        a = ploadu<Packet>(A[3] + i);
+        r = pcj0.pmadd(a, t3, r);
+        d3 = pcj1.pmadd(a, x, d3);
         pstoreu(res + i, r);
       }
       d[0] += predux(d0);
