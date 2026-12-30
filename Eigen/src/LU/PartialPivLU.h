@@ -489,21 +489,20 @@ struct lu_panel_kernel {
     }
   }
 
-  // With last = k + N - 1 and j = k + N, below row `last`:
-  //   col(last) /= pivot,  col(j) -= sum_{l < N} col(k + l) * u[l].
+  // With last = k + n - 1 and j = k + n, below row `last`:
+  //   col(last) /= pivot,  col(j) -= sum_{l < n} col(k + l) * u[l].
   // Returns the row of the largest |col(j)|.
-  template <int N>
-  EIGEN_DONT_INLINE Index update_next(Index k, Scalar pivot, Scalar inverse, const Scalar* u) const {
-    const Scalar *x0 = col(k), *x1 = col(k + (N > 2 ? 1 : 0)), *x2 = col(k + (N > 3 ? 2 : 0));
-    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[N > 2 ? 1 : 0]), u2 = pset1<Packet>(u[N > 3 ? 2 : 0]);
-    Packet u_last = pset1<Packet>(u[N - 1]), packet_pivot = pset1<Packet>(pivot),
+  EIGEN_DONT_INLINE Index update_next(Index k, int n, Scalar pivot, Scalar inverse, const Scalar* u) const {
+    const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + (n > 3 ? 2 : 0));
+    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]);
+    Packet u_last = pset1<Packet>(u[n - 1]), packet_pivot = pset1<Packet>(pivot),
            packet_inverse = pset1<Packet>(inverse);
-    Scalar *last = col(k + N - 1), *y = col(k + N);
+    Scalar *last = col(k + n - 1), *y = col(k + n);
     auto update_packet = [&](Index i) {
       Packet p = ploadu<Packet>(y + i);
-      if constexpr (N > 1) p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
-      if constexpr (N > 2) p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
-      if constexpr (N > 3) p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
+      if (n > 1) p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
+      if (n > 2) p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
+      if (n > 3) p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
       Packet scaled = divide(ploadu<Packet>(last + i), packet_pivot, packet_inverse);
       pstoreu(last + i, scaled);
       p = pnmadd(scaled, u_last, p);
@@ -512,7 +511,7 @@ struct lu_panel_kernel {
     };
 
     // The largest coefficient of the packets lies in [found, found + SearchRows).
-    Index i = k + N, found = i;
+    Index i = k + n, found = i;
     Scalar biggest(-1);
     while (i <= rows - PacketSize) {
       Index begin = i, end = numext::mini(rows - PacketSize + 1, i + SearchRows);
@@ -533,11 +532,11 @@ struct lu_panel_kernel {
     }
     Index tail = i;
     for (; i < rows; ++i) {
-      if constexpr (N > 1) y[i] = pnmadd(x0[i], u[0], y[i]);
-      if constexpr (N > 2) y[i] = pnmadd(x1[i], u[1], y[i]);
-      if constexpr (N > 3) y[i] = pnmadd(x2[i], u[2], y[i]);
+      if (n > 1) y[i] = pnmadd(x0[i], u[0], y[i]);
+      if (n > 2) y[i] = pnmadd(x1[i], u[1], y[i]);
+      if (n > 3) y[i] = pnmadd(x2[i], u[2], y[i]);
       last[i] = divide(last[i], pivot, inverse);
-      y[i] = pnmadd(last[i], u[N - 1], y[i]);
+      y[i] = pnmadd(last[i], u[n - 1], y[i]);
       if (numext::abs(y[i]) > biggest) {
         biggest = numext::abs(y[i]);
         found = i;
@@ -545,9 +544,9 @@ struct lu_panel_kernel {
     }
     if (!(biggest > Scalar(0))) {
       // Only zeros, or a NaN that the packets have hidden.
-      for (Index row = k + N; row < rows; ++row)
+      for (Index row = k + n; row < rows; ++row)
         if (!numext::is_exactly_zero(y[row])) return row;
-      return k + N;
+      return k + n;
     }
     for (Index row = found; row < tail; ++row)
       if (numext::equal_strict(numext::abs(y[row]), biggest)) return row;
@@ -581,29 +580,19 @@ struct lu_panel_kernel {
       Index next = step + 1;
       Index k = numext::round_down(step, GroupSize);
       int n = int(next - k);
-      Scalar u[GroupSize];
+      Scalar u[GroupSize] = {};
       if (next == rows) {
         for (Index j = next; j < cols; ++j) solve(k, n, j, u);
       } else if (next == cols) {
         Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) /= pivot;
       } else {
         solve(k, n, next, u);
-        switch (n) {
-          case 1:
-            pivot_row = update_next<1>(k, pivot, inverse, u);
-            break;
-          case 2:
-            pivot_row = update_next<2>(k, pivot, inverse, u);
-            break;
-          case 3:
-            pivot_row = update_next<3>(k, pivot, inverse, u);
-            break;
-          default:
-            pivot_row = update_next<4>(k, pivot, inverse, u);
-            for (Index j = next + 1; j < cols; ++j) {
-              solve(k, n, j, u);
-              update(k, j, u);
-            }
+        pivot_row = update_next(k, n, pivot, inverse, u);
+        if (n == GroupSize) {
+          for (Index j = next + 1; j < cols; ++j) {
+            solve(k, n, j, u);
+            update(k, j, u);
+          }
         }
       }
     }
