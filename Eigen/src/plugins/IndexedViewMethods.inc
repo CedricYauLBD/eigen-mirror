@@ -168,6 +168,11 @@ ConstVectorIndexedViewType<Indices> operator()(const IndexType (&indices)[Size])
  * The last statement implies compatibility with \c std::vector, \c std::valarray, \c std::array, many of the Range-v3's
  * ranges, etc.
  *
+ * A list of \c bool, such as the mask <tt>v.array() > 0</tt>, is rejected at compile time: it does not select the
+ * coefficients where the mask is true. Use DenseBase::select() to choose between two values by a mask, or collect the
+ * indices of the true coefficients in a \c std::vector<Index>. To index with the values 0 and 1, convert the list to
+ * \c int.
+ *
  * If the submatrix can be represented using a starting position \c (i,j) and positive sizes \c (rows,columns), then
  * this method will return a Block object after extraction of the relevant information from the passed arguments. This
  * is the case when all arguments are either:

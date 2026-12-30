@@ -150,6 +150,19 @@ template <typename T>
 struct is_eigen_index_expression<T, std::enable_if_t<!std::is_same<T, typename T::PlainObject>::value>>
     : std::true_type {};
 
+// Detect lists of bool. The coefficients of std::vector<bool>, and of views of one, can be proxies.
+template <typename Coeff>
+using is_bool_coefficient =
+    bool_constant<std::is_same<Coeff, bool>::value || std::is_same<Coeff, std::vector<bool>::reference>::value ||
+                  std::is_same<Coeff, std::vector<bool>::const_reference>::value>;
+
+template <typename Indices, typename = void>
+struct is_bool_index_list : std::false_type {};
+
+template <typename Indices>
+struct is_bool_index_list<Indices, void_t<decltype(std::declval<const Indices&>()[Index(0)])>>
+    : is_bool_coefficient<remove_cvref_t<decltype(std::declval<const Indices&>()[Index(0)])>> {};
+
 // Potentially wrap indices in a type that is better-suited for IndexedView evaluation.
 template <typename Indices, int NestedSizeAtCompileTime, typename EnableIf = void>
 struct IndexedViewHelperIndicesWrapper {
@@ -351,6 +364,8 @@ using IvcType = typename internal::IndexedViewHelperIndicesWrapper<Indices, Size
 
 template <int SizeAtCompileTime, typename Indices>
 inline IvcType<Indices, SizeAtCompileTime> CreateIndexSequence(Index size, const Indices& indices) {
+  // As indices, the coefficients of a mask would select elements 0 and 1.
+  EIGEN_STATIC_ASSERT(!is_bool_index_list<Indices>::value, BOOLEAN_MASKS_CANNOT_BE_USED_AS_INDICES)
   return internal::IndexedViewHelperIndicesWrapper<Indices, SizeAtCompileTime>::CreateIndexSequence(indices, size);
 }
 

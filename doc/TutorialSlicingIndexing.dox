@@ -229,6 +229,15 @@ To add several values to the same coefficient, write a loop:
 for (Index i = 0; i < b.size(); ++i) y(idx[i]) += b(i);  // not y(idx) += b
 \endcode
 
+A list of \c bool is not a list of indices, so a mask such as `v(v.array() > 0)` does not compile.
+To select the coefficients where a condition holds, collect their indices first:
+\code
+std::vector<Index> ind;
+for (Index i = 0; i < v.size(); ++i)
+  if (v(i) > 0) ind.push_back(i);
+VectorXd positive = v(ind);
+\endcode
+
 \section TutorialSlicingCustomArray Custom index list
 
 More generally, `operator()` can accept as inputs any object \c ind of type \c T compatible with:
