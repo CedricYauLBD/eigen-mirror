@@ -514,10 +514,13 @@ void lu_panels() {
 // Of two equal rows, one becomes exactly zero if all steps round alike and x / x = 1.
 template <typename Scalar>
 void lu_panel_equal_rows() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   for (Index size = 2; size <= 16; ++size) {
     for (int repeat = 0; repeat < 20; ++repeat) {
-      MatrixType a = (MatrixType::Random(size, size) * Scalar(100)).array().round();
+      Matrix<RealScalar, Dynamic, Dynamic> parts(size, size * Index(sizeof(Scalar) / sizeof(RealScalar)));
+      parts = (parts.setRandom() * RealScalar(100)).array().round();
+      MatrixType a = Map<const MatrixType>(reinterpret_cast<const Scalar*>(parts.data()), size, size);
       Index first = internal::random<Index>(0, size - 2), second = internal::random<Index>(first + 1, size - 1);
       a.row(second) = a.row(first);
       VERIFY_IS_EQUAL(PartialPivLU<MatrixType>(a).determinant(), Scalar(0));
@@ -911,8 +914,14 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_4(lu_panels<double>());
   CALL_SUBTEST_5(lu_panels<std::complex<float>>());
   CALL_SUBTEST_5(lu_panel_nan<std::complex<float>>());
+  if (lu_uses_panel_kernel<std::complex<float>, ColMajor>()) {
+    CALL_SUBTEST_5(lu_panel_equal_rows<std::complex<float>>());
+  }
   CALL_SUBTEST_6(lu_panels<std::complex<double>>());
   CALL_SUBTEST_6(lu_panel_nan<std::complex<double>>());
+  if (lu_uses_panel_kernel<std::complex<double>, ColMajor>()) {
+    CALL_SUBTEST_6(lu_panel_equal_rows<std::complex<double>>());
+  }
   CALL_SUBTEST_3(lu_panel_nan<float>());
   CALL_SUBTEST_3(lu_panel_equal_rows<float>());
   CALL_SUBTEST_3(lu_panel_kernel_selection());

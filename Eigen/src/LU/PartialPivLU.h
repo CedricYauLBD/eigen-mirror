@@ -506,23 +506,56 @@ struct lu_panel_kernel {
     }
   }
 
-  // x / pivot from inverse = 1 / pivot: the quotient q = x * inverse plus (x - q * pivot) * inverse, which makes
-  // x / x = 1. Then a multiple of another row cancels as exactly as with a division.
+  // x / pivot for real x and pivot from inverse = 1 / pivot: the quotient q = x * inverse plus (x - q * pivot) *
+  // inverse, which makes x / x = 1. Then a multiple of another row cancels as exactly as with a division.
   template <typename T>
   static EIGEN_ALWAYS_INLINE T divide(const T& x, const T& pivot, const T& inverse) {
-    if constexpr (IsComplex && is_scalar<T>::value) {
-      return pfirst(divide(pset1<Packet>(x), pset1<Packet>(pivot), pset1<Packet>(inverse)));
-    } else if constexpr (IsComplex && !FusedProducts) {
-      return pdiv(x, pivot);
-    } else if constexpr (IsComplex) {
-      // q * pivot = (-i q) (i pivot): pmadd() then subtracts Re q * pivot, the large part if q is near 1, first.
-      T q = pmul(x, inverse);
-      return pmadd(pnmadd(pconj(pcplxflip(q)), pcplxflip(pconj(pivot)), x), inverse, q);
-    } else {
-      T q = pmul(x, inverse);
-      return pmadd(pnmadd(q, pivot, x), inverse, q);
-    }
+    T q = pmul(x, inverse);
+    return pmadd(pnmadd(q, pivot, x), inverse, q);
   }
+
+  // Divides by a pivot p. For complex p, x / p = x conj(w) / (p conj(w)) with w = 2^e p and |w| near 1. For x = p, the
+  // two products in Im(x conj(w)) are equal and cancel, so that x / x = 1 here too, if each is rounded: the barriers
+  // keep the compiler from contracting them.
+  struct Reciprocal {
+    Scalar pivot, inverse;
+    explicit Reciprocal(const Scalar& p) : pivot(p), inverse(Scalar(1) / p) {}
+  };
+  struct Divider {
+    Packet w;
+    RealPacket pivot, inverse;
+    EIGEN_ALWAYS_INLINE explicit Divider(const Reciprocal& r)
+        : w(pset1<Packet>(r.pivot)), pivot(w), inverse(pset1<Packet>(r.inverse)) {}
+    explicit Divider(const Scalar& p) {
+      int exponent;
+      RealScalar re = numext::real(p), im = numext::imag(p);
+      EIGEN_USING_STD(frexp)
+      EIGEN_USING_STD(ldexp)
+      frexp(numext::maxi(numext::abs(re), numext::abs(im)), &exponent);
+      w = pset1<Packet>(Scalar(ldexp(re, -exponent), ldexp(im, -exponent)));
+      pivot = real_part(pset1<Packet>(p));
+      inverse = pset1<RealPacket>(RealScalar(1) / pfirst(pivot));
+    }
+    // Re(x conj(w)) in both lanes of a coefficient.
+    EIGEN_ALWAYS_INLINE RealPacket real_part(const Packet& x) const {
+      RealPacket t = pmul(RealPacket(x.v), RealPacket(w.v));
+      pbarrier(t);
+      return padd(t, RealPacket(pcplxflip(Packet(t)).v));
+    }
+    EIGEN_ALWAYS_INLINE Packet operator()(const Packet& x) const {
+      if constexpr (IsComplex) {
+        RealPacket re = real_part(x), t = pmul(RealPacket(x.v), RealPacket(pcplxflip(w).v));
+        pbarrier(t);
+        RealPacket im = psub(t, RealPacket(pcplxflip(Packet(t)).v));
+        return Packet(divide(RealPacket(pselect(peven_mask(re), re, im)), pivot, inverse));
+      } else {
+        return divide(x, pivot, inverse);
+      }
+    }
+  };
+
+  // Two real constants fit in registers. The packets for complex pivots are set up once per step.
+  using Divisor = std::conditional_t<IsComplex, const Divider&, Reciprocal>;
 
   // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
   void solve(Index k, int n, Index j, Scalar (&u)[GroupSize]) const {
@@ -558,18 +591,18 @@ struct lu_panel_kernel {
   //   col(last) /= pivot,  col(j) -= sum_L col(k + L) * u[L].
   // Returns the row of the largest score in col(j).
   template <int... L>
-  EIGEN_DONT_INLINE Index update_next(Index k, Scalar pivot, Scalar inverse, Scalar (&u)[GroupSize],
+  EIGEN_DONT_INLINE Index update_next(Index k, Divisor divisor, Scalar (&u)[GroupSize],
                                       std::integer_sequence<int, L...>) const {
     constexpr int n = sizeof...(L);
     solve(k, n, k + n, u);
     const Scalar* x[] = {col(k + L)...};
     Packet packet_u[] = {pset1<Packet>(u[L])...};
-    Packet packet_pivot = pset1<Packet>(pivot), packet_inverse = pset1<Packet>(inverse);
+    Divider divider(divisor);
     Scalar *last = col(k + n - 1), *y = col(k + n);
     // Returns the scores of col(j) in the packet at row i.
     auto update_packet = [&](Index i) {
       Packet xi[] = {ploadu<Packet>(x[L] + i)...};
-      xi[n - 1] = divide(xi[n - 1], packet_pivot, packet_inverse);
+      xi[n - 1] = divider(xi[n - 1]);
       Packet p = ploadu<Packet>(y + i);
       ((p = pnmadd(xi[L], packet_u[L], p)), ...);
       pstoreu(last + i, xi[n - 1]);
@@ -600,7 +633,11 @@ struct lu_panel_kernel {
     Index tail = i;
     for (; i < rows; ++i) {
       Scalar xi[] = {x[L][i]...};
-      xi[n - 1] = divide(xi[n - 1], pivot, inverse);
+      if constexpr (IsComplex) {
+        xi[n - 1] = pfirst(divider(pset1<Packet>(xi[n - 1])));
+      } else {
+        xi[n - 1] = divide(xi[n - 1], divisor.pivot, divisor.inverse);
+      }
       Scalar s = y[i];
       ((s = sub_product(xi[L], u[L], s)), ...);
       last[i] = xi[n - 1];
@@ -623,10 +660,10 @@ struct lu_panel_kernel {
 
   // update_next() for a run-time n = 1 .. GroupSize: calls the one compiled for n columns.
   template <int... L>
-  EIGEN_ALWAYS_INLINE Index update_next_n(Index k, int n, Scalar pivot, Scalar inverse, Scalar (&u)[GroupSize],
+  EIGEN_ALWAYS_INLINE Index update_next_n(Index k, int n, Divisor divisor, Scalar (&u)[GroupSize],
                                           std::integer_sequence<int, L...>) const {
     Index pivot_row = -1;
-    ((pivot_row = n == L + 1 ? update_next(k, pivot, inverse, u, Columns<L + 1>()) : pivot_row), ...);
+    ((pivot_row = n == L + 1 ? update_next(k, divisor, u, Columns<L + 1>()) : pivot_row), ...);
     return pivot_row;
   }
 
@@ -640,7 +677,7 @@ struct lu_panel_kernel {
       for (Index step = k; step < end; ++step) {
         Index next = step + 1;
         row_transpositions[step] = PivIndex(step);
-        Scalar pivot = col(step)[pivot_row], inverse(1);
+        Scalar pivot = col(step)[pivot_row];
         if (numext::is_exactly_zero(pivot)) {
           if (first_zero_pivot == -1) first_zero_pivot = step;
           pivot = Scalar(1);
@@ -650,15 +687,14 @@ struct lu_panel_kernel {
             ++nb_transpositions;
             for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
           }
-          if (has_safe_reciprocal(pivot)) {
-            inverse = Scalar(1) / pivot;
-          } else {
+          if (!has_safe_reciprocal(pivot)) {
             Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
             pivot = Scalar(1);
           }
         }
         if (next < rows && next < cols) {
-          pivot_row = update_next_n(k, int(next - k), pivot, inverse, u, Columns<GroupSize>());
+          std::conditional_t<IsComplex, Divider, Reciprocal> divisor(pivot);
+          pivot_row = update_next_n(k, int(next - k), divisor, u, Columns<GroupSize>());
         } else if (next < rows) {
           Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) /= pivot;
         }
