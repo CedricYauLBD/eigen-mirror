@@ -2656,10 +2656,10 @@ EIGEN_DECLARE_TEST(householder) {
   CALL_SUBTEST_38(householder_sequence_right_structured<std::complex<double>>());
   CALL_SUBTEST_39(householder_sequence_right_structured_cost<>());
   CALL_SUBTEST_39((householder_sequence_right_single_row<float, ColMajor>(200, 200)));
-  CALL_SUBTEST_39((householder_sequence_right_single_row<std::complex<double>, ColMajor>(200, 60)));
-  CALL_SUBTEST_39((householder_sequence_right_single_row<double, RowMajor>(200, 60)));
-  CALL_SUBTEST_39((householder_sequence_right_single_row<std::complex<float>, ColMajor>(9, 5)));
-  CALL_SUBTEST_39((householder_sequence_right_single_row<double, ColMajor>(1, 1)));
-  CALL_SUBTEST_39(householder_sequence_low_precision_adjoint<half>());
-  CALL_SUBTEST_39(householder_sequence_low_precision_adjoint<bfloat16>());
+  CALL_SUBTEST_39((householder_sequence_right_single_row<float, ColMajor>(1, 1)));
+  CALL_SUBTEST_40((householder_sequence_right_single_row<std::complex<double>, ColMajor>(200, 60)));
+  CALL_SUBTEST_40((householder_sequence_right_single_row<std::complex<double>, ColMajor>(9, 5)));
+  CALL_SUBTEST_40((householder_sequence_right_single_row<double, RowMajor>(200, 60)));
+  CALL_SUBTEST_41(householder_sequence_low_precision_adjoint<half>());
+  CALL_SUBTEST_41(householder_sequence_low_precision_adjoint<bfloat16>());
 }
