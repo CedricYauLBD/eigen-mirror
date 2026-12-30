@@ -47,6 +47,7 @@ ei_add_test(autodiff)
 ei_add_test(BVH)
 
 ei_add_test(matrix_exponential)
+ei_add_test(matrix_exponential_action)
 ei_add_test(matrix_function)
 ei_add_test(matrix_power)
 ei_add_test(matrix_square_root)
