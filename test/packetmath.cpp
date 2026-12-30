@@ -3075,8 +3075,8 @@ void packetmath_rvv_round_no_invalid() {
       }
     }
 
-    const int floor_flags = fp_exceptions_raised_by_staged<PacketSize, PacketSize>(
-        FE_INVALID, in, out, [](const Scalar* src, Scalar* dst) {
+    const int floor_flags =
+        fp_exceptions_raised_by_staged<PacketSize, PacketSize>(FE_INVALID, in, out, [](const Scalar* src, Scalar* dst) {
           internal::pstoreu(dst, internal::pfloor(internal::ploadu<Packet>(src)));
         });
     if (floor_flags >= 0) VERIFY_IS_EQUAL(floor_flags, 0);
