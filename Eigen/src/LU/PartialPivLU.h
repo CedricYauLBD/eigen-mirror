@@ -424,9 +424,9 @@ struct unrolled_partial_lu<true, Size> {
   }
 };
 
-// LU with partial pivoting of a column-major panel. Steps are taken in groups of four columns k .. k + 3:
+// LU with partial pivoting of a column-major panel. Steps are taken in groups of G = GroupSize columns k .. k + G - 1:
 //   step k + l updates column k + l + 1 alone, by columns k .. k + l, and
-//   step k + 3 updates all later columns, by columns k .. k + 3.
+//   the whole group then updates all later columns.
 // The loop that updates the next column also divides the pivot column and finds the next pivot, so each step reads the
 // panel once. Scalar and packet steps round alike, so that equal rows stay equal and cancel exactly.
 template <typename Scalar, typename PivIndex>
@@ -434,6 +434,7 @@ struct lu_panel_kernel {
   using Packet = typename packet_traits<Scalar>::type;
   static constexpr Index PacketSize = unpacket_traits<Packet>::size;
   static constexpr int GroupSize = 4;
+  using Group = std::make_integer_sequence<int, GroupSize>;
   // Rows between two reductions of the largest coefficient.
   static constexpr Index SearchRows = 32 * PacketSize;
 
@@ -467,46 +468,45 @@ struct lu_panel_kernel {
     }
   }
 
-  // col(j) -= sum_{l < 4} col(k + l) * u[l] below row k + 3.
-  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar (&u)[GroupSize]) const {
-    const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + 2), *x3 = col(k + 3);
-    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]), u3 = pset1<Packet>(u[3]);
-    Scalar* y = col(j);
-    Index i = k + GroupSize;
-    for (; i <= rows - PacketSize; i += PacketSize) {
-      Packet p = ploadu<Packet>(y + i);
-      p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
-      p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
-      p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
-      p = pnmadd(ploadu<Packet>(x3 + i), u3, p);
-      pstoreu(y + i, p);
-    }
-    for (; i < rows; ++i) {
-      y[i] = pnmadd(x0[i], u[0], y[i]);
-      y[i] = pnmadd(x1[i], u[1], y[i]);
-      y[i] = pnmadd(x2[i], u[2], y[i]);
-      y[i] = pnmadd(x3[i], u[3], y[i]);
-    }
+  // y - sum_l x[l][i ..] * u[l] for a packet or a scalar T.
+  template <typename T, int... L>
+  static EIGEN_ALWAYS_INLINE T subtract(T y, [[maybe_unused]] const Scalar* const* x, [[maybe_unused]] const T* u,
+                                        [[maybe_unused]] Index i, std::integer_sequence<int, L...>) {
+    ((y = pnmadd(ploadu<T>(x[L] + i), u[L], y)), ...);
+    return y;
   }
 
-  // With last = k + n - 1 and j = k + n, below row `last`:
-  //   col(last) /= pivot,  col(j) -= sum_{l < n} col(k + l) * u[l].
+  // col(j) -= sum_l col(k + l) * u[l] below the rows of the group.
+  template <int... L>
+  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar (&u)[GroupSize],
+                                std::integer_sequence<int, L...> group) const {
+    const Scalar* x[] = {col(k + L)...};
+    const Packet packet_u[] = {pset1<Packet>(u[L])...};
+    Scalar* y = col(j);
+    Index i = k + GroupSize;
+    for (; i <= rows - PacketSize; i += PacketSize)
+      pstoreu(y + i, subtract(ploadu<Packet>(y + i), x, packet_u, i, group));
+    for (; i < rows; ++i) y[i] = subtract(y[i], x, u, i, group);
+  }
+
+  // With L = 0 .. n - 1, last = k + n - 1 and j = k + n, below row `last`:
+  //   col(last) /= pivot,  col(j) -= sum_l col(k + l) * u[l].
   // Returns the row of the largest |col(j)|.
-  EIGEN_DONT_INLINE Index update_next(Index k, int n, Scalar pivot, Scalar inverse,
-                                      const Scalar (&u)[GroupSize]) const {
-    const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + (n > 3 ? 2 : 0));
-    Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]);
-    Packet u_last = pset1<Packet>(u[n - 1]), packet_pivot = pset1<Packet>(pivot),
-           packet_inverse = pset1<Packet>(inverse);
+  template <int... L>
+  EIGEN_DONT_INLINE Index update_next(Index k, Scalar pivot, Scalar inverse, const Scalar (&u)[GroupSize],
+                                      std::integer_sequence<int, L...>) const {
+    constexpr int n = sizeof...(L);
+    std::make_integer_sequence<int, n - 1> previous;
+    const Scalar* x[] = {col(k + L)...};
+    const Packet packet_u[] = {pset1<Packet>(u[L])...};
+    Packet packet_pivot = pset1<Packet>(pivot), packet_inverse = pset1<Packet>(inverse);
     Scalar *last = col(k + n - 1), *y = col(k + n);
     auto update_packet = [&](Index i) {
       Packet p = ploadu<Packet>(y + i);
-      if (n > 1) p = pnmadd(ploadu<Packet>(x0 + i), u0, p);
-      if (n > 2) p = pnmadd(ploadu<Packet>(x1 + i), u1, p);
-      if (n > 3) p = pnmadd(ploadu<Packet>(x2 + i), u2, p);
+      p = subtract(p, x, packet_u, i, previous);
       Packet scaled = divide(ploadu<Packet>(last + i), packet_pivot, packet_inverse);
       pstoreu(last + i, scaled);
-      p = pnmadd(scaled, u_last, p);
+      p = pnmadd(scaled, packet_u[n - 1], p);
       pstoreu(y + i, p);
       return pabs(p);
     };
@@ -516,7 +516,7 @@ struct lu_panel_kernel {
     Scalar biggest(-1);
     while (i <= rows - PacketSize) {
       Index begin = i, end = numext::mini(rows - PacketSize + 1, i + SearchRows);
-      Packet max0 = pzero(u0), max1 = max0;
+      Packet max0 = pzero(packet_pivot), max1 = max0;
       for (; i < end - PacketSize; i += 2 * PacketSize) {
         max0 = pmax(max0, update_packet(i));
         max1 = pmax(max1, update_packet(i + PacketSize));
@@ -533,9 +533,7 @@ struct lu_panel_kernel {
     }
     Index tail = i;
     for (; i < rows; ++i) {
-      if (n > 1) y[i] = pnmadd(x0[i], u[0], y[i]);
-      if (n > 2) y[i] = pnmadd(x1[i], u[1], y[i]);
-      if (n > 3) y[i] = pnmadd(x2[i], u[2], y[i]);
+      y[i] = subtract(y[i], x, u, i, previous);
       last[i] = divide(last[i], pivot, inverse);
       y[i] = pnmadd(last[i], u[n - 1], y[i]);
       if (numext::abs(y[i]) > biggest) {
@@ -554,47 +552,58 @@ struct lu_panel_kernel {
     return found;
   }
 
+  // Calls step(integral_constant<int, n>) for n = 1 .. count.
+  template <typename Step, int... L>
+  static EIGEN_ALWAYS_INLINE void for_each_step(int count, const Step& step, std::integer_sequence<int, L...>) {
+    ((L < count ? step(std::integral_constant<int, L + 1>()) : void()), ...);
+  }
+
   // As generic_partial_lu_impl::unblocked_lu().
   Index run(PivIndex* row_transpositions, PivIndex& nb_transpositions) const {
     Index size = numext::mini(rows, cols), first_zero_pivot = -1, pivot_row = find_pivot(0);
     nb_transpositions = 0;
-    for (Index step = 0; step < size; ++step) {
-      row_transpositions[step] = PivIndex(step);
-      Scalar pivot = col(step)[pivot_row], inverse(1);
-      if (numext::is_exactly_zero(pivot)) {
-        if (first_zero_pivot == -1) first_zero_pivot = step;
-        pivot = Scalar(1);
-      } else {
-        if (pivot_row != step) {
-          row_transpositions[step] = PivIndex(pivot_row);
-          ++nb_transpositions;
-          for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
-        }
-        if (has_safe_reciprocal(pivot)) {
-          inverse = Scalar(1) / pivot;
-        } else {
-          Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
-          pivot = Scalar(1);
-        }
-      }
-
-      Index next = step + 1;
-      Index k = numext::round_down(step, GroupSize);
-      int n = int(next - k);
+    for (Index k = 0; k < size; k += GroupSize) {
+      int group = int(numext::mini(Index(GroupSize), size - k));
+      Index end = k + group;
       Scalar u[GroupSize] = {};
-      if (next == rows) {
-        for (Index j = next; j < cols; ++j) solve(k, n, j, u);
-      } else if (next == cols) {
-        Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) /= pivot;
-      } else {
-        solve(k, n, next, u);
-        pivot_row = update_next(k, n, pivot, inverse, u);
-        if (n == GroupSize) {
-          for (Index j = next + 1; j < cols; ++j) {
-            solve(k, n, j, u);
-            update(k, j, u);
+      auto eliminate = [&](auto finished) {
+        constexpr int n = decltype(finished)::value;
+        Index step = k + n - 1, next = k + n;
+        row_transpositions[step] = PivIndex(step);
+        Scalar pivot = col(step)[pivot_row], inverse(1);
+        if (numext::is_exactly_zero(pivot)) {
+          if (first_zero_pivot == -1) first_zero_pivot = step;
+          pivot = Scalar(1);
+        } else {
+          if (pivot_row != step) {
+            row_transpositions[step] = PivIndex(pivot_row);
+            ++nb_transpositions;
+            for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
+          }
+          if (has_safe_reciprocal(pivot)) {
+            inverse = Scalar(1) / pivot;
+          } else {
+            Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
+            pivot = Scalar(1);
           }
         }
+        if (next < rows && next < cols) {
+          solve(k, n, next, u);
+          pivot_row = update_next(k, pivot, inverse, u, std::make_integer_sequence<int, n>());
+        } else if (next < rows) {
+          Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) /= pivot;
+        }
+      };
+      for_each_step(group, eliminate, Group());
+      // A group that ends above the last row has GroupSize columns if columns follow, and update_next() has updated the
+      // first of them.
+      if (end < rows) {
+        for (Index j = end + 1; j < cols; ++j) {
+          solve(k, GroupSize, j, u);
+          update(k, j, u, Group());
+        }
+      } else {
+        for (Index j = end; j < cols; ++j) solve(k, group, j, u);
       }
     }
     return first_zero_pivot;
