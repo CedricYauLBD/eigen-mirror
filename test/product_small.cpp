@@ -532,11 +532,15 @@ void product_empty_inner_packets() {
       const Matrix<Scalar, 1, Dynamic> row = flat.block(1, 0, one, depth).row(0).lazyProduct(wide);
       const Matrix<Scalar, Dynamic, Dynamic> cols = tall.lazyProduct(narrow);
       const Matrix<Scalar, Dynamic, Dynamic, RowMajor> rows = flat.lazyProduct(wide);
+      // A mixed product has row-major packets only if both operands are row-major.
+      const Matrix<LhsScalar, Dynamic, Dynamic, RowMajor> flatRow = flat;
+      const Matrix<Scalar, Dynamic, Dynamic, RowMajor> rowsRow = flatRow.lazyProduct(wide);
       if (depth == 0) {
         VERIFY((col.array() == Scalar(0)).all());
         VERIFY((row.array() == Scalar(0)).all());
         VERIFY((cols.array() == Scalar(0)).all());
         VERIFY((rows.array() == Scalar(0)).all());
+        VERIFY((rowsRow.array() == Scalar(0)).all());
       }
     }
   }
