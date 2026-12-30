@@ -89,10 +89,12 @@ void test_emulate_array_value_init() {
                 "Emulated array must not be default-constructible when T is not");
   static_assert(std::is_trivially_default_constructible<Eigen::array<NonCopyable, 2>>::value,
                 "Emulated array of trivially default-constructible non-copyable T should stay trivial to default-init");
-  static_assert(std::is_trivially_copy_constructible<Eigen::array<int, 3>>::value &&
-                    std::is_trivially_move_constructible<Eigen::array<int, 3>>::value &&
-                    std::is_trivially_destructible<Eigen::array<int, 3>>::value,
-                "Emulated array copy, move, and destruction must remain trivial for trivial T");
+  static_assert(std::is_trivially_copy_constructible<Eigen::array<int, 3>>::value,
+                "Emulated array copy construction must remain trivial for trivial T");
+  static_assert(std::is_trivially_move_constructible<Eigen::array<int, 3>>::value,
+                "Emulated array move construction must remain trivial for trivial T");
+  static_assert(std::is_trivially_destructible<Eigen::array<int, 3>>::value,
+                "Emulated array destruction must remain trivial for trivial T");
 
   check_scalar_value_init<int, 1>();
   check_scalar_value_init<int, 2>();
