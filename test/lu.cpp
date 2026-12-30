@@ -516,14 +516,19 @@ template <typename Scalar>
 void lu_panel_equal_rows() {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
-  for (Index size = 2; size <= 16; ++size) {
-    for (int repeat = 0; repeat < 20; ++repeat) {
-      Matrix<RealScalar, Dynamic, Dynamic> parts(size, size * Index(sizeof(Scalar) / sizeof(RealScalar)));
-      parts = (parts.setRandom() * RealScalar(100)).array().round();
-      MatrixType a = Map<const MatrixType>(reinterpret_cast<const Scalar*>(parts.data()), size, size);
-      Index first = internal::random<Index>(0, size - 2), second = internal::random<Index>(first + 1, size - 1);
-      a.row(second) = a.row(first);
-      VERIFY_IS_EQUAL(PartialPivLU<MatrixType>(a).determinant(), Scalar(0));
+  RealScalar smallest = (std::numeric_limits<RealScalar>::min)(), largest = (std::numeric_limits<RealScalar>::max)();
+  for (RealScalar scale : {RealScalar(1), smallest, largest / RealScalar(1024)}) {
+    for (Index size = 2; size <= 16; ++size) {
+      for (int repeat = 0; repeat < 20; ++repeat) {
+        Matrix<RealScalar, Dynamic, Dynamic> parts(size, NumTraits<Scalar>::IsComplex ? 2 * size : size);
+        parts = (parts.setRandom() * RealScalar(100)).array().round() * scale;
+        MatrixType a = Map<const MatrixType>(reinterpret_cast<const Scalar*>(parts.data()), size, size);
+        Index first = internal::random<Index>(0, size - 2), second = internal::random<Index>(first + 1, size - 1);
+        a.row(second) = a.row(first);
+        PartialPivLU<MatrixType> lu(a);
+        VERIFY((numext::isfinite)(lu.matrixLU().cwiseAbs().maxCoeff()));
+        VERIFY((lu.matrixLU().diagonal().array() == Scalar(0)).any());
+      }
     }
   }
 }

@@ -19,7 +19,7 @@ namespace Eigen {
 
 namespace internal {
 template <typename MatrixType_, typename PermutationIndex_>
-struct traits<PartialPivLU<MatrixType_, PermutationIndex_> > : traits<MatrixType_> {
+struct traits<PartialPivLU<MatrixType_, PermutationIndex_>> : traits<MatrixType_> {
   using XprKind = MatrixXpr;
   using StorageKind = SolverStorage;
   using StorageIndex = PermutationIndex_;
@@ -64,7 +64,7 @@ struct traits<PartialPivLU<MatrixType_, PermutationIndex_> > : traits<MatrixType
  * FullPivLU
  */
 template <typename MatrixType_, typename PermutationIndex_>
-class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationIndex_> > {
+class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationIndex_>> {
  public:
   using MatrixType = MatrixType_;
   using Base = SolverBase<PartialPivLU>;
@@ -448,11 +448,6 @@ struct lu_panel_kernel {
   using RealPacket = typename real_view<Packet>::type;
   static constexpr Index PacketSize = unpacket_traits<Packet>::size;
   static constexpr bool IsComplex = NumTraits<Scalar>::IsComplex;
-#ifdef EIGEN_VECTORIZE_FMA
-  static constexpr bool FusedProducts = true;
-#else
-  static constexpr bool FusedProducts = false;
-#endif
   static constexpr int GroupSize = 4;
   template <int N>
   using Columns = std::make_integer_sequence<int, N>;
@@ -472,18 +467,34 @@ struct lu_panel_kernel {
     return j + row;
   }
 
-  // c - a * b, rounded as pnmadd() rounds it for packets.
-  static EIGEN_ALWAYS_INLINE Scalar sub_product(const Scalar& a, const Scalar& b, const Scalar& c) {
-    if constexpr (IsComplex) {
-      RealScalar ar = numext::real(a), ai = numext::imag(a), br = numext::real(b), bi = numext::imag(b);
-      RealScalar cr = numext::real(c), ci = numext::imag(c);
-      if constexpr (FusedProducts) {
-        return Scalar(pnmadd(ar, br, pmadd(ai, bi, cr)), pnmadd(ar, bi, pnmadd(ai, br, ci)));
+  // A factor u for sub_product(). Complex packets take Re u and, in alternating lanes, Im u and -Im u.
+  struct Factor {
+    RealPacket re, im;
+    EIGEN_ALWAYS_INLINE explicit Factor(const Scalar& u) {
+      if constexpr (IsComplex) {
+        re = pset1<RealPacket>(numext::real(u));
+        im = RealPacket(pset1<Packet>(Scalar(numext::imag(u), -numext::imag(u))).v);
       } else {
-        return Scalar(cr - (ar * br - ai * bi), ci - (ar * bi + ai * br));
+        re = im = pset1<Packet>(u);
       }
+    }
+  };
+
+  // c - x * u for packets and scalars. The complex product is spelled out in real operations, because the order in
+  // which pmadd() rounds the four products of a complex packet depends on the architecture.
+  static EIGEN_ALWAYS_INLINE Packet sub_product(const Packet& x, const Factor& u, const Packet& c) {
+    if constexpr (IsComplex) {
+      return Packet(pmadd(RealPacket(pcplxflip(x).v), u.im, pnmadd(RealPacket(x.v), u.re, RealPacket(c.v))));
     } else {
-      return pnmadd(a, b, c);
+      return pnmadd(x, u.re, c);
+    }
+  }
+  static EIGEN_ALWAYS_INLINE Scalar sub_product(const Scalar& x, const Scalar& u, const Scalar& c) {
+    if constexpr (IsComplex) {
+      RealScalar xr = numext::real(x), xi = numext::imag(x), ur = numext::real(u), ui = numext::imag(u);
+      return Scalar(pmadd(xi, ui, pnmadd(xr, ur, numext::real(c))), pmadd(xr, -ui, pnmadd(xi, ur, numext::imag(c))));
+    } else {
+      return pnmadd(x, u, c);
     }
   }
 
@@ -495,9 +506,10 @@ struct lu_panel_kernel {
     return pmadd(pnmadd(q, pivot, x), inverse, q);
   }
 
-  // Divides by a pivot p. For complex p, x / p = x conj(w) / (p conj(w)) with w = 2^e p and |w| near 1. For x = p, the
-  // two products in Im(x conj(w)) are equal and cancel, so that x / x = 1 here too, if each is rounded: the barriers
-  // keep the compiler from contracting them.
+  // Divides by a pivot p. For complex p, x / p = x conj(w) / (p conj(w)), where w is p times a power of two with |w|
+  // near 1 / sqrt(|p|), so that p conj(w) and its reciprocal are normal for all p. For x = p, the two products in Im(x
+  // conj(w)) are equal and cancel, so that x / x = 1 here too, if each is rounded: the barriers keep the compiler from
+  // contracting them.
   struct Reciprocal {
     Scalar pivot, inverse;
     explicit Reciprocal(const Scalar& p) : pivot(p), inverse(Scalar(1) / p) {}
@@ -508,12 +520,15 @@ struct lu_panel_kernel {
     EIGEN_ALWAYS_INLINE explicit Divider(const Reciprocal& r)
         : w(pset1<Packet>(r.pivot)), pivot(w), inverse(pset1<Packet>(r.inverse)) {}
     explicit Divider(const Scalar& p) {
-      int exponent;
+      int exponent = 0;
       RealScalar re = numext::real(p), im = numext::imag(p);
       EIGEN_USING_STD(frexp)
       EIGEN_USING_STD(ldexp)
       frexp(numext::maxi(numext::abs(re), numext::abs(im)), &exponent);
-      w = pset1<Packet>(Scalar(ldexp(re, -exponent), ldexp(im, -exponent)));
+      // 0 for |p| = 1, so that dividing by 1 is exact.
+      --exponent;
+      int shift = -exponent - exponent / 2;
+      w = pset1<Packet>(Scalar(ldexp(re, shift), ldexp(im, shift)));
       pivot = real_part(pset1<Packet>(p));
       inverse = pset1<RealPacket>(RealScalar(1) / pfirst(pivot));
     }
@@ -552,12 +567,12 @@ struct lu_panel_kernel {
   EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar (&u)[GroupSize],
                                 std::integer_sequence<int, L...>) const {
     const Scalar* x[] = {col(k + L)...};
-    Packet packet_u[] = {pset1<Packet>(u[L])...};
+    Factor packet_u[] = {Factor(u[L])...};
     Scalar* y = col(j);
     Index i = k + GroupSize;
     for (; i <= rows - PacketSize; i += PacketSize) {
       Packet p = ploadu<Packet>(y + i);
-      ((p = pnmadd(ploadu<Packet>(x[L] + i), packet_u[L], p)), ...);
+      ((p = sub_product(ploadu<Packet>(x[L] + i), packet_u[L], p)), ...);
       pstoreu(y + i, p);
     }
     for (; i < rows; ++i) {
@@ -577,7 +592,7 @@ struct lu_panel_kernel {
     constexpr int n = sizeof...(L);
     solve(k, n, k + n, u);
     const Scalar* x[] = {col(k + L)...};
-    Packet packet_u[] = {pset1<Packet>(u[L])...};
+    Factor packet_u[] = {Factor(u[L])...};
     Divider divider(divisor);
     Scalar *last = col(k + n - 1), *y = col(k + n);
     // Returns the scores of col(j) in the packet at row i.
@@ -585,7 +600,7 @@ struct lu_panel_kernel {
       Packet xi[] = {ploadu<Packet>(x[L] + i)...};
       xi[n - 1] = divider(xi[n - 1]);
       Packet p = ploadu<Packet>(y + i);
-      ((p = pnmadd(xi[L], packet_u[L], p)), ...);
+      ((p = sub_product(xi[L], packet_u[L], p)), ...);
       pstoreu(last + i, xi[n - 1]);
       pstoreu(y + i, p);
       return Score().packetOp(p);
@@ -668,7 +683,7 @@ struct lu_panel_kernel {
             ++nb_transpositions;
             for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
           }
-          if (!has_safe_reciprocal(pivot)) {
+          if (!IsComplex && !has_safe_reciprocal(pivot)) {
             Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
             pivot = Scalar(1);
           }
@@ -1018,7 +1033,7 @@ namespace internal {
 /***** Implementation of inverse() *****************************************************/
 template <typename DstXprType, typename MatrixType, typename PermutationIndex>
 struct Assignment<
-    DstXprType, Inverse<PartialPivLU<MatrixType, PermutationIndex> >,
+    DstXprType, Inverse<PartialPivLU<MatrixType, PermutationIndex>>,
     internal::assign_op<typename DstXprType::Scalar, typename PartialPivLU<MatrixType, PermutationIndex>::Scalar>,
     Dense2Dense> {
   using LuType = PartialPivLU<MatrixType, PermutationIndex>;
