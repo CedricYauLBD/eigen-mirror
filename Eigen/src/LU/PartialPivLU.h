@@ -459,8 +459,8 @@ struct lu_panel_kernel {
   }
 
   // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
-  void solve(Index k, int n, Index j, Scalar* u) const {
-    for (int i = 0; i < n; ++i) {
+  void solve(Index k, int n, Index j, Scalar (&u)[GroupSize]) const {
+    for (int i = 0; i < GroupSize && i < n; ++i) {
       u[i] = col(j)[k + i];
       for (int l = 0; l < i; ++l) u[i] = pnmadd(col(k + l)[k + i], u[l], u[i]);
       col(j)[k + i] = u[i];
@@ -468,7 +468,7 @@ struct lu_panel_kernel {
   }
 
   // col(j) -= sum_{l < 4} col(k + l) * u[l] below row k + 3.
-  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar* u) const {
+  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar (&u)[GroupSize]) const {
     const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + 2), *x3 = col(k + 3);
     Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]), u3 = pset1<Packet>(u[3]);
     Scalar* y = col(j);
@@ -492,7 +492,8 @@ struct lu_panel_kernel {
   // With last = k + n - 1 and j = k + n, below row `last`:
   //   col(last) /= pivot,  col(j) -= sum_{l < n} col(k + l) * u[l].
   // Returns the row of the largest |col(j)|.
-  EIGEN_DONT_INLINE Index update_next(Index k, int n, Scalar pivot, Scalar inverse, const Scalar* u) const {
+  EIGEN_DONT_INLINE Index update_next(Index k, int n, Scalar pivot, Scalar inverse,
+                                      const Scalar (&u)[GroupSize]) const {
     const Scalar *x0 = col(k), *x1 = col(k + 1), *x2 = col(k + (n > 3 ? 2 : 0));
     Packet u0 = pset1<Packet>(u[0]), u1 = pset1<Packet>(u[1]), u2 = pset1<Packet>(u[2]);
     Packet u_last = pset1<Packet>(u[n - 1]), packet_pivot = pset1<Packet>(pivot),
