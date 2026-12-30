@@ -503,35 +503,6 @@ void selfadjoint_vector_sizes(Index max_size) {
   }
 }
 
-// The kernel prefetches for the short columns of a real matrix that exceeds the L1 cache: here for some of them with
-// the smaller cache, and for all with the larger one.
-template <typename Scalar>
-void selfadjoint_vector_small_caches() {
-  // setCpuCacheSizes clears the per-CPU L3 size, so save and restore all four.
-  std::ptrdiff_t l1, l2, l3, l3_per_cpu;
-  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3, &l3_per_cpu);
-  for (std::ptrdiff_t cache : {4096, 16384}) {
-    setCpuCacheSizes(cache, l2, l3);
-    for (Index n = 131; n <= 138; ++n) {
-      selfadjoint_vector_exact<Matrix<Scalar, Dynamic, Dynamic, ColMajor>, Lower>(n);
-      selfadjoint_vector_exact<Matrix<Scalar, Dynamic, Dynamic, ColMajor>, Upper>(n);
-      selfadjoint_vector_exact<Matrix<Scalar, Dynamic, Dynamic, RowMajor>, Lower>(n);
-      selfadjoint_vector_exact<Matrix<Scalar, Dynamic, Dynamic, RowMajor>, Upper>(n);
-    }
-  }
-  internal::manage_caching_sizes(SetAction, &l1, &l2, &l3, &l3_per_cpu);
-}
-
-// A bound of the size decides at compile time whether the kernel can prefetch.
-void selfadjoint_vector_bounded_sizes() {
-  STATIC_CHECK((internal::symv_may_prefetch<double, Dynamic>()));
-  STATIC_CHECK((internal::symv_may_prefetch<double, 65>()));
-  STATIC_CHECK((!internal::symv_may_prefetch<double, 64>()));
-  STATIC_CHECK((!internal::symv_may_prefetch<std::complex<float>, Dynamic>()));
-  product_selfadjoint(Matrix<double, Dynamic, Dynamic, 0, 20, 20>(19, 19));
-  product_selfadjoint(Matrix<double, Dynamic, Dynamic, 0, 100, 100>(99, 99));
-}
-
 EIGEN_DECLARE_TEST(product_selfadjoint) {
   int s = 0;
   for (int i = 0; i < g_repeat; i++) {
@@ -585,8 +556,4 @@ EIGEN_DECLARE_TEST(product_selfadjoint) {
   CALL_SUBTEST_20(selfadjoint_vector_sizes<half>(36));
   CALL_SUBTEST_20(selfadjoint_vector_sizes<int>(162));
   CALL_SUBTEST_20(selfadjoint_vector_sizes<int16_t>(36));
-  CALL_SUBTEST_20(selfadjoint_vector_small_caches<float>());
-  CALL_SUBTEST_20(selfadjoint_vector_small_caches<double>());
-  CALL_SUBTEST_20(selfadjoint_vector_small_caches<std::complex<float>>());
-  CALL_SUBTEST_20(selfadjoint_vector_bounded_sizes());
 }

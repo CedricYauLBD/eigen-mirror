@@ -55,7 +55,6 @@ struct selfadjoint_matrix_vector_product_symv
   template <typename Index, int StorageOrder, int UpLo, bool ConjugateLhs, bool ConjugateRhs>                        \
   struct selfadjoint_matrix_vector_product<Scalar, Index, StorageOrder, UpLo, ConjugateLhs, ConjugateRhs,            \
                                            Specialized> {                                                            \
-    template <int MaxSize = Dynamic>                                                                                 \
     static void run(Index size, const Scalar* lhs, Index lhsStride, const Scalar* _rhs, Scalar* res, Scalar alpha) { \
       enum { IsColMajor = StorageOrder == ColMajor };                                                                \
       EIGEN_IF_CONSTEXPR (IsColMajor == ConjugateLhs) {                                                              \

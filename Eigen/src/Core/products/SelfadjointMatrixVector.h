@@ -20,38 +20,7 @@ namespace internal {
 
 // The kernels compute res += alpha * A * rhs from one triangle of A: the rows [0, j] of column j if IsUpper, and
 // [j, size) otherwise. They process 4 columns at once to reduce the number of loads and stores of the result vector.
-// In each block, t = alpha * rhs, res += A t and d = A^* rhs. They leave out the `skip` shortest columns of the
-// triangle and their reflections. The other columns must start at a multiple of 4.
-
-// Whether the matrix is too small for prefetching: columns of 512 bytes, thus a triangle of 16 KiB for double.
-template <typename Scalar, typename Index>
-EIGEN_DEVICE_FUNC constexpr bool symv_is_small(Index size) {
-  return size <= Index(512 / sizeof(Scalar));
-}
-
-// Whether the kernel can prefetch for a matrix of the given maximal size, or Dynamic. If not, that code is
-// never used.
-template <typename Scalar, int MaxSize>
-EIGEN_DEVICE_FUNC constexpr bool symv_may_prefetch() {
-  return !NumTraits<Scalar>::IsComplex && (MaxSize == Dynamic || !symv_is_small<Scalar>(MaxSize));
-}
-
-// The length of the longest columns for which it pays to prefetch the same rows of the next four, or 0. A matrix that
-// exceeds the L1 cache gains if a line stays there until its use: these four columns, the next, rhs and res must fit.
-// The gain is largest while the triangle fits into the L2 cache. Complex products did not gain.
-template <typename Scalar, typename Index>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Index symv_prefetch_rows(Index size) {
-#ifdef EIGEN_GPU_COMPILE_PHASE
-  EIGEN_UNUSED_VARIABLE(size);
-  return 0;
-#else
-  std::ptrdiff_t l1 = l1CacheSize();
-  if (0.5 * double(size) * double(size) * sizeof(Scalar) <= double(l1)) return 0;
-  // A row of 4 columns, the next 4, rhs and res.
-  constexpr int RowBytes = (4 + 4 + 1 + 1) * sizeof(Scalar);
-  return Index(numext::mini<std::ptrdiff_t>(size, l1 / RowBytes));
-#endif
-}
+// In each block, t = alpha * rhs, res += A t and d = A^* rhs.
 
 // The diagonal block of the columns [j, j + 4): sets y to its product with t, where the diagonal is real, and adds the
 // products of the conjugate transpose of its strict triangle with rhs to d.
@@ -85,21 +54,17 @@ struct symv_kernel {
   using RealScalar = typename NumTraits<Scalar>::Real;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
 
-  template <bool Prefetch>
-  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(Index size, Index skip, const Scalar* lhs, Index lhsStride,
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(Index size, const Scalar* lhs, Index lhsStride,
                                                         const Scalar* rhs, Scalar* res, Scalar alpha) {
-    Index colBegin = IsUpper ? skip : Index(0), colEnd = IsUpper ? size : size - skip;
     conj_helper<Scalar, Scalar, ConjA, false> cj0;
     conj_helper<Scalar, Scalar, ConjAt, ConjRhs> cj1;
     conj_helper<RealScalar, Scalar, false, false> cjd;
     conj_helper<Packet, Packet, ConjA, false> pcj0;
     conj_helper<Packet, Packet, ConjAt, ConjRhs> pcj1;
     conj_if<ConjRhs> cjx;
-    // The packets in a cache line, but at most 4.
-    constexpr int LinePackets = plain_enum_min(4, plain_enum_max(1, 64 / int(sizeof(Scalar) * PacketSize)));
 
-    Index blocksEnd = numext::round_down(colEnd, 4);
-    for (Index j = colBegin; j < blocksEnd; j += 4) {
+    Index blocksEnd = numext::round_down(size, 4);
+    for (Index j = 0; j < blocksEnd; j += 4) {
       const Scalar* A[4] = {lhs + j * lhsStride, lhs + (j + 1) * lhsStride, lhs + (j + 2) * lhsStride,
                             lhs + (j + 3) * lhsStride};
       Scalar t[4] = {pmul(alpha, cjx(rhs[j])), pmul(alpha, cjx(rhs[j + 1])), pmul(alpha, cjx(rhs[j + 2])),
@@ -125,7 +90,7 @@ struct symv_kernel {
       if (end - i >= 16 * PacketSize) scalarRows(i + first_default_aligned(res + i, end - i));
       Packet t0 = pset1<Packet>(t[0]), t1 = pset1<Packet>(t[1]), t2 = pset1<Packet>(t[2]), t3 = pset1<Packet>(t[3]);
       Packet d0 = pset1<Packet>(Scalar(0)), d1 = d0, d2 = d0, d3 = d0;
-      auto packetRows = [&]() EIGEN_LAMBDA_ALWAYS_INLINE {
+      for (; i + PacketSize <= end; i += PacketSize) {
         Packet a0 = ploadu<Packet>(A[0] + i), a1 = ploadu<Packet>(A[1] + i);
         Packet a2 = ploadu<Packet>(A[2] + i), a3 = ploadu<Packet>(A[3] + i);
         Packet x = ploadu<Packet>(rhs + i), r = ploadu<Packet>(res + i);
@@ -138,22 +103,7 @@ struct symv_kernel {
         d2 = pcj1.pmadd(a2, x, d2);
         d3 = pcj1.pmadd(a3, x, d3);
         pstoreu(res + i, r);
-        i += PacketSize;
-      };
-      EIGEN_IF_CONSTEXPR (Prefetch) {
-        // The prefetches and packets are written out, as GCC does not unroll short loops at -O2.
-        while (i + LinePackets * PacketSize <= end) {
-          prefetch(A[0] + i + 4 * lhsStride);
-          prefetch(A[1] + i + 4 * lhsStride);
-          prefetch(A[2] + i + 4 * lhsStride);
-          prefetch(A[3] + i + 4 * lhsStride);
-          packetRows();
-          EIGEN_IF_CONSTEXPR (LinePackets > 1) packetRows();
-          EIGEN_IF_CONSTEXPR (LinePackets > 2) packetRows();
-          EIGEN_IF_CONSTEXPR (LinePackets > 3) packetRows();
-        }
       }
-      while (i + PacketSize <= end) packetRows();
       d[0] += predux(d0);
       d[1] += predux(d1);
       d[2] += predux(d2);
@@ -167,7 +117,7 @@ struct symv_kernel {
     }
 
     // The remaining columns.
-    for (Index j = blocksEnd; j < colEnd; ++j) {
+    for (Index j = blocksEnd; j < size; ++j) {
       const Scalar* A0 = lhs + j * lhsStride;
       Scalar t = pmul(alpha, cjx(rhs[j]));
       Index i = IsUpper ? 0 : j + 1;
@@ -210,10 +160,8 @@ struct symv_kernel<Scalar, Index, IsUpper, ConjA, ConjAt, ConjRhs, true> {
                   : Scalar(numext::real(r) - numext::imag(r), numext::real(s) + numext::imag(s));
   }
 
-  template <bool Prefetch>
-  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(Index size, Index skip, const Scalar* lhs, Index lhsStride,
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(Index size, const Scalar* lhs, Index lhsStride,
                                                         const Scalar* rhs, Scalar* res, Scalar alpha) {
-    Index colBegin = IsUpper ? skip : Index(0), colEnd = IsUpper ? size : size - skip;
     conj_helper<Scalar, Scalar, ConjA, false> cj0;
     conj_helper<Scalar, Scalar, ConjAt, ConjRhs> cj1;
     conj_helper<RealScalar, Scalar, false, false> cjd;
@@ -221,8 +169,8 @@ struct symv_kernel<Scalar, Index, IsUpper, ConjA, ConjAt, ConjRhs, true> {
     conj_if<ConjRhs> cjx;
     const RealPacket zero = pset1<RealPacket>(RealScalar(0));
 
-    Index blocksEnd = numext::round_down(colEnd, 4);
-    for (Index j = colBegin; j < blocksEnd; j += 4) {
+    Index blocksEnd = numext::round_down(size, 4);
+    for (Index j = 0; j < blocksEnd; j += 4) {
       const Scalar* A[4] = {lhs + j * lhsStride, lhs + (j + 1) * lhsStride, lhs + (j + 2) * lhsStride,
                             lhs + (j + 3) * lhsStride};
       Scalar t[4] = {pmul(alpha, cjx(rhs[j])), pmul(alpha, cjx(rhs[j + 1])), pmul(alpha, cjx(rhs[j + 2])),
@@ -305,7 +253,7 @@ struct symv_kernel<Scalar, Index, IsUpper, ConjA, ConjAt, ConjRhs, true> {
     }
 
     // The remaining columns.
-    for (Index j = blocksEnd; j < colEnd; ++j) {
+    for (Index j = blocksEnd; j < size; ++j) {
       const Scalar* A0 = lhs + j * lhsStride;
       Scalar t = pmul(alpha, cjx(rhs[j]));
       Index i = IsUpper ? 0 : j + 1;
@@ -331,44 +279,16 @@ struct symv_kernel<Scalar, Index, IsUpper, ConjA, ConjAt, ConjRhs, true> {
 template <typename Scalar, typename Index, int StorageOrder, int UpLo, bool ConjugateLhs, bool ConjugateRhs,
           int Version = Specialized>
 struct selfadjoint_matrix_vector_product {
-  // MaxSize is a bound of size at compile time, or Dynamic.
-  template <int MaxSize = Dynamic>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Index size, const Scalar* lhs, Index lhsStride,
-                                                        const Scalar* rhs, Scalar* res, Scalar alpha) {
-    EIGEN_IF_CONSTEXPR (symv_may_prefetch<Scalar, MaxSize>()) {
-      if (!symv_is_small<Scalar>(size)) return run_large(size, lhs, lhsStride, rhs, res, alpha);
-    }
-    run_kernel<false>(size, 0, lhs, lhsStride, rhs, res, alpha);
-  }
-
- private:
-  static constexpr bool IsRowMajor = StorageOrder == RowMajor;
-  static constexpr bool IsUpper = IsRowMajor == (UpLo == Lower);
-
-  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void run_large(Index size, const Scalar* lhs, Index lhsStride,
-                                                            const Scalar* rhs, Scalar* res, Scalar alpha) {
-    Index rows = symv_prefetch_rows<Scalar>(size);
-    if (rows == 0) return run_kernel<false>(size, 0, lhs, lhsStride, rhs, res, alpha);
-    // The short columns are a triangle of their own. Keep the blocks of 4 columns, and their order.
-    rows = IsUpper ? numext::round_down(rows, 4) : size - numext::round_down(size - rows, 4);
-    Index start = IsUpper ? Index(0) : size - rows;
-    if (!IsUpper) run_kernel<false>(size, rows, lhs, lhsStride, rhs, res, alpha);
-    run_kernel<true>(rows, 0, lhs + start * (lhsStride + 1), lhsStride, rhs + start, res + start, alpha);
-    if (IsUpper) run_kernel<false>(size, rows, lhs, lhsStride, rhs, res, alpha);
-  }
-
-  // Two functions, so that the prefetching does not affect the code for small matrices.
-  template <bool Prefetch>
-  static EIGEN_DONT_INLINE EIGEN_DEVICE_FUNC void run_kernel(Index size, Index skip, const Scalar* lhs, Index lhsStride,
-                                                             const Scalar* rhs, Scalar* res, Scalar alpha) {
+  static EIGEN_DONT_INLINE EIGEN_DEVICE_FUNC void run(Index size, const Scalar* lhs, Index lhsStride, const Scalar* rhs,
+                                                      Scalar* res, Scalar alpha) {
     constexpr bool IsComplex = NumTraits<Scalar>::IsComplex;
+    constexpr bool IsRowMajor = StorageOrder == RowMajor;
     // A packet of complex numbers holds a packet `v` of their real and imaginary parts.
     constexpr bool ComplexPacket = IsComplex && !is_scalar<typename packet_traits<Scalar>::type>::value;
-    // Without prefetching, no columns are left out.
-    if (!symv_may_prefetch<Scalar, Dynamic>()) skip = 0;
-    symv_kernel<Scalar, Index, IsUpper, IsComplex && logical_xor(ConjugateLhs, IsRowMajor),
-                IsComplex && logical_xor(ConjugateLhs, !IsRowMajor), ConjugateRhs,
-                ComplexPacket>::template run<Prefetch>(size, skip, lhs, lhsStride, rhs, res, alpha);
+    symv_kernel<Scalar, Index, IsRowMajor == (UpLo == Lower), IsComplex && logical_xor(ConjugateLhs, IsRowMajor),
+                IsComplex && logical_xor(ConjugateLhs, !IsRowMajor), ConjugateRhs, ComplexPacket>::run(size, lhs,
+                                                                                                       lhsStride, rhs,
+                                                                                                       res, alpha);
   }
 };
 
@@ -448,11 +368,15 @@ struct selfadjoint_product_impl<Lhs, LhsMode, false, Rhs, 0, true> {
     internal::gemv_prepare_destination<EvalToDest>(dest, actualDestPtr);
     internal::gemv_prepare_rhs<UseRhs>(rhs, rhsBuffer);
 
-    using Product = internal::selfadjoint_matrix_vector_product<
+    internal::selfadjoint_matrix_vector_product<
         Scalar, Index, (internal::traits<ActualLhsTypeCleaned>::Flags & RowMajorBit) ? RowMajor : ColMajor,
-        int(LhsUpLo), bool(LhsBlasTraits::NeedToConjugate), bool(RhsBlasTraits::NeedToConjugate)>;
-    Product::template run<int(ActualLhsTypeCleaned::MaxRowsAtCompileTime)>(
-        lhs.rows(), &lhs.coeffRef(0, 0), lhs.outerStride(), actualRhsPtr, actualDestPtr, actualAlpha);
+        int(LhsUpLo), bool(LhsBlasTraits::NeedToConjugate),
+        bool(RhsBlasTraits::NeedToConjugate)>::run(lhs.rows(),                              // size
+                                                   &lhs.coeffRef(0, 0), lhs.outerStride(),  // lhs info
+                                                   actualRhsPtr,                            // rhs info
+                                                   actualDestPtr,                           // result info
+                                                   actualAlpha                              // scale factor
+    );
 
     internal::gemv_copy_destination<EvalToDest>(dest, actualDestPtr);
 #endif
