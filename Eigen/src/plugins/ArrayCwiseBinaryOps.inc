@@ -361,3 +361,40 @@ EIGEN_DEVICE_FUNC constexpr inline const CwiseBinaryOp<internal::scalar_zeta_op<
 zeta(const EIGEN_CURRENT_STORAGE_BASE_CLASS<DerivedQ> &q) const {
   return CwiseBinaryOp<internal::scalar_zeta_op<Scalar>, const Derived, const DerivedQ>(this->derived(), q.derived());
 }
+
+/** \returns an expression of the coefficient-wise multiply-add <tt>*this * b + c</tt>.
+ *
+ * The three arrays must have the same scalar type. Use cast() to accumulate in a wider one.
+ *
+ * A floating-point coefficient is rounded once where Eigen uses fused multiply-add instructions for its type: for
+ * \c float and \c double, on AArch64, on x86-64 with FMA enabled, and in CUDA and HIP device code. Elsewhere the result
+ * is that of <tt>*this * b + c</tt>, with two roundings unless the compiler fuses them. \c bfloat16, and \c half where
+ * it has no such instructions, are computed in \c float as above, and that result is rounded again.
+ *
+ * The rounding does not depend on the position of a coefficient, except for complex types and where the vector
+ * arithmetic of the target differs from its scalar arithmetic, as with x87, 32-bit ARM NEON, Hexagon HVX and SYCL.
+ *
+ * \sa Eigen::madd()
+ */
+template <typename Arg2Derived, typename Arg3Derived>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const
+    CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived, const Arg2Derived, const Arg3Derived>
+    madd(const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg2Derived> &b,
+         const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg3Derived> &c) const {
+  EIGEN_STATIC_ASSERT(
+      (std::is_same<Scalar, typename Arg2Derived::Scalar>::value &&
+       std::is_same<Scalar, typename Arg3Derived::Scalar>::value),
+      YOU_MIXED_DIFFERENT_NUMERIC_TYPES__YOU_NEED_TO_USE_THE_CAST_METHOD_OF_MATRIXBASE_TO_CAST_NUMERIC_TYPES_EXPLICITLY)
+  return CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived, const Arg2Derived, const Arg3Derived>(
+      derived(), b.derived(), c.derived());
+}
+
+/** \returns an expression of the coefficient-wise multiply-add <tt>*this * b + c</tt> for a scalar \a b. */
+template <typename Arg3Derived>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const
+    CwiseTernaryOp<internal::scalar_madd_op<Scalar>, const Derived,
+                   const typename internal::plain_constant_type<Derived, Scalar>::type, const Arg3Derived>
+    madd(const Scalar &b, const EIGEN_CURRENT_STORAGE_BASE_CLASS<Arg3Derived> &c) const {
+  using ConstantExpr = typename internal::plain_constant_type<Derived, Scalar>::type;
+  return madd(ConstantExpr(rows(), cols(), internal::scalar_constant_op<Scalar>(b)), c);
+}

@@ -306,6 +306,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(twoprod_test_flags "-ffp-contract=off")
 endif()
 ei_add_test(twoprod "${twoprod_test_flags}")
+ei_add_test(array_madd "${twoprod_test_flags}")
 # Reuse the existing GCC AVX2 configuration's -mfma for a small scalar contraction regression.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND EIGEN_TEST_AVX2)
   ei_add_test(numext_fma_contraction "-ffp-contract=fast -DEIGEN_DONT_VECTORIZE")

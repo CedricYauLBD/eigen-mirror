@@ -132,3 +132,33 @@ BENCHMARK_TEMPLATE(BM_AxpyLayout, float, true) AXPY_LAYOUT_SIZES ->Name("AxpyMix
 BENCHMARK_TEMPLATE(BM_AxpyLayout, double, true) AXPY_LAYOUT_SIZES ->Name("AxpyMixed_double");
 #undef AXPY_LAYOUT_SIZES
 // clang-format on
+
+// a.madd(b, c) against a * b + c, which the compiler may or may not fuse.
+template <typename Scalar, int Size, bool UseMadd>
+static void BM_MulAdd(benchmark::State& state) {
+  using Arr = Array<Scalar, Size, 1>;
+  const Index n = Size == Dynamic ? state.range(0) : Size;
+  const Arr a = Arr::Random(n), b = Arr::Random(n), c = Arr::Random(n);
+  Arr dst(n);
+  for (auto _ : state) {
+    benchmark::ClobberMemory();
+    EIGEN_IF_CONSTEXPR (UseMadd) {
+      dst = a.madd(b, c);
+    } else {
+      dst = a * b + c;
+    }
+    benchmark::DoNotOptimize(dst.data());
+  }
+  state.SetItemsProcessed(state.iterations() * n);
+}
+
+// clang-format off
+#define MULADD_BENCHMARKS(SCALAR, MADD, NAME)                                                       \
+  BENCHMARK_TEMPLATE(BM_MulAdd, SCALAR, 7, MADD)->Name(NAME "_" #SCALAR "_fixed7");                 \
+  BENCHMARK_TEMPLATE(BM_MulAdd, SCALAR, Dynamic, MADD)->Arg(64)->Arg(1024)->Arg(65536)->Name(NAME "_" #SCALAR)
+MULADD_BENCHMARKS(float, false, "MulAdd");
+MULADD_BENCHMARKS(float, true, "Madd");
+MULADD_BENCHMARKS(double, false, "MulAdd");
+MULADD_BENCHMARKS(double, true, "Madd");
+#undef MULADD_BENCHMARKS
+// clang-format on
