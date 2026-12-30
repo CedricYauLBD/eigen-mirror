@@ -485,7 +485,9 @@ void check_lu_panel(Index rows, Index cols, typename NumTraits<Scalar>::Real sca
   // At scale = min / 16, results round to multiples of 16 * epsilon * scale.
   RealScalar tolerance =
       RealScalar(scale < RealScalar(1) ? 128 : 8) * RealScalar(size) * NumTraits<RealScalar>::epsilon();
-  VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + tolerance);
+  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|.
+  RealScalar bound = NumTraits<Scalar>::IsComplex ? numext::sqrt(RealScalar(2)) : RealScalar(1);
+  VERIFY(lower.cwiseAbs().maxCoeff() <= bound + tolerance);
   VERIFY((lower * upper - a).norm() <= tolerance * (lower.norm() * upper.norm()));
 }
 
@@ -533,7 +535,8 @@ void lu_panel_kernel_selection() {
   STATIC_CHECK((lu_uses_panel_kernel<double, ColMajor>() == bool(internal::packet_traits<double>::Vectorizable)));
   STATIC_CHECK((!lu_uses_panel_kernel<double, RowMajor>()));
   STATIC_CHECK((!lu_uses_panel_kernel<double, ColMajor, 16>()));
-  STATIC_CHECK((!lu_uses_panel_kernel<std::complex<double>, ColMajor>()));
+  STATIC_CHECK((lu_uses_panel_kernel<std::complex<double>, ColMajor>() ==
+                bool(internal::packet_traits<std::complex<double>>::Vectorizable)));
   STATIC_CHECK((!lu_uses_panel_kernel<long double, ColMajor>()));
   STATIC_CHECK((!lu_uses_panel_kernel<AnnoyingScalar, ColMajor>()));
 }
@@ -542,7 +545,7 @@ void lu_panel_kernel_selection() {
 template <typename Scalar>
 void lu_panel_nan() {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
-  Scalar nan = std::numeric_limits<Scalar>::quiet_NaN();
+  Scalar nan = std::numeric_limits<typename NumTraits<Scalar>::Real>::quiet_NaN();
   for (Index rows = 2; rows <= 41; ++rows) {
     Index cols = numext::mini<Index>(rows, 16);
     for (int kind = 0; kind < 3; ++kind) {
@@ -906,7 +909,10 @@ EIGEN_DECLARE_TEST(lu) {
   // Blocking and vectorization boundary tests (deterministic, outside g_repeat).
   CALL_SUBTEST_3(lu_panels<float>());
   CALL_SUBTEST_4(lu_panels<double>());
+  CALL_SUBTEST_5(lu_panels<std::complex<float>>());
+  CALL_SUBTEST_5(lu_panel_nan<std::complex<float>>());
   CALL_SUBTEST_6(lu_panels<std::complex<double>>());
+  CALL_SUBTEST_6(lu_panel_nan<std::complex<double>>());
   CALL_SUBTEST_3(lu_panel_nan<float>());
   CALL_SUBTEST_3(lu_panel_equal_rows<float>());
   CALL_SUBTEST_3(lu_panel_kernel_selection());

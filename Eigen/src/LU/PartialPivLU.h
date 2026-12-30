@@ -434,8 +434,16 @@ struct unrolled_partial_lu<true, Size> {
 // {f(L)...} lists f(0), ..., f(n - 1), and (f(L), ...) evaluates them in this order.
 template <typename Scalar, typename PivIndex>
 struct lu_panel_kernel {
+  using RealScalar = typename NumTraits<Scalar>::Real;
   using Packet = typename packet_traits<Scalar>::type;
+  using RealPacket = typename real_view<Packet>::type;
   static constexpr Index PacketSize = unpacket_traits<Packet>::size;
+  static constexpr bool IsComplex = NumTraits<Scalar>::IsComplex;
+#ifdef EIGEN_VECTORIZE_FMA
+  static constexpr bool FusedProducts = true;
+#else
+  static constexpr bool FusedProducts = false;
+#endif
   static constexpr int GroupSize = 4;
   template <int N>
   using Columns = std::make_integer_sequence<int, N>;
@@ -449,25 +457,78 @@ struct lu_panel_kernel {
 
   Scalar* col(Index j) const { return data + j * stride; }
 
+  // The pivot search compares |x|, or |Re x| + |Im x| for complex x, as LAPACK's IxAMAX does.
+  static EIGEN_ALWAYS_INLINE RealScalar score(const Scalar& x) {
+    if constexpr (IsComplex) {
+      return numext::abs(numext::real(x)) + numext::abs(numext::imag(x));
+    } else {
+      return numext::abs(x);
+    }
+  }
+  // The score of each coefficient; for complex x, in both of its lanes.
+  static EIGEN_ALWAYS_INLINE RealPacket packet_score(const Packet& x) {
+    if constexpr (IsComplex) {
+      return padd(pabs(RealPacket(x.v)), pabs(RealPacket(pcplxflip(x).v)));
+    } else {
+      return pabs(x);
+    }
+  }
+
   Index find_pivot(Index j) const {
-    Index row;
-    Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).cwiseAbs().maxCoeff(&row);
+    Index row = 0;
+    if constexpr (IsComplex) {
+      RealScalar biggest(-1);
+      for (Index i = j; i < rows; ++i) {
+        RealScalar s = score(col(j)[i]);
+        if (s > biggest) {
+          biggest = s;
+          row = i - j;
+        }
+      }
+    } else {
+      Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).cwiseAbs().maxCoeff(&row);
+    }
     return j + row;
+  }
+
+  // c - a * b, rounded as pnmadd() rounds it for packets.
+  static EIGEN_ALWAYS_INLINE Scalar sub_product(const Scalar& a, const Scalar& b, const Scalar& c) {
+    if constexpr (IsComplex) {
+      RealScalar ar = numext::real(a), ai = numext::imag(a), br = numext::real(b), bi = numext::imag(b);
+      RealScalar cr = numext::real(c), ci = numext::imag(c);
+      if constexpr (FusedProducts) {
+        return Scalar(pnmadd(ar, br, pmadd(ai, bi, cr)), pnmadd(ar, bi, pnmadd(ai, br, ci)));
+      } else {
+        return Scalar(cr - (ar * br - ai * bi), ci - (ar * bi + ai * br));
+      }
+    } else {
+      return pnmadd(a, b, c);
+    }
   }
 
   // x / pivot from inverse = 1 / pivot: the quotient q = x * inverse plus (x - q * pivot) * inverse, which makes
   // x / x = 1. Then a multiple of another row cancels as exactly as with a division.
   template <typename T>
   static EIGEN_ALWAYS_INLINE T divide(const T& x, const T& pivot, const T& inverse) {
-    T q = pmul(x, inverse);
-    return pmadd(pnmadd(q, pivot, x), inverse, q);
+    if constexpr (IsComplex && is_scalar<T>::value) {
+      return pfirst(divide(pset1<Packet>(x), pset1<Packet>(pivot), pset1<Packet>(inverse)));
+    } else if constexpr (IsComplex && !FusedProducts) {
+      return pdiv(x, pivot);
+    } else if constexpr (IsComplex) {
+      // q * pivot = (-i q) (i pivot): pmadd() then subtracts Re q * pivot, the large part if q is near 1, first.
+      T q = pmul(x, inverse);
+      return pmadd(pnmadd(pconj(pcplxflip(q)), pcplxflip(pconj(pivot)), x), inverse, q);
+    } else {
+      T q = pmul(x, inverse);
+      return pmadd(pnmadd(q, pivot, x), inverse, q);
+    }
   }
 
   // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
   void solve(Index k, int n, Index j, Scalar (&u)[GroupSize]) const {
     for (int i = 0; i < GroupSize && i < n; ++i) {
       u[i] = col(j)[k + i];
-      for (int l = 0; l < i; ++l) u[i] = pnmadd(col(k + l)[k + i], u[l], u[i]);
+      for (int l = 0; l < i; ++l) u[i] = sub_product(col(k + l)[k + i], u[l], u[i]);
       col(j)[k + i] = u[i];
     }
   }
@@ -487,7 +548,7 @@ struct lu_panel_kernel {
     }
     for (; i < rows; ++i) {
       Scalar s = y[i];
-      ((s = pnmadd(x[L][i], u[L], s)), ...);
+      ((s = sub_product(x[L][i], u[L], s)), ...);
       y[i] = s;
     }
   }
@@ -495,7 +556,7 @@ struct lu_panel_kernel {
   // Step k + n - 1 of a group. With last = k + n - 1 and j = k + n, solves for u = col(j)[k .. last] and then, below
   // row `last`:
   //   col(last) /= pivot,  col(j) -= sum_L col(k + L) * u[L].
-  // Returns the row of the largest |col(j)|.
+  // Returns the row of the largest score in col(j).
   template <int... L>
   EIGEN_DONT_INLINE Index update_next(Index k, Scalar pivot, Scalar inverse, Scalar (&u)[GroupSize],
                                       std::integer_sequence<int, L...>) const {
@@ -505,7 +566,7 @@ struct lu_panel_kernel {
     Packet packet_u[] = {pset1<Packet>(u[L])...};
     Packet packet_pivot = pset1<Packet>(pivot), packet_inverse = pset1<Packet>(inverse);
     Scalar *last = col(k + n - 1), *y = col(k + n);
-    // Returns |col(j)| of the packet at row i.
+    // Returns the scores of col(j) in the packet at row i.
     auto update_packet = [&](Index i) {
       Packet xi[] = {ploadu<Packet>(x[L] + i)...};
       xi[n - 1] = divide(xi[n - 1], packet_pivot, packet_inverse);
@@ -513,15 +574,15 @@ struct lu_panel_kernel {
       ((p = pnmadd(xi[L], packet_u[L], p)), ...);
       pstoreu(last + i, xi[n - 1]);
       pstoreu(y + i, p);
-      return pabs(p);
+      return packet_score(p);
     };
 
     // The largest coefficient of the packets lies in [found, found + SearchRows).
     Index i = k + n, found = i;
-    Scalar biggest(-1);
+    RealScalar biggest(-1);
     while (i <= rows - PacketSize) {
       Index begin = i, end = numext::mini(rows - PacketSize + 1, i + SearchRows);
-      Packet max0 = pzero(packet_pivot), max1 = max0;
+      RealPacket max0 = pset1<RealPacket>(RealScalar(0)), max1 = max0;
       for (; i < end - PacketSize; i += 2 * PacketSize) {
         max0 = pmax(max0, update_packet(i));
         max1 = pmax(max1, update_packet(i + PacketSize));
@@ -530,9 +591,9 @@ struct lu_panel_kernel {
         max0 = pmax(max0, update_packet(i));
         i += PacketSize;
       }
-      Scalar score = predux_max(pmax(max0, max1));
-      if (score > biggest) {
-        biggest = score;
+      RealScalar block_max = predux_max(pmax(max0, max1));
+      if (block_max > biggest) {
+        biggest = block_max;
         found = begin;
       }
     }
@@ -541,22 +602,22 @@ struct lu_panel_kernel {
       Scalar xi[] = {x[L][i]...};
       xi[n - 1] = divide(xi[n - 1], pivot, inverse);
       Scalar s = y[i];
-      ((s = pnmadd(xi[L], u[L], s)), ...);
+      ((s = sub_product(xi[L], u[L], s)), ...);
       last[i] = xi[n - 1];
       y[i] = s;
-      if (numext::abs(s) > biggest) {
-        biggest = numext::abs(s);
+      if (score(s) > biggest) {
+        biggest = score(s);
         found = i;
       }
     }
-    if (!(biggest > Scalar(0))) {
+    if (!(biggest > RealScalar(0))) {
       // Only zeros, or a NaN that the packets have hidden.
       for (Index row = k + n; row < rows; ++row)
         if (!numext::is_exactly_zero(y[row])) return row;
       return k + n;
     }
     for (Index row = found; row < tail; ++row)
-      if (numext::equal_strict(numext::abs(y[row]), biggest)) return row;
+      if (numext::equal_strict(score(y[row]), biggest)) return row;
     return found;
   }
 
@@ -628,10 +689,11 @@ struct generic_partial_lu_impl {
   // gcc's unrolled code is slower than the loop.
   static constexpr int UnrolledBound = 12;
   static constexpr bool UnrolledAtCompileTime = UnBlockedAtCompileTime && SizeAtCompileTime <= UnrolledBound;
-  static constexpr bool UsePanelKernel =
-      StorageOrder == ColMajor && !UnBlockedAtCompileTime && !NumTraits<Scalar>::IsComplex &&
-      !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::Vectorizable && packet_traits<Scalar>::HasSub &&
-      packet_traits<Scalar>::HasMul && packet_traits<Scalar>::HasMax && packet_traits<Scalar>::HasAbs;
+  static constexpr bool UsePanelKernel = StorageOrder == ColMajor && !UnBlockedAtCompileTime &&
+                                         !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::Vectorizable &&
+                                         packet_traits<Scalar>::HasSub && packet_traits<Scalar>::HasMul &&
+                                         packet_traits<typename NumTraits<Scalar>::Real>::HasMax &&
+                                         packet_traits<typename NumTraits<Scalar>::Real>::HasAbs;
   // Remaining rows and columns at compile-time:
   static constexpr int RRows = SizeAtCompileTime == 2 ? 1 : Dynamic;
   static constexpr int RCols = SizeAtCompileTime == 2 ? 1 : Dynamic;
