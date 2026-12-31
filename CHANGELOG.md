@@ -116,6 +116,7 @@ Bug fixes:
 - A `Ref` to a const fixed-size object that has to copy its argument, such as a `Ref<const Vector3f>` bound to a column of a row-major matrix, returned garbage for the first coefficients with GCC 16 [#3438]
 
 Breaking changes:
+- `PartialPivLU`, `FullPivLU` and `FullPivHouseholderQR` of complex matrices choose the pivot with the largest `|Re x| + |Im x|`, as LAPACK's `xGETRF` does, instead of the largest `|x|`, so that permutations and factors can differ from those of earlier versions. The multipliers of `PartialPivLU` are bounded by `sqrt(2)` instead of 1 [!3947]
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
 - `PaStiXSupport` now requires PaStiX 6.x; version 5 is no longer supported. `FindPASTIX.cmake` uses pkg-config metadata
   instead of dependency-selection components. Removed the unused `FindBLASEXT`, `FindHWLOC`, `FindSCOTCH` and
@@ -156,6 +157,7 @@ Other changes:
 - With GCC on x86, `selfadjointView().rankUpdate()` and self-adjoint matrix-vector products of `std::complex<double>` no longer stall on a scalar stored in two halves and loaded whole: with SSE2, rank updates are up to 7 times faster with GCC 13 and up to 2 times with GCC 14, mostly for small matrices with the latter [!3885]
 - Self-adjoint matrix-vector products use a simpler kernel. It is up to 2.8 times faster with GCC and 1.9 times with Clang on an AVX2 x86-64 core, mostly for small matrices and complex scalars. Real and complex results round differently. A complex result can now be NaN where it was finite, if a sum of products of real or imaginary parts overflows. Products of complex `float`, `double` and `long double` matrices and vectors that compute some coefficients without packets no longer recover infinities there as `std::complex` does, and can give NaN instead [!3929]
 - The cost estimates of the math functions, including the special and Bessel functions, are counted or measured from their implementations. Small fixed-size expressions of expensive functions can be evaluated in a loop instead of being unrolled, and a misaligned fixed-size destination no longer makes them evaluate leading coefficients one at a time. Tensor expressions of these functions can run on a different number of threads [!3865]
+- `PartialPivLU` factors the panels of column-major matrices of dynamic size with a packet kernel, which speeds up tall panels most. Results round differently, and a NaN among zeros is no longer taken for a zero pivot, except in the first column of a panel [!3947]
 
 ## [5.0.1] - 2025-11-11
 

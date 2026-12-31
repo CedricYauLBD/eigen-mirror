@@ -19,7 +19,7 @@ namespace Eigen {
 
 namespace internal {
 template <typename MatrixType_, typename PermutationIndex_>
-struct traits<PartialPivLU<MatrixType_, PermutationIndex_> > : traits<MatrixType_> {
+struct traits<PartialPivLU<MatrixType_, PermutationIndex_>> : traits<MatrixType_> {
   using XprKind = MatrixXpr;
   using StorageKind = SolverStorage;
   using StorageIndex = PermutationIndex_;
@@ -64,7 +64,7 @@ struct traits<PartialPivLU<MatrixType_, PermutationIndex_> > : traits<MatrixType
  * FullPivLU
  */
 template <typename MatrixType_, typename PermutationIndex_>
-class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationIndex_> > {
+class PartialPivLU : public SolverBase<PartialPivLU<MatrixType_, PermutationIndex_>> {
  public:
   using MatrixType = MatrixType_;
   using Base = SolverBase<PartialPivLU>;
@@ -424,6 +424,298 @@ struct unrolled_partial_lu<true, Size> {
   }
 };
 
+// Whether lu_panel_kernel can use Score::packetOp(): it returns a packet of real scores, for complex Scalar the one of
+// scalar_score_coeff_op<std::complex>.
+template <typename Scalar, typename Score, typename = void>
+struct lu_panel_score_access
+    : bool_constant<functor_traits<Score>::PacketAccess && std::is_same<typename Score::result_type, Scalar>::value> {};
+template <typename Scalar, typename Score>
+struct lu_panel_score_access<Scalar, Score, typename Score::Score_is_norm1>
+    : bool_constant<packet_traits<typename Score::result_type>::HasAbs> {};
+
+// LU with partial pivoting of a column-major panel. Steps are taken in groups of G = GroupSize columns k .. k + G - 1:
+//   step k + n - 1 updates column k + n alone, by columns k .. k + n - 1, and
+//   the whole group then updates all later columns.
+// The loop that updates the next column also divides the pivot column and finds the next pivot, so each step reads the
+// panel once. Scalar and packet steps round alike, so that equal rows stay equal and cancel exactly.
+//
+// The loops over rows are compiled for each number n of columns. Columns<n>() passes n as the pack L = 0 .. n - 1:
+// {f(L)...} lists f(0), ..., f(n - 1), and (f(L), ...) evaluates them in this order.
+template <typename Scalar, typename PivIndex, typename Score = scalar_score_coeff_op<Scalar>>
+struct lu_panel_kernel {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Packet = typename packet_traits<Scalar>::type;
+  using RealPacket = typename real_view<Packet>::type;
+  static constexpr Index PacketSize = unpacket_traits<Packet>::size;
+  static constexpr bool IsComplex = NumTraits<Scalar>::IsComplex;
+  static constexpr int GroupSize = 4;
+  template <int N>
+  using Columns = std::make_integer_sequence<int, N>;
+  // Rows between two reductions of the largest coefficient.
+  static constexpr Index SearchRows = 32 * PacketSize;
+
+  Scalar* data;
+  Index rows;
+  Index cols;
+  Index stride;
+
+  Scalar* col(Index j) const { return data + j * stride; }
+
+  Index find_pivot(Index j) const {
+    Index row;
+    Map<const Matrix<Scalar, Dynamic, 1>>(col(j) + j, rows - j).unaryExpr(Score()).maxCoeff(&row);
+    return j + row;
+  }
+
+  // A factor u for sub_product(), from a packet with u in every coefficient. Complex packets take Re u and, in
+  // alternating lanes, Im u and -Im u.
+  struct Factor {
+    RealPacket re, im;
+    Factor() = default;
+    EIGEN_ALWAYS_INLINE explicit Factor(const Packet& u) {
+      if constexpr (IsComplex) {
+        RealPacket v(u.v), flip(pcplxflip(u).v), even = peven_mask(v);
+        re = pselect(even, v, flip);
+        im = pselect(even, flip, pnegate(v));
+      } else {
+        re = im = u;
+      }
+    }
+  };
+  static EIGEN_ALWAYS_INLINE Factor packet_factor(const Factor& u) { return u; }
+  static EIGEN_ALWAYS_INLINE Factor packet_factor(const Scalar& u) { return Factor(pset1<Packet>(u)); }
+
+  // c - x * u for packets and scalars. The complex product is spelled out in real operations, because the order in
+  // which pmadd() rounds the four products of a complex packet depends on the architecture.
+  static EIGEN_ALWAYS_INLINE Packet sub_product(const Packet& x, const Factor& u, const Packet& c) {
+    if constexpr (IsComplex) {
+      return Packet(pmadd(RealPacket(pcplxflip(x).v), u.im, pnmadd(RealPacket(x.v), u.re, RealPacket(c.v))));
+    } else {
+      return pnmadd(x, u.re, c);
+    }
+  }
+  static EIGEN_ALWAYS_INLINE Scalar sub_product(const Scalar& x, const Scalar& u, const Scalar& c) {
+    return pnmadd(x, u, c);
+  }
+
+  // Single coefficients. Complex ones stay in packets, with the coefficient in every lane, because compilers handle
+  // pairs of real scalars badly and reloading a factor that was just stored is slow.
+  using Single = std::conditional_t<IsComplex, Packet, Scalar>;
+  using SingleFactor = std::conditional_t<IsComplex, Factor, Scalar>;
+
+  // x / pivot for real x and pivot from inverse = 1 / pivot: the quotient q = x * inverse plus (x - q * pivot) *
+  // inverse, which makes x / x = 1. Then a multiple of another row cancels as exactly as with a division.
+  template <typename T>
+  static EIGEN_ALWAYS_INLINE T divide(const T& x, const T& pivot, const T& inverse) {
+    T q = pmul(x, inverse);
+    return pmadd(pnmadd(q, pivot, x), inverse, q);
+  }
+
+  // Divides by a pivot p. For complex p, x / p = x conj(w) / (p conj(w)), where w is p times a power of two with |w|
+  // near 1 / sqrt(|p|), so that p conj(w) and its reciprocal are normal for all p. For x = p, the two products in Im(x
+  // conj(w)) are equal and cancel, so that x / x = 1 here too, if each is rounded: the barriers keep the compiler from
+  // contracting them.
+  struct Reciprocal {
+    Scalar pivot, inverse;
+    explicit Reciprocal(const Scalar& p) : pivot(p), inverse(Scalar(1) / p) {}
+  };
+  struct Divider {
+    Packet w;
+    RealPacket pivot, inverse;
+    EIGEN_ALWAYS_INLINE explicit Divider(const Reciprocal& r)
+        : w(pset1<Packet>(r.pivot)), pivot(w), inverse(pset1<Packet>(r.inverse)) {}
+    explicit Divider(const Scalar& p) {
+      int exponent = 0;
+      RealScalar re = numext::real(p), im = numext::imag(p);
+      EIGEN_USING_STD(frexp)
+      EIGEN_USING_STD(ldexp)
+      frexp(numext::maxi(numext::abs(re), numext::abs(im)), &exponent);
+      // 0 for |p| = 1, so that dividing by 1 is exact.
+      --exponent;
+      int shift = -exponent - exponent / 2;
+      w = pset1<Packet>(Scalar(ldexp(re, shift), ldexp(im, shift)));
+      pivot = real_part(pset1<Packet>(p));
+      inverse = pset1<RealPacket>(RealScalar(1) / pfirst(pivot));
+    }
+    // Re(x conj(w)) in both lanes of a coefficient.
+    EIGEN_ALWAYS_INLINE RealPacket real_part(const Packet& x) const {
+      RealPacket t = pmul(RealPacket(x.v), RealPacket(w.v));
+      pbarrier(t);
+      return padd(t, RealPacket(pcplxflip(Packet(t)).v));
+    }
+    EIGEN_ALWAYS_INLINE Packet operator()(const Packet& x) const {
+      if constexpr (IsComplex) {
+        RealPacket re = real_part(x), t = pmul(RealPacket(x.v), RealPacket(pcplxflip(w).v));
+        pbarrier(t);
+        RealPacket im = psub(t, RealPacket(pcplxflip(Packet(t)).v));
+        return Packet(divide(RealPacket(pselect(peven_mask(re), re, im)), pivot, inverse));
+      } else {
+        return divide(x, pivot, inverse);
+      }
+    }
+  };
+
+  // Two real constants fit in registers. The packets for complex pivots are set up once per step.
+  using Divisor = std::conditional_t<IsComplex, const Divider&, Reciprocal>;
+
+  // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
+  void solve(Index k, int n, Index j, SingleFactor (&u)[GroupSize]) const {
+    for (int i = 0; i < GroupSize && i < n; ++i) {
+      Single s = pset1<Single>(col(j)[k + i]);
+      for (int l = 0; l < i; ++l) s = sub_product(pset1<Single>(col(k + l)[k + i]), u[l], s);
+      col(j)[k + i] = pfirst(s);
+      u[i] = SingleFactor(s);
+    }
+  }
+
+  // col(j) -= sum_L col(k + L) * u[L] below the rows of the group.
+  template <int... L>
+  EIGEN_DONT_INLINE void update(Index k, Index j, const SingleFactor (&u)[GroupSize],
+                                std::integer_sequence<int, L...>) const {
+    const Scalar* x[] = {col(k + L)...};
+    Factor packet_u[] = {packet_factor(u[L])...};
+    Scalar* y = col(j);
+    Index i = k + GroupSize;
+    for (; i <= rows - PacketSize; i += PacketSize) {
+      Packet p = ploadu<Packet>(y + i);
+      ((p = sub_product(ploadu<Packet>(x[L] + i), packet_u[L], p)), ...);
+      pstoreu(y + i, p);
+    }
+    for (; i < rows; ++i) {
+      Single s = pset1<Single>(y[i]);
+      ((s = sub_product(pset1<Single>(x[L][i]), u[L], s)), ...);
+      y[i] = pfirst(s);
+    }
+  }
+
+  // Step k + n - 1 of a group. With last = k + n - 1 and j = k + n, solves for u = col(j)[k .. last] and then, below
+  // row `last`:
+  //   col(last) /= pivot,  col(j) -= sum_L col(k + L) * u[L].
+  // Returns the row of the largest score in col(j).
+  template <int... L>
+  EIGEN_DONT_INLINE Index update_next(Index k, Divisor divisor, SingleFactor (&u)[GroupSize],
+                                      std::integer_sequence<int, L...>) const {
+    constexpr int n = sizeof...(L);
+    solve(k, n, k + n, u);
+    const Scalar* x[] = {col(k + L)...};
+    Factor packet_u[] = {packet_factor(u[L])...};
+    Divider divider(divisor);
+    Scalar *last = col(k + n - 1), *y = col(k + n);
+    // Returns the scores of col(j) in the packet at row i.
+    auto update_packet = [&](Index i) {
+      Packet xi[] = {ploadu<Packet>(x[L] + i)...};
+      xi[n - 1] = divider(xi[n - 1]);
+      Packet p = ploadu<Packet>(y + i);
+      ((p = sub_product(xi[L], packet_u[L], p)), ...);
+      pstoreu(last + i, xi[n - 1]);
+      pstoreu(y + i, p);
+      return Score().packetOp(p);
+    };
+
+    // The largest coefficient of the packets lies in [found, found + SearchRows).
+    Index i = k + n, found = i;
+    RealScalar biggest(-1);
+    while (i <= rows - PacketSize) {
+      Index begin = i, end = numext::mini(rows - PacketSize + 1, i + SearchRows);
+      RealPacket max0 = pset1<RealPacket>(RealScalar(0)), max1 = max0;
+      for (; i < end - PacketSize; i += 2 * PacketSize) {
+        max0 = pmax(max0, update_packet(i));
+        max1 = pmax(max1, update_packet(i + PacketSize));
+      }
+      if (i < end) {
+        max0 = pmax(max0, update_packet(i));
+        i += PacketSize;
+      }
+      RealScalar block_max = predux_max(pmax(max0, max1));
+      if (block_max > biggest) {
+        biggest = block_max;
+        found = begin;
+      }
+    }
+    Index tail = i;
+    for (; i < rows; ++i) {
+      Single xi[] = {pset1<Single>(x[L][i])...};
+      if constexpr (IsComplex) {
+        xi[n - 1] = divider(xi[n - 1]);
+      } else {
+        xi[n - 1] = divide(xi[n - 1], divisor.pivot, divisor.inverse);
+      }
+      Single p = pset1<Single>(y[i]);
+      ((p = sub_product(xi[L], u[L], p)), ...);
+      last[i] = pfirst(xi[n - 1]);
+      Scalar s = y[i] = pfirst(p);
+      if (Score()(s) > biggest) {
+        biggest = Score()(s);
+        found = i;
+      }
+    }
+    if (!(biggest > RealScalar(0))) {
+      // Only zeros, or a NaN that the packets have hidden.
+      for (Index row = k + n; row < rows; ++row)
+        if (!numext::is_exactly_zero(y[row])) return row;
+      return k + n;
+    }
+    for (Index row = found; row < tail; ++row)
+      if (numext::equal_strict(Score()(y[row]), biggest)) return row;
+    return found;
+  }
+
+  // update_next() for a run-time n = 1 .. GroupSize: calls the one compiled for n columns.
+  template <int... L>
+  EIGEN_ALWAYS_INLINE Index update_next_n(Index k, int n, Divisor divisor, SingleFactor (&u)[GroupSize],
+                                          std::integer_sequence<int, L...>) const {
+    Index pivot_row = -1;
+    ((pivot_row = n == L + 1 ? update_next(k, divisor, u, Columns<L + 1>()) : pivot_row), ...);
+    return pivot_row;
+  }
+
+  // As generic_partial_lu_impl::unblocked_lu().
+  Index run(PivIndex* row_transpositions, PivIndex& nb_transpositions) const {
+    Index size = numext::mini(rows, cols), first_zero_pivot = -1, pivot_row = find_pivot(0);
+    nb_transpositions = 0;
+    for (Index k = 0; k < size; k += GroupSize) {
+      Index end = numext::mini(k + GroupSize, size);
+      SingleFactor u[GroupSize] = {};
+      for (Index step = k; step < end; ++step) {
+        Index next = step + 1;
+        row_transpositions[step] = PivIndex(step);
+        Scalar pivot = col(step)[pivot_row];
+        if (numext::is_exactly_zero(pivot)) {
+          if (first_zero_pivot == -1) first_zero_pivot = step;
+          pivot = Scalar(1);
+        } else {
+          if (pivot_row != step) {
+            row_transpositions[step] = PivIndex(pivot_row);
+            ++nb_transpositions;
+            for (Index j = 0; j < cols; ++j) numext::swap(col(j)[step], col(j)[pivot_row]);
+          }
+          if (!IsComplex && !has_safe_reciprocal(pivot)) {
+            Map<Matrix<Scalar, Dynamic, 1>>(col(step) + step + 1, rows - step - 1) /= pivot;
+            pivot = Scalar(1);
+          }
+        }
+        if (next < rows && next < cols) {
+          std::conditional_t<IsComplex, Divider, Reciprocal> divisor(pivot);
+          pivot_row = update_next_n(k, int(next - k), divisor, u, Columns<GroupSize>());
+        } else if (next < rows) {
+          Map<Matrix<Scalar, Dynamic, 1>>(col(step) + next, rows - next) /= pivot;
+        }
+      }
+      // A group that ends above the last row has GroupSize columns if columns follow, and update_next() has updated the
+      // first of them.
+      if (end < rows) {
+        for (Index j = end + 1; j < cols; ++j) {
+          solve(k, GroupSize, j, u);
+          update(k, j, u, Columns<GroupSize>());
+        }
+      } else {
+        for (Index j = end; j < cols; ++j) solve(k, int(end - k), j, u);
+      }
+    }
+    return first_zero_pivot;
+  }
+};
+
 /** \internal This is the blocked version of unblocked_lu() */
 template <typename Scalar, int StorageOrder, typename PivIndex, int SizeAtCompileTime = Dynamic>
 struct generic_partial_lu_impl {
@@ -435,6 +727,11 @@ struct generic_partial_lu_impl {
   // gcc's unrolled code is slower than the loop.
   static constexpr int UnrolledBound = 12;
   static constexpr bool UnrolledAtCompileTime = UnBlockedAtCompileTime && SizeAtCompileTime <= UnrolledBound;
+  static constexpr bool UsePanelKernel = StorageOrder == ColMajor && !UnBlockedAtCompileTime &&
+                                         !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::Vectorizable &&
+                                         packet_traits<Scalar>::HasSub && packet_traits<Scalar>::HasMul &&
+                                         packet_traits<typename NumTraits<Scalar>::Real>::HasMax &&
+                                         lu_panel_score_access<Scalar, scalar_score_coeff_op<Scalar>>::value;
   // Remaining rows and columns at compile-time:
   static constexpr int RRows = SizeAtCompileTime == 2 ? 1 : Dynamic;
   static constexpr int RCols = SizeAtCompileTime == 2 ? 1 : Dynamic;
@@ -472,6 +769,10 @@ struct generic_partial_lu_impl {
       if (unrolled_partial_lu<UnrolledAtCompileTime, SizeAtCompileTime>::run(lu, row_transpositions, nb_transpositions,
                                                                              first_zero_pivot))
         return first_zero_pivot;
+    }
+    if constexpr (UsePanelKernel) {
+      lu_panel_kernel<Scalar, PivIndex> kernel{lu.data(), lu.rows(), lu.cols(), lu.outerStride()};
+      return kernel.run(row_transpositions, nb_transpositions);
     }
     const Index rows = lu.rows();
     const Index cols = lu.cols();
@@ -738,7 +1039,7 @@ namespace internal {
 /***** Implementation of inverse() *****************************************************/
 template <typename DstXprType, typename MatrixType, typename PermutationIndex>
 struct Assignment<
-    DstXprType, Inverse<PartialPivLU<MatrixType, PermutationIndex> >,
+    DstXprType, Inverse<PartialPivLU<MatrixType, PermutationIndex>>,
     internal::assign_op<typename DstXprType::Scalar, typename PartialPivLU<MatrixType, PermutationIndex>::Scalar>,
     Dense2Dense> {
   using LuType = PartialPivLU<MatrixType, PermutationIndex>;

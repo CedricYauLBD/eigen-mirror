@@ -13,6 +13,7 @@
 #include <Eigen/QR>
 #include "solverbase.h"
 #include "fp_control.h"
+#include "AnnoyingScalar.h"
 using namespace std;
 
 template <typename MatrixType>
@@ -446,6 +447,204 @@ void lu_blocking_boundary() {
   }
 }
 
+// Factors a panel and checks P A = L U, the multipliers, the transpositions and the first zero pivot.
+template <typename Scalar>
+void check_lu_panel(Index rows, Index cols, typename NumTraits<Scalar>::Real scale) {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  Index size = numext::mini(rows, cols), zero_column = rows % 5;
+  MatrixType a = MatrixType::Random(rows, cols) * scale;
+  bool singular = rows % 3 == 0 && zero_column < size;
+  if (singular) a.col(zero_column).setZero();
+
+  // The rows below the panel must not change.
+  MatrixType storage = MatrixType::Constant(rows + 3, cols, Scalar(7));
+  storage.topRows(rows) = a;
+  Ref<MatrixType> lu(storage.topRows(rows));
+  Transpositions<Dynamic> transpositions(size);
+  int count = -1;
+  Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
+      rows, cols, lu.data(), lu.outerStride(), transpositions.indices().data(), count);
+  VERIFY((storage.bottomRows(3).array() == Scalar(7)).all());
+
+  // Subnormal results have few digits, so that other pivots can vanish too.
+  if (numext::equal_strict(scale, RealScalar(1))) VERIFY_IS_EQUAL(zero_pivot, singular ? zero_column : Index(-1));
+
+  int swaps = 0;
+  for (Index i = 0; i < size; ++i) {
+    VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+    if (transpositions.coeff(i) != i) ++swaps;
+    a.row(i).swap(a.row(transpositions.coeff(i)));
+  }
+  VERIFY_IS_EQUAL(count, swaps);
+
+  MatrixType lower = MatrixType::Identity(rows, size);
+  lower.template triangularView<StrictlyLower>() = lu.leftCols(size);
+  MatrixType upper = (lu.topRows(size) / scale).template triangularView<Upper>();
+  a /= scale;
+  // At scale = min / 16, results round to multiples of 16 * epsilon * scale.
+  RealScalar tolerance =
+      RealScalar(scale < RealScalar(1) ? 128 : 8) * RealScalar(size) * NumTraits<RealScalar>::epsilon();
+  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|.
+  RealScalar bound = NumTraits<Scalar>::IsComplex ? numext::sqrt(RealScalar(2)) : RealScalar(1);
+  VERIFY(lower.cwiseAbs().maxCoeff() <= bound + tolerance);
+  VERIFY((lower * upper - a).norm() <= tolerance * (lower.norm() * upper.norm()));
+}
+
+// The sizes cover each step of a group of columns, each remainder of rows, and more than one block of the pivot search.
+template <typename Scalar>
+void lu_panels() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  Matrix<RealScalar, Dynamic, 1> halves = Matrix<RealScalar, Dynamic, 1>::Constant(16, smallest);
+  halves /= RealScalar(2);
+  bool has_subnormals = (halves.array() > RealScalar(0)).all();
+  for (Index rows = 1; rows <= 41; ++rows) {
+    for (Index cols = 1; cols <= (rows <= 16 ? 21 : 16); ++cols) {
+      check_lu_panel<Scalar>(rows, cols, RealScalar(1));
+      // The reciprocals of pivots below min / 4 overflow.
+      if (has_subnormals) check_lu_panel<Scalar>(rows, cols, smallest / RealScalar(16));
+    }
+  }
+  Index search_rows = 32 * Index(internal::packet_traits<Scalar>::size);
+  for (Index blocks : {1, 2, 3})
+    for (Index extra : {-1, 0, 1, 2, 5, 17}) check_lu_panel<Scalar>(blocks * search_rows + extra, 16, RealScalar(1));
+}
+
+// Of two equal rows, one becomes exactly zero if all steps round alike and x / x = 1.
+template <typename Scalar>
+void lu_panel_equal_rows() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  RealScalar smallest = (std::numeric_limits<RealScalar>::min)(), largest = (std::numeric_limits<RealScalar>::max)();
+  for (RealScalar scale : {RealScalar(1), smallest, largest / RealScalar(1024)}) {
+    for (Index size = 2; size <= 16; ++size) {
+      for (int repeat = 0; repeat < 20; ++repeat) {
+        Matrix<RealScalar, Dynamic, Dynamic> parts(size, NumTraits<Scalar>::IsComplex ? 2 * size : size);
+        parts = (parts.setRandom() * RealScalar(100)).array().round() * scale;
+        MatrixType a = Map<const MatrixType>(reinterpret_cast<const Scalar*>(parts.data()), size, size);
+        Index first = internal::random<Index>(0, size - 2), second = internal::random<Index>(first + 1, size - 1);
+        a.row(second) = a.row(first);
+        PartialPivLU<MatrixType> lu(a);
+        VERIFY((numext::isfinite)(lu.matrixLU().cwiseAbs().maxCoeff()));
+        VERIFY((lu.matrixLU().diagonal().array() == Scalar(0)).any());
+      }
+    }
+  }
+}
+
+// The first coefficient with |x| >= 1 is as good a pivot as any larger one.
+template <typename Scalar>
+struct capped_score {
+  Scalar operator()(const Scalar& x) const { return numext::mini(numext::abs(x), Scalar(1)); }
+  template <typename Packet>
+  Packet packetOp(const Packet& x) const {
+    return internal::pmin(internal::pabs(x), internal::pset1<Packet>(Scalar(1)));
+  }
+};
+namespace Eigen {
+namespace internal {
+template <typename Scalar>
+struct functor_traits<capped_score<Scalar>> {
+  static constexpr bool PacketAccess = true;
+  static constexpr int Cost = 2;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+// The panel kernel selects its pivots by the score that it is given.
+template <typename Scalar>
+void lu_panel_custom_score() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  for (Index rows : {5, 16, 41, 300}) {
+    Index cols = numext::mini<Index>(rows, 16);
+    MatrixType a = MatrixType::Random(rows, cols) * Scalar(3), lu = a;
+    VectorXi transpositions(cols);
+    int count;
+    internal::lu_panel_kernel<Scalar, int, capped_score<Scalar>> kernel{lu.data(), rows, cols, rows};
+    VERIFY_IS_EQUAL(kernel.run(transpositions.data(), count), Index(-1));
+    for (Index k = 0; k < cols; ++k) {
+      Index pivot;
+      a.col(k).tail(rows - k).unaryExpr(capped_score<Scalar>()).maxCoeff(&pivot);
+      VERIFY_IS_EQUAL(Index(transpositions[k]), k + pivot);
+      a.row(k).swap(a.row(k + pivot));
+      a.col(k).tail(rows - k - 1) /= a(k, k);
+      a.bottomRightCorner(rows - k - 1, cols - k - 1).noalias() -=
+          a.col(k).tail(rows - k - 1) * a.row(k).tail(cols - k - 1);
+    }
+  }
+}
+
+template <typename Scalar, int StorageOrder, int Size = Dynamic>
+constexpr bool lu_uses_panel_kernel() {
+  return internal::generic_partial_lu_impl<Scalar, StorageOrder, int, Size>::UsePanelKernel;
+}
+
+void lu_panel_kernel_selection() {
+  STATIC_CHECK((lu_uses_panel_kernel<float, ColMajor>() == bool(internal::packet_traits<float>::Vectorizable)));
+  STATIC_CHECK((lu_uses_panel_kernel<double, ColMajor>() == bool(internal::packet_traits<double>::Vectorizable)));
+  STATIC_CHECK((!lu_uses_panel_kernel<double, RowMajor>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<double, ColMajor, 16>()));
+  STATIC_CHECK((lu_uses_panel_kernel<std::complex<double>, ColMajor>() ==
+                bool(internal::packet_traits<std::complex<double>>::Vectorizable)));
+  STATIC_CHECK((!lu_uses_panel_kernel<long double, ColMajor>()));
+  STATIC_CHECK((!lu_uses_panel_kernel<AnnoyingScalar, ColMajor>()));
+}
+
+// All pivot searches score a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
+template <typename Scalar>
+void lu_complex_score() {
+  Matrix<Scalar, 3, 3> a;
+  a << Scalar(1.2f), Scalar(0), Scalar(0), Scalar(0), Scalar(0.1f), Scalar(0), Scalar(0.8f, 0.8f), Scalar(0),
+      Scalar(0.1f);
+  Matrix<Scalar, Dynamic, Dynamic> col_major = a;
+  Matrix<Scalar, Dynamic, Dynamic, RowMajor> row_major = a;
+  VERIFY_IS_EQUAL(a.partialPivLu().permutationP().indices()[2], 0);
+  VERIFY_IS_EQUAL(col_major.partialPivLu().permutationP().indices()[2], 0);
+  VERIFY_IS_EQUAL(row_major.partialPivLu().permutationP().indices()[2], 0);
+  FullPivLU<Matrix<Scalar, 3, 3>> full(a);
+  VERIFY_IS_EQUAL(full.permutationP().indices()[2], 0);
+  // Thresholds still compare absolute values.
+  VERIFY_IS_APPROX(full.maxPivot(), numext::abs(a(2, 0)));
+}
+
+// A NaN must not lead to a pivot row outside of the matrix, nor pass for a zero pivot in the panel kernel.
+template <typename Scalar>
+void lu_panel_nan() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  Scalar nan = std::numeric_limits<typename NumTraits<Scalar>::Real>::quiet_NaN();
+  for (Index rows = 2; rows <= 41; ++rows) {
+    Index cols = numext::mini<Index>(rows, 16);
+    for (int kind = 0; kind < 3; ++kind) {
+      MatrixType a = MatrixType::Random(rows, cols);
+      Index row = internal::random<Index>(1, rows - 1), col = internal::random<Index>(1, cols - 1);
+      if (kind == 0) {
+        a(row, col) = nan;
+      } else if (kind == 1) {
+        a.setConstant(nan);
+      } else {
+        // Zeros and a NaN are left in column 1 after the first step.
+        a.row(0).setZero();
+        a(0, 0) = Scalar(2);
+        a.col(1).setZero();
+        a(row, 1) = nan;
+      }
+      Transpositions<Dynamic> transpositions(cols);
+      int count = -1;
+      Index zero_pivot = internal::partial_lu_impl<Scalar, ColMajor, int>::blocked_lu(
+          rows, cols, a.data(), a.outerStride(), transpositions.indices().data(), count);
+      // The loop for other types finds a zero pivot if the NaN is not in the first of the remaining rows.
+      if (kind == 2 && lu_uses_panel_kernel<Scalar, ColMajor>()) VERIFY_IS_EQUAL(zero_pivot, Index(-1));
+      int swaps = 0;
+      for (Index i = 0; i < cols; ++i) {
+        VERIFY(transpositions.coeff(i) >= i && transpositions.coeff(i) < rows);
+        if (transpositions.coeff(i) != i) ++swaps;
+      }
+      VERIFY_IS_EQUAL(count, swaps);
+    }
+  }
+}
+
 // Test PartialPivLU with RowMajor storage order at blocking boundaries.
 template <typename Scalar>
 void lu_rowmajor_boundary() {
@@ -506,7 +705,9 @@ typename MatrixType::RealScalar check_partial_piv_factors(const Lu& lu, const Ma
   const MatrixType upper = lu.matrixLU().template triangularView<Upper>();
   const RealScalar bound = tolerance * (lower.cwiseAbs() * upper.cwiseAbs()).norm();
   VERIFY((numext::isfinite)(bound));
-  VERIFY(lower.cwiseAbs().maxCoeff() <= RealScalar(1) + RealScalar(4) * eps);
+  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|.
+  const RealScalar largest = NumTraits<Scalar>::IsComplex ? numext::sqrt(RealScalar(2)) : RealScalar(1);
+  VERIFY(lower.cwiseAbs().maxCoeff() <= largest + RealScalar(4) * eps);
   VERIFY((lu.permutationP() * a - lower * upper).norm() <= bound);
   const Scalar det = Scalar(RealScalar(lu.permutationP().determinant())) * upper.diagonal().prod();
   VERIFY(numext::abs(lu.determinant() - det) <= tolerance * numext::abs(det));
@@ -775,6 +976,32 @@ EIGEN_DECLARE_TEST(lu) {
   CALL_SUBTEST_20((lu_partial_piv_solve_aliasing<std::complex<double>, RowMajor>()));
 
   // Blocking and vectorization boundary tests (deterministic, outside g_repeat).
+  CALL_SUBTEST_3(lu_panels<float>());
+  CALL_SUBTEST_4(lu_panels<double>());
+  CALL_SUBTEST_5(lu_panels<std::complex<float>>());
+  CALL_SUBTEST_5(lu_complex_score<std::complex<float>>());
+  CALL_SUBTEST_5(lu_panel_nan<std::complex<float>>());
+  if (lu_uses_panel_kernel<std::complex<float>, ColMajor>()) {
+    CALL_SUBTEST_5(lu_panel_equal_rows<std::complex<float>>());
+  }
+  CALL_SUBTEST_6(lu_panels<std::complex<double>>());
+  CALL_SUBTEST_6(lu_complex_score<std::complex<double>>());
+  CALL_SUBTEST_6(lu_panel_nan<std::complex<double>>());
+  if (lu_uses_panel_kernel<std::complex<double>, ColMajor>()) {
+    CALL_SUBTEST_6(lu_panel_equal_rows<std::complex<double>>());
+  }
+  CALL_SUBTEST_3(lu_panel_nan<float>());
+  CALL_SUBTEST_3(lu_panel_equal_rows<float>());
+  if (lu_uses_panel_kernel<float, ColMajor>()) {
+    CALL_SUBTEST_3(lu_panel_custom_score<float>());
+  }
+  CALL_SUBTEST_3(lu_panel_kernel_selection());
+  CALL_SUBTEST_4(lu_panel_nan<double>());
+  CALL_SUBTEST_4(lu_panel_equal_rows<double>());
+  if (lu_uses_panel_kernel<double, ColMajor>()) {
+    CALL_SUBTEST_4(lu_panel_custom_score<double>());
+  }
+
   CALL_SUBTEST_3(lu_blocking_boundary<float>());
   CALL_SUBTEST_4(lu_blocking_boundary<double>());
   CALL_SUBTEST_5(lu_blocking_boundary<std::complex<float> >());
