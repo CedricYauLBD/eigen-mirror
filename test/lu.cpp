@@ -493,7 +493,8 @@ void lu_strided_pivots() {
 }
 
 // Checks a partial pivoting LU of the N x N matrix a and returns the bound on |P A - L U|, Frobenius norm:
-//   |P A - L U| <= gamma_N |L| |U|, gamma_N ~ N eps / 2,   |l_ij| <= 1 up to rounding,   det(A) = sign(P) prod(u_ii).
+//   |P A - L U| <= gamma_N |L| |U|, gamma_N ~ N eps / 2,   |l_ij| <= 1 up to rounding (complex: sqrt(2)),
+//   det(A) = sign(P) prod(u_ii).
 // The factor 4 N eps also covers the rounding of the residual, and of solve() in the caller. The determinant and the
 // product of the pivots each take N rounded multiplications, whatever the condition number of a.
 template <typename Lu, typename MatrixType>
@@ -766,6 +767,21 @@ void lu_kernel_low_rank_plus_noise() {
   VERIFY(rejected_before_counted >= 8);
 }
 
+// A user-defined score of a complex type also applies to PartialPivLU.
+struct CustomScoreReal {};
+namespace Eigen {
+namespace internal {
+template <>
+struct scalar_score_coeff_op<std::complex<CustomScoreReal>> {
+  using result_type = int;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+template <typename Scalar>
+using partial_pivot_score_is_inherited =
+    std::is_base_of<internal::scalar_score_coeff_op<Scalar>, internal::scalar_partial_pivot_score_op<Scalar>>;
+
 // PartialPivLU scores a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
 template <typename Scalar>
 void lu_partial_piv_complex_score() {
@@ -777,6 +793,12 @@ void lu_partial_piv_complex_score() {
   VERIFY_IS_EQUAL(a.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(col_major.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(row_major.partialPivLu().permutationP().indices()[2], 0);
+  // FullPivLU compares |x|.
+  VERIFY_IS_EQUAL(a.fullPivLu().permutationP().indices()[0], 0);
+
+  STATIC_CHECK((!partial_pivot_score_is_inherited<Scalar>::value));
+  STATIC_CHECK((partial_pivot_score_is_inherited<typename Scalar::value_type>::value));
+  STATIC_CHECK((partial_pivot_score_is_inherited<std::complex<CustomScoreReal>>::value));
 }
 
 EIGEN_DECLARE_TEST(lu) {
