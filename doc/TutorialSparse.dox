@@ -282,7 +282,7 @@ sm1 = dm1.triangularView<Upper>();
 sm1 += dm1.triangularView<StrictlyLower>();
 SparseMatrix<double> sm3(dm1.triangularView<UnitLower>());
 \endcode
-Every coefficient of the triangle is stored, even if it is zero. Call `prune()` to remove the zeros.
+Every coefficient of the triangle is stored, even if it is zero. Call `prune(0.0)` to remove the zeros.
 
 
 %Sparse expressions also support transposition:

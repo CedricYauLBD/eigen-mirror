@@ -503,10 +503,15 @@ struct Assignment<DstXprType, TriangularView<MatrixType, Mode>, Functor, Triangu
       return InnerFromDiagonal ? innerSize : numext::mini(Index(j + 1 - DiagOffset), innerSize);
     };
 
+    // Throw if StorageIndex or Index cannot count the entries. Otherwise StorageIndex also represents every inner
+    // index, since a triangle with an entry at inner index i has at least i entries.
+    const Index maxStored = sparse_max_stored_entries<StorageIndex>();
     Index size = 0;
-    for (Index j = 0; j < outerSize; ++j) size += innerEnd(j) - innerBegin(j);
-    // Throws if StorageIndex cannot count the entries. Otherwise it also represents every inner index, since a triangle
-    // with an entry at inner index i has at least i entries.
+    for (Index j = 0; j < outerSize; ++j) {
+      const Index count = innerEnd(j) - innerBegin(j);
+      if (count > maxStored - size) throw_std_bad_alloc();
+      size += count;
+    }
     result.resizeNonZeros(size);
 
     const evaluator<remove_all_t<MatrixType>> matrix(src.nestedExpression());

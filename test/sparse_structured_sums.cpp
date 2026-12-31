@@ -551,6 +551,15 @@ void sparse_from_triangular_view_index_overflow() {
       verify_bad_alloc_keeps(dst, [&] { dst -= dense.triangularView<Lower>(); });
     }
   }
+
+  // Each of the two inner vectors has a size that Index can hold, but their sum overflows it.
+  constexpr bool IsRowMajor = (Options & RowMajor) != 0;
+  constexpr unsigned int Mode = IsRowMajor ? Upper : Lower;
+  const Index highest = NumTraits<Index>::highest();
+  const auto zero = MatrixXd::Zero(IsRowMajor ? 2 : highest, IsRowMajor ? highest : 2);
+  SparseMatrix<double, Options, Index> dst(3, 3);
+  dst.insert(1, 1) = 3.0;
+  verify_bad_alloc_keeps(dst, [&] { dst = zero.template triangularView<Mode>(); });
 }
 #endif
 
