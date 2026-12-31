@@ -572,8 +572,12 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
         Packet c = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize);
         Packet d = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize);
         if (!screen.usable() ||
-            predux_any(por(por(screen.better(a), screen.better(b)), por(screen.better(c), screen.better(d)))))
-          visitCoeffs(i, i + 4 * PacketSize);
+            predux_any(por(por(screen.better(a), screen.better(b)), por(screen.better(c), screen.better(d))))) {
+          visitPacket(a, i);
+          visitPacket(b, i + PacketSize);
+          visitPacket(c, i + 2 * PacketSize);
+          visitPacket(d, i + 3 * PacketSize);
+        }
       }
       for (; i < packetEnd; i += PacketSize) visitPacket(eval.template packetByOuterInner<Unaligned, Packet>(j, i), i);
       if (i < innerSize) visitCoeffs(i, innerSize);
