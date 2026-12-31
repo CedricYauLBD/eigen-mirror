@@ -28,6 +28,10 @@ struct max_coeff_functor {
     return pcmp_lt(incumbent, candidate);
   }
   template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmax<NaNPropagation>(a, b);
+  }
+  template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
     return predux_max(a);
   }
@@ -41,6 +45,10 @@ struct max_coeff_functor<Scalar, PropagateNaN, false> {
   template <typename Packet>
   EIGEN_DEVICE_FUNC inline Packet comparePacket(const Packet& incumbent, const Packet& candidate) const {
     return pandnot(pcmp_lt_or_nan(incumbent, candidate), pisnan(incumbent));
+  }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmax<PropagateNaN>(a, b);
   }
   template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
@@ -58,6 +66,10 @@ struct max_coeff_functor<Scalar, PropagateNumbers, false> {
     return pandnot(pcmp_lt_or_nan(incumbent, candidate), pisnan(candidate));
   }
   template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmax<PropagateNumbers>(a, b);
+  }
+  template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
     return predux_max<PropagateNumbers>(a);
   }
@@ -71,6 +83,10 @@ struct min_coeff_functor {
   template <typename Packet>
   EIGEN_DEVICE_FUNC inline Packet comparePacket(const Packet& incumbent, const Packet& candidate) const {
     return pcmp_lt(candidate, incumbent);
+  }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmin<NaNPropagation>(a, b);
   }
   template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
@@ -88,6 +104,10 @@ struct min_coeff_functor<Scalar, PropagateNaN, false> {
     return pandnot(pcmp_lt_or_nan(candidate, incumbent), pisnan(incumbent));
   }
   template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmin<PropagateNaN>(a, b);
+  }
+  template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
     return predux_min<PropagateNaN>(a);
   }
@@ -103,6 +123,10 @@ struct min_coeff_functor<Scalar, PropagateNumbers, false> {
     return pandnot(pcmp_lt_or_nan(candidate, incumbent), pisnan(candidate));
   }
   template <typename Packet>
+  EIGEN_DEVICE_FUNC inline Packet mergePacket(const Packet& a, const Packet& b) const {
+    return pmin<PropagateNumbers>(a, b);
+  }
+  template <typename Packet>
   EIGEN_DEVICE_FUNC inline Scalar predux(const Packet& a) const {
     return predux_min<PropagateNumbers>(a);
   }
@@ -113,24 +137,23 @@ struct min_coeff_functor<Scalar, PropagateNumbers, false> {
 template <typename Scalar>
 struct min_max_traits {
   static constexpr bool PacketAccess = packet_traits<Scalar>::Vectorizable && packet_traits<Scalar>::HasCmp;
+  // mergePacket needs pmin or pmax.
+  static constexpr bool MergePackets = PacketAccess && packet_traits<Scalar>::HasMin && packet_traits<Scalar>::HasMax;
 };
 template <typename Scalar, int NaNPropagation>
 struct functor_traits<max_coeff_functor<Scalar, NaNPropagation>> : min_max_traits<Scalar> {};
 template <typename Scalar, int NaNPropagation>
 struct functor_traits<min_coeff_functor<Scalar, NaNPropagation>> : min_max_traits<Scalar> {};
 
-// Whether a coefficient of the packets a, b, c, d beats \a incumbent. One branch for four packets is cheaper than four,
-// and better coefficients are rare after the first packets.
-template <typename Packet, typename Func>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool any_better_coeff(const Func& func, const Packet& incumbent, const Packet& a,
-                                                            const Packet& b, const Packet& c, const Packet& d) {
-  return predux_any(por(por(func.comparePacket(incumbent, a), func.comparePacket(incumbent, b)),
-                        por(func.comparePacket(incumbent, c), func.comparePacket(incumbent, d))));
-}
-
-// The vectorized loop over inner vectors of at least four packets, with one branch for four packets.
+// The vectorized loop over inner vectors of at least four packets. It finds the first inner vector that holds the best
+// coefficient, without branches inside of an inner vector, and then the position in that vector.
+template <typename Evaluator, typename Func, bool Enable>
+struct find_coeff_long_inner_loop {
+  using Scalar = typename Evaluator::Scalar;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(const Evaluator&, Func&, Scalar&, Index&, Index&) {}
+};
 template <typename Evaluator, typename Func>
-struct find_coeff_grouped_loop {
+struct find_coeff_long_inner_loop<Evaluator, Func, true> {
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
@@ -142,54 +165,46 @@ struct find_coeff_grouped_loop {
     Index packetEnd = numext::round_down(innerSize, PacketSize);
     Index groupEnd = numext::round_down(innerSize, 4 * PacketSize);
     Scalar best = result;
-    // The best coefficient is among `count` ones from (bestOuter, bestInner) on.
-    Index bestOuter = 0, bestInner = 0, count = 1;
+    Index bestOuter = 0;
 
     for (Index j = 0; j < outerSize; j++) {
-      Packet bestPacket = pset1<Packet>(best);
-      for (Index i = 0; i < groupEnd; i += 4 * PacketSize) {
-        Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, i);
-        Packet b = eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize);
-        Packet c = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize);
-        Packet d = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize);
-        if EIGEN_PREDICT_FALSE (any_better_coeff(func, bestPacket, a, b, c, d)) {
-          Packet group[] = {a, b, c, d};
-          for (int k = 0; k < 4; k++) {
-            if (predux_any(func.comparePacket(bestPacket, group[k]))) {
-              best = func.predux(group[k]);
-              bestPacket = pset1<Packet>(best);
-              bestOuter = j;
-              bestInner = i + k * PacketSize;
-              count = PacketSize;
-            }
-          }
-        }
+      Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, 0);
+      Packet b = eval.template packetByOuterInner<Unaligned, Packet>(j, PacketSize);
+      Packet c = eval.template packetByOuterInner<Unaligned, Packet>(j, 2 * PacketSize);
+      Packet d = eval.template packetByOuterInner<Unaligned, Packet>(j, 3 * PacketSize);
+      for (Index i = 4 * PacketSize; i < groupEnd; i += 4 * PacketSize) {
+        a = func.mergePacket(a, eval.template packetByOuterInner<Unaligned, Packet>(j, i));
+        b = func.mergePacket(b, eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize));
+        c = func.mergePacket(c, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize));
+        d = func.mergePacket(d, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize));
       }
-      for (Index i = groupEnd; i < packetEnd; i += PacketSize) {
-        Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, i);
-        if (predux_any(func.comparePacket(bestPacket, a))) {
-          best = func.predux(a);
-          bestPacket = pset1<Packet>(best);
-          bestOuter = j;
-          bestInner = i;
-          count = PacketSize;
-        }
-      }
-      for (Index i = packetEnd; i < innerSize; i++) {
-        Scalar xprCoeff = eval.coeffByOuterInner(j, i);
-        if (func.compareCoeff(best, xprCoeff)) {
-          best = xprCoeff;
-          bestOuter = j;
-          bestInner = i;
-          count = 1;
-        }
+      for (Index i = groupEnd; i < packetEnd; i += PacketSize)
+        a = func.mergePacket(a, eval.template packetByOuterInner<Unaligned, Packet>(j, i));
+      a = func.mergePacket(func.mergePacket(a, b), func.mergePacket(c, d));
+      for (Index i = packetEnd; i < innerSize; i++)
+        a = func.mergePacket(a, pset1<Packet>(eval.coeffByOuterInner(j, i)));
+      if (predux_any(func.comparePacket(pset1<Packet>(best), a))) {
+        best = func.predux(a);
+        bestOuter = j;
       }
     }
 
+    // The first packet with a coefficient that `best` does not beat. If there is none, compare all coefficients: `best`
+    // follows the packets, or the compiler rounds the packets differently here.
+    Packet bestPacket = pset1<Packet>(best);
+    Index begin = 0;
+    while (begin < packetEnd && predux_all(func.comparePacket(
+                                    eval.template packetByOuterInner<Unaligned, Packet>(bestOuter, begin), bestPacket)))
+      begin += PacketSize;
+    Index end = begin + PacketSize;
+    if (begin == packetEnd) {
+      begin = 0;
+      end = innerSize;
+    }
     outer = bestOuter;
-    inner = bestInner;
+    inner = begin;
     result = eval.coeffByOuterInner(outer, inner);
-    for (Index i = bestInner + 1; i < bestInner + count; i++) {
+    for (Index i = begin + 1; i < end; i++) {
       Scalar xprCoeff = eval.coeffByOuterInner(outer, i);
       if (func.compareCoeff(result, xprCoeff)) {
         inner = i;
@@ -250,7 +265,8 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
-  static constexpr bool MayGroup = !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
+  static constexpr bool MayBeLong =
+      functor_traits<Func>::MergePackets && !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& outer,
                                            Index& inner) {
     Index outerSize = eval.outerSize();
@@ -259,11 +275,9 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
       ScalarImpl::run(eval, func, result, outer, inner);
       return;
     }
-    EIGEN_IF_CONSTEXPR (MayGroup) {
-      if (innerSize >= 4 * PacketSize) {
-        find_coeff_grouped_loop<Evaluator, Func>::run(eval, func, result, outer, inner);
-        return;
-      }
+    if (MayBeLong && innerSize >= 4 * PacketSize) {
+      find_coeff_long_inner_loop<Evaluator, Func, MayBeLong>::run(eval, func, result, outer, inner);
+      return;
     }
     Index packetEnd = numext::round_down(innerSize, PacketSize);
 

@@ -948,6 +948,116 @@ void complexPivotSearchSpecialValues() {
 #endif
 }
 
+template <bool Max, int NaNPropagation, typename Derived>
+void checkBlockSearch(const DenseBase<Derived>& xpr) {
+  using Scalar = typename Derived::Scalar;
+  const Derived& m = xpr.derived();
+  auto better = [](const Scalar& incumbent, const Scalar& candidate) {
+    bool incumbent_nan = (numext::isnan)(incumbent), candidate_nan = (numext::isnan)(candidate);
+    if (incumbent_nan || candidate_nan)
+      return NaNPropagation == PropagateNaN ? candidate_nan && !incumbent_nan : incumbent_nan && !candidate_nan;
+    return Max ? candidate > incumbent : candidate < incumbent;
+  };
+  Scalar best = m.coeff(0, 0);
+  Index row = 0, col = 0;
+  for (Index outer = 0; outer < m.outerSize(); ++outer) {
+    for (Index inner = 0; inner < m.innerSize(); ++inner) {
+      Index i = Derived::IsRowMajor ? outer : inner;
+      Index j = Derived::IsRowMajor ? inner : outer;
+      if (better(best, m.coeff(i, j))) {
+        best = m.coeff(i, j);
+        row = i;
+        col = j;
+      }
+    }
+  }
+  Index found_row = -1, found_col = -1;
+  Scalar found = Max ? m.template maxCoeff<NaNPropagation>(&found_row, &found_col)
+                     : m.template minCoeff<NaNPropagation>(&found_row, &found_col);
+  VERIFY_IS_EQUAL(found_row, row);
+  VERIFY_IS_EQUAL(found_col, col);
+  VERIFY(numext::equal_strict(found, best) || ((numext::isnan)(found) && (numext::isnan)(best)));
+}
+
+template <int NaNPropagation, typename Derived>
+void checkBlockSearches(const DenseBase<Derived>& m) {
+  checkBlockSearch<true, NaNPropagation>(m);
+  checkBlockSearch<false, NaNPropagation>(m);
+}
+
+template <typename MatrixType>
+void blockSearchNaN(MatrixType& m, std::true_type) {
+#if !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__
+  auto block = m.block(1, 1, m.rows() - 1, m.cols() - 1);
+  for (int count : {1, 3}) {
+    for (int k = 0; k < count; ++k)
+      block(internal::random<Index>(0, block.rows() - 1), internal::random<Index>(0, block.cols() - 1)) =
+          NumTraits<typename MatrixType::Scalar>::quiet_NaN();
+    checkBlockSearches<PropagateNaN>(block);
+    checkBlockSearches<PropagateNumbers>(block);
+  }
+  block(0, 0) = NumTraits<typename MatrixType::Scalar>::quiet_NaN();
+  checkBlockSearches<PropagateNaN>(block);
+  checkBlockSearches<PropagateNumbers>(block);
+  block.setConstant(NumTraits<typename MatrixType::Scalar>::quiet_NaN());
+  checkBlockSearches<PropagateNaN>(block);
+  checkBlockSearches<PropagateNumbers>(block);
+#else
+  EIGEN_UNUSED_VARIABLE(m);
+#endif
+}
+template <typename MatrixType>
+void blockSearchNaN(MatrixType&, std::false_type) {}
+
+// Blocks have no linear access. Their inner sizes are above and below four packets, with and without a remainder.
+template <typename Scalar, int Options>
+void blockSearch() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, Options>;
+  const Index packet_size = internal::packet_traits<Scalar>::size;
+  for (Index packets : {1, 3, 4, 5, 8, 9, 15}) {
+    for (Index remainder : {Index(0), packet_size / 2, packet_size - 1}) {
+      Index inner = packets * packet_size + remainder, outer = internal::random<Index>(1, 9);
+      Index rows = MatrixType::IsRowMajor ? outer : inner, cols = MatrixType::IsRowMajor ? inner : outer;
+      MatrixType m = MatrixType::Random(rows + 1, cols + 1);
+      auto block = m.block(1, 1, rows, cols);
+      checkBlockSearches<PropagateFast>(block);
+      checkBlockSearches<PropagateNaN>(block);
+      checkBlockSearches<PropagateNumbers>(block);
+      // Equal coefficients, of which the first one counts
+      MatrixType ties = m.unaryExpr([](const Scalar& x) { return x > Scalar(0) ? Scalar(1) : Scalar(0); });
+      checkBlockSearches<PropagateFast>(ties.block(1, 1, rows, cols));
+      // The best coefficient after the packets
+      MatrixType last = MatrixType::Constant(rows + 1, cols + 1, Scalar(1));
+      last(rows, cols) = Scalar(2);
+      last(MatrixType::IsRowMajor ? 1 : rows, MatrixType::IsRowMajor ? cols : 1) = Scalar(0);
+      checkBlockSearches<PropagateFast>(last.block(1, 1, rows, cols));
+      blockSearchNaN(m, internal::bool_constant<!NumTraits<Scalar>::IsInteger>());
+    }
+  }
+}
+
+// Packets and scalars can round exp differently. The value must still be the coefficient at the returned position, and
+// the largest one up to that rounding.
+template <typename Scalar>
+void blockSearchInexact() {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index packet_size = internal::packet_traits<Scalar>::size;
+  for (int k = 0; k < 50; ++k) {
+    Index rows = internal::random<Index>(4 * packet_size, 10 * packet_size), cols = internal::random<Index>(1, 9);
+    MatrixType m = MatrixType::Random(rows + 1, cols + 1);
+    auto expr = m.block(1, 1, rows, cols).array().exp();
+    Index row = -1, col = -1;
+    Scalar found = expr.maxCoeff(&row, &col);
+    VERIFY(row >= 0 && row < rows && col >= 0 && col < cols);
+    VERIFY_IS_APPROX(found, numext::exp(m(row + 1, col + 1)));
+    VERIFY_IS_APPROX(found, numext::exp(m.block(1, 1, rows, cols).maxCoeff()));
+    found = expr.minCoeff(&row, &col);
+    VERIFY(row >= 0 && row < rows && col >= 0 && col < cols);
+    VERIFY_IS_APPROX(found, numext::exp(m(row + 1, col + 1)));
+    VERIFY_IS_APPROX(found, numext::exp(m.block(1, 1, rows, cols).minCoeff()));
+  }
+}
+
 EIGEN_DECLARE_TEST(visitor) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(matrixVisitor(Matrix<float, 1, 1>()));
@@ -1021,4 +1131,20 @@ EIGEN_DECLARE_TEST(visitor) {
   }
   CALL_SUBTEST_19(complexPivotSearchSpecialValues<float>());
   CALL_SUBTEST_19(complexPivotSearchSpecialValues<double>());
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_20((blockSearch<float, ColMajor>()));
+    CALL_SUBTEST_20((blockSearch<double, RowMajor>()));
+    CALL_SUBTEST_20((blockSearch<Eigen::half, ColMajor>()));
+    CALL_SUBTEST_20((blockSearch<bfloat16, ColMajor>()));
+    CALL_SUBTEST_20(blockSearchInexact<float>());
+    CALL_SUBTEST_20(blockSearchInexact<double>());
+    CALL_SUBTEST_21((blockSearch<int8_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<uint8_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<int16_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<uint16_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<int32_t, RowMajor>()));
+    CALL_SUBTEST_21((blockSearch<uint32_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<int64_t, ColMajor>()));
+    CALL_SUBTEST_21((blockSearch<uint64_t, ColMajor>()));
+  }
 }
