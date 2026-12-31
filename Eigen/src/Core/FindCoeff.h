@@ -248,7 +248,7 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     if (size <= PacketSize) {
       for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, best, bestIndex, k);
     } else {
-      Index packetEnd = numext::round_down(size, PacketSize);
+      Index lastPacket = size - PacketSize;
 
       /* initialization performed in calling function */
       /* best = eval.coeff(0); */
@@ -258,7 +258,7 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       best = func.predux(eval.template packet<Alignment, Packet>(0));
       Packet resultPacket = pset1<Packet>(best);
 
-      for (Index k = PacketSize; k < packetEnd; k += PacketSize) {
+      for (Index k = PacketSize; k < lastPacket; k += PacketSize) {
         Packet xprPacket = eval.template packet<Alignment, Packet>(k);
         if (predux_any(func.comparePacket(resultPacket, xprPacket))) {
           bestIndex = k;
@@ -267,12 +267,9 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
         }
       }
 
-      if (packetEnd < size) {
-        // The last packet overlaps the previous one, whose coefficients cannot be better than the best.
-        Index k = size - PacketSize;
-        Packet xprPacket = eval.template packet<Unaligned, Packet>(k);
-        if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = k;
-      }
+      // The last packet can overlap the previous one, whose coefficients cannot be better than the best.
+      Packet xprPacket = eval.template packet<Unaligned, Packet>(lastPacket);
+      if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = lastPacket;
 
       best = eval.coeff(bestIndex);
       Index k_end = bestIndex + PacketSize;
