@@ -75,6 +75,24 @@ struct scalar_score_coeff_op : scalar_abs_op<Scalar> {
 template <typename Scalar>
 struct functor_traits<scalar_score_coeff_op<Scalar>> : functor_traits<scalar_abs_op<Scalar>> {};
 
+/** \internal
+ * \brief The score |Re x| + |Im x| of a complex x, as in BLAS's IxAMAX
+ *
+ * |x| <= score <= sqrt(2) |x|, and it needs no square root.
+ */
+template <typename RealScalar>
+struct scalar_score_coeff_op<std::complex<RealScalar>> {
+  using result_type = RealScalar;
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type operator()(const std::complex<RealScalar>& a) const {
+    return numext::abs(numext::real(a)) + numext::abs(numext::imag(a));
+  }
+};
+template <typename RealScalar>
+struct functor_traits<scalar_score_coeff_op<std::complex<RealScalar>>> {
+  static constexpr bool PacketAccess = false;
+  static constexpr int Cost = 3 * NumTraits<RealScalar>::AddCost;
+};
+
 /* Avoid recomputing abs when we know the score and they are the same. Not a true Eigen functor.  */
 template <typename Scalar, typename = void>
 struct abs_knowing_score {

@@ -160,5 +160,9 @@ BENCHMARK(BM_COD<double>) QR_SIZES ->Name("COD_double");
 BENCHMARK(BM_RandCOD<double>) QR_SIZES ->Name("RandCOD_double");
 BENCHMARK(BM_HouseholderQR_Solve<double>) QR_SIZES ->Name("HouseholderQR_Solve_double");
 
+// --- Register complex ---
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<float>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_float");
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<double>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_double");
+
 #undef QR_SIZES
 // clang-format on
