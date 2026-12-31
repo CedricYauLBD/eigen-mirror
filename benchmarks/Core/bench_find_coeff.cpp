@@ -32,7 +32,9 @@ struct Pow {
 };
 
 // Finds the largest coefficient of an expression of each of many vectors, in a new order on every pass. Otherwise the
-// branch predictor memorizes the positions.
+// branch predictor memorizes the positions. If the second argument is 1, the position is always 0, as in the pivot
+// search of a diagonally dominant matrix. It is not a template parameter, because a second caller of the search can
+// keep it from being inlined.
 template <typename Scalar, typename Op>
 void BM_MaxCoeffIndex(benchmark::State& state) {
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -40,7 +42,8 @@ void BM_MaxCoeffIndex(benchmark::State& state) {
   using ConstMap = Map<const VectorType>;
   const Index size = state.range(0);
   const Index count = std::min<Index>(4096, (Index(1) << 20) / (size * Index(sizeof(Scalar))));
-  const MatrixType input = MatrixType::Random(size, count);
+  MatrixType input = MatrixType::Random(size, count);
+  if (state.range(1) == 1) input.row(0).setConstant(Scalar(2));
   for (Index j = 0; j < count; ++j) {
     const ConstMap x(input.data() + j * size, size);
     const VectorType y = Op::run(x);
@@ -72,10 +75,22 @@ void BM_MaxCoeffIndex(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * count);
 }
 
-BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Abs)->DenseRange(1, 33)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
-BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, double, Abs)->DenseRange(1, 17)->Arg(32)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
-BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Exp)->Arg(4)->Arg(8)->Arg(9)->Arg(12)->Arg(16)->Arg(17)->Arg(33)->Arg(100);
-BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Pow)->Arg(4)->Arg(8)->Arg(9)->Arg(12)->Arg(16)->Arg(17)->Arg(33)->Arg(100);
+template <int MaxDense>
+void absArgs(benchmark::internal::Benchmark* b) {
+  for (int first : {0, 1}) {
+    for (int size = 1; size <= MaxDense; ++size) b->Args({size, first});
+    for (int size : {64, 100, 256, 1000}) b->Args({size, first});
+  }
+}
+
+void mathArgs(benchmark::internal::Benchmark* b) {
+  for (int size : {4, 8, 9, 12, 16, 17, 33, 100}) b->Args({size, 0});
+}
+
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Abs)->Apply(absArgs<33>);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, double, Abs)->Apply(absArgs<17>);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Exp)->Apply(mathArgs);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Pow)->Apply(mathArgs);
 
 }  // namespace
 }  // namespace Eigen

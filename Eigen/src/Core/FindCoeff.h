@@ -260,6 +260,10 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       Packet xprPacket = eval.template packet<Unaligned, Packet>(lastPacket);
       if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = lastPacket;
 
+      // Coefficient 0 is the best one, as in the pivot search of a diagonally dominant matrix.
+      bool firstWins = (bestIndex == 0) & !func.compareCoeff(result, best);
+      if (firstWins) return;
+
       best = eval.coeff(bestIndex);
     }
 
