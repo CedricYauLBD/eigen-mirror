@@ -467,18 +467,23 @@ struct lu_panel_kernel {
     return j + row;
   }
 
-  // A factor u for sub_product(). Complex packets take Re u and, in alternating lanes, Im u and -Im u.
+  // A factor u for sub_product(), from a packet with u in every coefficient. Complex packets take Re u and, in
+  // alternating lanes, Im u and -Im u.
   struct Factor {
     RealPacket re, im;
-    EIGEN_ALWAYS_INLINE explicit Factor(const Scalar& u) {
+    Factor() = default;
+    EIGEN_ALWAYS_INLINE explicit Factor(const Packet& u) {
       if constexpr (IsComplex) {
-        re = pset1<RealPacket>(numext::real(u));
-        im = RealPacket(pset1<Packet>(Scalar(numext::imag(u), -numext::imag(u))).v);
+        RealPacket v(u.v), flip(pcplxflip(u).v), even = peven_mask(v);
+        re = pselect(even, v, flip);
+        im = pselect(even, flip, pnegate(v));
       } else {
-        re = im = pset1<Packet>(u);
+        re = im = u;
       }
     }
   };
+  static EIGEN_ALWAYS_INLINE Factor packet_factor(const Factor& u) { return u; }
+  static EIGEN_ALWAYS_INLINE Factor packet_factor(const Scalar& u) { return Factor(pset1<Packet>(u)); }
 
   // c - x * u for packets and scalars. The complex product is spelled out in real operations, because the order in
   // which pmadd() rounds the four products of a complex packet depends on the architecture.
@@ -490,13 +495,13 @@ struct lu_panel_kernel {
     }
   }
   static EIGEN_ALWAYS_INLINE Scalar sub_product(const Scalar& x, const Scalar& u, const Scalar& c) {
-    if constexpr (IsComplex) {
-      RealScalar xr = numext::real(x), xi = numext::imag(x), ur = numext::real(u), ui = numext::imag(u);
-      return Scalar(pmadd(xi, ui, pnmadd(xr, ur, numext::real(c))), pmadd(xr, -ui, pnmadd(xi, ur, numext::imag(c))));
-    } else {
-      return pnmadd(x, u, c);
-    }
+    return pnmadd(x, u, c);
   }
+
+  // Single coefficients. Complex ones stay in packets, with the coefficient in every lane, because compilers handle
+  // pairs of real scalars badly and reloading a factor that was just stored is slow.
+  using Single = std::conditional_t<IsComplex, Packet, Scalar>;
+  using SingleFactor = std::conditional_t<IsComplex, Factor, Scalar>;
 
   // x / pivot for real x and pivot from inverse = 1 / pivot: the quotient q = x * inverse plus (x - q * pivot) *
   // inverse, which makes x / x = 1. Then a multiple of another row cancels as exactly as with a division.
@@ -554,20 +559,21 @@ struct lu_panel_kernel {
   using Divisor = std::conditional_t<IsComplex, const Divider&, Reciprocal>;
 
   // Solves with the unit lower triangle of columns [k, k + n) for the first coefficients of column j.
-  void solve(Index k, int n, Index j, Scalar (&u)[GroupSize]) const {
+  void solve(Index k, int n, Index j, SingleFactor (&u)[GroupSize]) const {
     for (int i = 0; i < GroupSize && i < n; ++i) {
-      u[i] = col(j)[k + i];
-      for (int l = 0; l < i; ++l) u[i] = sub_product(col(k + l)[k + i], u[l], u[i]);
-      col(j)[k + i] = u[i];
+      Single s = pset1<Single>(col(j)[k + i]);
+      for (int l = 0; l < i; ++l) s = sub_product(pset1<Single>(col(k + l)[k + i]), u[l], s);
+      col(j)[k + i] = pfirst(s);
+      u[i] = SingleFactor(s);
     }
   }
 
   // col(j) -= sum_L col(k + L) * u[L] below the rows of the group.
   template <int... L>
-  EIGEN_DONT_INLINE void update(Index k, Index j, const Scalar (&u)[GroupSize],
+  EIGEN_DONT_INLINE void update(Index k, Index j, const SingleFactor (&u)[GroupSize],
                                 std::integer_sequence<int, L...>) const {
     const Scalar* x[] = {col(k + L)...};
-    Factor packet_u[] = {Factor(u[L])...};
+    Factor packet_u[] = {packet_factor(u[L])...};
     Scalar* y = col(j);
     Index i = k + GroupSize;
     for (; i <= rows - PacketSize; i += PacketSize) {
@@ -576,9 +582,9 @@ struct lu_panel_kernel {
       pstoreu(y + i, p);
     }
     for (; i < rows; ++i) {
-      Scalar s = y[i];
-      ((s = sub_product(x[L][i], u[L], s)), ...);
-      y[i] = s;
+      Single s = pset1<Single>(y[i]);
+      ((s = sub_product(pset1<Single>(x[L][i]), u[L], s)), ...);
+      y[i] = pfirst(s);
     }
   }
 
@@ -587,12 +593,12 @@ struct lu_panel_kernel {
   //   col(last) /= pivot,  col(j) -= sum_L col(k + L) * u[L].
   // Returns the row of the largest score in col(j).
   template <int... L>
-  EIGEN_DONT_INLINE Index update_next(Index k, Divisor divisor, Scalar (&u)[GroupSize],
+  EIGEN_DONT_INLINE Index update_next(Index k, Divisor divisor, SingleFactor (&u)[GroupSize],
                                       std::integer_sequence<int, L...>) const {
     constexpr int n = sizeof...(L);
     solve(k, n, k + n, u);
     const Scalar* x[] = {col(k + L)...};
-    Factor packet_u[] = {Factor(u[L])...};
+    Factor packet_u[] = {packet_factor(u[L])...};
     Divider divider(divisor);
     Scalar *last = col(k + n - 1), *y = col(k + n);
     // Returns the scores of col(j) in the packet at row i.
@@ -628,16 +634,16 @@ struct lu_panel_kernel {
     }
     Index tail = i;
     for (; i < rows; ++i) {
-      Scalar xi[] = {x[L][i]...};
+      Single xi[] = {pset1<Single>(x[L][i])...};
       if constexpr (IsComplex) {
-        xi[n - 1] = pfirst(divider(pset1<Packet>(xi[n - 1])));
+        xi[n - 1] = divider(xi[n - 1]);
       } else {
         xi[n - 1] = divide(xi[n - 1], divisor.pivot, divisor.inverse);
       }
-      Scalar s = y[i];
-      ((s = sub_product(xi[L], u[L], s)), ...);
-      last[i] = xi[n - 1];
-      y[i] = s;
+      Single p = pset1<Single>(y[i]);
+      ((p = sub_product(xi[L], u[L], p)), ...);
+      last[i] = pfirst(xi[n - 1]);
+      Scalar s = y[i] = pfirst(p);
       if (Score()(s) > biggest) {
         biggest = Score()(s);
         found = i;
@@ -656,7 +662,7 @@ struct lu_panel_kernel {
 
   // update_next() for a run-time n = 1 .. GroupSize: calls the one compiled for n columns.
   template <int... L>
-  EIGEN_ALWAYS_INLINE Index update_next_n(Index k, int n, Divisor divisor, Scalar (&u)[GroupSize],
+  EIGEN_ALWAYS_INLINE Index update_next_n(Index k, int n, Divisor divisor, SingleFactor (&u)[GroupSize],
                                           std::integer_sequence<int, L...>) const {
     Index pivot_row = -1;
     ((pivot_row = n == L + 1 ? update_next(k, divisor, u, Columns<L + 1>()) : pivot_row), ...);
@@ -669,7 +675,7 @@ struct lu_panel_kernel {
     nb_transpositions = 0;
     for (Index k = 0; k < size; k += GroupSize) {
       Index end = numext::mini(k + GroupSize, size);
-      Scalar u[GroupSize] = {};
+      SingleFactor u[GroupSize] = {};
       for (Index step = k; step < end; ++step) {
         Index next = step + 1;
         row_transpositions[step] = PivIndex(step);
