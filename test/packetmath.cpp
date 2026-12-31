@@ -3965,9 +3965,24 @@ void packetmath_complex_fused_madd() {
              "fused pconj_madd");
     }
   }
+#endif
+}
 
-  // Scalar tails round like packets. c nearly cancels the product.
-  if (!internal::scalar_madd_uses_fma<RealScalar>::value) return;
+// Scalar tails round like packets: both fuse the products in the same order, or, on NEON without FMA, neither fuses.
+// c nearly cancels the product.
+template <typename Scalar, typename Packet, std::enable_if_t<std::is_same<Packet, Scalar>::value, int> = 0>
+void packetmath_complex_scalar_madd() {}
+template <typename Scalar, typename Packet, std::enable_if_t<!std::is_same<Packet, Scalar>::value, int> = 0>
+void packetmath_complex_scalar_madd() {
+#if defined(EIGEN_VECTORIZE_SSE2) || defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME) || \
+    defined(EIGEN_VECTORIZE_LSX) || defined(EIGEN_VECTORIZE_RVV10)
+  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+#if defined(EIGEN_VECTORIZE_FMA) || !defined(EIGEN_VECTORIZE_NEON)
+  using RealScalar = typename Scalar::value_type;
+  if (!internal::is_fused_madd<typename internal::unpacket_traits<Packet>::as_real>::value ||
+      !internal::scalar_madd_uses_fma<RealScalar>::value)
+    return;
+#endif
   for (int k = 0; k < 10; ++k) {
     Scalar a[static_cast<std::size_t>(PacketSize)], b[static_cast<std::size_t>(PacketSize)];
     Scalar c[static_cast<std::size_t>(PacketSize)], expected[static_cast<std::size_t>(PacketSize)];
@@ -4022,6 +4037,7 @@ void packetmath_complex() {
   packetmath_dup_components<Scalar, Packet>();
   packetmath_complex_madd<Scalar, Packet>();
   packetmath_complex_fused_madd<Scalar, Packet>();
+  packetmath_complex_scalar_madd<Scalar, Packet>();
 
   // pcmp_eq is true for a complex element only where both components are equal: data2[i] - data1[i] is (0, 0), (1, 0)
   // or (0, 1) as (i + shift) % 3 is 0, 1 or 2.

@@ -1902,14 +1902,15 @@ EIGEN_ALWAYS_INLINE std::complex<long double> pmul(const std::complex<long doubl
   return complex_multiply(a, b);
 }
 
-// a * b + c by the same formula. The fused sums are in the order of the complex packets of NEON or x86, so that scalar
-// tails round like packets.
+// a * b + c by the same formula. The fused sums are in the order of the complex packets of x86, NEON, LSX and RVV10, so
+// that scalar tails round like packets.
 template <typename RealScalar>
 struct complex_pmadd_impl {
   using Scalar = std::complex<RealScalar>;
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Scalar pmadd(const Scalar& a, const Scalar& b, const Scalar& c) {
     EIGEN_IF_CONSTEXPR (scalar_madd_uses_fma<RealScalar>::value) {
-#if defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME)
+#if defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME) || defined(EIGEN_VECTORIZE_LSX) || \
+    defined(EIGEN_VECTORIZE_RVV10)
       return Scalar(numext::fma(RealScalar(-a.imag()), b.imag(), numext::fma(a.real(), b.real(), c.real())),
                     numext::fma(a.imag(), b.real(), numext::fma(a.real(), b.imag(), c.imag())));
 #else

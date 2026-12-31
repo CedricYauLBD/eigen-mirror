@@ -15,8 +15,9 @@
 // IWYU pragma: private
 #include "../../InternalHeaderCheck.h"
 
-// Without FCMA, the complex pmadd(a, b, c) reads two registers for b: b itself and its flipped conjugate.
-#ifndef __ARM_FEATURE_COMPLEX
+// With FMA but without FCMA, the complex pmadd(a, b, c) reads two registers for b: b itself and its flipped conjugate.
+// Without FMA, the generic pmadd rounds the product first, as the scalar one does.
+#if defined(EIGEN_VECTORIZE_FMA) && !defined(__ARM_FEATURE_COMPLEX)
 #define EIGEN_NEON_COMPLEX_PMADD_FLIPS_RHS
 #endif
 
@@ -425,7 +426,7 @@ template <>
 EIGEN_STRONG_INLINE Packet2cf pconj_madd<Packet2cf>(const Packet2cf& a, const Packet2cf& b, const Packet2cf& c) {
   return Packet2cf(vcmlaq_rot270_f32(vcmlaq_f32(c.v, a.v, b.v), a.v, b.v));
 }
-#else
+#elif defined(EIGEN_VECTORIZE_FMA)
 template <>
 EIGEN_STRONG_INLINE Packet1cf pmadd<Packet1cf>(const Packet1cf& a, const Packet1cf& b, const Packet1cf& c) {
   return Packet1cf(pmadd(pdupimag(a).v, pcplxflip(pconj(b)).v, pmadd(pdupreal(a).v, b.v, c.v)));
@@ -736,7 +737,7 @@ template <>
 EIGEN_STRONG_INLINE Packet1cd pconj_madd<Packet1cd>(const Packet1cd& a, const Packet1cd& b, const Packet1cd& c) {
   return Packet1cd(vcmlaq_rot270_f64(vcmlaq_f64(c.v, a.v, b.v), a.v, b.v));
 }
-#else
+#elif defined(EIGEN_VECTORIZE_FMA)
 template <>
 EIGEN_STRONG_INLINE Packet1cd pmadd<Packet1cd>(const Packet1cd& a, const Packet1cd& b, const Packet1cd& c) {
   return Packet1cd(pmadd(pdupimag(a).v, pcplxflip(pconj(b)).v, pmadd(pdupreal(a).v, b.v, c.v)));
