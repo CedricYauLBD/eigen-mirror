@@ -473,7 +473,8 @@ struct complex_score_screen<scalar_partial_pivot_score_op<std::complex<RealScala
       : m_usable(score >= complex_score_screen_min<RealScalar>()), m_score(pset1<RealPacket>(score)) {}
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool usable() const { return m_usable; }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket better(const Packet& x) const {
-    return pcmp_lt(m_score, padd(pabs(RealPacket(x.v)), pabs(RealPacket(pcplxflip(x).v))));
+    RealPacket abs_x = pabs(RealPacket(x.v));
+    return pcmp_lt(m_score, padd(abs_x, RealPacket(pcplxflip(Packet(abs_x)).v)));
   }
   bool m_usable;
   RealPacket m_score;
@@ -492,9 +493,9 @@ struct complex_score_screen<scalar_score_coeff_op<std::complex<RealScalar>>, Pac
         m_bound(pset1<RealPacket>(RealScalar(1) - RealScalar(16) * NumTraits<RealScalar>::epsilon())) {}
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool usable() const { return m_usable; }
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket better(const Packet& x) const {
-    RealPacket re_im = pmul(RealPacket(x.v), m_inverse);
-    RealPacket im_re = pmul(RealPacket(pcplxflip(x).v), m_inverse);
-    return pcmp_lt_or_nan(m_bound, pmadd(re_im, re_im, pmul(im_re, im_re)));
+    RealPacket ratio = pmul(RealPacket(x.v), m_inverse);
+    RealPacket ratio2 = pmul(ratio, ratio);
+    return pcmp_lt_or_nan(m_bound, padd(ratio2, RealPacket(pcplxflip(Packet(ratio2)).v)));
   }
   bool m_usable;
   RealPacket m_inverse, m_bound;
