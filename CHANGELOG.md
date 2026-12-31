@@ -118,6 +118,7 @@ Bug fixes:
 Breaking changes:
 - `PartialPivLU` of complex matrices chooses the pivot with the largest `|Re x| + |Im x|`, as LAPACK's `xGETRF` does, instead of the largest `|x|`, so that permutations and factors can differ from those of earlier versions. The multipliers are bounded by `sqrt(2)` instead of 1 [!3950]
 - Assigning a sparse matrix, vector or expression to a writable `Ref<SparseMatrix>` or `Ref<SparseVector>` no longer compiles. It rebound the `Ref` to the source instead of writing through it, so the referenced matrix kept its values, and the `Ref` dangled once a temporary source was destroyed. Assigning a `Ref` of the same type still rebinds it [!3696]
+- Indexing with a list of `bool`, such as `v(v.array() > 0)` or `A(mask, all)`, no longer compiles. It read the mask as the indices 0 and 1 instead of selecting the coefficients where the mask is true. Cast the list to `int` to index with its values [#2167, !3942]
 - `PaStiXSupport` now requires PaStiX 6.x; version 5 is no longer supported. `FindPASTIX.cmake` uses pkg-config metadata
   instead of dependency-selection components. Removed the unused `FindBLASEXT`, `FindHWLOC`, `FindSCOTCH` and
   `FindPTSCOTCH` modules. Renamed `FindMetis.cmake` to `FindMETIS.cmake` to match `find_package(METIS)` [#2256, !3467]

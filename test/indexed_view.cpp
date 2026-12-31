@@ -1275,6 +1275,41 @@ void check_indexed_view_alignment() {
   }
 }
 
+// Index lists without a value_type. The second is a view of a std::vector<bool>.
+struct BoolList {
+  bool operator[](Index) const { return true; }
+  Index size() const { return 2; }
+};
+struct BoolProxyList {
+  std::vector<bool>::reference operator[](Index i) const { return (*mask)[static_cast<std::size_t>(i)]; }
+  Index size() const { return static_cast<Index>(mask->size()); }
+  std::vector<bool>* mask;
+};
+
+template <int>
+void check_bool_index_lists() {
+  using internal::is_bool_index_list;
+  STATIC_CHECK((is_bool_index_list<ArrayX<bool>>::value));
+  STATIC_CHECK((is_bool_index_list<decltype(ArrayXi() > ArrayXi())>::value));
+  STATIC_CHECK((is_bool_index_list<std::vector<bool>>::value));
+  STATIC_CHECK((is_bool_index_list<std::array<bool, 3>>::value));
+  STATIC_CHECK((is_bool_index_list<BoolList>::value));
+  STATIC_CHECK((is_bool_index_list<BoolProxyList>::value));
+
+  STATIC_CHECK((!is_bool_index_list<ArrayXi>::value));
+  STATIC_CHECK((!is_bool_index_list<std::vector<int>>::value));
+  STATIC_CHECK((!is_bool_index_list<std::vector<char>>::value));
+  STATIC_CHECK((!is_bool_index_list<decltype(seq(last, 0, -1))>::value));
+  STATIC_CHECK((!is_bool_index_list<decltype(all)>::value));
+  STATIC_CHECK((!is_bool_index_list<bool>::value));
+
+  // A single bool and a mask cast to int are indices.
+  const ArrayXXi A = ArrayXXi::Random(4, 5);
+  VERIFY_IS_CWISE_EQUAL(A(true, all), A.row(1));
+  const ArrayXi mask = ArrayXi::LinSpaced(4, 0, 3);
+  VERIFY_IS_CWISE_EQUAL(A((mask > 1).cast<int>(), 2), A({0, 0, 1, 1}, 2));
+}
+
 EIGEN_DECLARE_TEST(indexed_view) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_indexed_view<0>());
@@ -1288,6 +1323,7 @@ EIGEN_DECLARE_TEST(indexed_view) {
   CALL_SUBTEST_1((check_indexed_view_strides<Matrix<double, 6, 8>>()));
   CALL_SUBTEST_1((check_indexed_view_strides<Matrix<double, 6, 8, RowMajor>>()));
   CALL_SUBTEST_1(check_aliasing<0>());
+  CALL_SUBTEST_1(check_bool_index_lists<0>());
   CALL_SUBTEST_1(check_vector_coeffRef<0>());
   CALL_SUBTEST_1(check_seq_size_overflow<0>());
   CALL_SUBTEST_1(check_lastN_index_arithmetic<0>());
