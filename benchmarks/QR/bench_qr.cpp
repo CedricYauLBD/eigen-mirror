@@ -7,6 +7,11 @@
 
 #include <benchmark/benchmark.h>
 #include <Eigen/QR>
+#include <algorithm>
+#include <complex>
+#include <numeric>
+#include <random>
+#include <vector>
 
 using namespace Eigen;
 
@@ -66,18 +71,40 @@ static void BM_RandColPivHouseholderQR(benchmark::State& state) {
 
 // --- FullPivHouseholderQR ---
 
+// Calls compute(j) for each of `count` inputs, in a new order on every pass. Otherwise the branch predictor memorizes
+// the pivots of the inputs.
+template <typename Compute>
+static void run_shuffled(benchmark::State& state, Index count, Compute compute) {
+  std::vector<Index> order(static_cast<std::size_t>(count));
+  std::iota(order.begin(), order.end(), Index(0));
+  std::mt19937 generator(1);
+  for (auto _ : state) {
+    state.PauseTiming();
+    std::shuffle(order.begin(), order.end(), generator);
+    state.ResumeTiming();
+    for (Index j : order) compute(j);
+  }
+  state.SetItemsProcessed(state.iterations() * count);
+}
+
+// As many inputs as fit into 4 MiB, at least 1 and at most 512.
+template <typename Scalar>
+static Index input_count(Index size) {
+  return std::max<Index>(1, std::min<Index>(512, (Index(1) << 22) / (size * Index(sizeof(Scalar)))));
+}
+
 template <typename Scalar>
 static void BM_FullPivHouseholderQR(benchmark::State& state) {
   const Index rows = state.range(0);
   const Index cols = state.range(1);
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
-  Mat A = Mat::Random(rows, cols);
+  std::vector<Mat> inputs(static_cast<std::size_t>(input_count<Scalar>(rows * cols)));
+  for (Mat& A : inputs) A = Mat::Random(rows, cols);
   FullPivHouseholderQR<Mat> qr(rows, cols);
-  for (auto _ : state) {
-    do_compute(qr, A);
+  run_shuffled(state, static_cast<Index>(inputs.size()), [&](Index j) {
+    do_compute(qr, inputs[static_cast<std::size_t>(j)]);
     benchmark::DoNotOptimize(qr.matrixQR().data());
-  }
-  state.SetItemsProcessed(state.iterations());
+  });
 }
 
 // --- CompleteOrthogonalDecomposition (COD) ---
@@ -159,6 +186,10 @@ BENCHMARK(BM_FullPivHouseholderQR<double>) QR_SIZES ->Name("FullPivHouseholderQR
 BENCHMARK(BM_COD<double>) QR_SIZES ->Name("COD_double");
 BENCHMARK(BM_RandCOD<double>) QR_SIZES ->Name("RandCOD_double");
 BENCHMARK(BM_HouseholderQR_Solve<double>) QR_SIZES ->Name("HouseholderQR_Solve_double");
+
+// Register: complex
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<float>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_float");
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<double>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_double");
 
 #undef QR_SIZES
 // clang-format on

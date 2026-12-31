@@ -880,6 +880,33 @@ void checkPivotSearch(const DenseBase<Derived>& xpr) {
   VERIFY_IS_EQUAL(found_col, col);
 }
 
+// Vectors have linear access, and another size from which on the packets are used.
+template <typename VectorType>
+void checkPivotVectorSearch(const VectorType& v) {
+  using Scalar = typename VectorType::Scalar;
+  internal::scalar_score_coeff_op<Scalar> scoring;
+  Index expected = 0;
+  for (Index i = 1; i < v.size(); ++i)
+    if (scoring(v(i)) > scoring(v(expected))) expected = i;
+  Index index = -1;
+  VERIFY_IS_EQUAL(v.unaryExpr(scoring).maxCoeff(&index), scoring(v(expected)));
+  VERIFY_IS_EQUAL(index, expected);
+  checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(v);
+}
+
+template <typename Scalar>
+void pivotVectorSearch() {
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  for (Index size : {1, 2, 95, 96, 97, 127, 128, internal::random<int>(129, 500)}) {
+    VectorType v = VectorType::Random(size);
+    checkPivotVectorSearch(v);
+    checkPivotVectorSearch(v.transpose().eval());
+    v(internal::random<Index>(0, size - 1)) = Scalar(3);  // the only best coefficient
+    checkPivotVectorSearch(v);
+    checkPivotVectorSearch(v.transpose().eval());
+  }
+}
+
 template <typename Scalar, int Options>
 void pivotSearch() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -1013,6 +1040,25 @@ void blockSearchNaN(MatrixType& m, std::true_type) {
 template <typename MatrixType>
 void blockSearchNaN(MatrixType&, std::false_type) {}
 
+// The result is undefined, but a NaN must not hide a larger coefficient in another packet: a pivot search that returns
+// 0 makes a matrix with a NaN look singular.
+template <typename Scalar>
+void blockSearchNaNBeforeBest() {
+#if !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  for (Index size : {32, 64, 80}) {
+    MatrixType m = MatrixType::Zero(size + 1, 3);
+    m(2, 1) = NumTraits<Scalar>::quiet_NaN();
+    m(size - 11, 1) = Scalar(10);
+    Index row = -1, col = -1;
+    Scalar found = m.block(1, 1, size, 2).maxCoeff(&row, &col);
+    VERIFY((numext::isnan)(found) || found == Scalar(10));
+    found = (-m).eval().block(1, 1, size, 2).minCoeff(&row, &col);
+    VERIFY((numext::isnan)(found) || found == Scalar(-10));
+  }
+#endif
+}
+
 // Blocks have no linear access. Their inner sizes are above and below four packets, with and without a remainder.
 template <typename Scalar, int Options>
 void blockSearch() {
@@ -1133,8 +1179,15 @@ EIGEN_DECLARE_TEST(visitor) {
     CALL_SUBTEST_19((pivotSearch<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_19((pivotSearch<std::complex<double>, RowMajor>()));
   }
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_19(pivotVectorSearch<float>());
+    CALL_SUBTEST_19(pivotVectorSearch<std::complex<float>>());
+    CALL_SUBTEST_19(pivotVectorSearch<std::complex<double>>());
+  }
   CALL_SUBTEST_19(complexPivotSearchSpecialValues<float>());
   CALL_SUBTEST_19(complexPivotSearchSpecialValues<double>());
+  CALL_SUBTEST_20(blockSearchNaNBeforeBest<float>());
+  CALL_SUBTEST_20(blockSearchNaNBeforeBest<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_20((blockSearch<float, ColMajor>()));
     CALL_SUBTEST_20((blockSearch<double, RowMajor>()));

@@ -194,12 +194,13 @@ struct find_coeff_long_inner_loop<Evaluator, Func, true> {
       }
     }
 
-    // The first packet with a coefficient that `best` does not beat. If there is none, compare all coefficients: `best`
-    // follows the packets, or the compiler rounds the packets differently here.
+    // The first packet that holds `best`, not the first one that `best` does not beat: that can be a packet with a NaN.
+    // If there is none, compare all coefficients: `best` is NaN, follows the packets, or the compiler rounds the
+    // packets differently here.
     Packet bestPacket = pset1<Packet>(best);
     Index begin = 0;
-    while (begin < packetEnd && predux_all(func.comparePacket(
-                                    eval.template packetByOuterInner<Unaligned, Packet>(bestOuter, begin), bestPacket)))
+    while (begin < packetEnd &&
+           !predux_any(pcmp_eq(eval.template packetByOuterInner<Unaligned, Packet>(bestOuter, begin), bestPacket)))
       begin += PacketSize;
     Index end = begin + PacketSize;
     if (begin == packetEnd) {
@@ -514,10 +515,9 @@ struct complex_score_screen_min_size : std::integral_constant<int, Xpr::IsVector
 template <typename Xpr, typename RealScalar = typename Xpr::RealScalar>
 struct has_complex_score_screen
     : bool_constant<((evaluator<Xpr>::Flags & PacketAccessBit) != 0) && packet_traits<RealScalar>::HasCmp &&
-                    packet_traits<RealScalar>::HasAbs &&
                     !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, complex_score_screen_min_size<Xpr>::value)> {};
 
-// Specializations of the scores by users do not have these members.
+// Specializations of scalar_score_coeff_op by users do not have the member Score_is_abs.
 template <typename Scoring, typename Xpr, typename Enable = void>
 struct use_complex_score_screen : std::false_type {};
 template <typename RealScalar, typename Xpr>
@@ -535,8 +535,7 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
   using Screen = complex_score_screen<Scoring, Packet>;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
 
-  static EIGEN_DEVICE_FUNC inline void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer,
-                                           Index& inner) {
+  static EIGEN_DEVICE_FUNC void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer, Index& inner) {
     if (xpr.size() < complex_score_screen_min_size<remove_all_t<Xpr>>::value) {
       find_coeff_evaluator<Derived> scalarEval(xpr);
       find_coeff_loop<find_coeff_evaluator<Derived>, Func, /*Linear*/ false, /*Vectorize*/ false>::run(
