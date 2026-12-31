@@ -65,26 +65,6 @@ void jacobisvd_thin_full_options(const MatrixType& input = MatrixType()) {
   jacobisvd_thin_full_options_fullpiv<MatrixType, CheckMinNorm>(input);
 }
 
-template <typename MatrixType, int QRPreconditioner>
-void jacobisvd_min_norm_thin_full(const MatrixType& input) {
-  svd_min_norm<MatrixType, QRPreconditioner | ComputeThinU | ComputeThinV>(input);
-  svd_min_norm<MatrixType, QRPreconditioner | ComputeThinU | ComputeFullV>(input);
-  svd_min_norm<MatrixType, QRPreconditioner | ComputeFullU | ComputeThinV>(input);
-  svd_min_norm<MatrixType, QRPreconditioner | ComputeFullU | ComputeFullV>(input);
-}
-
-// The svd_min_norm calls that jacobisvd_thin_full_options<MatrixType, false> leaves out.
-template <typename MatrixType>
-void jacobisvd_min_norm(const MatrixType& input = MatrixType()) {
-  jacobisvd_min_norm_thin_full<MatrixType, 0>(input);
-  jacobisvd_min_norm_thin_full<MatrixType, PreconditionSquareMatrix>(input);
-  jacobisvd_min_norm_thin_full<MatrixType, HouseholderQRPreconditioner>(input);
-  jacobisvd_min_norm_thin_full<MatrixType, HouseholderQRPreconditioner | PreconditionSquareMatrix>(input);
-  svd_min_norm<MatrixType, FullPivHouseholderQRPreconditioner | ComputeFullU | ComputeFullV>(input);
-  svd_min_norm<MatrixType, FullPivHouseholderQRPreconditioner | PreconditionSquareMatrix | ComputeFullU | ComputeFullV>(
-      input);
-}
-
 template <typename MatrixType>
 void jacobisvd_vector_asserts(const MatrixType& input = MatrixType()) {
   MatrixType m(input.rows(), input.cols());
@@ -598,8 +578,8 @@ EIGEN_DECLARE_TEST(jacobisvd) {
     CALL_SUBTEST_27((jacobisvd_thin_full_options<MatrixXf>(MatrixXf(r, c))));
     CALL_SUBTEST_29((jacobisvd_thin_full_options<MatrixXcd>(MatrixXcd(r, c))));
     CALL_SUBTEST_31((jacobisvd_thin_full_options<MatrixXd>(MatrixXd(r, c))));
+    // svd_min_norm depends only on the scalar type and the number of columns: part 19 runs it for double and 7.
     CALL_SUBTEST_33((jacobisvd_thin_full_options<Matrix<double, 5, 7, RowMajor>, false>()));
-    CALL_SUBTEST_80((jacobisvd_min_norm<Matrix<double, 5, 7, RowMajor>>()));
     CALL_SUBTEST_35((jacobisvd_thin_full_options<Matrix<double, 7, 5, RowMajor>>()));
 
     CALL_SUBTEST_62((svd_precondition_square_matrix_accuracy<Matrix2f>(2)));

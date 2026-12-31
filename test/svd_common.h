@@ -772,8 +772,8 @@ void svd_verify_assert(const MatrixType& m) {
   svd_verify_assert_full_only<MatrixType, QRPreconditioner>(m);
 }
 
-// CheckMinNorm = false leaves out svd_min_norm, which takes much memory to compile. The test then calls it in a part of
-// its own.
+// CheckMinNorm = false leaves out svd_min_norm, which takes much memory to compile and depends only on the scalar type
+// and the number of columns of MatrixType. Use it where another part of the test runs the check for the same two.
 template <typename MatrixType, int Options, bool CheckMinNorm = true>
 void svd_compute_checks(const MatrixType& m) {
   using SVDType = SVD_STATIC_OPTIONS(MatrixType, Options);
