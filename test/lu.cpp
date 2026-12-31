@@ -793,15 +793,31 @@ void lu_partial_piv_complex_score() {
   VERIFY_IS_EQUAL(a.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(col_major.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(row_major.partialPivLu().permutationP().indices()[2], 0);
-  // FullPivLU compares |x|.
-  VERIFY_IS_EQUAL(a.fullPivLu().permutationP().indices()[0], 0);
 
   STATIC_CHECK((!partial_pivot_score_is_inherited<Scalar>::value));
   STATIC_CHECK((partial_pivot_score_is_inherited<typename Scalar::value_type>::value));
   STATIC_CHECK((partial_pivot_score_is_inherited<std::complex<CustomScoreReal>>::value));
 }
 
+// The pivot search and rank() of FullPivLU both compare |x|, which ranks 1.2 above 0.8 + 0.8i. solve() relies on that
+// order: it uses the first rank() pivots.
+template <typename Scalar>
+void lu_full_piv_complex_pivot_order() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  Matrix<Scalar, 3, 1> diagonal(Scalar(10), Scalar(0.8f, 0.8f), Scalar(1.2f));
+  Matrix<Scalar, 3, 3> a = diagonal.asDiagonal();
+  Matrix<Scalar, 3, 1> b(Scalar(0), Scalar(0), Scalar(1.2f));
+  FullPivLU<Matrix<Scalar, 3, 3>> lu(a);
+  VERIFY_IS_EQUAL(lu.permutationQ().indices()[1], 2);
+  lu.setThreshold(RealScalar(0.115f));
+  VERIFY_IS_EQUAL(lu.rank(), 2);
+  VERIFY_IS_APPROX(a * lu.solve(b), b);
+  VERIFY_IS_APPROX(a.transpose() * lu.transpose().solve(b), b);
+}
+
 EIGEN_DECLARE_TEST(lu) {
+  CALL_SUBTEST_5(lu_full_piv_complex_pivot_order<std::complex<float>>());
+  CALL_SUBTEST_6(lu_full_piv_complex_pivot_order<std::complex<double>>());
   CALL_SUBTEST_5(lu_partial_piv_complex_score<std::complex<float>>());
   CALL_SUBTEST_6(lu_partial_piv_complex_score<std::complex<double>>());
 
