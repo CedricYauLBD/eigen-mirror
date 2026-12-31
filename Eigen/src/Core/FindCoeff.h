@@ -155,7 +155,7 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ false> {
     /* result = eval.coeff(0); */
     /* index = 0; */
 
-    for (Index k = 0; k < size; k++) {
+    for (Index k = 1; k < size; k++) {
       Scalar xprCoeff = eval.coeff(k);
       if (func.compareCoeff(res, xprCoeff)) {
         index = k;
@@ -226,16 +226,24 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
 };
 template <typename Evaluator, typename Func>
 struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
-  using ScalarImpl = find_coeff_loop<Evaluator, Func, true, false>;
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
   static constexpr int Alignment = Evaluator::Alignment;
 
+  // Selects, because a branch is hard to predict while better coefficients are frequent.
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void update(const Evaluator& eval, Func& func, Scalar& result,
+                                                           Index& index, Index k) {
+    Scalar xprCoeff = eval.coeff(k);
+    bool better = func.compareCoeff(result, xprCoeff);
+    index = better ? k : index;
+    result = better ? xprCoeff : result;
+  }
+
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& index) {
     Index size = eval.size();
-    if (size < PacketSize) {
-      ScalarImpl::run(eval, func, result, index);
+    if (size <= PacketSize) {
+      for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, result, index, k);
       return;
     }
     Index packetEnd = numext::round_down(size, PacketSize);
@@ -244,39 +252,29 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     /* result = eval.coeff(0); */
     /* index = 0; */
 
+    // Start with the first packet, because a branch on whether it holds a better coefficient is hard to predict.
+    result = func.predux(eval.template packet<Alignment, Packet>(0));
     Packet resultPacket = pset1<Packet>(result);
-    bool checkPacket = false;
 
-    for (Index k = 0; k < packetEnd; k += PacketSize) {
+    for (Index k = PacketSize; k < packetEnd; k += PacketSize) {
       Packet xprPacket = eval.template packet<Alignment, Packet>(k);
       if (predux_any(func.comparePacket(resultPacket, xprPacket))) {
         index = k;
         result = func.predux(xprPacket);
         resultPacket = pset1<Packet>(result);
-        checkPacket = true;
       }
     }
 
-    for (Index k = packetEnd; k < size; k++) {
-      Scalar xprCoeff = eval.coeff(k);
-      if (func.compareCoeff(result, xprCoeff)) {
-        index = k;
-        result = xprCoeff;
-        checkPacket = false;
-      }
+    if (packetEnd < size) {
+      // The last packet overlaps the previous one, whose coefficients cannot be better than the result.
+      Index k = size - PacketSize;
+      Packet xprPacket = eval.template packet<Unaligned, Packet>(k);
+      if (predux_any(func.comparePacket(resultPacket, xprPacket))) index = k;
     }
 
-    if (checkPacket) {
-      result = eval.coeff(index);
-      Index k_end = index + PacketSize;
-      for (Index k = index; k < k_end; k++) {
-        Scalar xprCoeff = eval.coeff(k);
-        if (func.compareCoeff(result, xprCoeff)) {
-          index = k;
-          result = xprCoeff;
-        }
-      }
-    }
+    result = eval.coeff(index);
+    Index k_end = index + PacketSize;
+    for (Index k = index + 1; k < k_end; k++) update(eval, func, result, index, k);
   }
 };
 
