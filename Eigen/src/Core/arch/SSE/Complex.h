@@ -226,12 +226,20 @@ EIGEN_STRONG_INLINE Packet2cf pcplxflip /* <Packet2cf> */ (const Packet2cf& x) {
 
 template <>
 EIGEN_STRONG_INLINE Packet2cf pdupreal<Packet2cf>(const Packet2cf& a) {
+#ifdef EIGEN_VECTORIZE_SSE3
+  return Packet2cf(_mm_moveldup_ps(a.v));
+#else
   return Packet2cf(vec4f_swizzle1(a.v, 0, 0, 2, 2));
+#endif
 }
 
 template <>
 EIGEN_STRONG_INLINE Packet2cf pdupimag<Packet2cf>(const Packet2cf& a) {
+#ifdef EIGEN_VECTORIZE_SSE3
+  return Packet2cf(_mm_movehdup_ps(a.v));
+#else
   return Packet2cf(vec4f_swizzle1(a.v, 1, 1, 3, 3));
+#endif
 }
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet2cf, Packet4f)
