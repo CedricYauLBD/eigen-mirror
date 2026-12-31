@@ -240,48 +240,46 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     result = better ? xprCoeff : result;
   }
 
-  static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& res, Index& idx) {
+  static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& index) {
     // Copies, because compilers keep results whose addresses escape in memory if this is not inlined.
-    Scalar result = res;
-    Index index = idx;
+    Scalar best = result;
+    Index bestIndex = index;
     Index size = eval.size();
     if (size <= PacketSize) {
-      for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, result, index, k);
-      res = result;
-      idx = index;
-      return;
-    }
-    Index packetEnd = numext::round_down(size, PacketSize);
+      for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, best, bestIndex, k);
+    } else {
+      Index packetEnd = numext::round_down(size, PacketSize);
 
-    /* initialization performed in calling function */
-    /* result = eval.coeff(0); */
-    /* index = 0; */
+      /* initialization performed in calling function */
+      /* best = eval.coeff(0); */
+      /* bestIndex = 0; */
 
-    // Start with the first packet, because a branch on whether it holds a better coefficient is hard to predict.
-    result = func.predux(eval.template packet<Alignment, Packet>(0));
-    Packet resultPacket = pset1<Packet>(result);
+      // Start with the first packet, because a branch on whether it holds a better coefficient is hard to predict.
+      best = func.predux(eval.template packet<Alignment, Packet>(0));
+      Packet resultPacket = pset1<Packet>(best);
 
-    for (Index k = PacketSize; k < packetEnd; k += PacketSize) {
-      Packet xprPacket = eval.template packet<Alignment, Packet>(k);
-      if (predux_any(func.comparePacket(resultPacket, xprPacket))) {
-        index = k;
-        result = func.predux(xprPacket);
-        resultPacket = pset1<Packet>(result);
+      for (Index k = PacketSize; k < packetEnd; k += PacketSize) {
+        Packet xprPacket = eval.template packet<Alignment, Packet>(k);
+        if (predux_any(func.comparePacket(resultPacket, xprPacket))) {
+          bestIndex = k;
+          best = func.predux(xprPacket);
+          resultPacket = pset1<Packet>(best);
+        }
       }
-    }
 
-    if (packetEnd < size) {
-      // The last packet overlaps the previous one, whose coefficients cannot be better than the result.
-      Index k = size - PacketSize;
-      Packet xprPacket = eval.template packet<Unaligned, Packet>(k);
-      if (predux_any(func.comparePacket(resultPacket, xprPacket))) index = k;
-    }
+      if (packetEnd < size) {
+        // The last packet overlaps the previous one, whose coefficients cannot be better than the best.
+        Index k = size - PacketSize;
+        Packet xprPacket = eval.template packet<Unaligned, Packet>(k);
+        if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = k;
+      }
 
-    result = eval.coeff(index);
-    Index k_end = index + PacketSize;
-    for (Index k = index + 1; k < k_end; k++) update(eval, func, result, index, k);
-    res = result;
-    idx = index;
+      best = eval.coeff(bestIndex);
+      Index k_end = bestIndex + PacketSize;
+      for (Index k = bestIndex + 1; k < k_end; k++) update(eval, func, best, bestIndex, k);
+    }
+    result = best;
+    index = bestIndex;
   }
 };
 
