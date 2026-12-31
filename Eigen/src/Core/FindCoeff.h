@@ -535,7 +535,8 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
   using Screen = complex_score_screen<Scoring, Packet>;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
 
-  static EIGEN_DEVICE_FUNC void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer, Index& inner) {
+  static EIGEN_DEVICE_FUNC inline void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer,
+                                           Index& inner) {
     if (xpr.size() < complex_score_screen_min_size<remove_all_t<Xpr>>::value) {
       find_coeff_evaluator<Derived> scalarEval(xpr);
       find_coeff_loop<find_coeff_evaluator<Derived>, Func, /*Linear*/ false, /*Vectorize*/ false>::run(
