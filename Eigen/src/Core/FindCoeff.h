@@ -164,6 +164,7 @@ struct find_coeff_long_inner_loop<Evaluator, Func, true> {
     Index innerSize = eval.innerSize();
     Index packetEnd = numext::round_down(innerSize, PacketSize);
     Index groupEnd = numext::round_down(innerSize, 4 * PacketSize);
+    eigen_internal_assert(innerSize >= 4 * PacketSize);
     Scalar best = result;
     Index bestOuter = 0;
 
@@ -178,11 +179,15 @@ struct find_coeff_long_inner_loop<Evaluator, Func, true> {
         c = func.mergePacket(c, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize));
         d = func.mergePacket(d, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize));
       }
-      for (Index i = groupEnd; i < packetEnd; i += PacketSize)
+      if (groupEnd < innerSize) {
+        // The last four packets overlap the previous ones, which does not change a maximum or minimum.
+        Index i = innerSize - 4 * PacketSize;
         a = func.mergePacket(a, eval.template packetByOuterInner<Unaligned, Packet>(j, i));
+        b = func.mergePacket(b, eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize));
+        c = func.mergePacket(c, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize));
+        d = func.mergePacket(d, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize));
+      }
       a = func.mergePacket(func.mergePacket(a, b), func.mergePacket(c, d));
-      for (Index i = packetEnd; i < innerSize; i++)
-        a = func.mergePacket(a, pset1<Packet>(eval.coeffByOuterInner(j, i)));
       if (predux_any(func.comparePacket(pset1<Packet>(best), a))) {
         best = func.predux(a);
         bestOuter = j;
