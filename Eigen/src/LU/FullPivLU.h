@@ -579,17 +579,18 @@ template <typename MatrixType, typename PermutationIndex>
 pivot_indices_result<MatrixType> pivot_indices(const FullPivLU<MatrixType, PermutationIndex>& dec, Index rank) {
   pivot_indices_result<MatrixType> result;
   result.counted.resize(rank);
-  const rank_pivot_test<typename MatrixType::RealScalar> is_nonzero(numext::abs(dec.maxPivot()), dec.threshold());
+  const rank_pivot_test<typename MatrixType::RealScalar> is_non_negligible(numext::abs(dec.maxPivot()),
+                                                                           dec.threshold());
   Index num_counted = 0;
   for (Index i = 0; i < dec.nonzeroPivots(); ++i)
-    if (is_nonzero(numext::abs(dec.matrixLU().coeff(i, i)))) result.counted.coeffRef(num_counted++) = i;
+    if (is_non_negligible(numext::abs(dec.matrixLU().coeff(i, i)))) result.counted.coeffRef(num_counted++) = i;
   eigen_internal_assert(num_counted == rank);
   // Of the pivots 0, ..., last counted, all but the rank() counted ones are negligible. Sizing the list after the
   // count leaves it empty, with no allocation, in the usual case that the counted pivots are the leading ones.
   const Index end = rank == 0 ? 0 : result.counted.coeff(rank - 1) + 1;
   result.negligible.resize(end - rank);
   for (Index i = 0, num_negligible = 0; num_negligible < end - rank; ++i)
-    if (!is_nonzero(numext::abs(dec.matrixLU().coeff(i, i)))) result.negligible.coeffRef(num_negligible++) = i;
+    if (!is_non_negligible(numext::abs(dec.matrixLU().coeff(i, i)))) result.negligible.coeffRef(num_negligible++) = i;
   return result;
 }
 
@@ -725,14 +726,17 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, 
    * So we proceed as follows:
    * Step 1: compute c = P * rhs.
    * Step 2: replace c by the solution x to Lx = c. Exists because L is invertible.
-   * Step 3: replace c by the solution x to Ux = c. May or may not exist.
+   * Step 3: replace c by the solution x to U_r x = c, with U_r = the rows of U that rank() counts. May or may not
+   *         exist. x is zero at negligible pivots.
    * Step 4: result = Q * c;
    */
 
-  const Index rows = this->rows(), cols = this->cols(), nonzero_pivots = this->rank();
+  const Index rows = this->rows(), cols = this->cols();
   const Index smalldim = (std::min)(rows, cols);
+  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
+  const Index end = internal::counted_pivots_end(*this, nonzeroPivots(), is_non_negligible);
 
-  if (nonzero_pivots == 0) {
+  if (end == 0) {
     dst.setZero();
     return;
   }
@@ -747,13 +751,11 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, 
   if (rows > cols) c.bottomRows(rows - cols).noalias() -= m_lu.bottomRows(rows - cols) * c.topRows(cols);
 
   // Step 3
-  m_lu.topLeftCorner(nonzero_pivots, nonzero_pivots)
-      .template triangularView<Upper>()
-      .solveInPlace(c.topRows(nonzero_pivots));
+  internal::counted_upper_solve(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
 
   // Step 4
-  for (Index i = 0; i < nonzero_pivots; ++i) dst.row(permutationQ().indices().coeff(i)) = c.row(i);
-  for (Index i = nonzero_pivots; i < m_lu.cols(); ++i) dst.row(permutationQ().indices().coeff(i)).setZero();
+  for (Index i = 0; i < end; ++i) dst.row(permutationQ().indices().coeff(i)) = c.row(i);
+  for (Index i = end; i < m_lu.cols(); ++i) dst.row(permutationQ().indices().coeff(i)).setZero();
 }
 
 template <typename MatrixType_, typename PermutationIndex_>
@@ -764,16 +766,19 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
    * as   A^T = Q U^T L^T P,
    * So we proceed as follows:
    * Step 1: compute c = Q^T rhs.
-   * Step 2: replace c by the solution x to U^T x = c. May or may not exist.
+   * Step 2: replace c by the solution x to U_r^T x = c, with U_r = the rows of U that rank() counts. May or may not
+   *         exist. x is zero at negligible pivots before the last counted one.
    * Step 3: replace c by the solution x to L^T x = c.
    * Step 4: result = P^T c.
    * If Conjugate is true, replace "^T" by "^*" above.
    */
 
-  const Index rows = this->rows(), cols = this->cols(), nonzero_pivots = this->rank();
+  const Index rows = this->rows(), cols = this->cols();
   const Index smalldim = (std::min)(rows, cols);
+  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
+  const Index end = internal::counted_pivots_end(*this, nonzeroPivots(), is_non_negligible);
 
-  if (nonzero_pivots == 0) {
+  if (end == 0) {
     dst.setZero();
     return;
   }
@@ -784,11 +789,7 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
   c = permutationQ().inverse() * rhs;
 
   // Step 2
-  m_lu.topLeftCorner(nonzero_pivots, nonzero_pivots)
-      .template triangularView<Upper>()
-      .transpose()
-      .template conjugateIf<Conjugate>()
-      .solveInPlace(c.topRows(nonzero_pivots));
+  internal::counted_upper_solve_transposed<Conjugate>(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
 
   // Step 3
   m_lu.topLeftCorner(smalldim, smalldim)
