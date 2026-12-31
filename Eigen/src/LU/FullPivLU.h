@@ -767,7 +767,7 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
    * So we proceed as follows:
    * Step 1: compute c = Q^T rhs.
    * Step 2: replace c by the solution x to U_r^T x = c, with U_r = the rows of U that rank() counts. May or may not
-   *         exist. x is zero at negligible pivots before the last counted one.
+   *         exist. x is zero at negligible pivots.
    * Step 3: replace c by the solution x to L^T x = c.
    * Step 4: result = P^T c.
    * If Conjugate is true, replace "^T" by "^*" above.
@@ -790,6 +790,7 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
 
   // Step 2
   internal::counted_upper_solve_transposed<Conjugate>(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
+  c.middleRows(end, smalldim - end).setZero();
 
   // Step 3
   m_lu.topLeftCorner(smalldim, smalldim)

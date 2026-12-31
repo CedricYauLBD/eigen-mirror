@@ -745,8 +745,8 @@ void lu_kernel_low_rank_plus_noise() {
   using RealScalar = typename NumTraits<Scalar>::Real;
   int rejected_before_counted = 0;
   for (int attempt = 0; attempt < 5000 && rejected_before_counted < 8; ++attempt) {
-    const MatrixType a = random_low_rank_plus_noise<MatrixType>();
-    const Index n = a.rows();
+    const Index n = internal::random<Index>(4, 12);
+    const MatrixType a = random_low_rank_plus_noise<MatrixType>(n, n);
 
     const FullPivLU<MatrixType> lu(a);
     const RealScalar cut = lu.threshold() * lu.maxPivot();
@@ -823,56 +823,81 @@ void lu_full_piv_complex_pivot_order() {
   VERIFY_IS_APPROX(a.transpose() * lu.transpose().solve(b), b);
 }
 
-// a from random_low_rank_plus_noise(), with S = the pivots rank() counts and end = 1 + the last of them. With
-// y = Q^-1 x, A x = b must solve U_S y_S = (L^-1 P b)_S with y zero outside S. With w = L^* P x, A^* x = b must solve
-// U_S^* w_S = (Q^-1 b)_S with w zero at the other pivots below end. The bounds allow for the rounding of the c and w
-// recomputed here: gamma_n |L| |c| and gamma_n |L^*| |P x|.
+// Checks the solves of lu for A x = b and A^* x = b_adjoint, with S = the pivots that counted marks. PAQ = LU with
+// L rows x rows. With y = Q^-1 x, A x = b must solve U_S y_S = (L^-1 P b)_S with y zero outside S. With w = L^* P x,
+// A^* x = b_adjoint must solve U_S^* w_S = (Q^-1 b_adjoint)_S with w zero outside S. The bounds allow for the rounding
+// of the c and w recomputed here: gamma |L| |c| and gamma |L^*| |P x|.
+template <typename MatrixType, typename Rhs>
+void check_lu_counted_solves(const FullPivLU<MatrixType>& lu, const Array<bool, Dynamic, 1>& counted, const Rhs& b,
+                             const Rhs& b_adjoint) {
+  using Scalar = typename MatrixType::Scalar;
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Vector = Matrix<Scalar, Dynamic, 1>;
+  using RealVector = Matrix<RealScalar, Dynamic, 1>;
+  const Index rows = lu.rows(), cols = lu.cols(), smalldim = counted.size();
+  const auto is_counted = [&](Index i) { return i < smalldim && counted(i); };
+  const RealScalar gamma = RealScalar(4 * (std::max)(rows, cols)) * NumTraits<RealScalar>::epsilon();
+  const MatrixType u = lu.matrixLU().template triangularView<Upper>();
+  MatrixType l = MatrixType::Identity(rows, rows);
+  l.leftCols(smalldim).template triangularView<StrictlyLower>() = lu.matrixLU().leftCols(smalldim);
+
+  const Rhs solution = lu.solve(b);
+  VERIFY(solution.allFinite());
+  for (Index k = 0; k < b.cols(); ++k) {
+    const Vector y = lu.permutationQ().inverse() * solution.col(k);
+    const Vector c = l.template triangularView<UnitLower>().solve(lu.permutationP() * b.col(k));
+    for (Index i = 0; i < cols; ++i)
+      if (!is_counted(i)) VERIFY_IS_EQUAL(y(i), Scalar(0));
+    VERIFY(counted_upper_rows_solved(u, counted, y, c, RealVector(l.cwiseAbs() * c.cwiseAbs()), gamma));
+  }
+
+  // transpose() solves with the conjugate: A^T conj(x) = conj(b) is A^* x = b.
+  const Rhs adjoint_solution = lu.adjoint().solve(b_adjoint);
+  const Rhs transpose_solution = Rhs(lu.transpose().solve(b_adjoint.conjugate())).conjugate();
+  for (const Rhs& x : {adjoint_solution, transpose_solution}) {
+    VERIFY(x.allFinite());
+    for (Index k = 0; k < x.cols(); ++k) {
+      const Vector px = lu.permutationP() * x.col(k);
+      const Vector w = l.adjoint() * px;
+      const RealVector w_err = l.adjoint().cwiseAbs() * px.cwiseAbs();
+      for (Index i = 0; i < rows; ++i)
+        if (!is_counted(i)) VERIFY(numext::abs(w(i)) <= gamma * w_err(i));
+      VERIFY(counted_upper_adjoint_rows_solved(u, counted, w, Vector(lu.permutationQ().inverse() * b_adjoint.col(k)),
+                                               RealVector(u.adjoint().cwiseAbs() * w_err), gamma));
+    }
+  }
+}
+
+// The solves for a from random_low_rank_plus_noise(), square, tall and wide, each until 8 have a negligible pivot
+// before a counted one. A vector right-hand side updates after each run of pivots with a matrix-vector product, a
+// 3-column one with a matrix-matrix product.
 template <typename MatrixType>
 void lu_solve_low_rank_plus_noise() {
   using Scalar = typename MatrixType::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Vector = Matrix<Scalar, Dynamic, 1>;
-  using RealVector = Matrix<RealScalar, Dynamic, 1>;
-  int rejected_before_counted = 0;
-  for (int attempt = 0; attempt < 5000 && rejected_before_counted < 8; ++attempt) {
-    const MatrixType a = random_low_rank_plus_noise<MatrixType>();
-    const Index n = a.rows();
+  for (int shape = 0; shape < 3; ++shape) {
+    int interleaved = 0;
+    for (int attempt = 0; attempt < 5000 && interleaved < 8; ++attempt) {
+      const Index n = internal::random<Index>(4, 12);
+      const Index rows = shape == 1 ? n + 3 : n, cols = shape == 2 ? n + 3 : n;
+      const FullPivLU<MatrixType> lu(random_low_rank_plus_noise<MatrixType>(rows, cols));
+      const RealScalar cut = lu.threshold() * lu.maxPivot();
+      Array<bool, Dynamic, 1> counted((std::min)(rows, cols));
+      Index end = 0;
+      for (Index i = 0; i < counted.size(); ++i) {
+        counted(i) = numext::abs(lu.matrixLU()(i, i)) > cut;
+        if (counted(i)) end = i + 1;
+      }
+      VERIFY_IS_EQUAL(Index(counted.count()), lu.rank());
+      if (end > lu.rank()) ++interleaved;
 
-    const FullPivLU<MatrixType> lu(a);
-    const RealScalar cut = lu.threshold() * lu.maxPivot();
-    Array<bool, Dynamic, 1> counted(n);
-    Index end = 0;
-    for (Index i = 0; i < n; ++i) {
-      counted(i) = numext::abs(lu.matrixLU()(i, i)) > cut;
-      if (counted(i)) end = i + 1;
+      check_lu_counted_solves(lu, counted, Vector(Vector::Random(rows)), Vector(Vector::Random(cols)));
+      check_lu_counted_solves(lu, counted, MatrixType(MatrixType::Random(rows, 3)),
+                              MatrixType(MatrixType::Random(cols, 3)));
     }
-    if (end > lu.rank()) ++rejected_before_counted;
-
-    const RealScalar gamma = RealScalar(4 * n) * NumTraits<RealScalar>::epsilon();
-    const MatrixType u = lu.matrixLU().template triangularView<Upper>();
-    const MatrixType l = lu.matrixLU().template triangularView<UnitLower>();
-    const Vector b = Vector::Random(n);
-
-    const Vector y = lu.permutationQ().inverse() * lu.solve(b);
-    const Vector c = l.template triangularView<UnitLower>().solve(lu.permutationP() * b);
-    for (Index i = 0; i < n; ++i)
-      if (!counted(i)) VERIFY_IS_EQUAL(y(i), Scalar(0));
-    VERIFY(counted_upper_rows_solved(u, counted, y, c, RealVector(l.cwiseAbs() * c.cwiseAbs()), gamma));
-
-    // transpose() solves with the conjugate: A^T conj(x) = conj(b) is A^* x = b.
-    const Vector adjoint_solution = lu.adjoint().solve(b);
-    const Vector transpose_solution = Vector(lu.transpose().solve(b.conjugate())).conjugate();
-    for (const Vector& x : {adjoint_solution, transpose_solution}) {
-      const Vector px = lu.permutationP() * x;
-      const Vector w = l.adjoint() * px;
-      const RealVector w_err = l.adjoint().cwiseAbs() * px.cwiseAbs();
-      for (Index i = 0; i < end; ++i)
-        if (!counted(i)) VERIFY(numext::abs(w(i)) <= gamma * w_err(i));
-      VERIFY(counted_upper_adjoint_rows_solved(u, counted, w, Vector(lu.permutationQ().inverse() * b),
-                                               RealVector(u.adjoint().cwiseAbs() * w_err), gamma));
-    }
+    VERIFY(interleaved >= 8);
   }
-  VERIFY(rejected_before_counted >= 8);
 }
 
 EIGEN_DECLARE_TEST(lu) {
@@ -939,10 +964,14 @@ EIGEN_DECLARE_TEST(lu) {
     CALL_SUBTEST_4(lu_kernel_low_rank_plus_noise<MatrixXd>());
     CALL_SUBTEST_5(lu_kernel_low_rank_plus_noise<MatrixXcf>());
     CALL_SUBTEST_6(lu_kernel_low_rank_plus_noise<MatrixXcd>());
-    CALL_SUBTEST_3(lu_solve_low_rank_plus_noise<MatrixXf>());
-    CALL_SUBTEST_4(lu_solve_low_rank_plus_noise<MatrixXd>());
-    CALL_SUBTEST_5(lu_solve_low_rank_plus_noise<MatrixXcf>());
-    CALL_SUBTEST_6(lu_solve_low_rank_plus_noise<MatrixXcd>());
+    CALL_SUBTEST_21(lu_solve_low_rank_plus_noise<MatrixXf>());
+    CALL_SUBTEST_21((lu_solve_low_rank_plus_noise<Matrix<float, Dynamic, Dynamic, RowMajor>>()));
+    CALL_SUBTEST_22(lu_solve_low_rank_plus_noise<MatrixXd>());
+    CALL_SUBTEST_22((lu_solve_low_rank_plus_noise<Matrix<double, Dynamic, Dynamic, RowMajor>>()));
+    CALL_SUBTEST_23(lu_solve_low_rank_plus_noise<MatrixXcf>());
+    CALL_SUBTEST_23((lu_solve_low_rank_plus_noise<Matrix<std::complex<float>, Dynamic, Dynamic, RowMajor>>()));
+    CALL_SUBTEST_24(lu_solve_low_rank_plus_noise<MatrixXcd>());
+    CALL_SUBTEST_24((lu_solve_low_rank_plus_noise<Matrix<std::complex<double>, Dynamic, Dynamic, RowMajor>>()));
   }
 
   CALL_SUBTEST_10((lu_strided_pivots<float, ColMajor>()));
