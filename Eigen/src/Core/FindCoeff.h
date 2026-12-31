@@ -231,23 +231,12 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
   static constexpr int Alignment = Evaluator::Alignment;
 
-  // Selects, because a branch is hard to predict while better coefficients are frequent.
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void update(const Evaluator& eval, Func& func, Scalar& result,
-                                                           Index& index, Index k) {
-    Scalar xprCoeff = eval.coeff(k);
-    bool better = func.compareCoeff(result, xprCoeff);
-    index = better ? k : index;
-    result = better ? xprCoeff : result;
-  }
-
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& index) {
     // Copies, because compilers keep results whose addresses escape in memory if this is not inlined.
     Scalar best = result;
     Index bestIndex = index;
     Index size = eval.size();
-    if (size <= PacketSize) {
-      for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, best, bestIndex, k);
-    } else {
+    if (size > PacketSize) {
       Index lastPacket = size - PacketSize;
 
       /* initialization performed in calling function */
@@ -272,8 +261,16 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = lastPacket;
 
       best = eval.coeff(bestIndex);
-      Index k_end = bestIndex + PacketSize;
-      for (Index k = bestIndex + 1; k < k_end; k++) update(eval, func, best, bestIndex, k);
+    }
+
+    // At most one packet of coefficients remains. Selects, because a branch is hard to predict while better
+    // coefficients are frequent.
+    Index begin = bestIndex;
+    for (Index i = 1; i < PacketSize && begin + i < size; i++) {
+      Scalar xprCoeff = eval.coeff(begin + i);
+      bool better = func.compareCoeff(best, xprCoeff);
+      bestIndex = better ? begin + i : bestIndex;
+      best = better ? xprCoeff : best;
     }
     result = best;
     index = bestIndex;
