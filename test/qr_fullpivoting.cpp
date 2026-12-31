@@ -207,20 +207,7 @@ void qr_tall_narrow_index() {
   VERIFY_IS_APPROX(m.adjoint() * x, c);
 }
 
-// The pivot search scores a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
-template <typename Scalar>
-void qr_complex_score() {
-  Matrix<Scalar, 3, 3> a;
-  a << Scalar(1.2f), Scalar(0), Scalar(0), Scalar(0), Scalar(0.1f), Scalar(0), Scalar(0), Scalar(0), Scalar(0.8f, 0.8f);
-  FullPivHouseholderQR<Matrix<Scalar, 3, 3>> qr(a);
-  VERIFY_IS_EQUAL(qr.rowsTranspositions()(0), 2);
-  VERIFY_IS_EQUAL(qr.colsPermutation().indices()(0), 2);
-}
-
 EIGEN_DECLARE_TEST(qr_fullpivoting) {
-  CALL_SUBTEST_4(qr_complex_score<std::complex<float>>());
-  CALL_SUBTEST_3(qr_complex_score<std::complex<double>>());
-
   for (int i = 0; i < 1; i++) {
     CALL_SUBTEST_5(qr<Matrix3f>());
     CALL_SUBTEST_6(qr<Matrix3d>());

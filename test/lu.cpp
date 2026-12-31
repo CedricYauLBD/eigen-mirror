@@ -493,8 +493,7 @@ void lu_strided_pivots() {
 }
 
 // Checks a partial pivoting LU of the N x N matrix a and returns the bound on |P A - L U|, Frobenius norm:
-//   |P A - L U| <= gamma_N |L| |U|, gamma_N ~ N eps / 2,   |l_ij| <= 1 (complex: sqrt(2)) up to rounding,   det(A) =
-//   sign(P) prod(u_ii).
+//   |P A - L U| <= gamma_N |L| |U|, gamma_N ~ N eps / 2,   |l_ij| <= 1 up to rounding,   det(A) = sign(P) prod(u_ii).
 // The factor 4 N eps also covers the rounding of the residual, and of solve() in the caller. The determinant and the
 // product of the pivots each take N rounded multiplications, whatever the condition number of a.
 template <typename Lu, typename MatrixType>
@@ -507,7 +506,7 @@ typename MatrixType::RealScalar check_partial_piv_factors(const Lu& lu, const Ma
   const MatrixType upper = lu.matrixLU().template triangularView<Upper>();
   const RealScalar bound = tolerance * (lower.cwiseAbs() * upper.cwiseAbs()).norm();
   VERIFY((numext::isfinite)(bound));
-  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|.
+  // Complex pivots maximize |Re x| + |Im x| <= sqrt(2) |x|, so |l_ij| <= sqrt(2).
   const RealScalar largest = NumTraits<Scalar>::IsComplex ? numext::sqrt(RealScalar(2)) : RealScalar(1);
   VERIFY(lower.cwiseAbs().maxCoeff() <= largest + RealScalar(4) * eps);
   VERIFY((lu.permutationP() * a - lower * upper).norm() <= bound);
@@ -767,9 +766,9 @@ void lu_kernel_low_rank_plus_noise() {
   VERIFY(rejected_before_counted >= 8);
 }
 
-// All pivot searches score a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
+// PartialPivLU scores a complex x by |Re x| + |Im x|, which ranks 0.8 + 0.8i above 1.2.
 template <typename Scalar>
-void lu_complex_score() {
+void lu_partial_piv_complex_score() {
   Matrix<Scalar, 3, 3> a;
   a << Scalar(1.2f), Scalar(0), Scalar(0), Scalar(0), Scalar(0.1f), Scalar(0), Scalar(0.8f, 0.8f), Scalar(0),
       Scalar(0.1f);
@@ -778,15 +777,11 @@ void lu_complex_score() {
   VERIFY_IS_EQUAL(a.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(col_major.partialPivLu().permutationP().indices()[2], 0);
   VERIFY_IS_EQUAL(row_major.partialPivLu().permutationP().indices()[2], 0);
-  FullPivLU<Matrix<Scalar, 3, 3>> full(a);
-  VERIFY_IS_EQUAL(full.permutationP().indices()[2], 0);
-  // Thresholds still compare absolute values.
-  VERIFY_IS_APPROX(full.maxPivot(), numext::abs(a(2, 0)));
 }
 
 EIGEN_DECLARE_TEST(lu) {
-  CALL_SUBTEST_5(lu_complex_score<std::complex<float>>());
-  CALL_SUBTEST_6(lu_complex_score<std::complex<double>>());
+  CALL_SUBTEST_5(lu_partial_piv_complex_score<std::complex<float>>());
+  CALL_SUBTEST_6(lu_partial_piv_complex_score<std::complex<double>>());
 
   CALL_SUBTEST_16((lu_subspace_expressions<float, ColMajor>()));
   CALL_SUBTEST_16((lu_subspace_expressions<double, RowMajor>()));
