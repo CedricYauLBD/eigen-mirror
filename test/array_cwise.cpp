@@ -1493,14 +1493,14 @@ void array_complex(const ArrayType& m) {
   VERIFY_IS_APPROX(m1.logistic(), logistic(m1));
   VERIFY_IS_APPROX(m1.arg(), arg(m1));
   {
-    // Against std::complex per coefficient, also through a transpose, whose evaluation gathers with a stride.
+    // Against std::complex per coefficient: first with packets, then without them, because a transpose and its
+    // destination differ in storage order.
 #define EIGEN_CHECK_COMPLEX_TRIG(NAME)                                                             \
   {                                                                                                \
     const ArrayType expected = m1.unaryExpr([](const Scalar& z) { return Scalar(std::NAME(z)); }); \
     VERIFY_IS_APPROX(m1.NAME(), expected);                                                         \
-    ArrayType actual(rows, cols);                                                                  \
-    actual.transpose() = m1.transpose().NAME();                                                    \
-    VERIFY_IS_APPROX(actual, expected);                                                            \
+    const Array<Scalar, Dynamic, Dynamic> transposed = m1.transpose().NAME();                      \
+    VERIFY_IS_APPROX(transposed, expected.transpose());                                            \
   }
     EIGEN_CHECK_COMPLEX_TRIG(sin);
     EIGEN_CHECK_COMPLEX_TRIG(cos);

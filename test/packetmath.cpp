@@ -3900,7 +3900,29 @@ struct trig_complex_test_impl {
     }
   }
 
+  // tanh and tan of a large hyperbolic argument are about +-1 and +-i, and raise no FE_OVERFLOW, FE_INVALID or
+  // FE_DIVBYZERO.
+  template <typename PacketOp>
+  static void check_saturation(const char* name, bool trig, const PacketOp& packet_op) {
+    Scalar in[static_cast<std::size_t>(PacketSize)], out[static_cast<std::size_t>(PacketSize)];
+    for (const RealScalar large : {RealScalar(100), RealScalar(1e20f), NumTraits<RealScalar>::highest()}) {
+      for (const RealScalar x : {large, -large}) {
+        for (int i = 0; i < PacketSize; ++i) in[i] = trig ? Scalar(RealScalar(1), x) : Scalar(x, RealScalar(1));
+        const int raised = raised_exceptions<PacketSize, PacketSize>(in, out, [&](const Scalar* from, Scalar* to) {
+          internal::pstoreu(to, packet_op(internal::ploadu<Packet>(from)));
+        });
+        if (raised != 0) std::cout << name << "(" << in[0] << ") raised " << raised << std::endl;
+        VERIFY_IS_EQUAL(raised, 0);
+        for (int i = 0; i < PacketSize; ++i) {
+          VERIFY_IS_EQUAL(trig ? numext::imag(out[i]) : numext::real(out[i]), RealScalar(x > 0 ? 1 : -1));
+        }
+      }
+    }
+  }
+
   static void run() {
+    check_saturation("tan", true, [](const Packet& a) { return internal::ptan(a); });
+    check_saturation("tanh", false, [](const Packet& a) { return internal::ptanh(a); });
 #define EIGEN_TEST_COMPLEX_TRIG(NAME, TRIG, TOL)                                          \
   check(                                                                                  \
       #NAME, TRIG, RealScalar(TOL), [](const Packet& a) { return internal::p##NAME(a); }, \

@@ -717,7 +717,7 @@ void check_complex_trig() {
         if (!has_finite_bytes(reinterpret_cast<const Scalar*>(&from_libm) + k) || !has_finite_bits(expected[k]) ||
             !(numext::abs(expected[k]) <= static_cast<double>(NumTraits<Scalar>::highest())))
           continue;
-        VERIFY(has_finite_bits(got[k]));
+        VERIFY(has_finite_bytes(&got[k]));
         VERIFY(numext::abs(static_cast<double>(got[k]) - expected[k]) <=
                tolerance * numext::abs(expected[k]) + underflow);
       }

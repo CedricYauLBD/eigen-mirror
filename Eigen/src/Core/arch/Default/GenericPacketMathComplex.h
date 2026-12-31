@@ -370,10 +370,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phyperbolic_complex(c
   EIGEN_IF_CONSTEXPR (kIsTrig) w = pcplxflip(w);
 
   const RealPacket even_mask = peven_mask(w.v);
-  RealPacket x = pand(w.v, even_mask);
-  x = por(x, pcplxflip(Packet(x)).v);  // x, x
-  RealPacket y = pandnot(w.v, even_mask);
-  y = por(y, pcplxflip(Packet(y)).v);  // y, y
+  const RealPacket x = pdupreal(w).v;
+  const RealPacket y = pdupimag(w).v;
   const RealPacket abs_x = pabs(x);
 
   const RealPacket highest = pset1<RealPacket>(NumTraits<RealScalar>::highest());
@@ -392,16 +390,16 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phyperbolic_complex(c
   const RealPacket cosh_x = padd(e, inv_4e);
   const RealPacket sign_x = pand(x, psignmask<RealPacket>());
   const RealPacket below_one = pcmp_lt(abs_x, pset1<RealPacket>(RealScalar(1)));
-  const RealPacket sinh_x = pselect(below_one, psinh_small_impl<RealPacket>::run(x), por(psub(e, inv_4e), sign_x));
+  // The polynomial runs in every element. For tanh, the clamped argument keeps it from raising FE_OVERFLOW.
+  const RealPacket sinh_x =
+      pselect(below_one, psinh_small_impl<RealPacket>::run(por(ax, sign_x)), por(psub(e, inv_4e), sign_x));
 
   const RealPacket sincos_y = psincos_selector<RealPacket>(y);  // sin y, cos y
 
   Packet result;
   EIGEN_IF_CONSTEXPR (kIsTanh) {
-    RealPacket sin_y = pand(sincos_y, even_mask);
-    sin_y = por(sin_y, pcplxflip(Packet(sin_y)).v);
-    RealPacket cos_y = pandnot(sincos_y, even_mask);
-    cos_y = por(cos_y, pcplxflip(Packet(cos_y)).v);
+    const RealPacket sin_y = pdupreal(Packet(sincos_y)).v;
+    const RealPacket cos_y = pdupimag(Packet(sincos_y)).v;
     const RealPacket t = pdiv(sinh_x, cosh_x);
     const RealPacket u = pdiv(cos_y, cosh_x);
     const RealPacket v = pdiv(sin_y, cosh_x);
