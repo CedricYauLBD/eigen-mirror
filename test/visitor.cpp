@@ -937,6 +937,10 @@ void complexPivotSearchSpecialValues() {
     m(5, 3) = Scalar(scale * smallest, smallest * RealScalar(0.875));
     checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m);
     checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m);
+    // |x| > smallest, but both components are subnormal.
+    m(0, 0) = Scalar(smallest, 0);
+    m(5, 3) = Scalar(smallest * RealScalar(0.875), smallest * RealScalar(0.875));
+    checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m);
   }
 #if !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__
   // |x| = inf
