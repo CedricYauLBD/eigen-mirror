@@ -45,12 +45,12 @@ EIGEN_STRONG_INLINE bool has_safe_reciprocal(const Scalar& a) {
 }
 
 template <typename RhsScalar, typename LhsScalar>
-EIGEN_STRONG_INLINE void divide_by_diagonal(RhsScalar& x, const LhsScalar& d) {
+EIGEN_STRONG_INLINE constexpr void divide_by_diagonal(RhsScalar& x, const LhsScalar& d) {
   x /= d;
 }
 
 template <typename T, std::enable_if_t<has_iec559_binary_encoding<T>::value, int> = 0>
-EIGEN_STRONG_INLINE void divide_by_diagonal(std::complex<T>& x, const std::complex<T>& d) {
+EIGEN_STRONG_INLINE constexpr void divide_by_diagonal(std::complex<T>& x, const std::complex<T>& d) {
   x = diagonal_quotient(x, d);
 }
 

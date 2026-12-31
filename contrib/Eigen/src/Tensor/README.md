@@ -2989,4 +2989,4 @@ tensors computed through contraction, must still be evaluated into a rank-0
 
 *   The number of tensor dimensions is currently limited to 250.
 *   On GPUs only floating point values are properly tested and optimized for.
-*   C++14 or later is required to use the Tensor module.
+*   C++17 or later is required to use the Tensor module.

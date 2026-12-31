@@ -570,7 +570,7 @@ template <typename RealScalar>
 struct sparse_product_keep_above {
   RealScalar tolerance;
   template <typename Scalar>
-  bool operator()(const Scalar& value) const {
+  constexpr bool operator()(const Scalar& value) const {
     return !(numext::abs(value) <= tolerance);
   }
 };

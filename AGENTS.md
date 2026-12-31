@@ -56,7 +56,7 @@ each guide that the work needs.
    box: use it only through its documented interface and measure it as shipped. Never disassemble, dump, debug into, or
    alter it; see [`.agents/provenance.md`](.agents/provenance.md). Never invent an attribution for AI-generated code. A
    `Co-Authored-By` trailer for the model that actually produced the change is accurate attribution, and is permitted.
-3. **Respect the header-only and C++14 contracts.** Supported headers must compile as C++14, unless a backend behind a
+3. **Respect the header-only and C++17 contracts.** Supported headers must compile as C++17, unless a backend behind a
    preprocessor guard has a documented newer requirement. In user code, examples, and public-behavior tests, include
    umbrella headers such as `Eigen/Core` or `Eigen/SVD`, not files below `Eigen/src/` or `contrib/Eigen/src/`. Where
    nearby tests establish the pattern, a focused test of a private utility may include the utility's header directly.

@@ -606,14 +606,15 @@ struct unary_evaluator<CwiseUnaryOp<core_cast_op<SrcType, DstType>, ArgType>, In
     return plain_enum_min(srcBytes, plain_enum_min(loadMode, loadMode * int(sizeof(SrcType)) / int(sizeof(DstType))));
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool check_array_bounds(Index row, Index col, Index begin, Index count) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool check_array_bounds(Index row, Index col, Index begin,
+                                                                          Index count) const {
     return IsRowMajor ? (col + count + begin <= cols()) : (row + count + begin <= rows());
   }
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool check_array_bounds(Index index, Index begin, Index count) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr bool check_array_bounds(Index index, Index begin, Index count) const {
     return index + count + begin <= size();
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE SrcType srcCoeff(Index row, Index col, Index offset) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr SrcType srcCoeff(Index row, Index col, Index offset) const {
     Index actualRow = IsRowMajor ? row : row + offset;
     Index actualCol = IsRowMajor ? col + offset : col;
     return m_argImpl.coeff(actualRow, actualCol);
@@ -1268,7 +1269,8 @@ struct complex_component_evaluator<XprType, Component, true> : unary_evaluator<X
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit complex_component_evaluator(const XprType& xpr)
       : Base(xpr),
-        m_data(reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())),
+        // Only packet access reads m_data, and constant evaluation reads coefficients through Base.
+        m_data(is_constant_evaluated() ? nullptr : reinterpret_cast<const Scalar*>(xpr.nestedExpression().data())),
         m_outerStride(xpr.nestedExpression().outerStride()) {
     // The packet paths address m_data + 2 * index + Component, with 2 * index formed in Index. The doubled outer
     // stride is never formed itself, so it is bounded only when more than one outer slice uses it.
@@ -1814,7 +1816,7 @@ struct unary_evaluator<Replicate<ArgType, RowFactor, ColFactor>>
   }
 
  protected:
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE CoeffReturnType arg_coeff(Index outer, Index inner) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr CoeffReturnType arg_coeff(Index outer, Index inner) const {
     return m_argImpl.coeff(IsRowMajor ? outer : inner, IsRowMajor ? inner : outer);
   }
   template <typename PacketType>
@@ -1877,7 +1879,8 @@ struct evaluator_wrapper_base : evaluator_base<XprType> {
     Alignment = evaluator<ArgType>::Alignment
   };
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit evaluator_wrapper_base(const ArgType& arg) : m_argImpl(arg) {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr explicit evaluator_wrapper_base(const ArgType& arg)
+      : m_argImpl(arg) {}
 
   using Scalar = typename ArgType::Scalar;
   using CoeffReturnType = typename ArgType::CoeffReturnType;
@@ -2224,9 +2227,9 @@ class EvalToTemp : public dense_xpr_base<EvalToTemp<ArgType>>::type {
   using Base = typename dense_xpr_base<EvalToTemp>::type;
   EIGEN_GENERIC_PUBLIC_INTERFACE(EvalToTemp)
 
-  explicit EvalToTemp(const ArgType& arg) : m_arg(arg) {}
+  constexpr explicit EvalToTemp(const ArgType& arg) : m_arg(arg) {}
 
-  const ArgType& arg() const { return m_arg; }
+  constexpr const ArgType& arg() const { return m_arg; }
 
   constexpr Index rows() const noexcept { return m_arg.rows(); }
 

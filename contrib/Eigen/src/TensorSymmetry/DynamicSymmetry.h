@@ -14,27 +14,38 @@
 // IWYU pragma: private
 #include "./InternalHeaderCheck.h"
 
+// DynamicSGroup is not a template, so its members that use std::vector can be constexpr only where std::vector is
+// (P1004).
+#if defined(__cpp_lib_constexpr_vector) && __cpp_lib_constexpr_vector >= 201907L
+#define EIGEN_DYNAMIC_SGROUP_CONSTEXPR EIGEN_CONSTEXPR20
+#else
+#define EIGEN_DYNAMIC_SGROUP_CONSTEXPR
+#endif
+
 namespace Eigen {
 
 class DynamicSGroup {
  public:
-  inline explicit DynamicSGroup() : m_numIndices(1), m_elements(), m_generators(), m_globalFlags(0) {
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR explicit DynamicSGroup()
+      : m_numIndices(1), m_elements(), m_generators(), m_globalFlags(0) {
     m_elements.push_back(ge(Generator(0, 0, 0)));
   }
 
-  void add(int one, int two, int flags = 0);
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR void add(int one, int two, int flags = 0);
 
   template <typename Gen_>
-  inline void add(Gen_) {
+  constexpr void add(Gen_) {
     add(Gen_::One, Gen_::Two, Gen_::Flags);
   }
-  inline void addSymmetry(int one, int two) { add(one, two, 0); }
-  inline void addAntiSymmetry(int one, int two) { add(one, two, NegationFlag); }
-  inline void addHermiticity(int one, int two) { add(one, two, ConjugationFlag); }
-  inline void addAntiHermiticity(int one, int two) { add(one, two, NegationFlag | ConjugationFlag); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR void addSymmetry(int one, int two) { add(one, two, 0); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR void addAntiSymmetry(int one, int two) { add(one, two, NegationFlag); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR void addHermiticity(int one, int two) { add(one, two, ConjugationFlag); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR void addAntiHermiticity(int one, int two) {
+    add(one, two, NegationFlag | ConjugationFlag);
+  }
 
   template <typename Op, typename RV, typename Index, std::size_t N, typename... Args>
-  inline RV apply(const std::array<Index, N>& idx, RV initial, Args&&... args) const {
+  constexpr RV apply(const std::array<Index, N>& idx, RV initial, Args&&... args) const {
     eigen_assert(N >= m_numIndices &&
                  "Can only apply symmetry group to objects that have at least the required amount of indices.");
     for (std::size_t i = 0; i < size(); i++)
@@ -44,7 +55,7 @@ class DynamicSGroup {
   }
 
   template <typename Op, typename RV, typename Index, typename... Args>
-  inline RV apply(const std::vector<Index>& idx, RV initial, Args&&... args) const {
+  constexpr RV apply(const std::vector<Index>& idx, RV initial, Args&&... args) const {
     eigen_assert(idx.size() >= m_numIndices &&
                  "Can only apply symmetry group to objects that have at least the required amount of indices.");
     for (std::size_t i = 0; i < size(); i++)
@@ -52,20 +63,19 @@ class DynamicSGroup {
     return initial;
   }
 
-  inline int globalFlags() const { return m_globalFlags; }
-  inline std::size_t size() const { return m_elements.size(); }
+  constexpr int globalFlags() const { return m_globalFlags; }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR std::size_t size() const { return m_elements.size(); }
 
   template <typename Tensor_, typename... IndexTypes>
-  inline internal::tensor_symmetry_value_setter<Tensor_, DynamicSGroup> operator()(Tensor_& tensor,
-                                                                                   typename Tensor_::Index firstIndex,
-                                                                                   IndexTypes... otherIndices) const {
+  constexpr internal::tensor_symmetry_value_setter<Tensor_, DynamicSGroup> operator()(
+      Tensor_& tensor, typename Tensor_::Index firstIndex, IndexTypes... otherIndices) const {
     static_assert(sizeof...(otherIndices) + 1 == Tensor_::NumIndices,
                   "Number of indices used to access a tensor coefficient must be equal to the rank of the tensor.");
     return operator()(tensor, std::array<typename Tensor_::Index, Tensor_::NumIndices>{{firstIndex, otherIndices...}});
   }
 
   template <typename Tensor_>
-  inline internal::tensor_symmetry_value_setter<Tensor_, DynamicSGroup> operator()(
+  constexpr internal::tensor_symmetry_value_setter<Tensor_, DynamicSGroup> operator()(
       Tensor_& tensor, std::array<typename Tensor_::Index, Tensor_::NumIndices> const& indices) const {
     return internal::tensor_symmetry_value_setter<Tensor_, DynamicSGroup>(tensor, *this, indices);
   }
@@ -74,7 +84,7 @@ class DynamicSGroup {
   struct GroupElement {
     std::vector<int> representation;
     int flags;
-    bool isId() const {
+    EIGEN_DYNAMIC_SGROUP_CONSTEXPR bool isId() const {
       for (std::size_t i = 0; i < representation.size(); i++)
         if (i != (size_t)representation[i]) return false;
       return true;
@@ -93,14 +103,14 @@ class DynamicSGroup {
   int m_globalFlags;
 
   template <typename Index, std::size_t N, std::size_t... n>
-  inline std::array<Index, N> h_permute(std::size_t which, const std::array<Index, N>& idx,
-                                        std::index_sequence<n...>) const {
+  constexpr std::array<Index, N> h_permute(std::size_t which, const std::array<Index, N>& idx,
+                                           std::index_sequence<n...>) const {
     return std::array<Index, N>{
         {idx[n >= m_numIndices ? n : static_cast<std::size_t>(m_elements[which].representation[n])]...}};
   }
 
   template <typename Index>
-  inline std::vector<Index> h_permute(std::size_t which, const std::vector<Index>& idx) const {
+  constexpr std::vector<Index> h_permute(std::size_t which, const std::vector<Index>& idx) const {
     std::vector<Index> result;
     result.reserve(idx.size());
     for (auto k : m_elements[which].representation) result.push_back(idx[static_cast<std::size_t>(k)]);
@@ -108,7 +118,7 @@ class DynamicSGroup {
     return result;
   }
 
-  inline GroupElement ge(Generator const& g) const {
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR GroupElement ge(Generator const& g) const {
     GroupElement result;
     result.representation.reserve(m_numIndices);
     result.flags = g.flags;
@@ -123,40 +133,45 @@ class DynamicSGroup {
     return result;
   }
 
-  GroupElement mul(const GroupElement&, const GroupElement&) const;
-  inline GroupElement mul(Generator g1, const GroupElement& g2) const { return mul(ge(g1), g2); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR GroupElement mul(const GroupElement&, const GroupElement&) const;
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR GroupElement mul(Generator g1, const GroupElement& g2) const {
+    return mul(ge(g1), g2);
+  }
 
-  inline GroupElement mul(const GroupElement& g1, Generator g2) const { return mul(g1, ge(g2)); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR GroupElement mul(const GroupElement& g1, Generator g2) const {
+    return mul(g1, ge(g2));
+  }
 
-  inline GroupElement mul(Generator g1, Generator g2) const { return mul(ge(g1), ge(g2)); }
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR GroupElement mul(Generator g1, Generator g2) const { return mul(ge(g1), ge(g2)); }
 
-  inline int findElement(const GroupElement& e) const {
+  EIGEN_DYNAMIC_SGROUP_CONSTEXPR int findElement(const GroupElement& e) const {
     for (const auto& ee : m_elements) {
       if (ee.representation == e.representation) return ee.flags ^ e.flags;
     }
     return -1;
   }
 
-  void updateGlobalFlags(int flagDiffOfSameGenerator);
+  constexpr void updateGlobalFlags(int flagDiffOfSameGenerator);
 };
 
 // dynamic symmetry group that auto-adds the template parameters in the constructor
 template <typename... Gen>
 class DynamicSGroupFromTemplateArgs : public DynamicSGroup {
  public:
-  inline DynamicSGroupFromTemplateArgs() : DynamicSGroup() { add_all(internal::type_list<Gen...>()); }
+  constexpr DynamicSGroupFromTemplateArgs() : DynamicSGroup() { add_all(internal::type_list<Gen...>()); }
 
  private:
   template <typename Gen1, typename... GenNext>
-  inline void add_all(internal::type_list<Gen1, GenNext...>) {
+  constexpr void add_all(internal::type_list<Gen1, GenNext...>) {
     add(Gen1());
     add_all(internal::type_list<GenNext...>());
   }
 
-  inline void add_all(internal::type_list<>) {}
+  constexpr void add_all(internal::type_list<>) {}
 };
 
-inline DynamicSGroup::GroupElement DynamicSGroup::mul(const GroupElement& g1, const GroupElement& g2) const {
+inline EIGEN_DYNAMIC_SGROUP_CONSTEXPR DynamicSGroup::GroupElement DynamicSGroup::mul(const GroupElement& g1,
+                                                                                     const GroupElement& g2) const {
   eigen_internal_assert(g1.representation.size() == m_numIndices);
   eigen_internal_assert(g2.representation.size() == m_numIndices);
 
@@ -171,7 +186,7 @@ inline DynamicSGroup::GroupElement DynamicSGroup::mul(const GroupElement& g1, co
   return result;
 }
 
-inline void DynamicSGroup::add(int one, int two, int flags) {
+inline EIGEN_DYNAMIC_SGROUP_CONSTEXPR void DynamicSGroup::add(int one, int two, int flags) {
   eigen_assert(one >= 0);
   eigen_assert(two >= 0);
   eigen_assert(one != two);
@@ -233,7 +248,7 @@ inline void DynamicSGroup::add(int one, int two, int flags) {
   } while (coset_rep < m_elements.size());
 }
 
-inline void DynamicSGroup::updateGlobalFlags(int flagDiffOfSameGenerator) {
+constexpr void DynamicSGroup::updateGlobalFlags(int flagDiffOfSameGenerator) {
   switch (flagDiffOfSameGenerator) {
     case 0:
     default:
@@ -260,6 +275,8 @@ inline void DynamicSGroup::updateGlobalFlags(int flagDiffOfSameGenerator) {
 }
 
 }  // end namespace Eigen
+
+#undef EIGEN_DYNAMIC_SGROUP_CONSTEXPR
 
 #endif  // EIGEN_TENSORSYMMETRY_DYNAMICSYMMETRY_H
 

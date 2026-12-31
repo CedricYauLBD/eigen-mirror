@@ -83,7 +83,7 @@ A few rules trip up contributors more often than the rest. The full list is in
 [`AGENTS.md`](AGENTS.md#non-negotiable-rules), which also links to the task guides. In short:
 
 1. **Include only the umbrella headers.** User code, examples, and tests of public behavior include the umbrella headers (`Eigen/Core`, `Eigen/Dense`, `Eigen/SVD`, …), never files under `Eigen/src/...` or `contrib/Eigen/src/...`. Most of those files include `InternalHeaderCheck.h`, which raises a compile error when one is included without its module's umbrella header; the paths are private even where that guard is absent.
-2. **C++14 baseline.** Supported headers must compile as C++14: no `if constexpr` (use `EIGEN_IF_CONSTEXPR`), structured bindings, fold expressions, or class template argument deduction. The exception is backend code that is compiled only behind a preprocessor guard and documents that it needs a newer standard. See [`.agents/conventions.md`](.agents/conventions.md).
+2. **C++17 baseline.** Supported headers must compile as C++17: no concepts, designated initializers, `std::span`, or `constinit`. The exception is backend code that is compiled only behind a preprocessor guard and documents that it needs a newer standard. See [`.agents/conventions.md`](.agents/conventions.md).
 3. **Preserve `EIGEN_DEVICE_FUNC`** on coefficient-level methods. Dropping it silently breaks CUDA / HIP / SYCL builds and rarely shows up in local testing.
 4. **Format with `clang-format-17` exactly** — Google style, 120 columns, configured in `.clang-format`. Other versions
    of `clang-format` produce different output. CI checks only the lines a merge request changes

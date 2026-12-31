@@ -44,52 +44,55 @@ namespace Eigen {
 #define EIGEN_LAPACKE_EIG_SELFADJ_2(EIGTYPE, LAPACKE_TYPE, LAPACKE_RTYPE, LAPACKE_NAME, EIGCOLROW)                   \
   template <>                                                                                                        \
   template <typename InputType>                                                                                      \
-  inline SelfAdjointEigenSolver<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >&                                      \
+  constexpr SelfAdjointEigenSolver<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >&                                   \
   SelfAdjointEigenSolver<Matrix<EIGTYPE, Dynamic, Dynamic, EIGCOLROW> >::compute(const EigenBase<InputType>& matrix, \
                                                                                  int options) {                      \
-    eigen_assert(matrix.cols() == matrix.rows());                                                                    \
-    eigen_assert((options & ~(EigVecMask | GenEigMask)) == 0 && (options & EigVecMask) != EigVecMask &&              \
-                 "invalid option parameter");                                                                        \
-    bool computeEigenvectors = (options & ComputeEigenvectors) == ComputeEigenvectors;                               \
-    lapack_int n = internal::convert_index<lapack_int>(matrix.cols()), lda, info;                                    \
-    m_eivalues.resize(n, 1);                                                                                         \
-    m_subdiag.resize(n > 1 ? n - 1 : 0);                                                                             \
-    m_eivec = matrix;                                                                                                \
+    if (internal::is_constant_evaluated()) return computeGeneric(matrix, options);                                   \
+    return [&]() -> SelfAdjointEigenSolver& {                                                                        \
+      eigen_assert(matrix.cols() == matrix.rows());                                                                  \
+      eigen_assert((options & ~(EigVecMask | GenEigMask)) == 0 && (options & EigVecMask) != EigVecMask &&            \
+                   "invalid option parameter");                                                                      \
+      bool computeEigenvectors = (options & ComputeEigenvectors) == ComputeEigenvectors;                             \
+      lapack_int n = internal::convert_index<lapack_int>(matrix.cols()), lda, info;                                  \
+      m_eivalues.resize(n, 1);                                                                                       \
+      m_subdiag.resize(n > 1 ? n - 1 : 0);                                                                           \
+      m_eivec = matrix;                                                                                              \
                                                                                                                      \
-    if (n <= 1) {                                                                                                    \
-      if (n == 1) m_eivalues.coeffRef(0, 0) = numext::real(m_eivec.coeff(0, 0));                                     \
-      if (computeEigenvectors) m_eivec.setOnes(n, n);                                                                \
-      m_info = m_eivalues.allFinite() ? Success : NoConvergence;                                                     \
-      if (m_info != Success) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                             \
+      if (n <= 1) {                                                                                                  \
+        if (n == 1) m_eivalues.coeffRef(0, 0) = numext::real(m_eivec.coeff(0, 0));                                   \
+        if (computeEigenvectors) m_eivec.setOnes(n, n);                                                              \
+        m_info = m_eivalues.allFinite() ? Success : NoConvergence;                                                   \
+        if (m_info != Success) m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                           \
+        m_isInitialized = true;                                                                                      \
+        m_eigenvectorsOk = computeEigenvectors && m_info == Success;                                                 \
+        return *this;                                                                                                \
+      }                                                                                                              \
+                                                                                                                     \
+      /* xLANHE takes the modulus of the coefficients, which can overflow. Only the lower triangle is input. */      \
+      m_eivec.template triangularView<StrictlyUpper>().setZero();                                                    \
+      const bool nearLimit = !(internal::safe_scaling<RealScalar>::max_abs_component(m_eivec) <=                     \
+                               NumTraits<RealScalar>::highest() * RealScalar(0.25));                                 \
+      if (nearLimit) m_eivec *= RealScalar(0.25);                                                                    \
+                                                                                                                     \
+      lda = internal::convert_index<lapack_int>(m_eivec.outerStride());                                              \
+      char jobz, uplo = 'L' /*, range='A'*/;                                                                         \
+      jobz = computeEigenvectors ? 'V' : 'N';                                                                        \
+                                                                                                                     \
+      info = LAPACKE_##LAPACKE_NAME(LAPACK_COL_MAJOR, jobz, uplo, n, (LAPACKE_TYPE*)m_eivec.data(), lda,             \
+                                    (LAPACKE_RTYPE*)m_eivalues.data());                                              \
+      if (nearLimit) m_eivalues *= RealScalar(4);                                                                    \
+      /* NaN: no eigenvalue is known, as after a rejected call, failed convergence or infinite input. */             \
+      if (info != 0 || m_eivalues.hasNaN()) {                                                                        \
+        m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                                                  \
+        m_info = NoConvergence;                                                                                      \
+      } else {                                                                                                       \
+        /* An infinity: an eigenvalue of the finite input exceeds highest(). */                                      \
+        m_info = m_eivalues.allFinite() ? Success : NumericalIssue;                                                  \
+      }                                                                                                              \
       m_isInitialized = true;                                                                                        \
-      m_eigenvectorsOk = computeEigenvectors && m_info == Success;                                                   \
+      m_eigenvectorsOk = computeEigenvectors && m_info != NoConvergence;                                             \
       return *this;                                                                                                  \
-    }                                                                                                                \
-                                                                                                                     \
-    /* xLANHE takes the modulus of the coefficients, which can overflow. Only the lower triangle is input. */        \
-    m_eivec.template triangularView<StrictlyUpper>().setZero();                                                      \
-    const bool nearLimit = !(internal::safe_scaling<RealScalar>::max_abs_component(m_eivec) <=                       \
-                             NumTraits<RealScalar>::highest() * RealScalar(0.25));                                   \
-    if (nearLimit) m_eivec *= RealScalar(0.25);                                                                      \
-                                                                                                                     \
-    lda = internal::convert_index<lapack_int>(m_eivec.outerStride());                                                \
-    char jobz, uplo = 'L' /*, range='A'*/;                                                                           \
-    jobz = computeEigenvectors ? 'V' : 'N';                                                                          \
-                                                                                                                     \
-    info = LAPACKE_##LAPACKE_NAME(LAPACK_COL_MAJOR, jobz, uplo, n, (LAPACKE_TYPE*)m_eivec.data(), lda,               \
-                                  (LAPACKE_RTYPE*)m_eivalues.data());                                                \
-    if (nearLimit) m_eivalues *= RealScalar(4);                                                                      \
-    /* NaN: no eigenvalue is known, as after a rejected call, failed convergence or infinite input. */               \
-    if (info != 0 || m_eivalues.hasNaN()) {                                                                          \
-      m_eivalues.setConstant(NumTraits<RealScalar>::quiet_NaN());                                                    \
-      m_info = NoConvergence;                                                                                        \
-    } else {                                                                                                         \
-      /* An infinity: an eigenvalue of the finite input exceeds highest(). */                                        \
-      m_info = m_eivalues.allFinite() ? Success : NumericalIssue;                                                    \
-    }                                                                                                                \
-    m_isInitialized = true;                                                                                          \
-    m_eigenvectorsOk = computeEigenvectors && m_info != NoConvergence;                                               \
-    return *this;                                                                                                    \
+    }();                                                                                                             \
   }
 
 #define EIGEN_LAPACKE_EIG_SELFADJ(EIGTYPE, LAPACKE_TYPE, LAPACKE_RTYPE, LAPACKE_NAME)       \

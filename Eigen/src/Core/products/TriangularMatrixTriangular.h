@@ -247,7 +247,12 @@ struct triangular_triangular_product_impl
                                                RhsFactor::Conjugate>;
 
   template <typename Dest>
-  static void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+  static constexpr void scaleAndAddTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, const Scalar& alpha) {
+    // The kernel is unavailable in constant evaluation.
+    if (is_constant_evaluated()) {
+      dst.matrix().noalias() += alpha * lhs.toDenseMatrix().lazyProduct(rhs.toDenseMatrix());
+      return;
+    }
     if (is_identically_zero(alpha) || LhsFactor::isZero(lhs) || RhsFactor::isZero(rhs)) return;
     typename RhsFactor::MatrixType b = RhsFactor::matrix(rhs);
     if (runSmallScaled(dst, lhs, b, alpha, bool_constant<LhsFactor::IsScaled>())) return;

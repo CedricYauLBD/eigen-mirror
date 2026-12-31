@@ -37,7 +37,7 @@ class KroneckerProductBase : public ReturnByValue<Derived> {
 
  public:
   /*! \brief Constructor. Throws std::bad_alloc if a dimension of the product does not fit in Index. */
-  KroneckerProductBase(const Lhs& A, const Rhs& B) : m_A(A), m_B(B) {
+  constexpr KroneckerProductBase(const Lhs& A, const Rhs& B) : m_A(A), m_B(B) {
     // rows() and cols() size the destination, which evalTo() then fills with one block of B per coefficient of A: a
     // wrapped dimension would give a destination smaller than what is written. Checked in all build modes, and here
     // rather than in rows() and cols() because ReturnByValue forwards to those from noexcept functions.
@@ -45,14 +45,14 @@ class KroneckerProductBase : public ReturnByValue<Derived> {
     check_dimension_for_overflow(m_A.cols(), m_B.cols());
   }
 
-  inline Index rows() const { return m_A.rows() * m_B.rows(); }
-  inline Index cols() const { return m_A.cols() * m_B.cols(); }
+  constexpr Index rows() const { return m_A.rows() * m_B.rows(); }
+  constexpr Index cols() const { return m_A.cols() * m_B.cols(); }
 
   /*!
    * This overrides ReturnByValue::coeff because this function is
    * efficient enough.
    */
-  Scalar coeff(Index row, Index col) const {
+  constexpr Scalar coeff(Index row, Index col) const {
     return m_A.coeff(row / m_B.rows(), col / m_B.cols()) * m_B.coeff(row % m_B.rows(), col % m_B.cols());
   }
 
@@ -60,7 +60,7 @@ class KroneckerProductBase : public ReturnByValue<Derived> {
    * This overrides ReturnByValue::coeff because this function is
    * efficient enough.
    */
-  Scalar coeff(Index i) const {
+  constexpr Scalar coeff(Index i) const {
     EIGEN_STATIC_ASSERT_VECTOR_ONLY(Derived);
     return m_A.coeff(i / m_B.size()) * m_B.coeff(i % m_B.size());
   }
@@ -70,7 +70,7 @@ class KroneckerProductBase : public ReturnByValue<Derived> {
   typename Rhs::Nested m_B;
 
  private:
-  static void check_dimension_for_overflow(Index a, Index b) {
+  static constexpr void check_dimension_for_overflow(Index a, Index b) {
     if (b != 0 && a > NumTraits<Index>::highest() / b) internal::throw_std_bad_alloc();
   }
 };
@@ -96,11 +96,11 @@ class KroneckerProduct : public KroneckerProductBase<KroneckerProduct<Lhs, Rhs> 
 
  public:
   /*! \brief Constructor. */
-  KroneckerProduct(const Lhs& A, const Rhs& B) : Base(A, B) {}
+  constexpr KroneckerProduct(const Lhs& A, const Rhs& B) : Base(A, B) {}
 
   /*! \brief Evaluate the Kronecker tensor product. */
   template <typename Dest>
-  void evalTo(Dest& dst) const;
+  constexpr void evalTo(Dest& dst) const;
 };
 
 /*!
@@ -127,16 +127,16 @@ class KroneckerProductSparse : public KroneckerProductBase<KroneckerProductSpars
 
  public:
   /*! \brief Constructor. */
-  KroneckerProductSparse(const Lhs& A, const Rhs& B) : Base(A, B) {}
+  constexpr KroneckerProductSparse(const Lhs& A, const Rhs& B) : Base(A, B) {}
 
   /*! \brief Evaluate the Kronecker tensor product. */
   template <typename Dest>
-  void evalTo(Dest& dst) const;
+  EIGEN_CONSTEXPR20 void evalTo(Dest& dst) const;
 };
 
 template <typename Lhs, typename Rhs>
 template <typename Dest>
-void KroneckerProduct<Lhs, Rhs>::evalTo(Dest& dst) const {
+constexpr void KroneckerProduct<Lhs, Rhs>::evalTo(Dest& dst) const {
   const int BlockRows = Rhs::RowsAtCompileTime, BlockCols = Rhs::ColsAtCompileTime;
   const Index Br = m_B.rows(), Bc = m_B.cols();
   for (Index i = 0; i < m_A.rows(); ++i)
@@ -146,7 +146,7 @@ void KroneckerProduct<Lhs, Rhs>::evalTo(Dest& dst) const {
 
 template <typename Lhs, typename Rhs>
 template <typename Dest>
-void KroneckerProductSparse<Lhs, Rhs>::evalTo(Dest& dst) const {
+EIGEN_CONSTEXPR20 void KroneckerProductSparse<Lhs, Rhs>::evalTo(Dest& dst) const {
   Index Br = m_B.rows(), Bc = m_B.cols();
   dst.resize(this->rows(), this->cols());
   dst.resizeNonZeros(0);
@@ -271,7 +271,7 @@ struct traits<KroneckerProductSparse<Lhs_, Rhs_> > {
  * \return   Kronecker tensor product of a and b
  */
 template <typename A, typename B>
-KroneckerProduct<A, B> kroneckerProduct(const MatrixBase<A>& a, const MatrixBase<B>& b) {
+constexpr KroneckerProduct<A, B> kroneckerProduct(const MatrixBase<A>& a, const MatrixBase<B>& b) {
   return KroneckerProduct<A, B>(a.derived(), b.derived());
 }
 
@@ -297,7 +297,7 @@ KroneckerProduct<A, B> kroneckerProduct(const MatrixBase<A>& a, const MatrixBase
  *           matrix
  */
 template <typename A, typename B>
-KroneckerProductSparse<A, B> kroneckerProduct(const EigenBase<A>& a, const EigenBase<B>& b) {
+constexpr KroneckerProductSparse<A, B> kroneckerProduct(const EigenBase<A>& a, const EigenBase<B>& b) {
   return KroneckerProductSparse<A, B>(a.derived(), b.derived());
 }
 

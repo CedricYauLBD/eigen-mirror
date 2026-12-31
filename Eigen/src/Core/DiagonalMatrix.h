@@ -57,23 +57,23 @@ class DiagonalBase : public EigenBase<Derived> {
       DiagonalMatrix<Scalar, DiagonalVectorType::SizeAtCompileTime, DiagonalVectorType::MaxSizeAtCompileTime>;
 
   /** \returns a const reference to the derived object. */
-  EIGEN_DEVICE_FUNC inline const Derived& derived() const { return *static_cast<const Derived*>(this); }
+  EIGEN_DEVICE_FUNC constexpr const Derived& derived() const { return *static_cast<const Derived*>(this); }
   /** \returns a reference to the derived object. */
-  EIGEN_DEVICE_FUNC inline Derived& derived() { return *static_cast<Derived*>(this); }
+  EIGEN_DEVICE_FUNC constexpr Derived& derived() { return *static_cast<Derived*>(this); }
 
   /**
    * Constructs a dense matrix from \c *this. Note, this directly returns a dense matrix type,
    * not an expression.
    * \returns A dense matrix, with its diagonal entries set from the derived object. */
-  EIGEN_DEVICE_FUNC DenseMatrixType toDenseMatrix() const { return derived(); }
+  EIGEN_DEVICE_FUNC constexpr DenseMatrixType toDenseMatrix() const { return derived(); }
 
   /** \returns a const reference to the derived object's vector of diagonal coefficients. */
-  EIGEN_DEVICE_FUNC inline const DiagonalVectorType& diagonal() const { return derived().diagonal(); }
+  EIGEN_DEVICE_FUNC constexpr const DiagonalVectorType& diagonal() const { return derived().diagonal(); }
   /** \returns a reference to the derived object's vector of diagonal coefficients. */
-  EIGEN_DEVICE_FUNC inline DiagonalVectorType& diagonal() { return derived().diagonal(); }
+  EIGEN_DEVICE_FUNC constexpr DiagonalVectorType& diagonal() { return derived().diagonal(); }
 
   /** \returns the value of the coefficient as if \c *this was a dense matrix. */
-  EIGEN_DEVICE_FUNC inline Scalar coeff(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC constexpr Scalar coeff(Index row, Index col) const {
     eigen_assert(row >= 0 && col >= 0 && row < rows() && col < cols());
     return row == col ? internal::vector_evaluator<DiagonalVectorType>(diagonal()).coeff(row) : Scalar(0);
   }
@@ -85,7 +85,7 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the diagonal matrix product of \c *this by the dense matrix, \a matrix */
   template <typename MatrixDerived>
-  EIGEN_DEVICE_FUNC const Product<Derived, MatrixDerived, LazyProduct> operator*(
+  EIGEN_DEVICE_FUNC constexpr const Product<Derived, MatrixDerived, LazyProduct> operator*(
       const MatrixBase<MatrixDerived>& matrix) const {
     return Product<Derived, MatrixDerived, LazyProduct>(derived(), matrix.derived());
   }
@@ -96,7 +96,7 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the diagonal matrix product of \c *this by the diagonal matrix \a other */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC const DiagonalProductReturnType<OtherDerived> operator*(
+  EIGEN_DEVICE_FUNC constexpr const DiagonalProductReturnType<OtherDerived> operator*(
       const DiagonalBase<OtherDerived>& other) const {
     return diagonal().cwiseProduct(other.diagonal()).asDiagonal();
   }
@@ -105,13 +105,13 @@ class DiagonalBase : public EigenBase<Derived> {
       DiagonalWrapper<const CwiseUnaryOp<internal::scalar_opposite_op<Scalar>, const DiagonalVectorType>>;
 
   /** \returns the opposite of \c *this, as a lazy expression of a diagonal matrix. */
-  EIGEN_DEVICE_FUNC const DiagonalOppositeReturnType operator-() const { return (-diagonal()).asDiagonal(); }
+  EIGEN_DEVICE_FUNC constexpr const DiagonalOppositeReturnType operator-() const { return (-diagonal()).asDiagonal(); }
 
   using DiagonalInverseReturnType =
       DiagonalWrapper<const CwiseUnaryOp<internal::scalar_inverse_op<Scalar>, const DiagonalVectorType>>;
 
   /** \returns the inverse of \c *this. Computed as the coefficient-wise inverse of the diagonal. */
-  EIGEN_DEVICE_FUNC inline const DiagonalInverseReturnType inverse() const {
+  EIGEN_DEVICE_FUNC constexpr const DiagonalInverseReturnType inverse() const {
     return diagonal().cwiseInverse().asDiagonal();
   }
 
@@ -120,7 +120,7 @@ class DiagonalBase : public EigenBase<Derived> {
   /** \returns the transpose of \c *this, a diagonal matrix with the same diagonal.
    *
    * \sa conjugate(), adjoint() */
-  EIGEN_DEVICE_FUNC const TransposeReturnType transpose() const { return diagonal().asDiagonal(); }
+  EIGEN_DEVICE_FUNC constexpr const TransposeReturnType transpose() const { return diagonal().asDiagonal(); }
 
   using ConjugateReturnType = std::conditional_t<
       NumTraits<Scalar>::IsComplex,
@@ -130,7 +130,9 @@ class DiagonalBase : public EigenBase<Derived> {
   /** \returns the complex conjugate of \c *this; for real scalars, a diagonal matrix with the same diagonal.
    *
    * \sa transpose(), adjoint() */
-  EIGEN_DEVICE_FUNC const ConjugateReturnType conjugate() const { return diagonal().conjugate().asDiagonal(); }
+  EIGEN_DEVICE_FUNC constexpr const ConjugateReturnType conjugate() const {
+    return diagonal().conjugate().asDiagonal();
+  }
 
   using AdjointReturnType = ConjugateReturnType;
 
@@ -138,13 +140,13 @@ class DiagonalBase : public EigenBase<Derived> {
    * conjugate().
    *
    * \sa transpose(), conjugate() */
-  EIGEN_DEVICE_FUNC const AdjointReturnType adjoint() const { return conjugate(); }
+  EIGEN_DEVICE_FUNC constexpr const AdjointReturnType adjoint() const { return conjugate(); }
 
   using DiagonalScaleReturnType = DiagonalWrapper<const EIGEN_EXPR_BINARYOP_SCALAR_RETURN_TYPE(
       DiagonalVectorType, Scalar, internal::scalar_product_op)>;
 
   /** \returns the product of \c *this by the scalar \a scalar */
-  EIGEN_DEVICE_FUNC inline const DiagonalScaleReturnType operator*(const Scalar& scalar) const {
+  EIGEN_DEVICE_FUNC constexpr const DiagonalScaleReturnType operator*(const Scalar& scalar) const {
     return (diagonal() * scalar).asDiagonal();
   }
 
@@ -152,8 +154,8 @@ class DiagonalBase : public EigenBase<Derived> {
       Scalar, DiagonalVectorType, internal::scalar_product_op)>;
 
   /** \returns the product of a scalar and the diagonal matrix \a other */
-  EIGEN_DEVICE_FUNC friend inline const ScaleDiagonalReturnType operator*(const Scalar& scalar,
-                                                                          const DiagonalBase& other) {
+  EIGEN_DEVICE_FUNC friend constexpr const ScaleDiagonalReturnType operator*(const Scalar& scalar,
+                                                                             const DiagonalBase& other) {
     return (scalar * other.diagonal()).asDiagonal();
   }
 
@@ -163,7 +165,7 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the sum of \c *this and the diagonal matrix \a other */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC inline const DiagonalSumReturnType<OtherDerived> operator+(
+  EIGEN_DEVICE_FUNC constexpr const DiagonalSumReturnType<OtherDerived> operator+(
       const DiagonalBase<OtherDerived>& other) const {
     return (diagonal() + other.diagonal()).asDiagonal();
   }
@@ -174,7 +176,7 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the difference of \c *this and the diagonal matrix \a other */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC inline const DiagonalDifferenceReturnType<OtherDerived> operator-(
+  EIGEN_DEVICE_FUNC constexpr const DiagonalDifferenceReturnType<OtherDerived> operator-(
       const DiagonalBase<OtherDerived>& other) const {
     return (diagonal() - other.diagonal()).asDiagonal();
   }
@@ -184,21 +186,24 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the lazy sum of the dense matrix \a lhs and the diagonal matrix \a rhs */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC friend const EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived, internal::scalar_sum_op)
+  EIGEN_DEVICE_FUNC friend constexpr const EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived,
+                                                                          internal::scalar_sum_op)
   operator+(const MatrixBase<OtherDerived>& lhs, const DiagonalBase & rhs) {
     return EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived, internal::scalar_sum_op)(lhs.derived(), rhs.derived());
   }
 
   /** \returns the lazy sum of the diagonal matrix \a lhs and the dense matrix \a rhs */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC friend const EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived, internal::scalar_sum_op)
+  EIGEN_DEVICE_FUNC friend constexpr const EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived,
+                                                                          internal::scalar_sum_op)
   operator+(const DiagonalBase & lhs, const MatrixBase<OtherDerived>& rhs) {
     return EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived, internal::scalar_sum_op)(lhs.derived(), rhs.derived());
   }
 
   /** \returns the lazy difference of the dense matrix \a lhs and the diagonal matrix \a rhs */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC friend const EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived, internal::scalar_difference_op)
+  EIGEN_DEVICE_FUNC friend constexpr const EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived,
+                                                                          internal::scalar_difference_op)
   operator-(const MatrixBase<OtherDerived>& lhs, const DiagonalBase & rhs) {
     return EIGEN_CWISE_BINARY_RETURN_TYPE(OtherDerived, Derived, internal::scalar_difference_op)(lhs.derived(),
                                                                                                  rhs.derived());
@@ -206,7 +211,8 @@ class DiagonalBase : public EigenBase<Derived> {
 
   /** \returns the lazy difference of the diagonal matrix \a lhs and the dense matrix \a rhs */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC friend const EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived, internal::scalar_difference_op)
+  EIGEN_DEVICE_FUNC friend constexpr const EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived,
+                                                                          internal::scalar_difference_op)
   operator-(const DiagonalBase & lhs, const MatrixBase<OtherDerived>& rhs) {
     return EIGEN_CWISE_BINARY_RETURN_TYPE(Derived, OtherDerived, internal::scalar_difference_op)(lhs.derived(),
                                                                                                  rhs.derived());
@@ -252,22 +258,21 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
 
  public:
   /** const version of diagonal(). */
-  EIGEN_DEVICE_FUNC constexpr inline const DiagonalVectorType& diagonal() const { return m_diagonal; }
+  EIGEN_DEVICE_FUNC constexpr const DiagonalVectorType& diagonal() const { return m_diagonal; }
   /** \returns a reference to the stored vector of diagonal coefficients. */
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalVectorType& diagonal() { return m_diagonal; }
+  EIGEN_DEVICE_FUNC constexpr DiagonalVectorType& diagonal() { return m_diagonal; }
 
   /** Default constructor without initialization */
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalMatrix() {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix() {}
 
   /** Constructs a diagonal matrix with given dimension  */
-  EIGEN_DEVICE_FUNC constexpr explicit inline DiagonalMatrix(Index dim) : m_diagonal(dim) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DiagonalMatrix(Index dim) : m_diagonal(dim) {}
 
   /** 2D constructor. */
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalMatrix(const Scalar& x, const Scalar& y) : m_diagonal(x, y) {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix(const Scalar& x, const Scalar& y) : m_diagonal(x, y) {}
 
   /** 3D constructor. */
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalMatrix(const Scalar& x, const Scalar& y, const Scalar& z)
-      : m_diagonal(x, y, z) {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix(const Scalar& x, const Scalar& y, const Scalar& z) : m_diagonal(x, y, z) {}
 
   /** \brief Construct a diagonal matrix with fixed size from an arbitrary number of coefficients.
    *
@@ -285,21 +290,20 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
   /** \brief Constructs a DiagonalMatrix and initializes it by elements given by an initializer list of initializer
    * lists
    */
-  EIGEN_DEVICE_FUNC explicit EIGEN_STRONG_INLINE DiagonalMatrix(
+  EIGEN_DEVICE_FUNC explicit EIGEN_STRONG_INLINE constexpr DiagonalMatrix(
       const std::initializer_list<std::initializer_list<Scalar>>& list)
       : m_diagonal(list) {}
 
   /** \brief Constructs a DiagonalMatrix from an r-value diagonal vector type */
-  EIGEN_DEVICE_FUNC constexpr explicit inline DiagonalMatrix(DiagonalVectorType&& diag) : m_diagonal(std::move(diag)) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DiagonalMatrix(DiagonalVectorType&& diag) : m_diagonal(std::move(diag)) {}
 
   /** Copy constructor. */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC constexpr inline DiagonalMatrix(const DiagonalBase<OtherDerived>& other)
-      : m_diagonal(other.diagonal()) {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix(const DiagonalBase<OtherDerived>& other) : m_diagonal(other.diagonal()) {}
 
 #ifndef EIGEN_PARSED_BY_DOXYGEN
   /** copy constructor. prevent a default copy constructor from hiding the other templated constructor */
-  EIGEN_DEVICE_FUNC inline DiagonalMatrix(const DiagonalMatrix& other) : m_diagonal(other.diagonal()) {}
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix(const DiagonalMatrix& other) : m_diagonal(other.diagonal()) {}
 #endif
 
   /** Move constructor. Moves the stored diagonal vector. */
@@ -307,12 +311,11 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
 
   /** generic constructor from expression of the diagonal coefficients */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC constexpr explicit inline DiagonalMatrix(const MatrixBase<OtherDerived>& other)
-      : m_diagonal(other) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DiagonalMatrix(const MatrixBase<OtherDerived>& other) : m_diagonal(other) {}
 
   /** Copy operator. */
   template <typename OtherDerived>
-  EIGEN_DEVICE_FUNC DiagonalMatrix& operator=(const DiagonalBase<OtherDerived>& other) {
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix& operator=(const DiagonalBase<OtherDerived>& other) {
     m_diagonal = other.diagonal();
     return *this;
   }
@@ -321,7 +324,7 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
   /** This is a special case of the templated operator=. Its purpose is to
    * prevent a default operator= from hiding the templated operator=.
    */
-  EIGEN_DEVICE_FUNC DiagonalMatrix& operator=(const DiagonalMatrix& other) {
+  EIGEN_DEVICE_FUNC constexpr DiagonalMatrix& operator=(const DiagonalMatrix& other) {
     m_diagonal = other.diagonal();
     return *this;
   }
@@ -347,28 +350,32 @@ class DiagonalMatrix : public DiagonalBase<DiagonalMatrix<Scalar_, SizeAtCompile
       DiagonalWrapper<const CwiseNullaryOp<internal::scalar_zero_op<Scalar>, DiagonalVectorType>>;
 
   /** Initializes a diagonal matrix of size SizeAtCompileTime with coefficients set to zero */
-  EIGEN_DEVICE_FUNC static const ZeroInitializeReturnType Zero() { return DiagonalVectorType::Zero().asDiagonal(); }
+  EIGEN_DEVICE_FUNC constexpr static const ZeroInitializeReturnType Zero() {
+    return DiagonalVectorType::Zero().asDiagonal();
+  }
   /** Initializes a diagonal matrix of size dim with coefficients set to zero */
-  EIGEN_DEVICE_FUNC static const ZeroInitializeReturnType Zero(Index size) {
+  EIGEN_DEVICE_FUNC constexpr static const ZeroInitializeReturnType Zero(Index size) {
     return DiagonalVectorType::Zero(size).asDiagonal();
   }
   /** Initializes an identity matrix of size SizeAtCompileTime */
-  EIGEN_DEVICE_FUNC static const InitializeReturnType Identity() { return DiagonalVectorType::Ones().asDiagonal(); }
+  EIGEN_DEVICE_FUNC constexpr static const InitializeReturnType Identity() {
+    return DiagonalVectorType::Ones().asDiagonal();
+  }
   /** Initializes an identity matrix of size dim */
-  EIGEN_DEVICE_FUNC static const InitializeReturnType Identity(Index size) {
+  EIGEN_DEVICE_FUNC constexpr static const InitializeReturnType Identity(Index size) {
     return DiagonalVectorType::Ones(size).asDiagonal();
   }
 
   /** Resizes to given size. */
-  EIGEN_DEVICE_FUNC inline void resize(Index size) { m_diagonal.resize(size); }
+  EIGEN_DEVICE_FUNC constexpr void resize(Index size) { m_diagonal.resize(size); }
   /** Sets all coefficients to zero. */
-  EIGEN_DEVICE_FUNC inline void setZero() { m_diagonal.setZero(); }
+  EIGEN_DEVICE_FUNC constexpr void setZero() { m_diagonal.setZero(); }
   /** Resizes and sets all coefficients to zero. */
-  EIGEN_DEVICE_FUNC inline void setZero(Index size) { m_diagonal.setZero(size); }
+  EIGEN_DEVICE_FUNC constexpr void setZero(Index size) { m_diagonal.setZero(size); }
   /** Sets this matrix to be the identity matrix of the current size. */
-  EIGEN_DEVICE_FUNC inline void setIdentity() { m_diagonal.setOnes(); }
+  EIGEN_DEVICE_FUNC constexpr void setIdentity() { m_diagonal.setOnes(); }
   /** Sets this matrix to be the identity matrix of the given size. */
-  EIGEN_DEVICE_FUNC inline void setIdentity(Index size) { m_diagonal.setOnes(size); }
+  EIGEN_DEVICE_FUNC constexpr void setIdentity(Index size) { m_diagonal.setOnes(size); }
 };
 
 /** \class DiagonalWrapper
@@ -412,8 +419,7 @@ class DiagonalWrapper : public DiagonalBase<DiagonalWrapper<DiagonalVectorType_>
 #endif
 
   /** Constructor from expression of diagonal coefficients to wrap. */
-  EIGEN_DEVICE_FUNC constexpr explicit inline DiagonalWrapper(DiagonalVectorType& a_diagonal)
-      : m_diagonal(a_diagonal) {}
+  EIGEN_DEVICE_FUNC constexpr explicit DiagonalWrapper(DiagonalVectorType& a_diagonal) : m_diagonal(a_diagonal) {}
 
   /** \returns a const reference to the wrapped expression of diagonal coefficients. */
   EIGEN_DEVICE_FUNC constexpr const DiagonalVectorType& diagonal() const { return m_diagonal; }
@@ -445,7 +451,7 @@ EIGEN_DEVICE_FUNC constexpr const DiagonalWrapper<const Derived> MatrixBase<Deri
  * \sa asDiagonal()
  */
 template <typename Derived>
-bool MatrixBase<Derived>::isDiagonal(const RealScalar& prec) const {
+constexpr bool MatrixBase<Derived>::isDiagonal(const RealScalar& prec) const {
   if (cols() != rows()) return false;
   RealScalar maxAbsOnDiagonal = static_cast<RealScalar>(-1);
   for (Index j = 0; j < cols(); ++j) {
@@ -532,14 +538,16 @@ struct diagonal_matrix_evaluator : evaluator_base<XprType> {
   static constexpr unsigned int Flags = 0;
   static constexpr int Alignment = 0;
 
-  EIGEN_DEVICE_FUNC explicit diagonal_matrix_evaluator(const XprType& xpr) : m_diagonal(xpr.diagonal()) {
+  EIGEN_DEVICE_FUNC constexpr explicit diagonal_matrix_evaluator(const XprType& xpr) : m_diagonal(xpr.diagonal()) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
   }
 
-  EIGEN_DEVICE_FUNC Scalar coeff(Index row, Index col) const { return row == col ? m_diagonal.coeff(row) : Scalar(0); }
+  EIGEN_DEVICE_FUNC constexpr Scalar coeff(Index row, Index col) const {
+    return row == col ? m_diagonal.coeff(row) : Scalar(0);
+  }
 
   // Linear access is requested only for vector-shaped operands (inner products), i.e. a 1x1 diagonal.
-  EIGEN_DEVICE_FUNC Scalar coeff(Index index) const {
+  EIGEN_DEVICE_FUNC constexpr Scalar coeff(Index index) const {
     eigen_assert(index == 0);
     return m_diagonal.coeff(index);
   }
@@ -552,14 +560,14 @@ template <typename Scalar_, int SizeAtCompileTime, int MaxSizeAtCompileTime>
 struct evaluator<DiagonalMatrix<Scalar_, SizeAtCompileTime, MaxSizeAtCompileTime>>
     : diagonal_matrix_evaluator<DiagonalMatrix<Scalar_, SizeAtCompileTime, MaxSizeAtCompileTime>> {
   using XprType = DiagonalMatrix<Scalar_, SizeAtCompileTime, MaxSizeAtCompileTime>;
-  EIGEN_DEVICE_FUNC explicit evaluator(const XprType& xpr) : diagonal_matrix_evaluator<XprType>(xpr) {}
+  EIGEN_DEVICE_FUNC constexpr explicit evaluator(const XprType& xpr) : diagonal_matrix_evaluator<XprType>(xpr) {}
 };
 
 template <typename DiagonalVectorType_>
 struct evaluator<DiagonalWrapper<DiagonalVectorType_>>
     : diagonal_matrix_evaluator<DiagonalWrapper<DiagonalVectorType_>> {
   using XprType = DiagonalWrapper<DiagonalVectorType_>;
-  EIGEN_DEVICE_FUNC explicit evaluator(const XprType& xpr) : diagonal_matrix_evaluator<XprType>(xpr) {}
+  EIGEN_DEVICE_FUNC constexpr explicit evaluator(const XprType& xpr) : diagonal_matrix_evaluator<XprType>(xpr) {}
 };
 
 struct Diagonal2Dense {};
@@ -572,7 +580,7 @@ struct AssignmentKind<DenseShape, DiagonalShape> {
 // Diagonal matrix to Dense assignment
 template <typename DstXprType, typename SrcXprType, typename Functor>
 struct Assignment<DstXprType, SrcXprType, Functor, Diagonal2Dense> {
-  static EIGEN_DEVICE_FUNC void run(
+  static EIGEN_DEVICE_FUNC constexpr void run(
       DstXprType& dst, const SrcXprType& src,
       const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /*func*/) {
     Index dstRows = src.rows();
@@ -585,7 +593,7 @@ struct Assignment<DstXprType, SrcXprType, Functor, Diagonal2Dense> {
     dst.template triangularView<StrictlyUpper>().setZero();
   }
 
-  static EIGEN_DEVICE_FUNC void run(
+  static EIGEN_DEVICE_FUNC constexpr void run(
       DstXprType& dst, const SrcXprType& src,
       const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /*func*/) {
     // dst.diagonal() matches src.diagonal() in size whenever min(rows, cols) == size, so check the shape here.
@@ -593,7 +601,7 @@ struct Assignment<DstXprType, SrcXprType, Functor, Diagonal2Dense> {
     dst.diagonal() += src.diagonal();
   }
 
-  static EIGEN_DEVICE_FUNC void run(
+  static EIGEN_DEVICE_FUNC constexpr void run(
       DstXprType& dst, const SrcXprType& src,
       const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>& /*func*/) {
     eigen_assert(dst.rows() == src.rows() && dst.cols() == src.cols());
@@ -673,28 +681,28 @@ struct dense_block_update;
 template <>
 struct dense_block_update<true, 1> {
   template <typename Block, typename DenseBlock>
-  EIGEN_DEVICE_FUNC static void run(Block&& block, const DenseBlock& dense) {
+  EIGEN_DEVICE_FUNC static constexpr void run(Block&& block, const DenseBlock& dense) {
     block = dense;
   }
 };
 template <>
 struct dense_block_update<true, -1> {
   template <typename Block, typename DenseBlock>
-  EIGEN_DEVICE_FUNC static void run(Block&& block, const DenseBlock& dense) {
+  EIGEN_DEVICE_FUNC static constexpr void run(Block&& block, const DenseBlock& dense) {
     block = -dense;
   }
 };
 template <>
 struct dense_block_update<false, 1> {
   template <typename Block, typename DenseBlock>
-  EIGEN_DEVICE_FUNC static void run(Block&& block, const DenseBlock& dense) {
+  EIGEN_DEVICE_FUNC static constexpr void run(Block&& block, const DenseBlock& dense) {
     block += dense;
   }
 };
 template <>
 struct dense_block_update<false, -1> {
   template <typename Block, typename DenseBlock>
-  EIGEN_DEVICE_FUNC static void run(Block&& block, const DenseBlock& dense) {
+  EIGEN_DEVICE_FUNC static constexpr void run(Block&& block, const DenseBlock& dense) {
     block -= dense;
   }
 };
@@ -703,9 +711,9 @@ struct dense_block_update<false, -1> {
 template <typename DiagonalXpr>
 struct diagonal_column_nonzeros {
   using Scalar = typename DiagonalXpr::Scalar;
-  EIGEN_DEVICE_FUNC explicit diagonal_column_nonzeros(const DiagonalXpr& diagonal) : m_diagonal(diagonal) {}
-  EIGEN_DEVICE_FUNC Index row(Index k) const { return k; }
-  EIGEN_DEVICE_FUNC Scalar value(Index k) const { return m_diagonal.coeff(k, k); }
+  EIGEN_DEVICE_FUNC constexpr explicit diagonal_column_nonzeros(const DiagonalXpr& diagonal) : m_diagonal(diagonal) {}
+  EIGEN_DEVICE_FUNC constexpr Index row(Index k) const { return k; }
+  EIGEN_DEVICE_FUNC constexpr Scalar value(Index k) const { return m_diagonal.coeff(k, k); }
   evaluator<DiagonalXpr> m_diagonal;
 };
 
@@ -714,14 +722,14 @@ struct diagonal_column_nonzeros {
 template <bool Transpose>
 struct column_major_view {
   template <typename Xpr>
-  EIGEN_DEVICE_FUNC static Xpr& run(Xpr& xpr) {
+  EIGEN_DEVICE_FUNC static constexpr Xpr& run(Xpr& xpr) {
     return xpr;
   }
 };
 template <>
 struct column_major_view<true> {
   template <typename Xpr>
-  EIGEN_DEVICE_FUNC static auto run(Xpr& xpr) {
+  EIGEN_DEVICE_FUNC static constexpr auto run(Xpr& xpr) {
     return xpr.transpose();
   }
 };
@@ -734,15 +742,15 @@ struct column_major_view<true> {
 template <bool DenseOnLeft>
 struct dense_structured_sum_assignment {
   template <typename Dst, typename DenseXpr, typename Structured, typename BinaryOp, typename Functor>
-  EIGEN_DEVICE_FUNC static void run(Dst& dst, const DenseXpr& dense, const Structured& structured, const BinaryOp& op,
-                                    const Functor& func) {
+  EIGEN_DEVICE_FUNC static constexpr void run(Dst& dst, const DenseXpr& dense, const Structured& structured,
+                                              const BinaryOp& op, const Functor& func) {
     using Scalar = typename Dst::Scalar;
     constexpr bool kNegateDense = !DenseOnLeft && std::is_same<BinaryOp, scalar_difference_op<Scalar, Scalar>>::value;
     constexpr int kSign = additive_assign_sign<Functor>::value * (kNegateDense ? -1 : 1);
     constexpr Index kBlockColumns = 32;
     using Update = dense_block_update<is_plain_assign<Functor>::value, kSign>;
     const evaluator<DenseXpr> denseEval(dense);
-    Scalar values[kBlockColumns];
+    Scalar values[kBlockColumns] = {};
     for (Index j = 0; j < dst.cols(); j += kBlockColumns) {
       const Index columns = numext::mini(Index(kBlockColumns), dst.cols() - j);
       for (Index k = 0; k < columns; ++k) {
@@ -762,8 +770,8 @@ struct dense_structured_sum_assignment {
   }
 
   template <typename Dst, typename SrcXprType, typename DenseXpr, typename Structured, typename Functor>
-  EIGEN_DEVICE_FUNC static void assign(Dst& dst, const SrcXprType& src, const DenseXpr& denseXpr,
-                                       const Structured& structured, const Functor& func) {
+  EIGEN_DEVICE_FUNC static constexpr void assign(Dst& dst, const SrcXprType& src, const DenseXpr& denseXpr,
+                                                 const Structured& structured, const Functor& func) {
     // Evaluates a product operand once, before dst is resized or written.
     const typename nested_eval<DenseXpr, 1>::type dense(denseXpr);
     resize_if_allowed(dst, src, func);
@@ -777,7 +785,7 @@ struct Assignment<DstXprType, CwiseBinaryOp<BinaryOp, const Lhs, const Rhs>, Fun
                   std::enable_if_t<is_additive_binary_op<BinaryOp>::value &&
                                    dense_diagonal_sum_fast_path<DstXprType, Lhs, Rhs, Functor, false>::value>> {
   using SrcXprType = CwiseBinaryOp<BinaryOp, const Lhs, const Rhs>;
-  EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
+  EIGEN_DEVICE_FUNC static constexpr void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
     dense_structured_sum_assignment<true>::assign(dst, src, src.lhs(), diagonal_column_nonzeros<Rhs>(src.rhs()), func);
   }
 };
@@ -790,7 +798,7 @@ struct Assignment<DstXprType, CwiseBinaryOp<BinaryOp, const Lhs, const Rhs>, Fun
                                                                 is_difference_op<BinaryOp>::value>::value &&
                                    !is_default_product<Rhs>::value>> {
   using SrcXprType = CwiseBinaryOp<BinaryOp, const Lhs, const Rhs>;
-  EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
+  EIGEN_DEVICE_FUNC static constexpr void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
     dense_structured_sum_assignment<false>::assign(dst, src, src.rhs(), diagonal_column_nonzeros<Lhs>(src.lhs()), func);
   }
 };

@@ -224,7 +224,8 @@ void check_inner_panel_assignment_from_uncompressed() {
       return IsRowMajor ? MatrixXd(D.middleRows(start, n)) : MatrixXd(D.middleCols(start, n));
     };
     auto set_panel = [&](MatrixXd& D, Index start, const MatrixXd& P) {
-      EIGEN_IF_CONSTEXPR (IsRowMajor)
+      // MSVC does not accept the captured IsRowMajor as a constant here.
+      EIGEN_IF_CONSTEXPR (Order == RowMajor)
         D.middleRows(start, n) = P;
       else
         D.middleCols(start, n) = P;

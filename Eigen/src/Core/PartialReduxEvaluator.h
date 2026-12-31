@@ -156,7 +156,7 @@ struct packetwise_segment_redux_impl {
 // The column or row that is reduced to one coefficient.
 template <typename ArgType, int Direction, bool ReadsStorage = redux_reads_storage<ArgType>::value>
 struct partial_redux_sub_vector {
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto run(const ArgType& arg, Index index) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr auto run(const ArgType& arg, Index index) {
     return arg.template subVector<DirectionType(Direction)>(index);
   }
 };
@@ -166,7 +166,7 @@ struct partial_redux_sub_vector {
 template <typename SrcScalar, typename DstScalar, typename NestedXpr, int Direction>
 struct partial_redux_sub_vector<CwiseUnaryOp<core_cast_op<SrcScalar, DstScalar>, NestedXpr>, Direction, true> {
   using ArgType = CwiseUnaryOp<core_cast_op<SrcScalar, DstScalar>, NestedXpr>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto run(const ArgType& arg, Index index) {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr auto run(const ArgType& arg, Index index) {
     return arg.nestedExpression().template subVector<DirectionType(Direction)>(index).template cast<DstScalar>();
   }
 };
@@ -203,7 +203,8 @@ struct evaluator<PartialReduxExpr<ArgType, MemberOp, Direction> >
     Alignment = 0  // FIXME this will need to be improved once PartialReduxExpr is vectorized
   };
 
-  EIGEN_DEVICE_FUNC explicit evaluator(const XprType& xpr) : m_arg(xpr.nestedExpression()), m_functor(xpr.functor()) {
+  EIGEN_DEVICE_FUNC constexpr explicit evaluator(const XprType& xpr)
+      : m_arg(xpr.nestedExpression()), m_functor(xpr.functor()) {
     EIGEN_INTERNAL_CHECK_COST_VALUE(TraversalSize == Dynamic ? HugeCost
                                                              : (TraversalSize == 0 ? 1 : int(CostOpType::value)));
     EIGEN_INTERNAL_CHECK_COST_VALUE(CoeffReadCost);
@@ -211,11 +212,11 @@ struct evaluator<PartialReduxExpr<ArgType, MemberOp, Direction> >
 
   using CoeffReturnType = typename XprType::CoeffReturnType;
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar coeff(Index i, Index j) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Scalar coeff(Index i, Index j) const {
     return coeff(Direction == Vertical ? j : i);
   }
 
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Scalar coeff(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr const Scalar coeff(Index index) const {
     return m_functor(partial_redux_sub_vector<ArgTypeNestedCleaned, Direction>::run(m_arg, index));
   }
 

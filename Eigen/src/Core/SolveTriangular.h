@@ -31,14 +31,14 @@ template <typename Scalar, typename Index, int Side, int Mode, bool Conjugate, i
 struct triangular_solve_matrix;
 
 template <typename RhsScalar, typename LhsScalar>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto diagonal_quotient(const RhsScalar& x, const LhsScalar& d)
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr auto diagonal_quotient(const RhsScalar& x, const LhsScalar& d)
     -> decltype(x / d) {
   return x / d;
 }
 
 template <typename T, std::enable_if_t<has_iec559_binary_encoding<T>::value, int> = 0>
-EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE std::complex<T> diagonal_quotient(const std::complex<T>& x,
-                                                                        const std::complex<T>& d) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr std::complex<T> diagonal_quotient(const std::complex<T>& x,
+                                                                                  const std::complex<T>& d) {
   if (EIGEN_PREDICT_FALSE(has_tiny_divisor(d))) return complex_divide_tiny(x, d);
   return x / d;
 }
@@ -65,31 +65,36 @@ template <typename Lhs, typename Rhs,
           int RhsVectors = trsolve_traits<Lhs, Rhs, Side>::RhsVectors, bool SafeDiagonal = false>
 struct triangular_solver_selector;
 
-#ifdef EIGEN_GPU_COMPILE_PHASE
-// Device code cannot run the kernels of the host. It solves for one coefficient at a time, in place:
+// Device code and constant evaluation cannot run the kernels. They solve for one coefficient at a time, in place:
 //   x_i = (b_i - sum_k T_ik x_k) / T_ii  on the left,  x_i = (b_i - sum_k x_k T_ki) / T_ii  on the right,
 // where k runs over the coefficients that are already solved.
+template <int Side, int Mode, typename Lhs, typename Rhs>
+EIGEN_DEVICE_FUNC constexpr void triangular_solve_by_substitution(const Lhs& lhs, Rhs& rhs) {
+  using Scalar = typename Rhs::Scalar;
+  constexpr bool OnLeft = Side == OnTheLeft;
+  constexpr bool Forward = OnLeft == ((Mode & Lower) == Lower);
+  const evaluator<Lhs> triangle(lhs);
+  const Index size = lhs.rows();
+  const Index otherSize = OnLeft ? rhs.cols() : rhs.rows();
+  for (Index j = 0; j < otherSize; ++j) {
+    for (Index step = 0; step < size; ++step) {
+      const Index i = Forward ? step : size - 1 - step;
+      const Index end = Forward ? i : size;
+      Scalar x = OnLeft ? rhs.coeff(i, j) : rhs.coeff(j, i);
+      // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
+      for (Index k = Forward ? 0 : i + 1; k < end; ++k)
+        x = x - (OnLeft ? triangle.coeff(i, k) * rhs.coeff(k, j) : rhs.coeff(j, k) * triangle.coeff(k, i));
+      EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) x = diagonal_quotient(x, triangle.coeff(i, i));
+      (OnLeft ? rhs.coeffRef(i, j) : rhs.coeffRef(j, i)) = x;
+    }
+  }
+}
+
+#ifdef EIGEN_GPU_COMPILE_PHASE
 template <typename Lhs, typename Rhs, int Side, int Mode, int RhsVectors, bool SafeDiagonal>
 struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, RhsVectors, SafeDiagonal> {
   static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
-    using Scalar = typename Rhs::Scalar;
-    constexpr bool OnLeft = Side == OnTheLeft;
-    constexpr bool Forward = OnLeft == ((Mode & Lower) == Lower);
-    const evaluator<Lhs> triangle(lhs);
-    const Index size = lhs.rows();
-    const Index otherSize = OnLeft ? rhs.cols() : rhs.rows();
-    for (Index j = 0; j < otherSize; ++j) {
-      for (Index step = 0; step < size; ++step) {
-        const Index i = Forward ? step : size - 1 - step;
-        const Index end = Forward ? i : size;
-        Scalar x = OnLeft ? rhs.coeff(i, j) : rhs.coeff(j, i);
-        // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
-        for (Index k = Forward ? 0 : i + 1; k < end; ++k)
-          x = x - (OnLeft ? triangle.coeff(i, k) * rhs.coeff(k, j) : rhs.coeff(j, k) * triangle.coeff(k, i));
-        EIGEN_IF_CONSTEXPR (!(Mode & UnitDiag)) x = diagonal_quotient(x, triangle.coeff(i, i));
-        (OnLeft ? rhs.coeffRef(i, j) : rhs.coeffRef(j, i)) = x;
-      }
-    }
+    triangular_solve_by_substitution<Side, Mode>(lhs, rhs);
   }
 };
 #else
@@ -101,7 +106,15 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, 1, SafeDiag
   using ActualLhsType = typename LhsProductTraits::DirectLinearAccessType;
   using ActualLhsTypeCleaned = remove_all_t<ActualLhsType>;
   using MappedRhs = Map<Matrix<RhsScalar, Dynamic, 1>, Aligned>;
-  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs& lhs, Rhs& rhs) {
+    if (is_constant_evaluated())
+      triangular_solve_by_substitution<Side, Mode>(lhs, rhs);
+    else
+      run_kernel(lhs, rhs);
+  }
+
+ private:
+  static EIGEN_DEVICE_FUNC void run_kernel(const Lhs& lhs, Rhs& rhs) {
     add_const_on_value_type_t<ActualLhsType> actualLhs = LhsProductTraits::extract(lhs);
 
     // FIXME find a way to allow an inner stride if packet_traits<Scalar>::size==1
@@ -132,6 +145,14 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
   static constexpr bool OtherSizeIsDynamic =
       int(Side == OnTheLeft ? Rhs::ColsAtCompileTime : Rhs::RowsAtCompileTime) == Dynamic;
 
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs& lhs, Rhs& rhs) {
+    if (is_constant_evaluated())
+      triangular_solve_by_substitution<Side, Mode>(lhs, rhs);
+    else
+      run_kernel(lhs, rhs);
+  }
+
+ private:
   static EIGEN_DEVICE_FUNC void run_one_column(const Lhs&, Rhs&, false_type) {}
 
   static EIGEN_DEVICE_FUNC void run_one_column(const Lhs& lhs, Rhs& rhs, true_type) {
@@ -141,7 +162,7 @@ struct triangular_solver_selector<Lhs, Rhs, Side, Mode, NoUnrolling, Dynamic, Sa
     triangular_solver_selector<Lhs, RhsVector, Side, Mode, NoUnrolling, 1, SafeDiagonal>::run(lhs, rhsVector);
   }
 
-  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
+  static EIGEN_DEVICE_FUNC void run_kernel(const Lhs& lhs, Rhs& rhs) {
     const Index size = lhs.rows();
     const Index othersize = Side == OnTheLeft ? rhs.cols() : rhs.rows();
 
@@ -188,7 +209,7 @@ struct triangular_solver_unroller<Lhs, Rhs, Mode, LoopIndex, Size, false> {
     DiagIndex = IsLower ? LoopIndex : Size - LoopIndex - 1,
     StartIndex = IsLower ? 0 : DiagIndex + 1
   };
-  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs& lhs, Rhs& rhs) {
     // No compound assignment: in device code, MSVC rejects it for std::complex. See arch/GPU/Complex.h.
     EIGEN_IF_CONSTEXPR (LoopIndex > 0) {
       const typename Rhs::Scalar sum = lhs.row(DiagIndex)
@@ -208,19 +229,19 @@ struct triangular_solver_unroller<Lhs, Rhs, Mode, LoopIndex, Size, false> {
 
 template <typename Lhs, typename Rhs, int Mode, int LoopIndex, int Size>
 struct triangular_solver_unroller<Lhs, Rhs, Mode, LoopIndex, Size, true> {
-  static EIGEN_DEVICE_FUNC void run(const Lhs&, Rhs&) {}
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs&, Rhs&) {}
 };
 
 template <typename Lhs, typename Rhs, int Mode, bool SafeDiagonal>
 struct triangular_solver_selector<Lhs, Rhs, OnTheLeft, Mode, CompleteUnrolling, 1, SafeDiagonal> {
-  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs& lhs, Rhs& rhs) {
     triangular_solver_unroller<Lhs, Rhs, Mode, 0, Rhs::SizeAtCompileTime>::run(lhs, rhs);
   }
 };
 
 template <typename Lhs, typename Rhs, int Mode, bool SafeDiagonal>
 struct triangular_solver_selector<Lhs, Rhs, OnTheRight, Mode, CompleteUnrolling, 1, SafeDiagonal> {
-  static EIGEN_DEVICE_FUNC void run(const Lhs& lhs, Rhs& rhs) {
+  static EIGEN_DEVICE_FUNC constexpr void run(const Lhs& lhs, Rhs& rhs) {
     Transpose<const Lhs> trLhs(lhs);
     Transpose<Rhs> trRhs(rhs);
 
@@ -235,7 +256,7 @@ struct triangular_solver_selector<Lhs, Rhs, OnTheRight, Mode, CompleteUnrolling,
 template <bool EvalLhs>
 struct triangular_solve_lhs_source {
   template <typename TriangularType>
-  EIGEN_DEVICE_FUNC static const TriangularType& run(const TriangularType& tri) {
+  EIGEN_DEVICE_FUNC static constexpr const TriangularType& run(const TriangularType& tri) {
     return tri;
   }
 };
@@ -243,7 +264,7 @@ struct triangular_solve_lhs_source {
 template <>
 struct triangular_solve_lhs_source<false> {
   template <typename TriangularType>
-  EIGEN_DEVICE_FUNC static const typename TriangularType::NestedExpression& run(const TriangularType& tri) {
+  EIGEN_DEVICE_FUNC static constexpr const typename TriangularType::NestedExpression& run(const TriangularType& tri) {
     return tri.nestedExpression();
   }
 };
@@ -260,8 +281,8 @@ namespace internal {
 // TriangularView::solveInPlace. SafeDiagonal = true skips the reciprocal checks of the vector kernels; see
 // triangular_solve_vector.
 template <int Side, bool SafeDiagonal, typename MatrixType, unsigned int Mode, typename OtherDerived>
-EIGEN_DEVICE_FUNC void triangular_solve_in_place(const TriangularView<MatrixType, Mode>& tri,
-                                                 const MatrixBase<OtherDerived>& _other) {
+EIGEN_DEVICE_FUNC constexpr void triangular_solve_in_place(const TriangularView<MatrixType, Mode>& tri,
+                                                           const MatrixBase<OtherDerived>& _other) {
   OtherDerived& other = _other.const_cast_derived();
   EIGEN_INTERNAL_ASSERT_SQUARE(tri);
   // TODO(C++17): use if constexpr (Side == OnTheLeft) with PRODUCT_SHAPE/SAME_COLS checks directly.
@@ -314,14 +335,14 @@ EIGEN_DEVICE_FUNC void triangular_solve_in_place(const TriangularView<MatrixType
 
 template <typename MatrixType, unsigned int Mode>
 template <int Side, typename OtherDerived>
-EIGEN_DEVICE_FUNC void TriangularViewImpl<MatrixType, Mode, Dense>::solveInPlace(
+EIGEN_DEVICE_FUNC constexpr void TriangularViewImpl<MatrixType, Mode, Dense>::solveInPlace(
     const MatrixBase<OtherDerived>& other) const {
   internal::triangular_solve_in_place<Side, false>(derived(), other);
 }
 
 template <typename Derived, unsigned int Mode>
 template <int Side, typename Other>
-EIGEN_DEVICE_FUNC const internal::triangular_solve_retval<Side, TriangularView<Derived, Mode>, Other>
+EIGEN_DEVICE_FUNC constexpr const internal::triangular_solve_retval<Side, TriangularView<Derived, Mode>, Other>
 TriangularViewImpl<Derived, Mode, Dense>::solve(const MatrixBase<Other>& other) const {
   return internal::triangular_solve_retval<Side, TriangularViewType, Other>(derived(), other.derived());
 }
@@ -338,14 +359,14 @@ template <int Side, typename TriangularType, typename Rhs>
 struct triangular_solve_retval : public ReturnByValue<triangular_solve_retval<Side, TriangularType, Rhs> > {
   using Base = ReturnByValue<triangular_solve_retval>;
 
-  EIGEN_DEVICE_FUNC triangular_solve_retval(const TriangularType& tri, const Rhs& rhs)
+  EIGEN_DEVICE_FUNC constexpr triangular_solve_retval(const TriangularType& tri, const Rhs& rhs)
       : m_triangularMatrix(tri), m_rhs(rhs) {}
 
   EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return m_rhs.rows(); }
   EIGEN_DEVICE_FUNC constexpr Index cols() const noexcept { return m_rhs.cols(); }
 
   template <typename Dest>
-  EIGEN_DEVICE_FUNC inline void evalTo(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void evalTo(Dest& dst) const {
     if (!is_same_dense(dst, m_rhs)) dst = m_rhs;
     m_triangularMatrix.template solveInPlace<Side>(dst);
   }
