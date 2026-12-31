@@ -240,10 +240,15 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     result = better ? xprCoeff : result;
   }
 
-  static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& index) {
+  static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& res, Index& idx) {
+    // Copies, because compilers keep results whose addresses escape in memory if this is not inlined.
+    Scalar result = res;
+    Index index = idx;
     Index size = eval.size();
     if (size <= PacketSize) {
       for (Index k = 1; k < PacketSize && k < size; k++) update(eval, func, result, index, k);
+      res = result;
+      idx = index;
       return;
     }
     Index packetEnd = numext::round_down(size, PacketSize);
@@ -275,6 +280,8 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     result = eval.coeff(index);
     Index k_end = index + PacketSize;
     for (Index k = index + 1; k < k_end; k++) update(eval, func, result, index, k);
+    res = result;
+    idx = index;
   }
 };
 

@@ -12,10 +12,29 @@
 namespace Eigen {
 namespace {
 
-// Finds the largest modulus of each of many vectors, in a new order on every pass. Otherwise the branch predictor
-// memorizes the positions.
-template <typename Scalar>
-void BM_MaxAbsCoeffIndex(benchmark::State& state) {
+struct Abs {
+  template <typename Xpr>
+  static auto run(const Xpr& x) {
+    return x.cwiseAbs();
+  }
+};
+struct Exp {
+  template <typename Xpr>
+  static auto run(const Xpr& x) {
+    return x.array().exp();
+  }
+};
+struct Pow {
+  template <typename Xpr>
+  static auto run(const Xpr& x) {
+    return x.array().abs().pow(typename Xpr::Scalar(1.7));
+  }
+};
+
+// Finds the largest coefficient of an expression of each of many vectors, in a new order on every pass. Otherwise the
+// branch predictor memorizes the positions.
+template <typename Scalar, typename Op>
+void BM_MaxCoeffIndex(benchmark::State& state) {
   using VectorType = Matrix<Scalar, Dynamic, 1>;
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
   using ConstMap = Map<const VectorType>;
@@ -23,11 +42,14 @@ void BM_MaxAbsCoeffIndex(benchmark::State& state) {
   const Index count = std::min<Index>(4096, (Index(1) << 20) / (size * Index(sizeof(Scalar))));
   const MatrixType input = MatrixType::Random(size, count);
   for (Index j = 0; j < count; ++j) {
+    const ConstMap x(input.data() + j * size, size);
+    const VectorType y = Op::run(x);
     Index index = 0, expected = 0;
-    ConstMap(input.data() + j * size, size).cwiseAbs().maxCoeff(&index);
+    Op::run(x).maxCoeff(&index);
     for (Index i = 1; i < size; ++i)
-      if (numext::abs(input(i, j)) > numext::abs(input(expected, j))) expected = i;
-    if (index != expected) {
+      if (y(i) > y(expected)) expected = i;
+    // Packets and scalars can round differently.
+    if (!internal::isApprox(y(index), y(expected))) {
       state.SkipWithError("index does not match the scalar reference");
       return;
     }
@@ -40,8 +62,9 @@ void BM_MaxAbsCoeffIndex(benchmark::State& state) {
     std::shuffle(order.begin(), order.end(), generator);
     state.ResumeTiming();
     for (Index j : order) {
+      const ConstMap x(input.data() + j * size, size);
       Index index;
-      Scalar value = ConstMap(input.data() + j * size, size).cwiseAbs().maxCoeff(&index);
+      Scalar value = Op::run(x).maxCoeff(&index);
       benchmark::DoNotOptimize(value);
       benchmark::DoNotOptimize(index);
     }
@@ -49,8 +72,10 @@ void BM_MaxAbsCoeffIndex(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * count);
 }
 
-BENCHMARK_TEMPLATE(BM_MaxAbsCoeffIndex, float)->DenseRange(1, 33)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
-BENCHMARK_TEMPLATE(BM_MaxAbsCoeffIndex, double)->DenseRange(1, 17)->Arg(32)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Abs)->DenseRange(1, 33)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, double, Abs)->DenseRange(1, 17)->Arg(32)->Arg(64)->Arg(100)->Arg(256)->Arg(1000);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Exp)->Arg(4)->Arg(8)->Arg(9)->Arg(12)->Arg(16)->Arg(17)->Arg(33)->Arg(100);
+BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Pow)->Arg(4)->Arg(8)->Arg(9)->Arg(12)->Arg(16)->Arg(17)->Arg(33)->Arg(100);
 
 }  // namespace
 }  // namespace Eigen
