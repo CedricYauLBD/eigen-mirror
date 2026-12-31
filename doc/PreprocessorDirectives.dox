@@ -107,9 +107,9 @@ run time. However, these assertions do cost time and can thus be turned off.
    small fixed size vectors or matrices)
  - \b \c EIGEN_FAST_MATH - enables optimizations which might affect the accuracy of the result. On the SIMD
    backends where such faster but slightly less accurate implementations exist, this currently controls the
-   vectorization of \c sin(), \c cos(), \c tan(), \c tanh(), \c erf(), \c erfc(), and reciprocal, and selects
-   faster \c sqrt()/\c rsqrt() implementations (e.g., Newton-Raphson iterations on AVX512). Defined to 1 by
-   default. Define it to 0 to disable.
+   vectorization of \c sin(), \c cos(), \c tan(), \c tanh(), \c erf(), \c erfc(), and reciprocal, and of the
+   complex \c sinh() and \c cosh(), and selects faster \c sqrt()/\c rsqrt() implementations (e.g., Newton-Raphson
+   iterations on AVX512). Defined to 1 by default. Define it to 0 to disable.
  - \b \c EIGEN_UNROLLING_LIMIT - defines the size of a loop to enable meta unrolling. Set it to zero to disable
    unrolling. The size of a loop here is expressed in %Eigen's own notion of "number of FLOPS", it does not
    correspond to the number of iterations or the number of instructions. The default is value 110.

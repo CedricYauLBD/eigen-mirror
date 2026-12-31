@@ -881,6 +881,43 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_double(const P
 // sinh / cosh
 //----------------------------------------------------------------------
 
+// sinh(x) for |x| < 1, where exp(x) - exp(-x) cancels.
+template <typename Packet, typename Scalar = typename unpacket_traits<Packet>::type>
+struct psinh_small_impl;
+
+template <typename Packet>
+struct psinh_small_impl<Packet, float> {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x) {
+    constexpr float alpha[] = {2.7557314045e-06f, 1.9841270114e-04f, 8.3333335817e-03f, 1.6666666716e-01f};
+    const Packet x2 = pmul(x, x);
+    const Packet p = ppolevl<Packet, 3>::run(x2, alpha);
+    return pmadd(pmul(x2, x), p, x);
+  }
+};
+
+template <typename Packet>
+struct psinh_small_impl<Packet, double> {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x) {
+    // Taylor series: sinh(x) = x + x^3/3! + x^5/5! + ... + x^19/19!
+    // Polynomial form: sinh(x) = x + x^3 * P(x^2) where P(t) = sum_{k=0}^{8} t^k/(2k+3)!
+    // ppolevl stores highest-degree coefficient first.
+    constexpr double alpha[] = {
+        8.2206352466243297e-18,  // t^8: 1/19!
+        2.8114572543455206e-15,  // t^7: 1/17!
+        7.6471637318198164e-13,  // t^6: 1/15!
+        1.6059043836821613e-10,  // t^5: 1/13!
+        2.5052108385441718e-08,  // t^4: 1/11!
+        2.7557319223985893e-06,  // t^3: 1/9!
+        1.9841269841269841e-04,  // t^2: 1/7!
+        8.3333333333333332e-03,  // t^1: 1/5!
+        1.6666666666666666e-01,  // t^0: 1/3!
+    };
+    const Packet x2 = pmul(x, x);
+    const Packet p = ppolevl<Packet, 8>::run(x2, alpha);
+    return pmadd(pmul(x2, x), p, x);
+  }
+};
+
 /** \internal \returns the hyperbolic sine of \a x (coeff-wise).
     Uses sinh(x) = (exp(x) - exp(-x)) / 2.
     For |x| >= 1, the value h = exp(|x|) / 2 comes from generic_half_exp, which scales the exponent instead of
@@ -899,10 +936,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psinh_float(const Pac
 
   // For |x| < 1, use a polynomial approximation to avoid
   // cancellation in exp(x) - exp(-x).
-  constexpr float alpha[] = {2.7557314045e-06f, 1.9841270114e-04f, 8.3333335817e-03f, 1.6666666716e-01f};
-  const Packet x2 = pmul(x, x);
-  Packet p_small = ppolevl<Packet, 3>::run(x2, alpha);
-  p_small = pmadd(pmul(x2, x), p_small, x);
+  const Packet p_small = psinh_small_impl<Packet>::run(x);
 
   // e = exp(|x|) / 2, from one evaluation of the exponential.
   const Packet one = pset1<Packet>(1.0f);
@@ -933,23 +967,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psinh_double(const Pa
   const Packet abs_x = pandnot(x, sign_mask);
   const Packet x_sign = pand(x, sign_mask);
 
-  // Taylor series: sinh(x) = x + x^3/3! + x^5/5! + ... + x^19/19!
-  // Polynomial form: sinh(x) = x + x^3 * P(x^2) where P(t) = sum_{k=0}^{8} t^k/(2k+3)!
-  // ppolevl stores highest-degree coefficient first.
-  constexpr double alpha[] = {
-      8.2206352466243297e-18,  // t^8: 1/19!
-      2.8114572543455206e-15,  // t^7: 1/17!
-      7.6471637318198164e-13,  // t^6: 1/15!
-      1.6059043836821613e-10,  // t^5: 1/13!
-      2.5052108385441718e-08,  // t^4: 1/11!
-      2.7557319223985893e-06,  // t^3: 1/9!
-      1.9841269841269841e-04,  // t^2: 1/7!
-      8.3333333333333332e-03,  // t^1: 1/5!
-      1.6666666666666666e-01,  // t^0: 1/3!
-  };
-  const Packet x2 = pmul(x, x);
-  Packet p_small = ppolevl<Packet, 8>::run(x2, alpha);
-  p_small = pmadd(pmul(x2, x), p_small, x);
+  const Packet p_small = psinh_small_impl<Packet>::run(x);
 
   // e = exp(|x|) / 2, from one evaluation of the exponential.
   const Packet one = pset1<Packet>(1.0);

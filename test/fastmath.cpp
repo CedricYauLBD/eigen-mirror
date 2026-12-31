@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "main.h"
+#include "complex_trig_reference.h"
 #include "fp_control.h"
 #include <Eigen/QR>
 #include <iomanip>
@@ -645,6 +646,105 @@ void check_complex_exp_overflow() {
   }
 }
 
+// Whether *v is finite, from its bytes: clang -ffast-math folds even the bit test of a float value, here the result of
+// a libm call, that it assumes finite.
+template <typename Scalar>
+EIGEN_DONT_INLINE bool has_finite_bytes(const Scalar* v) {
+  using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  Bits bits;
+  std::memcpy(&bits, v, sizeof(bits));
+  // Doubling drops the sign; an infinity or NaN then has all exponent bits set.
+  constexpr Bits kInfinity = ((Bits(1) << (8 * sizeof(Scalar) - NumTraits<Scalar>::digits())) - 1)
+                             << NumTraits<Scalar>::digits();
+  return static_cast<Bits>(bits << 1) < kInfinity;
+}
+
+// sinh z (odd) or cosh z in double. For |x| > 100, z = x + iy, these are exp(|x|) / 2 (+-cos y +- i sin y) to all
+// digits; exp(|x|) may overflow there, so it is split.
+inline std::complex<double> complex_hyperbolic_reference(const std::complex<double>& z, bool odd) {
+  if (!(numext::abs(z.real()) > 100)) return odd ? complex_trig_reference::sinh(z) : complex_trig_reference::cosh(z);
+  const double scale = std::exp(numext::abs(z.real()) - 40), rest = std::exp(40.0) / 2;
+  const double re_sign = odd && z.real() < 0 ? -1.0 : 1.0, im_sign = !odd && z.real() < 0 ? -1.0 : 1.0;
+  return std::complex<double>(scale * (re_sign * rest * std::cos(z.imag())),
+                              scale * (im_sign * rest * std::sin(z.imag())));
+}
+
+// sin, cos, tan, sinh, cosh and tanh of complex arrays against a reference in double, at runtime values: ordinary ones,
+// and real parts where exp(x) overflows, past the value from which sinh and cosh take the scalar function and past the
+// clamp of tanh. Subnormals are flushed, as in a program linked with -ffast-math.
+template <typename Scalar>
+void check_complex_trig() {
+  ScopedFlushToZero flush_to_zero(FlushToZeroMode::Both);
+  using Complex = std::complex<Scalar>;
+  const bool is_float = std::is_same<Scalar, float>::value;
+  const Scalar x_values[] = {Scalar(-7),
+                             Scalar(-1.5),
+                             Scalar(-0.25),
+                             Scalar(1e-4),
+                             Scalar(0.5),
+                             Scalar(1.25),
+                             Scalar(20),
+                             is_float ? Scalar(89) : Scalar(710),
+                             is_float ? Scalar(90) : Scalar(711),
+                             is_float ? Scalar(-90) : Scalar(-711),
+                             Scalar(200),
+                             Scalar(1000)};
+  const Scalar y_values[] = {Scalar(-3), Scalar(-0.75), Scalar(1.5707963267948966), Scalar(5)};
+  const Index n = 48;
+  // The hyperbolic functions take (x, y), the periodic ones (y, x).
+  Array<Complex, Dynamic, 1> h(n), t(n);
+  for (Index i = 0; i < n; ++i) {
+    const volatile Scalar* x = &x_values[i / 4];
+    const volatile Scalar* y = &y_values[i % 4];
+    const Scalar re = *x, im = *y;
+    h[i] = Complex(re, im);
+    t[i] = Complex(im, re);
+  }
+  const double tolerance = 16 * static_cast<double>(NumTraits<Scalar>::epsilon());
+  // A component that underflows may be flushed to zero.
+  const double underflow = static_cast<double>((std::numeric_limits<Scalar>::min)());
+  const auto check = [&](const Array<Complex, Dynamic, 1>& actual, const Array<Complex, Dynamic, 1>& in,
+                         std::complex<double> (*reference)(const std::complex<double>&),
+                         Complex (*libm)(const Complex&)) {
+    for (Index i = 0; i < n; ++i) {
+      const std::complex<double> w = reference(std::complex<double>(double(in[i].real()), double(in[i].imag())));
+      const Scalar got[] = {actual[i].real(), actual[i].imag()};
+      const double expected[] = {w.real(), w.imag()};
+      // Where exp(x) overflows these elements come from libm, and some (Apple's) overflow before the result does.
+      const Complex from_libm = libm ? libm(in[i]) : Complex();
+      for (int k = 0; k < 2; ++k) {
+        // Components that overflow Scalar are infinite, which fast-math cannot be asked about.
+        if (!has_finite_bytes(reinterpret_cast<const Scalar*>(&from_libm) + k) || !has_finite_bits(expected[k]) ||
+            !(numext::abs(expected[k]) <= static_cast<double>(NumTraits<Scalar>::highest())))
+          continue;
+        VERIFY(has_finite_bits(got[k]));
+        VERIFY(numext::abs(static_cast<double>(got[k]) - expected[k]) <=
+               tolerance * numext::abs(expected[k]) + underflow);
+      }
+    }
+  };
+  using Z = std::complex<double>;
+  check(
+      h.sinh(), h, [](const Z& z) { return complex_hyperbolic_reference(z, true); },
+      [](const Complex& z) { return std::sinh(z); });
+  check(
+      h.cosh(), h, [](const Z& z) { return complex_hyperbolic_reference(z, false); },
+      [](const Complex& z) { return std::cosh(z); });
+  check(h.tanh(), h, &complex_trig_reference::tanh<double>, nullptr);
+  // sin z = -i sinh(iz) and cos z = cosh(iz).
+  check(
+      t.sin(), t,
+      [](const Z& z) {
+        const Z w = complex_hyperbolic_reference(Z(-z.imag(), z.real()), true);
+        return Z(w.imag(), -w.real());
+      },
+      [](const Complex& z) { return std::sin(z); });
+  check(
+      t.cos(), t, [](const Z& z) { return complex_hyperbolic_reference(Z(-z.imag(), z.real()), false); },
+      [](const Complex& z) { return std::cos(z); });
+  check(t.tan(), t, &complex_trig_reference::tan<double>, nullptr);
+}
+
 template <typename Scalar>
 EIGEN_DONT_INLINE Scalar fastmath_scalar_sign(const Scalar& z) {
   return numext::sign(z);
@@ -713,6 +813,8 @@ void check_complex_divide_near_max() {
 }
 
 EIGEN_DECLARE_TEST(fastmath) {
+  CALL_SUBTEST_16(check_complex_trig<float>());
+  CALL_SUBTEST_17(check_complex_trig<double>());
   CALL_SUBTEST_14(check_complex_sign_overflow<float>());
   CALL_SUBTEST_15(check_complex_sign_overflow<double>());
 

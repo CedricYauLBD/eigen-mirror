@@ -45,6 +45,12 @@ struct packet_traits<std::complex<float> > : default_packet_traits {
     HasSqrt = 1,
     HasLog = 1,
     HasExp = 1,
+    HasSin = EIGEN_FAST_MATH,
+    HasCos = EIGEN_FAST_MATH,
+    HasTan = EIGEN_FAST_MATH,
+    HasSinh = EIGEN_FAST_MATH,
+    HasCosh = EIGEN_FAST_MATH,
+    HasTanh = EIGEN_FAST_MATH,
     HasAbs = 0,
     HasAbs2 = 0,
     HasMin = 0,
@@ -269,6 +275,12 @@ struct packet_traits<std::complex<double> > : default_packet_traits {
     HasSqrt = 1,
     HasLog = 1,
     HasExp = 1,
+    HasSin = EIGEN_FAST_MATH,
+    HasCos = EIGEN_FAST_MATH,
+    HasTan = EIGEN_FAST_MATH,
+    HasSinh = EIGEN_FAST_MATH,
+    HasCosh = EIGEN_FAST_MATH,
+    HasTanh = EIGEN_FAST_MATH,
     HasAbs = 0,
     HasAbs2 = 0,
     HasMin = 0,
@@ -482,6 +494,7 @@ EIGEN_DEVICE_FUNC inline void ptranspose(PacketBlock<Packet2cd, 2>& kernel) {
 
 EIGEN_INSTANTIATE_COMPLEX_MATH_FUNCS_NO_EXP(Packet2cd)
 EIGEN_INSTANTIATE_COMPLEX_MATH_FUNCS(Packet4cf)
+EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNCS(Packet4cf)
 
 template <>
 EIGEN_STRONG_INLINE Packet2cd pexp<Packet2cd>(const Packet2cd& a) {
@@ -495,6 +508,25 @@ EIGEN_STRONG_INLINE Packet2cd pexp<Packet2cd>(const Packet2cd& a) {
                                         pexp(Packet1cd(_mm256_extractf128_pd(a.v, 1))).v, 1));
 #endif
 }
+
+// Without AVX2, psincos_double<Packet4d> is not available, so Packet2cd runs as two Packet1cd, as for pexp.
+#ifdef EIGEN_VECTORIZE_AVX2
+EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNCS(Packet2cd)
+#else
+#define EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(op)                                                                    \
+  template <>                                                                                                   \
+  EIGEN_STRONG_INLINE Packet2cd op<Packet2cd>(const Packet2cd& a) {                                             \
+    return Packet2cd(_mm256_insertf128_pd(_mm256_castpd128_pd256(op(Packet1cd(_mm256_castpd256_pd128(a.v))).v), \
+                                          op(Packet1cd(_mm256_extractf128_pd(a.v, 1))).v, 1));                  \
+  }
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(psin)
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(pcos)
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(ptan)
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(psinh)
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(pcosh)
+EIGEN_AVX_COMPLEX_TRIG_BY_HALVES(ptanh)
+#undef EIGEN_AVX_COMPLEX_TRIG_BY_HALVES
+#endif
 
 #ifdef EIGEN_VECTORIZE_FMA
 // std::complex<float>

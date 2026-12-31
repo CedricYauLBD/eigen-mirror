@@ -266,6 +266,11 @@ struct ppolevl;
 template <typename Packet, bool Base2 = false>
 EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog_complex(const Packet& x);
 
+/** \internal \returns the trigonometric or hyperbolic function Func of x, for complex types */
+enum class ComplexHyperbolic { Sinh, Cosh, Tanh, Sin, Cos, Tan };
+template <ComplexHyperbolic Func, typename Packet>
+EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phyperbolic_complex(const Packet& x);
+
 /** \internal \returns exp(x) for complex types */
 template <typename Packet>
 EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pexp_complex(const Packet& x);
@@ -372,6 +377,20 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_round(const Packet& a);
   EIGEN_STRONG_INLINE PacketType plog<PacketType>(const PacketType& a) {  \
     return plog_complex<PacketType>(a);                                   \
   }
+
+// sin, cos, tan, sinh, cosh and tanh of complex packets whose real packet has psincos_selector and generic_half_exp.
+#define EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, op, Func)       \
+  template <>                                                           \
+  EIGEN_STRONG_INLINE PacketType op<PacketType>(const PacketType& a) {  \
+    return phyperbolic_complex<ComplexHyperbolic::Func, PacketType>(a); \
+  }
+#define EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNCS(PacketType)       \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, psin, Sin)   \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, pcos, Cos)   \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, ptan, Tan)   \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, psinh, Sinh) \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, pcosh, Cosh) \
+  EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNC(PacketType, ptanh, Tanh)
 
 }  // end namespace internal
 }  // end namespace Eigen

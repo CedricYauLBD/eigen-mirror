@@ -44,6 +44,12 @@ struct packet_traits<std::complex<float> > : default_packet_traits {
     HasSqrt = 1,
     HasLog = 1,
     HasExp = 1,
+    HasSin = EIGEN_FAST_MATH,
+    HasCos = EIGEN_FAST_MATH,
+    HasTan = EIGEN_FAST_MATH,
+    HasSinh = EIGEN_FAST_MATH,
+    HasCosh = EIGEN_FAST_MATH,
+    HasTanh = EIGEN_FAST_MATH,
     HasAbs = 0,
     HasAbs2 = 0,
     HasMin = 0,
@@ -240,6 +246,12 @@ struct packet_traits<std::complex<double> > : default_packet_traits {
     HasSqrt = 1,
     HasLog = 1,
     HasExp = 1,
+    HasSin = EIGEN_FAST_MATH,
+    HasCos = EIGEN_FAST_MATH,
+    HasTan = EIGEN_FAST_MATH,
+    HasSinh = EIGEN_FAST_MATH,
+    HasCosh = EIGEN_FAST_MATH,
+    HasTanh = EIGEN_FAST_MATH,
     HasAbs = 0,
     HasAbs2 = 0,
     HasMin = 0,
@@ -471,7 +483,9 @@ EIGEN_DEVICE_FUNC inline void ptranspose(PacketBlock<Packet4cd, 4>& kernel) {
 }
 
 EIGEN_INSTANTIATE_COMPLEX_MATH_FUNCS(Packet4cd)
+EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNCS(Packet4cd)
 EIGEN_INSTANTIATE_COMPLEX_MATH_FUNCS(Packet8cf)
+EIGEN_INSTANTIATE_COMPLEX_TRIG_FUNCS(Packet8cf)
 
 /*---------------- load/store segment support ----------------*/
 

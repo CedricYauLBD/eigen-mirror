@@ -1492,6 +1492,24 @@ void array_complex(const ArrayType& m) {
   VERIFY_IS_APPROX(m1.tanh(), tanh(m1));
   VERIFY_IS_APPROX(m1.logistic(), logistic(m1));
   VERIFY_IS_APPROX(m1.arg(), arg(m1));
+  {
+    // Against std::complex per coefficient, also through a transpose, whose evaluation gathers with a stride.
+#define EIGEN_CHECK_COMPLEX_TRIG(NAME)                                                             \
+  {                                                                                                \
+    const ArrayType expected = m1.unaryExpr([](const Scalar& z) { return Scalar(std::NAME(z)); }); \
+    VERIFY_IS_APPROX(m1.NAME(), expected);                                                         \
+    ArrayType actual(rows, cols);                                                                  \
+    actual.transpose() = m1.transpose().NAME();                                                    \
+    VERIFY_IS_APPROX(actual, expected);                                                            \
+  }
+    EIGEN_CHECK_COMPLEX_TRIG(sin);
+    EIGEN_CHECK_COMPLEX_TRIG(cos);
+    EIGEN_CHECK_COMPLEX_TRIG(tan);
+    EIGEN_CHECK_COMPLEX_TRIG(sinh);
+    EIGEN_CHECK_COMPLEX_TRIG(cosh);
+    EIGEN_CHECK_COMPLEX_TRIG(tanh);
+#undef EIGEN_CHECK_COMPLEX_TRIG
+  }
   VERIFY_IS_APPROX(m1.carg(), carg(m1));
   VERIFY_IS_APPROX(arg(m1), carg(m1));
   VERIFY((m1.isNaN() == (Eigen::isnan)(m1)).all());
