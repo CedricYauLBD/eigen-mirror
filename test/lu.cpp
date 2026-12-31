@@ -725,7 +725,7 @@ void lu_kernel_low_rank_plus_noise() {
   for (int attempt = 0; attempt < 5000 && rejected_before_counted < 8; ++attempt) {
     const Index n = internal::random<Index>(4, 12), r = internal::random<Index>(1, n - 2);
     MatrixType a = MatrixType::Random(n, r) * MatrixType::Random(r, n);
-    const RealScalar noise = 4 * n * NumTraits<RealScalar>::epsilon() * a.cwiseAbs().maxCoeff() *
+    const RealScalar noise = RealScalar(4 * n) * NumTraits<RealScalar>::epsilon() * a.cwiseAbs().maxCoeff() *
                              numext::pow(RealScalar(10), -internal::random<RealScalar>(0, 1));
     a += Scalar(noise) * MatrixType::Random(n, n);
 
@@ -740,13 +740,13 @@ void lu_kernel_low_rank_plus_noise() {
     MatrixType kernel = lu.kernel();
     VERIFY_IS_EQUAL(kernel.cols(), n - lu.rank());
     for (Index j = 0; j < kernel.cols(); ++j)
-      VERIFY((a * kernel.col(j)).norm() <= 2 * n * n * cut * kernel.col(j).norm());
+      VERIFY((a * kernel.col(j)).norm() <= RealScalar(2 * n * n) * cut * kernel.col(j).norm());
     const MatrixType w = lu.permutationQ().inverse() * kernel;
     const MatrixType u = lu.matrixLU().template triangularView<Upper>();
     MatrixType u_r(lu.rank(), n);
     for (Index i = 0, row = 0; i < n; ++i)
       if (numext::abs(lu.matrixLU()(i, i)) > cut) u_r.row(row++) = u.row(i);
-    const RealScalar gamma = 4 * n * NumTraits<RealScalar>::epsilon();
+    const RealScalar gamma = RealScalar(4 * n) * NumTraits<RealScalar>::epsilon();
     VERIFY(((u_r * w).cwiseAbs().array() <= gamma * (u_r.cwiseAbs() * w.cwiseAbs()).array()).all());
     kernel.colwise().normalize();
     ColPivHouseholderQR<MatrixType> qr(kernel);
