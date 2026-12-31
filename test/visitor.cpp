@@ -853,6 +853,101 @@ void vectorSearch() {
   }
 }
 
+// The position and value of the largest score must be those of a loop over the coefficients,
+// also where the loop compares groups of packets, or skips packets of complex coefficients.
+template <typename Scoring, typename Derived>
+void checkPivotSearch(const DenseBase<Derived>& xpr) {
+  using RealScalar = typename NumTraits<typename Derived::Scalar>::Real;
+  const Derived& m = xpr.derived();
+  Scoring scoring;
+  RealScalar largest = scoring(m.coeff(0, 0));
+  Index row = 0, col = 0;
+  for (Index outer = 0; outer < m.outerSize(); ++outer) {
+    for (Index inner = 0; inner < m.innerSize(); ++inner) {
+      Index i = Derived::IsRowMajor ? outer : inner;
+      Index j = Derived::IsRowMajor ? inner : outer;
+      RealScalar score = scoring(m.coeff(i, j));
+      if (score > largest) {
+        largest = score;
+        row = i;
+        col = j;
+      }
+    }
+  }
+  Index found_row = -1, found_col = -1;
+  VERIFY_IS_EQUAL(m.unaryExpr(scoring).maxCoeff(&found_row, &found_col), largest);
+  VERIFY_IS_EQUAL(found_row, row);
+  VERIFY_IS_EQUAL(found_col, col);
+}
+
+template <typename Scalar, int Options>
+void pivotSearch() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic, Options>;
+  using Limits = std::numeric_limits<RealScalar>;
+  const RealScalar smallest = (Limits::min)(), highest = (Limits::max)();
+  const RealScalar scales[] = {RealScalar(1),
+                               smallest,
+                               smallest * RealScalar(8),
+                               smallest / RealScalar(8),
+                               highest,
+                               highest / RealScalar(8),
+                               numext::sqrt(smallest),
+                               numext::sqrt(highest)};
+  const Index max_size = 5 * internal::packet_traits<RealScalar>::size + 3;
+  const bool flushes_subnormals = packet_path_flushes_subnormals<RealScalar>();
+  for (RealScalar scale : scales) {
+    // The packets of real scalars then compare subnormals as zeros.
+    if (!NumTraits<Scalar>::IsComplex && flushes_subnormals && scale <= smallest * RealScalar(8)) continue;
+    for (int kind = 0; kind < 6; ++kind) {
+      Index rows = internal::random<Index>(1, max_size), cols = internal::random<Index>(1, max_size);
+      MatrixType m = MatrixType::Random(rows + 1, cols + 1);
+      for (Index k = 0; k < m.size(); ++k) {
+        Scalar& x = m.data()[k];
+        if (kind == 1) x = Scalar(numext::round(RealScalar(2) * numext::real(x)));  // ties
+        if (kind == 2 && !numext::is_exactly_zero(x)) x /= numext::abs(x);          // equal moduli
+        if (kind == 3) x *= RealScalar(k + 1) / RealScalar(m.size());               // growing
+        if (kind == 5) {
+          // Almost equal moduli
+          if (!numext::is_exactly_zero(x)) x /= numext::abs(x);
+          x *= RealScalar(1) + RealScalar(internal::random<int>(-3, 3)) * NumTraits<RealScalar>::epsilon();
+        }
+        if (kind == 4 && internal::random<int>(0, 3) != 0) x = Scalar(0);  // sparse
+      }
+      m *= scale;
+      checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m);
+      checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m);
+      checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m.block(1, 1, rows, cols));
+      checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m.block(1, 1, rows, cols));
+      checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m.col(0));
+    }
+  }
+}
+
+// Coefficients that packets treat differently from scalars.
+template <typename RealScalar>
+void complexPivotSearchSpecialValues() {
+  using Scalar = std::complex<RealScalar>;
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  const RealScalar smallest = (std::numeric_limits<RealScalar>::min)();
+  // Components that packets can flush to zero
+  for (RealScalar scale : {RealScalar(1), RealScalar(1000)}) {
+    MatrixType m = MatrixType::Zero(8, 8);
+    m(0, 0) = Scalar(scale * smallest, 0);
+    m(5, 3) = Scalar(scale * smallest, smallest * RealScalar(0.875));
+    checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m);
+    checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m);
+  }
+#if !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__
+  // |x| = inf
+  MatrixType m = MatrixType::Constant(8, 8, Scalar(RealScalar(0.5)));
+  m(0, 0) = Scalar(1);
+  m(5, 3) = Scalar(NumTraits<RealScalar>::infinity(), NumTraits<RealScalar>::quiet_NaN());
+  checkPivotSearch<internal::scalar_score_coeff_op<Scalar>>(m);
+  checkPivotSearch<internal::scalar_partial_pivot_score_op<Scalar>>(m);
+#endif
+}
+
 EIGEN_DECLARE_TEST(visitor) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(matrixVisitor(Matrix<float, 1, 1>()));
@@ -915,4 +1010,15 @@ EIGEN_DECLARE_TEST(visitor) {
   CALL_SUBTEST_18(vectorSearch<Eigen::half>());
   CALL_SUBTEST_18(vectorSearch<Eigen::bfloat16>());
   CALL_SUBTEST_18(vectorSearch<long double>());  // no packets
+
+  for (int i = 0; i < g_repeat; i++) {
+    CALL_SUBTEST_19((pivotSearch<float, ColMajor>()));
+    CALL_SUBTEST_19((pivotSearch<double, RowMajor>()));
+    CALL_SUBTEST_19((pivotSearch<std::complex<float>, ColMajor>()));
+    CALL_SUBTEST_19((pivotSearch<std::complex<float>, RowMajor>()));
+    CALL_SUBTEST_19((pivotSearch<std::complex<double>, ColMajor>()));
+    CALL_SUBTEST_19((pivotSearch<std::complex<double>, RowMajor>()));
+  }
+  CALL_SUBTEST_19(complexPivotSearchSpecialValues<float>());
+  CALL_SUBTEST_19(complexPivotSearchSpecialValues<double>());
 }

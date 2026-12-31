@@ -119,6 +119,86 @@ struct functor_traits<max_coeff_functor<Scalar, NaNPropagation>> : min_max_trait
 template <typename Scalar, int NaNPropagation>
 struct functor_traits<min_coeff_functor<Scalar, NaNPropagation>> : min_max_traits<Scalar> {};
 
+// Whether a coefficient of the packets a, b, c, d beats \a incumbent. One branch for four packets is cheaper than four,
+// and better coefficients are rare after the first packets.
+template <typename Packet, typename Func>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool any_better_coeff(const Func& func, const Packet& incumbent, const Packet& a,
+                                                            const Packet& b, const Packet& c, const Packet& d) {
+  return predux_any(por(por(func.comparePacket(incumbent, a), func.comparePacket(incumbent, b)),
+                        por(func.comparePacket(incumbent, c), func.comparePacket(incumbent, d))));
+}
+
+// The vectorized loop over inner vectors of at least four packets, with one branch for four packets.
+template <typename Evaluator, typename Func>
+struct find_coeff_grouped_loop {
+  using Scalar = typename Evaluator::Scalar;
+  using Packet = typename Evaluator::Packet;
+  static constexpr int PacketSize = unpacket_traits<Packet>::size;
+
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void run(const Evaluator& eval, Func& func, Scalar& result, Index& outer,
+                                                      Index& inner) {
+    Index outerSize = eval.outerSize();
+    Index innerSize = eval.innerSize();
+    Index packetEnd = numext::round_down(innerSize, PacketSize);
+    Index groupEnd = numext::round_down(innerSize, 4 * PacketSize);
+    Scalar best = result;
+    // The best coefficient is among `count` ones from (bestOuter, bestInner) on.
+    Index bestOuter = 0, bestInner = 0, count = 1;
+
+    for (Index j = 0; j < outerSize; j++) {
+      Packet bestPacket = pset1<Packet>(best);
+      for (Index i = 0; i < groupEnd; i += 4 * PacketSize) {
+        Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, i);
+        Packet b = eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize);
+        Packet c = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize);
+        Packet d = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize);
+        if EIGEN_PREDICT_FALSE (any_better_coeff(func, bestPacket, a, b, c, d)) {
+          Packet group[] = {a, b, c, d};
+          for (int k = 0; k < 4; k++) {
+            if (predux_any(func.comparePacket(bestPacket, group[k]))) {
+              best = func.predux(group[k]);
+              bestPacket = pset1<Packet>(best);
+              bestOuter = j;
+              bestInner = i + k * PacketSize;
+              count = PacketSize;
+            }
+          }
+        }
+      }
+      for (Index i = groupEnd; i < packetEnd; i += PacketSize) {
+        Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, i);
+        if (predux_any(func.comparePacket(bestPacket, a))) {
+          best = func.predux(a);
+          bestPacket = pset1<Packet>(best);
+          bestOuter = j;
+          bestInner = i;
+          count = PacketSize;
+        }
+      }
+      for (Index i = packetEnd; i < innerSize; i++) {
+        Scalar xprCoeff = eval.coeffByOuterInner(j, i);
+        if (func.compareCoeff(best, xprCoeff)) {
+          best = xprCoeff;
+          bestOuter = j;
+          bestInner = i;
+          count = 1;
+        }
+      }
+    }
+
+    outer = bestOuter;
+    inner = bestInner;
+    result = eval.coeffByOuterInner(outer, inner);
+    for (Index i = bestInner + 1; i < bestInner + count; i++) {
+      Scalar xprCoeff = eval.coeffByOuterInner(outer, i);
+      if (func.compareCoeff(result, xprCoeff)) {
+        inner = i;
+        result = xprCoeff;
+      }
+    }
+  }
+};
+
 template <typename Evaluator, typename Func, bool Linear, bool Vectorize>
 struct find_coeff_loop;
 template <typename Evaluator, typename Func>
@@ -170,6 +250,7 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
+  static constexpr bool MayGroup = !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& outer,
                                            Index& inner) {
     Index outerSize = eval.outerSize();
@@ -177,6 +258,12 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
     if (innerSize < PacketSize) {
       ScalarImpl::run(eval, func, result, outer, inner);
       return;
+    }
+    EIGEN_IF_CONSTEXPR (MayGroup) {
+      if (innerSize >= 4 * PacketSize) {
+        find_coeff_grouped_loop<Evaluator, Func>::run(eval, func, result, outer, inner);
+        return;
+      }
     }
     Index packetEnd = numext::round_down(innerSize, PacketSize);
 
@@ -299,6 +386,8 @@ struct find_coeff_evaluator : public evaluator<Derived> {
   using Packet = typename packet_traits<Scalar>::type;
   static constexpr int Flags = Base::Flags;
   static constexpr bool IsRowMajor = bool(Flags & RowMajorBit);
+  static constexpr int MaxInnerSizeAtCompileTime =
+      IsRowMajor ? Derived::MaxColsAtCompileTime : Derived::MaxRowsAtCompileTime;
   EIGEN_DEVICE_FUNC inline find_coeff_evaluator(const Derived& xpr) : Base(xpr), m_xpr(xpr) {}
 
   EIGEN_DEVICE_FUNC inline Scalar coeffByOuterInner(Index outer, Index inner) const {
@@ -320,7 +409,7 @@ struct find_coeff_evaluator : public evaluator<Derived> {
   const Derived& m_xpr;
 };
 
-template <typename Derived, typename Func>
+template <typename Derived, typename Func, typename Enable = void>
 struct find_coeff_impl {
   using Evaluator = find_coeff_evaluator<Derived>;
   static constexpr int Flags = Evaluator::Flags;
@@ -359,6 +448,141 @@ struct find_coeff_impl {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(const Derived& xpr, Func& func, Scalar& res, Index& index) {
     Evaluator eval(xpr);
     Loop::run(eval, func, res, index);
+  }
+};
+
+// Selects the packets of complex coefficients whose scalar scores must be compared.
+// Invariant: if usable(), better(x) is set in a lane of each coefficient of x with a larger score than `score`.
+// It may be set in others.
+template <typename Scoring, typename Packet, typename Enable = void>
+struct complex_score_screen;
+
+// Packets can flush subnormals to zero where scalars do not. A component below min is less than half an ulp of a score
+// from 4 min / eps on, so that it does not matter there.
+template <typename RealScalar>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealScalar complex_score_screen_min() {
+  return RealScalar(4) * (std::numeric_limits<RealScalar>::min)() / NumTraits<RealScalar>::epsilon();
+}
+
+// score = |Re x| + |Im x|
+template <typename RealScalar, typename Packet>
+struct complex_score_screen<scalar_partial_pivot_score_op<std::complex<RealScalar>>, Packet,
+                            typename scalar_partial_pivot_score_op<std::complex<RealScalar>>::Score_is_norm1> {
+  using RealPacket = typename real_view<Packet>::type;
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit complex_score_screen(const RealScalar& score)
+      : m_usable(score >= complex_score_screen_min<RealScalar>()), m_score(pset1<RealPacket>(score)) {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool usable() const { return m_usable; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket better(const Packet& x) const {
+    return pcmp_lt(m_score, padd(pabs(RealPacket(x.v)), pabs(RealPacket(pcplxflip(x).v))));
+  }
+  bool m_usable;
+  RealPacket m_score;
+};
+
+// score = |x|, compared as |x / score|^2 > 1 - 16 eps, which allows for the rounding of both sides. The upper bound
+// keeps 1 / score normal. |x| can be infinite if the other component is NaN, so a NaN needs the scalar score.
+template <typename RealScalar, typename Packet>
+struct complex_score_screen<scalar_score_coeff_op<std::complex<RealScalar>>, Packet,
+                            typename scalar_score_coeff_op<std::complex<RealScalar>>::Score_is_abs> {
+  using RealPacket = typename real_view<Packet>::type;
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit complex_score_screen(const RealScalar& score)
+      : m_usable(score >= complex_score_screen_min<RealScalar>() &&
+                 score <= RealScalar(0.5) / (std::numeric_limits<RealScalar>::min)()),
+        m_inverse(pset1<RealPacket>(m_usable ? RealScalar(1) / score : RealScalar(0))),
+        m_bound(pset1<RealPacket>(RealScalar(1) - RealScalar(16) * NumTraits<RealScalar>::epsilon())) {}
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool usable() const { return m_usable; }
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket better(const Packet& x) const {
+    RealPacket re_im = pmul(RealPacket(x.v), m_inverse);
+    RealPacket im_re = pmul(RealPacket(pcplxflip(x).v), m_inverse);
+    return pcmp_lt_or_nan(m_bound, pmadd(re_im, re_im, pmul(im_re, im_re)));
+  }
+  bool m_usable;
+  RealPacket m_inverse, m_bound;
+};
+
+// The scalar loop is as fast for fewer coefficients.
+static constexpr int kMinComplexScoreScreenSize = 24;
+
+template <typename Xpr, typename RealScalar = typename Xpr::RealScalar>
+struct has_complex_score_screen
+    : bool_constant<((evaluator<Xpr>::Flags & PacketAccessBit) != 0) && packet_traits<RealScalar>::HasCmp &&
+                    packet_traits<RealScalar>::HasAbs &&
+                    !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, kMinComplexScoreScreenSize)> {};
+
+// Specializations of the scores by users do not have these members.
+template <typename Scoring, typename Xpr, typename Enable = void>
+struct use_complex_score_screen : std::false_type {};
+template <typename RealScalar, typename Xpr>
+struct use_complex_score_screen<scalar_score_coeff_op<std::complex<RealScalar>>, Xpr,
+                                typename scalar_score_coeff_op<std::complex<RealScalar>>::Score_is_abs>
+    : has_complex_score_screen<Xpr> {};
+template <typename RealScalar, typename Xpr>
+struct use_complex_score_screen<scalar_partial_pivot_score_op<std::complex<RealScalar>>, Xpr,
+                                typename scalar_partial_pivot_score_op<std::complex<RealScalar>>::Score_is_norm1>
+    : has_complex_score_screen<Xpr> {};
+
+template <typename Scoring, typename Xpr, typename RealScalar>
+struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar, PropagateFast>,
+                       std::enable_if_t<use_complex_score_screen<Scoring, remove_all_t<Xpr>>::value>> {
+  using Derived = CwiseUnaryOp<Scoring, Xpr>;
+  using Func = max_coeff_functor<RealScalar, PropagateFast>;
+  using Evaluator = find_coeff_evaluator<remove_all_t<Xpr>>;
+  using Packet = typename Evaluator::Packet;
+  using Screen = complex_score_screen<Scoring, Packet>;
+  static constexpr int PacketSize = unpacket_traits<Packet>::size;
+
+  static EIGEN_DEVICE_FUNC inline void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer,
+                                           Index& inner) {
+    if (xpr.size() < kMinComplexScoreScreenSize) {
+      find_coeff_evaluator<Derived> scalarEval(xpr);
+      find_coeff_loop<find_coeff_evaluator<Derived>, Func, /*Linear*/ false, /*Vectorize*/ false>::run(
+          scalarEval, func, result, outer, inner);
+      return;
+    }
+    Evaluator eval(xpr.nestedExpression());
+    const Scoring& scoring = xpr.functor();
+    Index outerSize = eval.outerSize();
+    Index innerSize = eval.innerSize();
+    Index packetEnd = numext::round_down(innerSize, PacketSize);
+    Index groupEnd = numext::round_down(innerSize, 4 * PacketSize);
+    Screen screen(result);
+
+    for (Index j = 0; j < outerSize; j++) {
+      auto visitCoeffs = [&](Index begin, Index end) {
+        bool changed = false;
+        for (Index i = begin; i < end; i++) {
+          RealScalar score = scoring(eval.coeffByOuterInner(j, i));
+          if (func.compareCoeff(result, score)) {
+            outer = j;
+            inner = i;
+            result = score;
+            changed = true;
+          }
+        }
+        if (changed) screen = Screen(result);
+      };
+      auto visitPacket = [&](const Packet& x, Index i) {
+        if (!screen.usable() || predux_any(screen.better(x))) visitCoeffs(i, i + PacketSize);
+      };
+      Index i = 0;
+      for (; i < groupEnd; i += 4 * PacketSize) {
+        Packet a = eval.template packetByOuterInner<Unaligned, Packet>(j, i);
+        Packet b = eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize);
+        Packet c = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize);
+        Packet d = eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize);
+        if (!screen.usable() ||
+            predux_any(por(por(screen.better(a), screen.better(b)), por(screen.better(c), screen.better(d)))))
+          visitCoeffs(i, i + 4 * PacketSize);
+      }
+      for (; i < packetEnd; i += PacketSize) visitPacket(eval.template packetByOuterInner<Unaligned, Packet>(j, i), i);
+      if (i < innerSize) visitCoeffs(i, innerSize);
+    }
+  }
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(const Derived& xpr, Func& func, RealScalar& result,
+                                                        Index& index) {
+    Index outer = 0, inner = 0;
+    run(xpr, func, result, outer, inner);
+    index = outer * xpr.innerSize() + inner;
   }
 };
 

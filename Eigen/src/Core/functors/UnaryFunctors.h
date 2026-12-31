@@ -93,6 +93,7 @@ struct functor_traits<scalar_partial_pivot_score_op<Scalar, Enable>> : functor_t
 template <typename RealScalar>
 struct scalar_partial_pivot_score_op<std::complex<RealScalar>,
                                      typename scalar_score_coeff_op<std::complex<RealScalar>>::Score_is_abs> {
+  using Score_is_norm1 = void;
   using result_type = RealScalar;
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type operator()(const std::complex<RealScalar>& a) const {
     return numext::abs(numext::real(a)) + numext::abs(numext::imag(a));
