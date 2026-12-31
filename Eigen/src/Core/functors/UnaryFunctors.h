@@ -1556,8 +1556,8 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, false, false> {
 };
 
 // Specialization for a complex base and a real, non-integer exponent type: integer-valued exponents take the
-// repeated-squaring path, which is exact where the power is representable; the rest defer to pow. There is no
-// vectorized complex pow, so this stays scalar.
+// repeated-squaring path, which is exact where the power is representable; the rest defer to pow. packetOp serves
+// complex<float>, see has_packet_complex_pow.
 template <typename Scalar, typename ExponentScalar>
 struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, true, false> {
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE scalar_unary_pow_op(const ExponentScalar& exponent)
@@ -1570,10 +1570,45 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, true, false> {
     EIGEN_USING_STD(pow);
     return static_cast<Scalar>(pow(a, m_exponent));
   }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
+    if (m_use_repeated_squaring) {
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+      // With these flags, packet and scalar squaring round and treat special values differently.
+      return pow_complex_impl<Packet>::scalar(a, a, pzero(a), *this);
+#else
+      return unary_pow::int_pow(a, m_exponent);
+#endif
+    }
+    return pow_complex_impl<Packet>::run(a, m_exponent, *this);
+  }
 
  private:
   const ExponentScalar m_exponent;
   const bool m_use_repeated_squaring;
+  scalar_unary_pow_op() {}
+};
+
+// Specialization for a complex base and a complex exponent. packetOp serves complex<float>.
+template <typename Scalar, typename ExponentScalar>
+struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, true, true> {
+  using PromotedExponent = typename internal::promote_scalar_arg<
+      Scalar, ExponentScalar,
+      internal::has_ReturnType<ScalarBinaryOpTraits<Scalar, ExponentScalar, scalar_unary_pow_op>>::value>::type;
+  using result_type = typename ScalarBinaryOpTraits<Scalar, PromotedExponent, scalar_unary_pow_op>::ReturnType;
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE scalar_unary_pow_op(const ExponentScalar& exponent)
+      : m_exponent(exponent) {}
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE result_type operator()(const Scalar& a) const {
+    EIGEN_USING_STD(pow);
+    return static_cast<result_type>(pow(a, m_exponent));
+  }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
+    return pow_complex_impl<Packet>::run(a, m_exponent, *this);
+  }
+
+ private:
+  const ExponentScalar m_exponent;
   scalar_unary_pow_op() {}
 };
 
@@ -1597,17 +1632,19 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, BaseIsInteger, true, BaseIsCo
 template <typename Scalar, typename ExponentScalar>
 struct functor_traits<scalar_unary_pow_op<Scalar, ExponentScalar>> {
   enum {
-    GenPacketAccess = functor_traits<scalar_pow_op<Scalar, ExponentScalar>>::PacketAccess,
-    // Only the real-exponent specializations define packetOp. Every path multiplies packets of the base type and
-    // divides them for a negative exponent unless the base is an integer; the compares and selects run on the
-    // real packet, which for a complex base is the component view of its packet. A complex base is vectorized
-    // only through the double-word path, so it also needs that path's packet support.
+    ComplexPacketAccess = has_packet_complex_pow<Scalar, ExponentScalar>::value,
+    GenPacketAccess = functor_traits<scalar_pow_op<Scalar, ExponentScalar>>::PacketAccess || ComplexPacketAccess,
+    // Every real-exponent path multiplies packets of the base type and divides them for a negative exponent unless
+    // the base is an integer; the compares and selects run on the real packet, which for a complex base is the
+    // component view of its packet. A complex base also needs the double-word path's packet support.
     IntPacketAccess =
         !NumTraits<ExponentScalar>::IsComplex && packet_traits<Scalar>::HasMul &&
         (packet_traits<Scalar>::HasDiv || NumTraits<Scalar>::IsInteger) &&
         packet_traits<typename NumTraits<Scalar>::Real>::HasCmp &&
         (!NumTraits<Scalar>::IsComplex || unary_pow::use_double_word<typename packet_traits<Scalar>::type>::value),
-    PacketAccess = NumTraits<ExponentScalar>::IsInteger ? IntPacketAccess : (IntPacketAccess && GenPacketAccess),
+    PacketAccess = NumTraits<ExponentScalar>::IsInteger   ? IntPacketAccess
+                   : NumTraits<ExponentScalar>::IsComplex ? ComplexPacketAccess
+                                                          : (IntPacketAccess && GenPacketAccess),
     // Typical of a small integer exponent: x^3 takes 18 packet operations, x^-7 takes 40 and a division.
     Cost = NumTraits<ExponentScalar>::IsInteger ? math_function_cost<Scalar>({6, 12, 0}, {6, 12, 0})
                                                 : functor_traits<scalar_pow_op<Scalar, ExponentScalar>>::Cost

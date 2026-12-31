@@ -581,6 +581,11 @@ using UnaryPowReturnType =
  * NaN component and no infinite one gives NaN + NaN i. \a n = 1 returns the base itself. std::pow leaves all of these
  * to the implementation.
  *
+ * On x86 with AVX2 or wider, or without AVX, powers of std::complex<float> can be computed in packets, in double,
+ * and can then differ from std::pow. Some coefficients of an array, such as a tail shorter than a packet, use
+ * std::pow, so equal inputs in one array can give different results; for large exponents the difference is large.
+ * Integer-valued real exponents of magnitude up to 4096 use repeated squaring.
+ *
  * Example: \include Cwise_pow.cpp
  * Output: \verbinclude Cwise_pow.out
  *

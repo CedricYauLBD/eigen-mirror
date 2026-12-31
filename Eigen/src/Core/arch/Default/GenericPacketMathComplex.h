@@ -306,6 +306,246 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pexp_complex(const Pa
   return result;
 }
 
+//----------------------------------------------------------------------
+// Powers of complex<float>
+//----------------------------------------------------------------------
+
+// z^w = exp(w log z) is evaluated in packets of double with one lane per coefficient. An absolute error in w log z is a
+// relative error of z^w, so float arithmetic would lose |w log z| / 2 ULPs.
+
+// Whether PacketD, the packet of double with as many lanes as Packet has complex<float>, supports the evaluation.
+template <typename Packet, int Size = unpacket_traits<Packet>::size, bool = (Size % 2 == 0)>
+struct pow_complex_float_packet {
+  static constexpr bool value = false;
+  using PacketD = double;
+};
+
+template <typename Packet, int Size>
+struct pow_complex_float_packet<Packet, Size, true> {
+  using PacketD = typename find_packet_by_size<double, Size>::type;
+  using DoubleTraits = packet_traits<double>;
+  // Packets of size 2 are transposed, larger ones are rearranged through a packet of complex<double>.
+  static constexpr bool value = std::is_same<typename unpacket_traits<Packet>::type, std::complex<float>>::value &&
+                                find_packet_by_size<double, Size>::value &&
+                                (Size == 2 || find_packet_by_size<std::complex<double>, Size / 2>::value) &&
+                                bool(type_casting_traits<float, double>::VectorizedCast) &&
+                                bool(type_casting_traits<double, float>::VectorizedCast) &&
+                                bool(DoubleTraits::HasExp) && bool(DoubleTraits::HasLog) &&
+                                bool(DoubleTraits::HasATan) && bool(DoubleTraits::HasSin) && bool(DoubleTraits::HasCos);
+};
+
+// Whether powers of Scalar with an exponent of type Exponent are vectorized, which they are on x86 alone.
+template <typename Scalar, typename Exponent>
+struct has_packet_complex_pow {
+#ifdef EIGEN_VECTORIZE_SSE2
+  static constexpr bool value = std::is_same<Scalar, std::complex<float>>::value &&
+                                (std::is_same<Exponent, std::complex<float>>::value ||
+                                 std::is_same<Exponent, float>::value || std::is_same<Exponent, double>::value) &&
+                                pow_complex_float_packet<typename packet_traits<std::complex<float>>::type>::value;
+#else
+  static constexpr bool value = false;
+#endif
+};
+
+// Maps (a, b) = ([x0 y0 x1 y1 ..], [.. x_{n-1} y_{n-1}]) to a permutation of ([x0 x1 ..], [y0 y1 ..]). It is its own
+// inverse.
+template <typename PacketD, std::enable_if_t<unpacket_traits<PacketD>::size == 2, int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_complex_pairs(PacketD& a, PacketD& b) {
+  PacketBlock<PacketD, 2> block;
+  block.packet[0] = a;
+  block.packet[1] = b;
+  ptranspose(block);
+  a = block.packet[0];
+  b = block.packet[1];
+}
+
+template <typename PacketD, std::enable_if_t<(unpacket_traits<PacketD>::size > 2), int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_complex_pairs(PacketD& a, PacketD& b) {
+  using PacketCD = typename find_packet_by_size<std::complex<double>, unpacket_traits<PacketD>::size / 2>::type;
+  const PacketD even_mask = peven_mask(a);
+  const PacketD a_flip = pcplxflip(PacketCD(a)).v;
+  const PacketD b_flip = pcplxflip(PacketCD(b)).v;
+  a = pselect(even_mask, a, b_flip);
+  b = pselect(even_mask, a_flip, b);
+}
+
+// Loads the real and imaginary parts of z into two packets of double, lanes permuted as by pow_complex_pairs.
+template <typename Packet, typename PacketD>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void pow_complex_split(const Packet& z, PacketD& re, PacketD& im) {
+  using RealPacket = typename unpacket_traits<Packet>::as_real;
+  re = pcast<RealPacket, PacketD>(z.v);
+  im = pcast<RealPacket, PacketD>(preverse(z).v);
+  pow_complex_pairs(re, im);
+}
+
+template <typename Packet, typename PacketD, std::enable_if_t<unpacket_traits<PacketD>::size == 2, int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_complex_join(PacketD re, PacketD im) {
+  using RealPacket = typename unpacket_traits<Packet>::as_real;
+  pow_complex_pairs(re, im);
+  return Packet(pcast<PacketD, RealPacket>(re, im));
+}
+
+template <typename Packet, typename PacketD, std::enable_if_t<(unpacket_traits<PacketD>::size > 2), int> = 0>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_complex_join(PacketD re, PacketD im) {
+  using RealPacket = typename unpacket_traits<Packet>::as_real;
+  using PacketCD = typename find_packet_by_size<std::complex<double>, unpacket_traits<PacketD>::size / 2>::type;
+  pow_complex_pairs(re, im);
+  // im holds the upper half of the result with its complex numbers in reverse order.
+  return Packet(pcast<PacketD, RealPacket>(re, preverse(PacketCD(im)).v));
+}
+
+// Returns z^(u + iv) for z = x + iy, with x, y, u and v in packets of double permuted as by pow_complex_split.
+// `regular` is set in the lanes where x and y are nonzero, u + iv != 0, |u| and |v| are below 2^20 and |z^w| is a
+// normal float; the others hold no meaningful result. Larger exponents lose the phase of z^w in double.
+template <bool RealExponent, typename Packet, typename PacketD>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_complex_float(const PacketD& x, const PacketD& y, const PacketD& u,
+                                                               const PacketD& v, PacketD& regular) {
+  const PacketD abs_x = pabs(x);
+  const PacketD abs_y = pabs(y);
+  // |z|^2 = M2 + m2, where both squares are exact and the rounding error of the sum is e.
+  const PacketD upper = pmax(abs_x, abs_y);
+  const PacketD lower = pmin(abs_x, abs_y);
+  const PacketD M2 = pmul(upper, upper);
+  const PacketD m2 = pmul(lower, lower);
+  PacketD s = padd(M2, m2);
+  pbarrier(s);  // Without the two barriers, -ffast-math folds e to zero.
+  PacketD t = psub(s, M2);
+  pbarrier(t);
+  const PacketD e = psub(m2, t);
+  // log|z| = (log(s) + e / s) / 2 keeps its relative accuracy for |z| near 1.
+  const PacketD log_abs = pmul(pset1<PacketD>(0.5), padd(plog(s), pdiv(e, s)));
+  const PacketD arg = patan2(y, x);
+
+  PacketD p = pmul(u, log_abs);
+  PacketD q = pmul(u, arg);
+  PacketD abs_w = pabs(u);
+  EIGEN_IF_CONSTEXPR (!RealExponent) {
+    p = pnmadd(v, arg, p);
+    q = pmadd(v, log_abs, q);
+    abs_w = pmax(abs_w, pabs(v));
+  }
+  // ln(FLT_MIN) < p < ln(FLT_MAX). A NaN or infinity in z or w fails one of these comparisons, except that a NaN part
+  // of z can pass them with a real exponent; the result is then NaN + NaNi.
+  PacketD in_range =
+      pand(pand(pcmp_lt(pset1<PacketD>(-87.33654475055312), p), pcmp_lt(p, pset1<PacketD>(88.72283905206835))),
+           pcmp_lt(abs_w, pset1<PacketD>(1048576.0)));
+#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+  // The compiler may then assume that the comparisons above see no infinity or NaN, so test z itself.
+  in_range = pand(in_range, pcmp_lt(padd(abs_x, abs_y), pset1<PacketD>(1e39)));
+#endif
+  const PacketD zero = pzero(x);
+  const PacketD has_zero = por(por(pcmp_eq(x, zero), pcmp_eq(y, zero)), pcmp_eq(abs_w, zero));
+  regular = pandnot(in_range, has_zero);
+
+  const PacketD r = pexp(p);
+  return pow_complex_join<Packet>(pmul(r, pcos(q)), pmul(r, psin(q)));
+}
+
+// Whether a lane of z = x + iy has two nonzero parts. Packets of real numbers take the scalar path without the cost of
+// pow_complex_float.
+template <typename PacketD>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool pow_complex_any_off_axis(const PacketD& x, const PacketD& y) {
+  const PacketD zero = pzero(x);
+  const PacketD on_axis = por(pcmp_eq(x, zero), pcmp_eq(y, zero));
+  return predux_any(pandnot(ptrue(x), on_axis));
+}
+
+// z^exponent in the lanes of z for a float, double or complex<float> exponent. pow_op is the scalar functor, which
+// computes the coefficients that pow_complex_float does not, and every coefficient of the packets it does not support.
+template <typename Packet, bool = pow_complex_float_packet<Packet>::value>
+struct pow_complex_impl {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  static constexpr int kSize = unpacket_traits<Packet>::size;
+
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE bool same_bits(const Scalar& a, const Scalar& b) {
+    return numext::bit_cast<numext::uint64_t>(a) == numext::bit_cast<numext::uint64_t>(b);
+  }
+
+  // Replaces the coefficients i of `result` with skip[i] == 0 by the scalar power. An input equal to the previous one
+  // is not evaluated again: partial packets repeat zero in their unused lanes.
+  template <typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet scalar(const Packet& z, const Packet& result, const Packet& skip,
+                                                           const ScalarPow& pow_op) {
+    EIGEN_ALIGN_MAX Scalar bases[static_cast<std::size_t>(kSize)];
+    EIGEN_ALIGN_MAX Scalar values[static_cast<std::size_t>(kSize)];
+    EIGEN_ALIGN_MAX Scalar skipped[static_cast<std::size_t>(kSize)];
+    pstoreu(bases, z);
+    pstoreu(values, result);
+    pstoreu(skipped, skip);
+    for (int i = 0, last = -1; i < kSize; ++i) {
+      if (numext::real(skipped[i]) != 0.0f) continue;
+      values[i] = last >= 0 && same_bits(bases[i], bases[last]) ? values[last] : Scalar(pow_op(bases[i]));
+      last = i;
+    }
+    return ploadu<Packet>(values);
+  }
+  template <typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet scalar(const Packet& z, const Packet& w, const Packet& result,
+                                                           const Packet& skip, const ScalarPow& pow_op) {
+    EIGEN_ALIGN_MAX Scalar bases[static_cast<std::size_t>(kSize)];
+    EIGEN_ALIGN_MAX Scalar exponents[static_cast<std::size_t>(kSize)];
+    EIGEN_ALIGN_MAX Scalar values[static_cast<std::size_t>(kSize)];
+    EIGEN_ALIGN_MAX Scalar skipped[static_cast<std::size_t>(kSize)];
+    pstoreu(bases, z);
+    pstoreu(exponents, w);
+    pstoreu(values, result);
+    pstoreu(skipped, skip);
+    for (int i = 0, last = -1; i < kSize; ++i) {
+      if (numext::real(skipped[i]) != 0.0f) continue;
+      const bool repeated = last >= 0 && same_bits(bases[i], bases[last]) && same_bits(exponents[i], exponents[last]);
+      values[i] = repeated ? values[last] : Scalar(pow_op(bases[i], exponents[i]));
+      last = i;
+    }
+    return ploadu<Packet>(values);
+  }
+
+  template <typename Exponent, typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& z, const Exponent&, const ScalarPow& pow_op) {
+    return scalar(z, z, pzero(z), pow_op);
+  }
+  template <typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run_packet(const Packet& z, const Packet& w,
+                                                                 const ScalarPow& pow_op) {
+    return scalar(z, w, z, pzero(z), pow_op);
+  }
+};
+
+template <typename Packet>
+struct pow_complex_impl<Packet, true> : pow_complex_impl<Packet, false> {
+  using Base = pow_complex_impl<Packet, false>;
+  using PacketD = typename pow_complex_float_packet<Packet>::PacketD;
+
+  // The flags of the lanes in `regular`, in the layout of z.
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet flags(const PacketD& regular) {
+    const PacketD ones = pand(regular, pset1<PacketD>(1.0));
+    return pow_complex_join<Packet>(ones, ones);
+  }
+
+  template <typename Exponent, typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& z, const Exponent& exponent,
+                                                          const ScalarPow& pow_op) {
+    PacketD x, y, regular;
+    pow_complex_split(z, x, y);
+    if (!pow_complex_any_off_axis(x, y)) return Base::scalar(z, z, pzero(z), pow_op);
+    const PacketD u = pset1<PacketD>(static_cast<double>(numext::real(exponent)));
+    const PacketD v = pset1<PacketD>(static_cast<double>(numext::imag(exponent)));
+    const Packet result = pow_complex_float<!NumTraits<Exponent>::IsComplex, Packet>(x, y, u, v, regular);
+    if (predux_any(pandnot(ptrue(regular), regular))) return Base::scalar(z, result, flags(regular), pow_op);
+    return result;
+  }
+  template <typename ScalarPow>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run_packet(const Packet& z, const Packet& w,
+                                                                 const ScalarPow& pow_op) {
+    PacketD x, y, u, v, regular;
+    pow_complex_split(z, x, y);
+    if (!pow_complex_any_off_axis(x, y)) return Base::scalar(z, w, z, pzero(z), pow_op);
+    pow_complex_split(w, u, v);
+    const Packet result = pow_complex_float<false, Packet>(x, y, u, v, regular);
+    if (predux_any(pandnot(ptrue(regular), regular))) return Base::scalar(z, w, result, flags(regular), pow_op);
+    return result;
+  }
+};
+
 // \internal psqrt_complex. Only when `scaled` does it scale the elements outside [2 * min, highest / 4] and handle
 // infinities (step 6), which psqrt_complex guarantees are absent otherwise.
 template <typename Packet>

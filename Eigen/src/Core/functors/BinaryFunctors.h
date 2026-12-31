@@ -419,16 +419,21 @@ struct scalar_pow_op : binary_op_base<Scalar, Exponent> {
     return numext::pow(a, b);
   }
 
-  template <typename Packet>
+  template <typename Packet, std::enable_if_t<!NumTraits<typename unpacket_traits<Packet>::type>::IsComplex, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a, const Packet& b) const {
     return generic_pow(a, b);
+  }
+  template <typename Packet, std::enable_if_t<NumTraits<typename unpacket_traits<Packet>::type>::IsComplex, int> = 0>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a, const Packet& b) const {
+    return pow_complex_impl<Packet>::run_packet(a, b, *this);
   }
 };
 
 template <typename Scalar, typename Exponent>
 struct functor_traits<scalar_pow_op<Scalar, Exponent>> {
   static constexpr bool PacketAccess =
-      !NumTraits<Scalar>::IsComplex && !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::HasPow;
+      (!NumTraits<Scalar>::IsComplex && !NumTraits<Scalar>::IsInteger && packet_traits<Scalar>::HasPow) ||
+      (std::is_same<Scalar, Exponent>::value && has_packet_complex_pow<Scalar, Exponent>::value);
   static constexpr int Cost = math_function_cost<Scalar>({30, 57, 2}, {46, 51, 1});
 };
 
