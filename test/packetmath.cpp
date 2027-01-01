@@ -2301,8 +2301,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     }
     // plog_any_special of SSE2 compares only the upper halves of the bits.
     add((std::numeric_limits<Scalar>::min)() * Scalar(1 - 4.76837158203125e-07));
-    // 1 + max overflows when rounding upward.
-    if (function != 3) add(max);
+    add(max);  // 1 + max overflows when rounding upward.
     const int count = static_cast<int>(values.size());
     for (int k = 0; k < count; ++k) {
       // In all lanes, and beside numbers of other magnitudes.
