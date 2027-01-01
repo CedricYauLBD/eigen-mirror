@@ -429,7 +429,7 @@ EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pow_complex_float(const PacketD& x,
   PacketD in_range =
       pand(pand(pcmp_lt(pset1<PacketD>(-87.33654475055312), p), pcmp_lt(p, pset1<PacketD>(88.72283905206835))),
            pcmp_lt(abs_w, pset1<PacketD>(1048576.0)));
-#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
+#if (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
   // The compiler may then assume that the comparisons above see no infinity or NaN, so test z itself.
   in_range = pand(in_range, pcmp_lt(padd(abs_x, abs_y), pset1<PacketD>(1e39)));
 #endif

@@ -1573,7 +1573,7 @@ struct scalar_unary_pow_op<Scalar, ExponentScalar, false, false, true, false> {
   template <typename Packet>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     if (m_use_repeated_squaring) {
-#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
       // With these flags, packet and scalar squaring round and treat special values differently.
       return pow_complex_impl<Packet>::scalar(a, a, pzero(a), *this);
 #else
