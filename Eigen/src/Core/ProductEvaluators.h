@@ -2729,9 +2729,26 @@ struct product_evaluator<Product<Lhs, Rhs, ProductKind>, ProductTag, DiagonalSha
       : Base(xpr, xpr.rhs().nestedExpression(), xpr.lhs().diagonal()) {}
 };
 
-// Fallback for indexed products whose operand shape has no direct accumulator.
-template <typename Lhs, typename Rhs, typename Derived>
-struct product_accumulate_through_temporary {
+// Indexed products can accumulate directly from dense, triangular, self-adjoint and band operands.
+// Other shapes require a temporary and the destination's own compound assignment.
+template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape,
+          bool Direct =
+              std::is_same<MatrixShape, DenseShape>::value || std::is_same<MatrixShape, TriangularShape>::value ||
+              std::is_same<MatrixShape, SelfAdjointShape>::value || std::is_same<MatrixShape, BandShape>::value>
+struct indexed_product_accumulation {
+  template <typename Dest>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+    Derived::accumulate(dst, lhs, rhs, add_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
+  }
+
+  template <typename Dest>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+    Derived::accumulate(dst, lhs, rhs, sub_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
+  }
+};
+
+template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape>
+struct indexed_product_accumulation<Lhs, Rhs, Derived, MatrixShape, false> {
   template <typename Dest>
   static EIGEN_DEVICE_FUNC void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename Product<Lhs, Rhs>::PlainObject tmp(lhs.rows(), rhs.cols());
@@ -2746,30 +2763,6 @@ struct product_accumulate_through_temporary {
     dst -= tmp;
   }
 };
-
-template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape>
-struct indexed_product_accumulation : product_accumulate_through_temporary<Lhs, Rhs, Derived> {};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {
-  template <typename Dest>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    Derived::accumulate(dst, lhs, rhs, add_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
-  }
-
-  template <typename Dest>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    Derived::accumulate(dst, lhs, rhs, sub_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
-  }
-};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, TriangularShape>
-    : indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, SelfAdjointShape>
-    : indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {};
 
 template <int Side, bool Transposed, typename Dest, typename Indices, typename Expression, typename Func>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void indexed_matrix_update(Dest& dst, const Indices& indices,
@@ -2831,6 +2824,10 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, DenseShape> 
   using MatrixType = typename nested_eval<ExpressionType, 1>::type;
   using MatrixTypeCleaned = remove_all_t<MatrixType>;
 
+  template <typename Matrix>
+  using SubVector = Block<Matrix, Side == OnTheLeft ? 1 : Matrix::RowsAtCompileTime,
+                          Side == OnTheRight ? 1 : Matrix::ColsAtCompileTime>;
+
   template <typename Dest, typename Indices, typename Func>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Dest& dst, const Indices& indices,
                                                                const ExpressionType& xpr, const Func& func) {
@@ -2860,30 +2857,16 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, DenseShape> 
         mask.coeffRef(k0) = true;
         for (Index k = convert_index<Index>(perm.indices().coeff(k0)); k != k0;
              k = convert_index<Index>(perm.indices().coeff(k))) {
-          Block<Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime,
-                Side == OnTheRight ? 1 : Dest::ColsAtCompileTime>(dst, k)
-              .swap(Block < Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime,
-                    Side == OnTheRight
-                        ? 1
-                        : Dest::ColsAtCompileTime > (dst, ((Side == OnTheLeft) ^ Transposed) ? k0 : kPrev));
-
+          SubVector<Dest>(dst, k).swap(SubVector<Dest>(dst, ((Side == OnTheLeft) ^ Transposed) ? k0 : kPrev));
           mask.coeffRef(k) = true;
           kPrev = k;
         }
       }
     } else {
       for (Index i = 0; i < n; ++i) {
-        Block<Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime, Side == OnTheRight ? 1 : Dest::ColsAtCompileTime>(
-            dst, ((Side == OnTheLeft) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i)
-
-            =
-
-                Block < const MatrixTypeCleaned,
-            Side == OnTheLeft ? 1 : MatrixTypeCleaned::RowsAtCompileTime,
-            Side == OnTheRight
-                ? 1
-                : MatrixTypeCleaned::ColsAtCompileTime >
-                      (mat, ((Side == OnTheRight) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i);
+        SubVector<Dest>(dst, ((Side == OnTheLeft) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i) =
+            SubVector<const MatrixTypeCleaned>(
+                mat, ((Side == OnTheRight) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i);
       }
     }
   }

@@ -808,10 +808,6 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, BandShape> {
   }
 };
 
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, BandShape>
-    : indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {};
-
 }  // end namespace internal
 
 }  // end namespace Eigen
