@@ -8,9 +8,9 @@
 
 namespace Eigen {
 
-// A random rows by cols matrix a = X Y + E. with X is rows * r, Y is r x cols, with r in [1, min(rows, cols) - 2].
-// The matrix E is noise near the default threshold for determining if a pivot is negligible or not.
-// This results in matrices that are likely to have negligible and counted pivots interleaved.
+// A random rows x cols matrix a = X Y + E, with X rows x r, Y r x cols, r in [1, min(rows, cols) - 2] and
+//   E = 4 min(rows, cols) eps max|X Y| 10^-t F,  t in [t_min, t_max],  F random,
+// so that |E| is near the rank threshold 4 min(rows, cols) eps max|pivot| and negligible and counted pivots interleave.
 template <typename MatrixType>
 MatrixType random_low_rank_plus_noise(Index rows, Index cols,
                                       typename NumTraits<typename MatrixType::Scalar>::Real t_min = 0,
@@ -20,8 +20,6 @@ MatrixType random_low_rank_plus_noise(Index rows, Index cols,
   const Index smalldim = (std::min)(rows, cols);
   const Index r = internal::random<Index>(1, smalldim - 2);
   MatrixType a = MatrixType::Random(rows, r) * MatrixType::Random(r, cols);
-  // The noise is constructed to be near the threshold used by `rank()` to determine if a pivot is
-  // negligible or not.
   const RealScalar noise = RealScalar(4 * smalldim) * NumTraits<RealScalar>::epsilon() * a.cwiseAbs().maxCoeff() *
                            numext::pow(RealScalar(10), -internal::random<RealScalar>(t_min, t_max));
   a += Scalar(noise) * MatrixType::Random(rows, cols);
