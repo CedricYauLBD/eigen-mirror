@@ -3943,7 +3943,6 @@ void packetmath_complex_fused_madd() {
 #if defined(EIGEN_VECTORIZE_SSE2) || defined(EIGEN_VECTORIZE_NEON) || defined(EIGEN_VECTORIZE_SME)
   using RealScalar = typename Scalar::value_type;
   if (!internal::is_fused_madd<typename internal::unpacket_traits<Packet>::as_real>::value) return;
-  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
   const RealScalar d = std::ldexp(RealScalar(1), -(NumTraits<RealScalar>::digits() / 2 + 2));
   const Scalar units[] = {Scalar(1, 0), Scalar(0, 1)};
   const auto all_are = [](const Packet& x, const Scalar& expected) {
