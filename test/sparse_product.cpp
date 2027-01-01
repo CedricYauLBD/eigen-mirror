@@ -1561,6 +1561,9 @@ void test_sparse_product_add_assign_pruned() {
   c.makeCompressed();
   for (Real tolerance : {Real(0), Real(1) / Real(100)}) {
     SparseMatrix<Scalar, DstOrder> product = (a * b).pruned(Real(1), tolerance);
+    const Dst nested = Scalar(2) * (a * b).pruned(Real(1), tolerance);
+    VERIFY_IS_EQUAL(nested.nonZeros(), product.nonZeros());
+    VERIFY_IS_EQUAL(Dense(nested), Dense(Scalar(2) * product));
     Dst expected = c + product;
     Dst sum = c;
     sum += (a * b).pruned(Real(1), tolerance);
