@@ -77,7 +77,7 @@ struct plog_format<double> {
 };
 
 template <typename Packet>
-EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, true_type /*integer packet*/) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, true_type /*integer packet*/) {
   using PacketI = typename unpacket_traits<Packet>::integer_packet;
   using Format = plog_format<typename unpacket_traits<Packet>::type>;
   using Bits = typename Format::Bits;
@@ -86,20 +86,20 @@ EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, true_type /*inte
 }
 // Packet4d without AVX2.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, false_type) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, false_type) {
   // With -ffast-math a comparison with the largest number or a search for NaN could be dropped.
   const Packet normal_mask = pand(pcmp_le(pset1<Packet>((std::numeric_limits<double>::min)()), x),
                                   pcmp_lt(x, pset1<Packet>(8.98846567431158e307)));  // 2^1023
   return !predux_all(normal_mask);
 }
 template <typename Packet>
-EIGEN_ALWAYS_INLINE bool plog_any_special(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special(const Packet& x) {
   return plog_any_special_impl(x, bool_constant<packet_has_integer_packet<Packet>::value>());
 }
 
 // The double in the bits of an integer 0 <= biased < 2^12, minus bias.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_exponent(const Packet& biased, int bias) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_exponent(const Packet& biased, int bias) {
   // Not every target converts 64-bit integers. As the low bits of 2^52 they need no conversion.
   constexpr double kTwo52 = 4503599627370496.0;
   Packet e = por(biased, pset1<Packet>(+kTwo52));
@@ -110,7 +110,7 @@ EIGEN_ALWAYS_INLINE Packet plog_exponent(const Packet& biased, int bias) {
 
 // bits + kAdd for the bits of a double.
 template <numext::int64_t kAdd, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_bits_add(const Packet& bits) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_bits_add(const Packet& bits) {
   return unary_pow::exponent_bits_sub(bits, pset1frombits<Packet>(static_cast<numext::uint64_t>(-kAdd)));
 }
 
@@ -122,7 +122,7 @@ struct plog_split;
 template <typename Packet>
 struct plog_split<Packet, float> {
   template <bool NeedScale>
-  static EIGEN_ALWAYS_INLINE void run(const Packet& x, plog_parts<Packet>& p) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(const Packet& x, plog_parts<Packet>& p) {
     using PacketI = typename unpacket_traits<Packet>::integer_packet;
     using Format = plog_format<float>;
     const Packet one = pset1<Packet>(1.0f);
@@ -138,13 +138,15 @@ struct plog_split<Packet, float> {
       p.scale = preinterpret<Packet>(psub(pset1<PacketI>(numext::int32_t(Format::kOne + Format::kStep)), steps));
     }
   }
-  static EIGEN_ALWAYS_INLINE Packet scaled(const plog_parts<Packet>& p, const Packet& a) { return pmul(a, p.scale); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet scaled(const plog_parts<Packet>& p, const Packet& a) {
+    return pmul(a, p.scale);
+  }
 };
 
 template <typename Packet>
 struct plog_split<Packet, double> {
   template <bool NeedScale>
-  static EIGEN_ALWAYS_INLINE void run(const Packet& x, plog_parts<Packet>& p) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void run(const Packet& x, plog_parts<Packet>& p) {
     using Format = plog_format<double>;
     const Packet one = pset1<Packet>(1.0);
     const Packet shifted = plog_bits_add<Format::kOffset>(x);
@@ -157,12 +159,14 @@ struct plog_split<Packet, double> {
       p.scale = unary_pow::exponent_bits_sub(psignmask<Packet>(), unary_pow::exponent_bits_sub(shifted, mantissa));
     }
   }
-  static EIGEN_ALWAYS_INLINE Packet scaled(const plog_parts<Packet>& p, const Packet& a) { return pmul(a, p.scale); }
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet scaled(const plog_parts<Packet>& p, const Packet& a) {
+    return pmul(a, p.scale);
+  }
 };
 
 // Splits all positive finite x, without p.scale, and returns whether plog_special_values has to look at the result.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE bool plog_split_any(const Packet& x, plog_parts<Packet>& p) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_split_any(const Packet& x, plog_parts<Packet>& p) {
   plog_split<Packet>::template run<false>(x, p);
   if (EIGEN_PREDICT_TRUE(!plog_any_special(x))) return false;
   // Split again with subnormal x multiplied by a power of 2. As the mantissa of 1 + 2^k x they need no operation on
@@ -181,7 +185,7 @@ EIGEN_ALWAYS_INLINE bool plog_split_any(const Packet& x, plog_parts<Packet>& p) 
 
 // log(x) = NaN for x < 0 or NaN, -inf for x = 0 and inf for x = inf.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_special_values(const Packet& x, const Packet& result) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_special_values(const Packet& x, const Packet& result) {
   const Packet cst_pos_inf = pinf<Packet>();
   const Packet cst_minus_inf = por(psignmask<Packet>(), cst_pos_inf);
   const Packet invalid_mask = pcmp_lt_or_nan(x, pzero(x));
@@ -240,7 +244,7 @@ struct plog_series;
 // A polynomial of degree 6 as (u t + c4) (w t + c5) + c6 with u = z + c0, w = c2 z + c3 and t = z u + c1: as many
 // operations as in Horner's scheme, in a chain of four instead of six.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_two_cubics(const Packet& z, const double* c) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_two_cubics(const Packet& z, const double* c) {
   const Packet u = padd(z, pset1<Packet>(c[0]));
   const Packet w = pmadd(z, pset1<Packet>(c[2]), pset1<Packet>(c[3]));
   const Packet t = pmadd(z, u, pset1<Packet>(c[1]));
@@ -249,7 +253,7 @@ EIGEN_ALWAYS_INLINE Packet plog_two_cubics(const Packet& z, const double* c) {
 template <>
 struct plog_series<double, LogBase::kE> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr double coeffs[] = {0.7985415815614184,   1.287710116966928,  0.14795594023383823, -0.20130602407165094,
                                  -0.06952340734426365, 0.4521492271445361, 0.481696201733437};
     return plog_two_cubics(z, coeffs);
@@ -258,7 +262,7 @@ struct plog_series<double, LogBase::kE> {
 template <>
 struct plog_series<double, LogBase::k2> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr double coeffs[] = {0.7985411628245837,   1.2877095615155394, 0.21345552745131605, -0.29042350056456506,
                                  -0.06952330788363292, 0.6523138386633034, 0.6949408056769589};
     return plog_two_cubics(z, coeffs);
@@ -267,7 +271,7 @@ struct plog_series<double, LogBase::k2> {
 template <>
 struct plog_series<double, LogBase::k10> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr double coeffs[] = {0.7985258961057793,   1.287689323004936,   0.06425899817567236, -0.08742945376009802,
                                  -0.06951968387099713, 0.19637032103890037, 0.20919895224091523};
     return plog_two_cubics(z, coeffs);
@@ -276,7 +280,7 @@ struct plog_series<double, LogBase::k10> {
 template <>
 struct plog_series<float, LogBase::kE> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr float coeffs[] = {0.298707962f, 0.399775833f, 0.666667759f};
     return ppolevl<Packet, 2>::run(z, coeffs);
   }
@@ -284,7 +288,7 @@ struct plog_series<float, LogBase::kE> {
 template <>
 struct plog_series<float, LogBase::k2> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr float coeffs[] = {0.430900782f, 0.576756537f, 0.961798251f};
     return ppolevl<Packet, 2>::run(z, coeffs);
   }
@@ -292,7 +296,7 @@ struct plog_series<float, LogBase::k2> {
 template <>
 struct plog_series<float, LogBase::k10> {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
     constexpr float coeffs[] = {0.129724875f, 0.173620537f, 0.289530128f};
     return ppolevl<Packet, 2>::run(z, coeffs);
   }
@@ -303,11 +307,11 @@ struct plog_series<float, LogBase::k10> {
 //   V = ((u + a1) (w + a2) + a3) (u + a4) + a5,  w = z (z + a0),  u = w + z.
 // s is the leading coefficient of plog_series<double, LogBase::kE>, and a0 to a5 follow from that polynomial.
 template <LogBase Base, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Packet& z, float) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Packet& z, float) {
   return pmul(z, plog_series<float, Base>::run(z));
 }
 template <LogBase Base, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Packet& z, double) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Packet& z, double) {
   constexpr double kScale = 0.14795594023383823 * plog_constants<double, Base>::kScale;
   const Packet w = pmul(z, padd(z, pset1<Packet>(-0.32165204669821773)));
   const Packet u = padd(w, z);
@@ -322,7 +326,7 @@ EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Packet& z, double) {
 template <typename Coefficients>
 struct plog_composition_deg14 {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& f, const Packet& w) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& f, const Packet& w) {
     const Packet u = pmadd(w, pset1<Packet>(+Coefficients::s), f);
     Packet q = pmadd(w, pset1<Packet>(+Coefficients::c0), pset1<Packet>(+Coefficients::c1));
     q = pmadd(q, f, pset1<Packet>(+Coefficients::c2));
@@ -333,7 +337,7 @@ struct plog_composition_deg14 {
 };
 struct plog_composition_deg13 {
   template <typename Packet>
-  static EIGEN_ALWAYS_INLINE Packet run(const Packet& f, const Packet& w) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& f, const Packet& w) {
     const Packet t = pmadd(f, pset1<Packet>(0.320251822f), pset1<Packet>(-0.342879832f));
     const Packet u = pmadd(w, t, f);
     Packet q = pmadd(u, pset1<Packet>(0.0721232221f), pset1<Packet>(-0.0629835948f));
@@ -375,24 +379,24 @@ struct plog_composition<LogBase::k10> : plog_composition_deg14<plog10_coefficien
 // The barriers keep -ffast-math from undoing the sums and the split constants.
 
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_add_exponent(const Packet& e, const Packet& y, float) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_add_exponent(const Packet& e, const Packet& y, float) {
   return pmadd(e, pset1<Packet>(+plog_exponent_unit<float>::value), y);
 }
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_add_exponent(const Packet& e, const Packet& y, double) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_add_exponent(const Packet& e, const Packet& y, double) {
   return padd(e, y);
 }
 
 // dx / (1 + f) from 2^(1-e) dx: 1 / (1 + f) = 1 - 2 r + 2 r^2 - ..., and two digits are enough.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_relative_factor(const Packet& r, const Packet& z) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_relative_factor(const Packet& r, const Packet& z) {
   using Scalar = typename unpacket_traits<Packet>::type;
   return padd(psub(z, r), pset1<Packet>(Scalar(0.5)));
 }
 
 // Float with FMA.
 template <LogBase Base, LogCorrection Correction, typename Composition = plog_composition<Base>, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_core_composition(const plog_parts<Packet>& p) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_composition(const plog_parts<Packet>& p) {
   using Constants = plog_constants<float, Base>;
   constexpr float kUnit = plog_exponent_unit<float>::value;
   const Packet w = pmul(p.f, p.f);
@@ -429,7 +433,7 @@ EIGEN_ALWAYS_INLINE Packet plog_core_composition(const plog_parts<Packet>& p) {
 // f is exact, and the last multiply-add rounds A f only together with the rest. A close to C keeps the rest small.
 // A = 1 for log needs no product; the A of the other two has at most 9 bits.
 template <LogBase Base, LogCorrection Correction, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Packet>& p, const Packet& r) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Packet>& p, const Packet& r) {
   using Constants = plog_constants<double, Base>;
   const Packet z = pmul(r, r);
   EIGEN_IF_CONSTEXPR (Base == LogBase::kE) {
@@ -460,7 +464,7 @@ EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Packet>& p, const Pack
 // multiple of half an epsilon with 3 |f| < 1 below 1, and a multiple of epsilon with 3 f < 2 above. The tail is the
 // rest of the identity above, arranged so that no large number is rounded.
 template <LogBase Base, LogCorrection Correction, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_core_no_fma(const plog_parts<Packet>& p, const Packet& r) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_no_fma(const plog_parts<Packet>& p, const Packet& r) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using Constants = plog_constants<Scalar, Base>;
   constexpr Scalar kUnit = plog_exponent_unit<Scalar>::value;
@@ -526,7 +530,7 @@ EIGEN_ALWAYS_INLINE Packet plog_core_no_fma(const plog_parts<Packet>& p, const P
 // The leading half of the digits of a. The product of two such numbers is exact. Truncation is enough here and takes
 // one operation instead of the four of veltkamp_splitting.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_high_part(const Packet& a) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_high_part(const Packet& a) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using ScalarUI = typename make_unsigned<typename plog_format<Scalar>::Bits>::type;
   constexpr int kDropped = (plog_format<Scalar>::kMantissaBits + 2) / 2;
@@ -535,17 +539,17 @@ EIGEN_ALWAYS_INLINE Packet plog_high_part(const Packet& a) {
 
 // The core for the given scalar type, with and without FMA.
 template <LogBase Base, LogCorrection Correction, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, float, true_type) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, float, true_type) {
   using Composition = std::conditional_t<Correction == LogCorrection::kNone, plog_composition<Base>,
                                          plog_composition_deg14<plog1p_coefficients>>;
   return plog_core_composition<Base, Correction, Composition>(p);
 }
 template <LogBase Base, LogCorrection Correction, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, double, true_type) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, double, true_type) {
   return plog_core_fma<Base, Correction>(p, pdiv(p.f, p.den));
 }
 template <LogBase Base, LogCorrection Correction, typename Packet, typename Scalar>
-EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, Scalar, false_type) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, Scalar, false_type) {
   return plog_core_no_fma<Base, Correction>(p, pdiv(p.f, p.den));
 }
 
@@ -558,10 +562,10 @@ EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, Scalar, false_
 struct plog_rare_out_of_line : bool_constant<(EIGEN_COMP_MSVC_STRICT != 0)> {};
 
 template <LogBase Base, typename Packet>
-EIGEN_DONT_INLINE Packet plog_rare(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog_rare(const Packet& x);
 
 template <LogBase Base, bool RareOutOfLine, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog_impl(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_impl(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using UseFma = bool_constant<is_fused_madd<Packet>::value>;
   plog_parts<Packet> p;
@@ -576,7 +580,7 @@ EIGEN_ALWAYS_INLINE Packet plog_impl(const Packet& x) {
   }
 }
 template <LogBase Base, typename Packet>
-EIGEN_DONT_INLINE Packet plog_rare(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog_rare(const Packet& x) {
   return plog_impl<Base, false>(x);
 }
 
@@ -606,14 +610,14 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog10_double(const P
 }
 
 template <typename Packet>
-EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x);
 
 /** \internal \returns log(1 + x) as log(u + dx), where u = fl(1 + x) and dx = x - (u - 1) is its rounding error,
     exact but for large x, where dx / u is negligible.
     dx enters the core to first order, relative to u for float and scaled as f for double.
  */
 template <bool RareOutOfLine, typename Packet>
-EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using UseFma = bool_constant<is_fused_madd<Packet>::value>;
   using Split = plog_split<Packet>;
@@ -648,7 +652,7 @@ EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   return pselect(small_mask, x, result);
 }
 template <typename Packet>
-EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x) {
   return plog1p_impl<false>(x);
 }
 

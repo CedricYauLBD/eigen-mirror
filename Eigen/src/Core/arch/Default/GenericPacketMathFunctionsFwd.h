@@ -61,7 +61,7 @@ EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC Packet pldexp_fast(const Packet& a, const 
 
 // Whether any lane of x may be other than a positive, normal, finite number.
 template <typename Packet>
-EIGEN_ALWAYS_INLINE bool plog_any_special(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special(const Packet& x);
 
 namespace unary_pow {
 // Shifts by the mantissa width and lane-wise subtraction on the raw bits of a floating-point packet.

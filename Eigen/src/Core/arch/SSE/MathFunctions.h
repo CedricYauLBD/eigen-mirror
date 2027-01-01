@@ -30,7 +30,7 @@ EIGEN_INSTANTIATE_GENERIC_MATH_FUNCS_DOUBLE(Packet2d)
 // SSE2 has no comparison of 64-bit integers, so this takes the upper halves in the one of plog_any_special_impl, with
 // plog_format<double>::kOffset = 0x00195f619980c433. Some of the smallest normal numbers count as special, too.
 template <>
-EIGEN_ALWAYS_INLINE bool plog_any_special<Packet2d>(const Packet2d& x) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special<Packet2d>(const Packet2d& x) {
   const Packet2l shifted = padd(preinterpret<Packet2l>(x), pset1<Packet2l>(0x00195f619980c433LL));
   return predux_any(preinterpret<Packet2d>(pcmp_lt(preinterpret<Packet4i>(shifted), pset1<Packet4i>(0x00295f62))));
 }
