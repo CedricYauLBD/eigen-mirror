@@ -1005,38 +1005,29 @@ template <typename Lhs, typename Rhs>
 struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, CoeffBasedProductMode> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
+  // The generic packet path is already tuned for plain assignment. A cascade can
+  // regress float tails there, but helps updates and widens mixed real/complex products.
+  template <typename Dst, typename Func>
+  using UseCascade =
+      bool_constant<product_packet_cascade_traits<dst_ordered_product_evaluator<Lhs, Rhs, Dst>, Dst, Func>::Enable &&
+                    (!is_plain_assign<Func>::value || dst_ordered_product_evaluator<Lhs, Rhs, Dst>::MixedRealComplex)>;
+
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // Same as: dst.noalias() = lhs.lazyProduct(rhs);
-    // but easier on the compiler side.
-    // Small plain matrices can use the native packet overload without the cascade.
-    // The packet cascade is a measured win for the compound (+=, -=) case, but
-    // for plain assignment the generic InnerVectorized path is already well
-    // tuned -- the cascade was at best neutral there and could regress float
-    // (whose packet half-chain bottoms out at Packet4f, so odd-size tails fall
-    // to scalars). Mixed products also use the cascade when it widens their packets.
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<(ProdEval::MixedRealComplex && Traits::Enable)>(), Func(), dst, lhs, rhs);
+    using Func = assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // dst.noalias() += lhs.lazyProduct(rhs);
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::add_assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<Traits::Enable>(), Func(), dst, lhs, rhs);
+    using Func = add_assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // dst.noalias() -= lhs.lazyProduct(rhs);
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::sub_assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<Traits::Enable>(), Func(), dst, lhs, rhs);
+    using Func = sub_assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   // This is a special evaluation path called from generic_product_impl<...,GemmProduct> in file GeneralMatrixMatrix.h
