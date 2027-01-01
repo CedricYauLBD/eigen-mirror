@@ -2263,6 +2263,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       verify_exact_results();
       verify_special_values();
       verify_exceptions();
+      verify_independent_lanes();
     }
   }
 
@@ -2517,6 +2518,50 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
                          c.function, x, y, i, std::fegetround(), expected));
           }
         }
+      }
+    }
+  }
+
+  static bool same_bits(const Scalar& a, const Scalar& b) {
+    using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+    return numext::bit_cast<Bits>(a) == numext::bit_cast<Bits>(b) || ((numext::isnan)(a) && (numext::isnan)(b));
+  }
+
+  // The result for an argument has the same bits in every lane and beside any other arguments: those of the other
+  // branches of the kernel, outside of the domain, infinity and NaN.
+  static void verify_independent_lanes() {
+    const Scalar inf = NumTraits<Scalar>::infinity();
+    const Scalar max = NumTraits<Scalar>::highest(), tiny = (std::numeric_limits<Scalar>::min)();
+    const Scalar neighbors[] = {
+        Scalar(0.25), Scalar(-0.25), Scalar(0.75), Scalar(-0.75), Scalar(1),
+        Scalar(-1),   Scalar(3),     Scalar(-3),   Scalar(0),     tiny,
+        max,          -max,          inf,          -inf,          NumTraits<Scalar>::quiet_NaN()};
+    for (int function = kLog; function <= kATanh; ++function) {
+      if (!has_log_function<Scalar>(function)) continue;
+      for (int k = 0; k < 600; ++k) {
+        const Scalar argument = k < 6 ? neighbors[2 * k] : log_function_argument<Scalar>(function, k);
+        Scalar x[kSize], alone[kSize], y[kSize];
+        for (int i = 0; i < kSize; ++i) x[i] = argument;
+        store_log_function<Scalar, Packet>(function, x, alone);
+        for (int i = 0; i < kSize; ++i) {
+          VERIFY(
+              check(same_bits(alone[i], alone[0]), "other lane", function, x, alone, i, std::fegetround(), alone[0]));
+        }
+        for (const Scalar& neighbor : neighbors) {
+          for (int i = 0; i < kSize; ++i) x[i] = neighbor;
+          const int lane = internal::random<int>(0, kSize - 1);
+          x[lane] = argument;
+          store_log_function<Scalar, Packet>(function, x, y);
+          VERIFY(check(same_bits(y[lane], alone[0]), "beside other arguments", function, x, y, lane, std::fegetround(),
+                       alone[0]));
+        }
+        // All lanes different.
+        for (int i = 0; i < kSize; ++i) x[i] = log_function_argument<Scalar>(function, k + i);
+        const int lane = internal::random<int>(0, kSize - 1);
+        x[lane] = argument;
+        store_log_function<Scalar, Packet>(function, x, y);
+        VERIFY(check(same_bits(y[lane], alone[0]), "beside other arguments", function, x, y, lane, std::fegetround(),
+                     alone[0]));
       }
     }
   }
