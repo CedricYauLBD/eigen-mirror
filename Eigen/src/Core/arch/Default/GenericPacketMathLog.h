@@ -75,6 +75,10 @@ struct plog_format<double> {
   static constexpr Bits kOne = 0x3ff0000000000000LL, kSqrtHalf = 0x3fe6a09e667f3bcdLL;
   static constexpr Bits kOffset = kOne - kSqrtHalf + kStep;
 };
+// plog_any_special<Packet2d> comes before this file and repeats two numbers.
+static_assert(plog_format<double>::kOffset == 0x00195f619980c433LL &&
+                  ((plog_format<double>::kOffset + plog_format<double>::kStep) >> 32) + 1 == 0x00295f62,
+              "Update plog_any_special<Packet2d> in arch/SSE/MathFunctions.h");
 
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x, true_type /*integer packet*/) {
