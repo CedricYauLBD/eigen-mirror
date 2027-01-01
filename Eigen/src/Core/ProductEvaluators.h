@@ -155,11 +155,6 @@ struct generic_product_impl;
 template <typename Lhs, typename Rhs>
 struct evaluator_assume_aliasing<Product<Lhs, Rhs, DefaultProduct>> : std::true_type {};
 
-template <typename Func, typename D, typename S = D>
-using is_product_assignment =
-    bool_constant<std::is_same<Func, assign_op<D, S>>::value || std::is_same<Func, add_assign_op<D, S>>::value ||
-                  std::is_same<Func, sub_assign_op<D, S>>::value>;
-
 // Map each assignment to one kernel. Sparse callers size the destination themselves and
 // use run_host so NVCC never instantiates a device call to a host-only sparse kernel.
 template <typename Impl, bool CheckSize = false>

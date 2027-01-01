@@ -1362,8 +1362,8 @@ struct Assignment<DstXprType, SrcXprType, Functor, Triangular2Dense> {
   }
 };
 
-template <typename DstXprType, typename SrcXprType, typename Functor>
-struct Assignment<DstXprType, SrcXprType, Functor, Dense2Triangular> {
+template <typename DstXprType, typename SrcXprType, typename Functor, typename Weak>
+struct Assignment<DstXprType, SrcXprType, Functor, Dense2Triangular, Weak> {
   EIGEN_DEVICE_FUNC static void run(DstXprType& dst, const SrcXprType& src, const Functor& func) {
     call_triangular_assignment_loop<DstXprType::Mode, false>(dst, src, func);
   }
@@ -1542,41 +1542,22 @@ struct triangular_product_assignment_dispatcher<true> {
   }
 };
 
-// Triangular = Product
-template <typename DstXprType, typename Lhs, typename Rhs, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
-                  internal::assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>, Dense2Triangular> {
-  using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
-                                    const internal::assign_op<Scalar, typename SrcXprType::Scalar>& func) {
-    enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
-    triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(1), false);
-  }
-};
+template <typename Func, typename D, typename S = D>
+using is_product_assignment =
+    bool_constant<std::is_same<Func, assign_op<D, S>>::value || std::is_same<Func, add_assign_op<D, S>>::value ||
+                  std::is_same<Func, sub_assign_op<D, S>>::value>;
 
-// Triangular += Product
-template <typename DstXprType, typename Lhs, typename Rhs, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
-                  internal::add_assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-                  Dense2Triangular> {
-  using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
-                                    const internal::add_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
-    enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
-    triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(1), true);
-  }
-};
-
-// Triangular -= Product
-template <typename DstXprType, typename Lhs, typename Rhs, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, DefaultProduct>,
-                  internal::sub_assign_op<Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-                  Dense2Triangular> {
-  using SrcXprType = Product<Lhs, Rhs, DefaultProduct>;
-  static EIGEN_DEVICE_FUNC void run(DstXprType& dst, const SrcXprType& src,
-                                    const internal::sub_assign_op<Scalar, typename SrcXprType::Scalar>& func) {
-    enum { UseTriangularAssignmentLoop = is_dense_structured_diagonal_product<Lhs, Rhs>::value };
-    triangular_product_assignment_dispatcher<UseTriangularAssignmentLoop>::run(dst, src, func, Scalar(-1), true);
+// Triangular destination with a product on the right of =, += or -=.
+template <typename Dst, typename Lhs, typename Rhs, typename Func>
+struct Assignment<
+    Dst, Product<Lhs, Rhs, DefaultProduct>, Func, Dense2Triangular,
+    std::enable_if_t<is_product_assignment<Func, typename Dst::Scalar, typename Product<Lhs, Rhs>::Scalar>::value>> {
+  using Src = Product<Lhs, Rhs, DefaultProduct>;
+  using Scalar = typename Dst::Scalar;
+  EIGEN_DEVICE_FUNC static void run(Dst& dst, const Src& src, const Func& func) {
+    constexpr bool subtract = std::is_same<Func, sub_assign_op<Scalar, typename Src::Scalar>>::value;
+    triangular_product_assignment_dispatcher<is_dense_structured_diagonal_product<Lhs, Rhs>::value>::run(
+        dst, src, func, Scalar(subtract ? -1 : 1), !is_plain_assign<Func>::value);
   }
 };
 
