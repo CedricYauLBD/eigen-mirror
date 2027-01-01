@@ -231,7 +231,8 @@ BENCHMARK_TEMPLATE(BM_GemvDynamicUnitStride, double, RowMajor)
 // Extents from less than a packet to a few row blocks, with and without a partial packet, and few columns.
 #define GEMV_COMPLEX_SMALL_SIZES \
     ->Args({3, 3})->Args({4, 4})->Args({16, 16})->Args({17, 17})->Args({48, 48})->Args({96, 96})->Args({192, 192}) \
-    ->Args({384, 384})->Args({256, 2})->Args({256, 3})->Args({256, 4})->Args({10000, 1})->Args({10000, 2})->Args({10000, 4})
+    ->Args({384, 384})->Args({7, 2})->Args({63, 2})->Args({127, 1})->Args({127, 2}) \
+    ->Args({256, 2})->Args({256, 3})->Args({256, 4})->Args({10000, 1})->Args({10000, 2})->Args({10000, 4})
 BENCHMARK(BM_Gemv<std::complex<float>>) GEMV_COMPLEX_SMALL_SIZES ->Name("Gemv_cfloat");
 BENCHMARK(BM_Gemv<std::complex<double>>) GEMV_COMPLEX_SMALL_SIZES ->Name("Gemv_cdouble");
 #undef GEMV_COMPLEX_SMALL_SIZES

@@ -1051,7 +1051,7 @@ template <typename Scalar, bool ConjA, bool ConjX>
 void gemv_complex_split_case(Index rows, Index cols, Index xinc, Index yinc) {
   using RealScalar = typename NumTraits<Scalar>::Real;
   using Wide = std::complex<long double>;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   const Scalar alpha = internal::random<Scalar>();
   const Scalar sentinel(RealScalar(12345));
@@ -1089,7 +1089,7 @@ void gemv_complex_split_case(Index rows, Index cols, Index xinc, Index yinc) {
 template <typename Scalar>
 void gemv_complex_nonfinite(Index rows, Index cols) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   const RealScalar inf = NumTraits<RealScalar>::infinity();
   const RealScalar nan = NumTraits<RealScalar>::quiet_NaN();
@@ -1114,7 +1114,7 @@ void gemv_complex_nonfinite(Index rows, Index cols) {
 template <typename Scalar>
 void gemv_complex_exact_zeros(Index rows, Index cols) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   for (const Scalar& unit : {Scalar(1, 0), Scalar(0, 1)}) {
     const Mat a = Mat::Random(rows, cols).real().template cast<Scalar>() * unit;
@@ -1150,7 +1150,7 @@ void gemv_complex_no_columns(Index rows) {
 template <typename Scalar>
 void gemv_complex_equal_rows(Index rows, Index cols) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   const auto same = [](RealScalar p, RealScalar q) { return (numext::isnan)(p) ? (numext::isnan)(q) : p == q; };
   const RealScalar big = RealScalar(0.6) * NumTraits<RealScalar>::highest();
@@ -1176,7 +1176,7 @@ void gemv_complex_equal_rows(Index rows, Index cols) {
 template <typename Scalar>
 void gemv_complex_no_overflow(Index rows, Index cols) {
   using RealScalar = typename NumTraits<Scalar>::Real;
-  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
   using Vec = Matrix<Scalar, Dynamic, 1>;
   const RealScalar big = NumTraits<RealScalar>::highest() / RealScalar(2 * cols);
   const Mat a = Mat::Constant(rows, cols, Scalar(RealScalar(0.5), RealScalar(0.5)));
@@ -1189,15 +1189,19 @@ void gemv_complex_no_overflow(Index rows, Index cols) {
 
 template <typename Scalar>
 void gemv_complex_split() {
+#if defined(EIGEN_VECTORIZE_SSE) && !EIGEN_ARCH_i386
+  constexpr bool Split = true;
+#elif EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON) && !defined(__ARM_FEATURE_COMPLEX)
+  constexpr bool Split = std::is_same<Scalar, std::complex<float>>::value;
+#else
+  constexpr bool Split = false;
+#endif
+#ifndef EIGEN_VECTORIZE_VSX  // AltiVec replaces the kernel for complex operands.
   using Mapper = internal::const_blas_data_mapper<Scalar, Index, ColMajor>;
   using RhsMapper = internal::const_blas_data_mapper<Scalar, Index, RowMajor>;
   // BuiltIn: with EIGEN_USE_BLAS the default version is the BLAS wrapper.
-  constexpr bool Split = internal::general_matrix_vector_product<Index, Scalar, Mapper, ColMajor, false, Scalar,
-                                                                 RhsMapper, false, BuiltIn>::Split;
-#if defined(EIGEN_VECTORIZE_SSE) && !EIGEN_ARCH_i386
-  STATIC_CHECK(Split);
-#elif EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON) && !defined(__ARM_FEATURE_COMPLEX)
-  STATIC_CHECK((Split == std::is_same<Scalar, std::complex<float>>::value));
+  STATIC_CHECK((internal::general_matrix_vector_product<Index, Scalar, Mapper, ColMajor, false, Scalar, RhsMapper,
+                                                        false, BuiltIn>::Split == Split));
 #endif
   const Index PS = internal::packet_traits<Scalar>::size;
   for (Index rows = 1; rows <= 20 * PS + 2; ++rows) {
