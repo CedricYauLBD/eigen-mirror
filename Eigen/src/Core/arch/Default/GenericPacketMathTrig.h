@@ -1007,7 +1007,9 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet patanh_any_out_of_line(const Packet& 
   return patanh_any(x, pabs(x));
 }
 
-/** \internal \returns the inverse hyperbolic tangent of \a x (coeff-wise). */
+/** \internal \returns the inverse hyperbolic tangent of \a x (coeff-wise).
+    Packets with all |x| <= 1/2 take a shorter path, so the last bit can depend on the other coefficients.
+*/
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_impl(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
@@ -1356,6 +1358,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_large(const Packet& abs_x) {
 
 /** \internal \returns the inverse hyperbolic sine of \a x (coeff-wise).
     x + x^3 P(x^2) if all |x| <= 1/2, otherwise log(|x| + sqrt(x^2 + 1)) with the sign of x, see above.
+    So the last bit for |x| <= 1/2 can depend on the other coefficients.
     For large |x|: log(|x| / 2) + 2 ln(2)  (avoids x^2 overflow)
     For tiny |x|: x
 */
