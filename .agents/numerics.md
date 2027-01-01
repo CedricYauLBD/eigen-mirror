@@ -98,7 +98,7 @@ the tolerance and nothing fails.
   approximation-region boundaries. A packet implementation must not let one lane's special value affect another.
 - When a kernel branches on `predux_any` of a special-input mask, test each special value alone among ordinary nonzero
   lanes. Also test packets that hold only ordinary nonzero values. Do not pad lanes with zeros: zero is in the
-  special-input set of some kernels, such as `plog_core_float`, so a zero-padded packet never takes the ordinary path.
+  special-input set of some kernels, such as `plog`, so a zero-padded packet never takes the ordinary path.
 - A trade of a few ULPs for performance applies to finite inputs only. Measure it and document it. It does not waive
   NaN, infinity, signed-zero, or domain semantics unless the API and build mode explicitly document different
   behavior.
