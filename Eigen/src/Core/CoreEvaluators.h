@@ -1345,6 +1345,150 @@ struct evaluator<const CwiseUnaryView<scalar_imag_ref_op<std::complex<Real>>, Ar
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr) : Base(xpr) {}
 };
 
+// -------------------- Real-valued functions of complex values --------------------
+
+// abs, abs2 and arg of complex expressions. packetOp of those functors takes one packet of the argument, but the result
+// is real: a packet of N results takes two packets of N/2 complex values, split into real and imaginary parts.
+template <typename UnaryOp>
+struct split_complex_op {
+  static constexpr bool Vectorizable = false;
+};
+
+template <typename Real>
+struct split_complex_op<scalar_abs_op<std::complex<Real>>> {
+  static constexpr bool Vectorizable = packet_traits<std::complex<Real>>::HasRealAbs;
+  template <typename RealPacket>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
+    return pabs_split_complex(re, im);
+  }
+};
+
+template <typename Real>
+struct split_complex_op<scalar_abs2_op<std::complex<Real>>> {
+  static constexpr bool Vectorizable = packet_traits<std::complex<Real>>::HasRealAbs2;
+  template <typename RealPacket>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
+    return pmadd(re, re, pmul(im, im));
+  }
+};
+
+template <typename Real>
+struct split_complex_op<scalar_arg_op<std::complex<Real>>> {
+  // patan2 divides by the real part. Where reciprocal math is allowed, as with -ffast-math, a packet division can be a
+  // reciprocal estimate, which gives NaN where the real part is zero.
+#if defined(__FAST_MATH__) || defined(__RECIPROCAL_MATH__)
+  static constexpr bool Vectorizable = false;
+#else
+  static constexpr bool Vectorizable =
+      packet_traits<std::complex<Real>>::HasRealArg && packet_traits<Real>::HasATan && packet_traits<Real>::HasDiv;
+#endif
+  template <typename RealPacket>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
+    return patan2(im, re);
+  }
+};
+
+// Without a packet path, the generic evaluator.
+template <typename XprType,
+          bool Vectorizable =
+              split_complex_op<remove_all_t<decltype(std::declval<const XprType&>().functor())>>::Vectorizable>
+struct split_complex_evaluator : unary_evaluator<XprType> {
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit split_complex_evaluator(const XprType& xpr)
+      : unary_evaluator<XprType>(xpr) {}
+};
+
+template <typename XprType>
+struct split_complex_evaluator<XprType, true> : unary_evaluator<XprType> {
+  using Base = unary_evaluator<XprType>;
+  // Not named ArgType, for the reason given at complex_component_evaluator::NestedXpr.
+  using NestedXpr = remove_all_t<typename XprType::NestedExpression>;
+  using Op = remove_all_t<decltype(std::declval<const XprType&>().functor())>;
+  using SrcScalar = typename NestedXpr::Scalar;
+
+  static constexpr unsigned int Flags = Base::Flags | (evaluator<NestedXpr>::Flags & PacketAccessBit);
+  static constexpr int Alignment = 0;
+  static constexpr bool IsRowMajor = bool(evaluator<NestedXpr>::Flags & RowMajorBit);
+
+  // The complex packet type with half as many values as the real PacketType.
+  template <typename PacketType>
+  using SrcPacket = typename find_packet_by_size_helper<unpacket_traits<PacketType>::size / 2,
+                                                        typename packet_traits<SrcScalar>::type>::type;
+
+  EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit split_complex_evaluator(const XprType& xpr) : Base(xpr) {}
+
+  template <typename PacketType>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType combine(const SrcPacket<PacketType>& a,
+                                                                  const SrcPacket<PacketType>& b) {
+    static_assert(2 * unpacket_traits<SrcPacket<PacketType>>::size == unpacket_traits<PacketType>::size,
+                  "the backend must have a complex packet of half the size of each real packet");
+    PacketType re, im;
+    psplit_complex_unordered(a, b, re, im);
+    return pfinish_split_complex(split_complex_op<Op>::run(re, im));
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
+    using Src = SrcPacket<PacketType>;
+    constexpr int Half = unpacket_traits<Src>::size;
+    return combine<PacketType>(this->m_d.argImpl.template packet<Unaligned, Src>(index),
+                               this->m_d.argImpl.template packet<Unaligned, Src>(index + Half));
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
+    using Src = SrcPacket<PacketType>;
+    constexpr int Half = unpacket_traits<Src>::size;
+    return combine<PacketType>(this->m_d.argImpl.template packet<Unaligned, Src>(row, col),
+                               this->m_d.argImpl.template packet<Unaligned, Src>(row + (IsRowMajor ? 0 : Half),
+                                                                                 col + (IsRowMajor ? Half : 0)));
+  }
+
+  // Values [begin, begin + count) are the first countA of them in a and the rest in b.
+  template <int LoadMode, typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index index, Index begin, Index count) const {
+    using Src = SrcPacket<PacketType>;
+    constexpr Index Half = unpacket_traits<Src>::size;
+    const Index countA = numext::maxi(numext::mini(begin + count, Half) - begin, Index(0));
+    Src a = pzero(Src()), b = pzero(Src());
+    if (countA > 0) a = this->m_d.argImpl.template packetSegment<Unaligned, Src>(index, begin, countA);
+    if (count > countA)
+      b = this->m_d.argImpl.template packetSegment<Unaligned, Src>(index + Half, numext::maxi(begin - Half, Index(0)),
+                                                                   count - countA);
+    return combine<PacketType>(a, b);
+  }
+
+  template <int LoadMode, typename PacketType>
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packetSegment(Index row, Index col, Index begin, Index count) const {
+    using Src = SrcPacket<PacketType>;
+    constexpr Index Half = unpacket_traits<Src>::size;
+    const Index countA = numext::maxi(numext::mini(begin + count, Half) - begin, Index(0));
+    Src a = pzero(Src()), b = pzero(Src());
+    if (countA > 0) a = this->m_d.argImpl.template packetSegment<Unaligned, Src>(row, col, begin, countA);
+    if (count > countA)
+      b = this->m_d.argImpl.template packetSegment<Unaligned, Src>(
+          row + (IsRowMajor ? 0 : Half), col + (IsRowMajor ? Half : 0), numext::maxi(begin - Half, Index(0)),
+          count - countA);
+    return combine<PacketType>(a, b);
+  }
+};
+
+// OP names a template, which cannot be parenthesized.
+// NOLINTBEGIN(bugprone-macro-parentheses)
+#define EIGEN_SPLIT_COMPLEX_EVALUATOR(OP)                                                  \
+  template <typename Real, typename ArgType>                                               \
+  struct evaluator<CwiseUnaryOp<OP<std::complex<Real>>, ArgType>>                          \
+      : split_complex_evaluator<CwiseUnaryOp<OP<std::complex<Real>>, ArgType>> {           \
+    using XprType = CwiseUnaryOp<OP<std::complex<Real>>, ArgType>;                         \
+    EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr) \
+        : split_complex_evaluator<XprType>(xpr) {}                                         \
+  };
+
+EIGEN_SPLIT_COMPLEX_EVALUATOR(scalar_abs_op)
+EIGEN_SPLIT_COMPLEX_EVALUATOR(scalar_abs2_op)
+EIGEN_SPLIT_COMPLEX_EVALUATOR(scalar_arg_op)
+#undef EIGEN_SPLIT_COMPLEX_EVALUATOR
+// NOLINTEND(bugprone-macro-parentheses)
+
 // -------------------- Map --------------------
 
 // FIXME: consider using Derived::PlainObject for PlainObjectType.

@@ -3897,6 +3897,68 @@ void packetmath_dup_components() {
   }
 }
 
+// psplit_complex_unordered followed by pfinish_split_complex, and pabs_split_complex, on special values in every lane.
+template <typename Scalar, typename Packet,
+          std::enable_if_t<internal::packet_traits<Scalar>::HasRealAbs2 != 0, int> = 0>
+void packetmath_split_complex() {
+  using RealScalar = typename Scalar::value_type;
+  using RealPacket = typename internal::unpacket_traits<Packet>::as_real;
+  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  constexpr int RealSize = 2 * PacketSize;
+  const RealScalar min = (std::numeric_limits<RealScalar>::min)();
+  const RealScalar max = (std::numeric_limits<RealScalar>::max)();
+  const RealScalar eps = NumTraits<RealScalar>::epsilon();
+  const RealScalar denorm = std::numeric_limits<RealScalar>::denorm_min();
+  const RealScalar inf = std::numeric_limits<RealScalar>::infinity();
+  const RealScalar values[] = {RealScalar(0),
+                               -RealScalar(0),
+                               RealScalar(1),
+                               RealScalar(-3),
+                               denorm,
+                               -min,
+                               std::sqrt(min),
+                               -std::sqrt(max),
+                               max,
+                               inf,
+                               -inf,
+                               std::numeric_limits<RealScalar>::quiet_NaN()};
+  constexpr int kValues = static_cast<int>(sizeof(values) / sizeof(values[0]));
+
+  EIGEN_ALIGN_MAX Scalar data[static_cast<std::size_t>(RealSize)];
+  EIGEN_ALIGN_MAX RealScalar re[static_cast<std::size_t>(RealSize)];
+  EIGEN_ALIGN_MAX RealScalar im[static_cast<std::size_t>(RealSize)];
+  EIGEN_ALIGN_MAX RealScalar abs[static_cast<std::size_t>(RealSize)];
+  // Every pair of values passes through every lane.
+  for (int shift = 0; shift < kValues * kValues; ++shift) {
+    for (int i = 0; i < RealSize; ++i) {
+      const int pair = (shift + i) % (kValues * kValues);
+      data[i] = Scalar(values[pair / kValues], values[pair % kValues]);
+    }
+    RealPacket packet_re, packet_im;
+    // Unqualified, so that backends without it, which never instantiate this, need no declaration.
+    psplit_complex_unordered(internal::pload<Packet>(data), internal::pload<Packet>(data + PacketSize), packet_re,
+                             packet_im);
+    internal::pstore(re, internal::pfinish_split_complex(packet_re));
+    internal::pstore(im, internal::pfinish_split_complex(packet_im));
+    internal::pstore(abs, internal::pfinish_split_complex(internal::pabs_split_complex(packet_re, packet_im)));
+    for (int i = 0; i < RealSize; ++i) {
+      const RealScalar x = numext::real(data[i]), y = numext::imag(data[i]);
+      VERIFY(test::biteq(re[i], x) && test::biteq(im[i], y) && "psplit_complex_unordered");
+      const RealScalar expected = numext::abs(data[i]);
+      if ((numext::isnan)(expected)) {
+        VERIFY((numext::isnan)(abs[i]) && "pabs_split_complex");
+      } else if ((numext::isinf)(expected) || numext::is_exactly_zero(expected)) {
+        VERIFY(test::biteq(abs[i], expected) && "pabs_split_complex");
+      } else {
+        VERIFY(numext::abs(abs[i] - expected) <= RealScalar(2) * (eps * expected + denorm) && "pabs_split_complex");
+      }
+    }
+  }
+}
+template <typename Scalar, typename Packet,
+          std::enable_if_t<internal::packet_traits<Scalar>::HasRealAbs2 == 0, int> = 0>
+void packetmath_split_complex() {}
+
 // c nearly cancels the product in every case, so that a difference in rounding shows. Signs of zeros are not compared.
 template <typename Scalar, typename Packet>
 void packetmath_complex_madd() {
@@ -4034,6 +4096,7 @@ void packetmath_complex() {
   }
 
   packetmath_dup_components<Scalar, Packet>();
+  packetmath_split_complex<Scalar, Packet>();
   packetmath_complex_madd<Scalar, Packet>();
   packetmath_complex_fused_madd<Scalar, Packet>();
   packetmath_complex_scalar_madd<Scalar, Packet>();

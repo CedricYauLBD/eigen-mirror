@@ -77,7 +77,10 @@ struct packet_traits<std::complex<float>> : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = EIGEN_ARCH_ARM64,
+    HasRealAbs2 = EIGEN_ARCH_ARM64,
+    HasRealArg = EIGEN_ARCH_ARM64
   };
 };
 
@@ -501,6 +504,17 @@ EIGEN_STRONG_INLINE std::complex<float> predux_mul<Packet2cf>(const Packet2cf& a
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet1cf, Packet2f)
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet2cf, Packet4f)
 
+#if EIGEN_ARCH_ARM64
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet1cf& a, const Packet1cf& b, Packet2f& re, Packet2f& im) {
+  re = vuzp1_f32(a.v, b.v);
+  im = vuzp2_f32(a.v, b.v);
+}
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet2cf& a, const Packet2cf& b, Packet4f& re, Packet4f& im) {
+  re = vuzp1q_f32(a.v, b.v);
+  im = vuzp2q_f32(a.v, b.v);
+}
+#endif
+
 template <>
 EIGEN_STRONG_INLINE Packet1cf pdiv<Packet1cf>(const Packet1cf& a, const Packet1cf& b) {
   return pdiv_complex(a, b);
@@ -555,7 +569,10 @@ struct packet_traits<std::complex<double>> : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = 0,
+    HasRealAbs2 = EIGEN_ARCH_ARM64,
+    HasRealArg = EIGEN_ARCH_ARM64
   };
 };
 
@@ -722,6 +739,11 @@ EIGEN_STRONG_INLINE std::complex<double> pfirst<Packet1cd>(const Packet1cd& a) {
 }
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet1cd, Packet2d)
+
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet1cd& a, const Packet1cd& b, Packet2d& re, Packet2d& im) {
+  re = vuzp1q_f64(a.v, b.v);
+  im = vuzp2q_f64(a.v, b.v);
+}
 
 template <>
 EIGEN_STRONG_INLINE Packet1cd pdiv<Packet1cd>(const Packet1cd& a, const Packet1cd& b) {

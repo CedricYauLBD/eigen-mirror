@@ -505,6 +505,51 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phypot_complex(const 
   return Packet(h);        // |sqrt(a^2+b^2), sqrt(a^2+b^2)|
 }
 
+/** \internal 2^e as a constant expression: numext::ldexp is a libm call that compilers need not fold. */
+template <typename T>
+EIGEN_DEVICE_FUNC constexpr T constant_pow2(int e) {
+  T result(1);
+  for (; e > 0; --e) result *= T(2);
+  for (; e < 0; ++e) result *= T(0.5);
+  return result;
+}
+
+/** \internal \returns |re + i im| = 2^k sqrt((2^-k re)^2 + (2^-k im)^2), with k != 0 only where the larger square
+ * would overflow or be less than min / epsilon, and inf where either argument is infinite. */
+template <typename RealPacket>
+EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS RealPacket pabs_split_complex(const RealPacket& re,
+                                                                                  const RealPacket& im) {
+  using RealScalar = typename unpacket_traits<RealPacket>::type;
+  // Let m >= n be |re| and |im|. With m in [2^-s, 2^e] neither square overflows and m^2 >= min / epsilon, so that n^2
+  // matters only where it is normal, also with flush-to-zero. For every other finite nonzero m, 2^-k m is in that
+  // range, or, below it, every nonzero (2^-k n)^2 is normal.
+  constexpr int e = NumTraits<RealScalar>::max_exponent() / 2 - 4;
+  constexpr int s = (NumTraits<RealScalar>::max_exponent() - NumTraits<RealScalar>::digits() - 2) / 2;
+  constexpr int k = NumTraits<RealScalar>::max_exponent() / 2 + NumTraits<RealScalar>::digits() + 2;
+  const RealPacket one = pset1<RealPacket>(RealScalar(1));
+  const RealPacket abs_re = pabs(re);
+  const RealPacket abs_im = pabs(im);
+  // The larger and the smaller, as a permutation of the two, so that a NaN stays in one of them.
+  const RealPacket swap = pcmp_lt(abs_re, abs_im);
+  const RealPacket m = pselect(swap, abs_im, abs_re);
+  const RealPacket n = pselect(swap, abs_re, abs_im);
+  // Not named small, which <windows.h> defines as a macro.
+  constexpr RealScalar upper = constant_pow2<RealScalar>(e), lower = constant_pow2<RealScalar>(-s);
+  constexpr RealScalar grow = constant_pow2<RealScalar>(k), shrink = constant_pow2<RealScalar>(-k);
+  const RealPacket is_large = pcmp_lt(pset1<RealPacket>(upper), m);
+  const RealPacket is_small = pcmp_lt(m, pset1<RealPacket>(lower));
+  const RealPacket up = pset1<RealPacket>(grow);
+  const RealPacket down = pset1<RealPacket>(shrink);
+  const RealPacket scale = pselect(is_large, down, pselect(is_small, up, one));
+  const RealPacket unscale = pselect(is_large, up, pselect(is_small, down, one));
+  // The larger square is the one fused into the sum.
+  const RealPacket x = pmul(m, scale);
+  const RealPacket y = pmul(n, scale);
+  const RealPacket h = pmul(psqrt(pmadd(x, x, pmul(y, y))), unscale);
+  const RealPacket inf = pinf<RealPacket>();
+  return pselect(por(pcmp_eq(abs_re, inf), pcmp_eq(abs_im, inf)), inf, h);
+}
+
 EIGEN_GCC_FAST_MATH_COMPLEX_VECTORIZE_WORKAROUND_POP
 
 }  // end namespace internal

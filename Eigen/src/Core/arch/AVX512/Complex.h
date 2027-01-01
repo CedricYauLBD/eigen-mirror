@@ -48,7 +48,10 @@ struct packet_traits<std::complex<float> > : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1
   };
 };
 
@@ -196,6 +199,13 @@ EIGEN_STRONG_INLINE Packet4cf predux_half<Packet8cf>(const Packet8cf& a) {
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet8cf, Packet16f)
 
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet8cf& a, const Packet8cf& b, Packet16f& re,
+                                                  Packet16f& im) {
+  const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+  re = _mm512_permutex2var_ps(a.v, even, b.v);
+  im = _mm512_permutex2var_ps(a.v, _mm512_add_epi32(even, _mm512_set1_epi32(1)), b.v);
+}
+
 template <>
 EIGEN_STRONG_INLINE Packet8cf pdiv<Packet8cf>(const Packet8cf& a, const Packet8cf& b) {
   return pdiv_complex(a, b);
@@ -244,7 +254,10 @@ struct packet_traits<std::complex<double> > : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1
   };
 };
 
@@ -397,6 +410,11 @@ EIGEN_STRONG_INLINE std::complex<double> predux_mul<Packet4cd>(const Packet4cd& 
 }
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet4cd, Packet8d)
+
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet4cd& a, const Packet4cd& b, Packet8d& re, Packet8d& im) {
+  re = _mm512_permutex2var_pd(a.v, _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14), b.v);
+  im = _mm512_permutex2var_pd(a.v, _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15), b.v);
+}
 
 template <>
 EIGEN_STRONG_INLINE Packet4cd pdiv<Packet4cd>(const Packet4cd& a, const Packet4cd& b) {
