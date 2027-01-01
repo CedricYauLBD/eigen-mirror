@@ -214,12 +214,23 @@ class rank_pivot_test {
   bool m_scaled;
 };
 
-/** \internal 1 + the last pivot of \a dec below \a num_pivots that \a is_non_negligible counts, or 0. */
+/** \internal The pivots of \a dec below \a num_pivots that \a is_non_negligible counts: end = 1 + the last of them, or
+ * 0 if it counts none, and leading = whether they are 0, ..., end - 1. */
+struct counted_pivot_range {
+  Index end;
+  bool leading;
+};
+
 template <typename Decomposition, typename RealScalar>
-Index counted_pivots_end(const Decomposition& dec, Index num_pivots,
-                         const rank_pivot_test<RealScalar>& is_non_negligible) {
-  while (num_pivots > 0 && !is_non_negligible(dec.pivotCoeff(num_pivots - 1))) --num_pivots;
-  return num_pivots;
+counted_pivot_range counted_pivots(const Decomposition& dec, Index num_pivots,
+                                   const rank_pivot_test<RealScalar>& is_non_negligible) {
+  // A branch-free count, as in rank(), vectorizes; the backward scan stops at once when the last pivot is counted.
+  Index count = 0;
+  for (Index i = 0; i < num_pivots; ++i) count += is_non_negligible(dec.pivotCoeff(i));
+  Index end = num_pivots;
+  // If end == count, pivots 0, ..., end - 1 hold all count counted pivots, so pivot end - 1 is counted.
+  while (end > count && !is_non_negligible(dec.pivotCoeff(end - 1))) --end;
+  return {end, count == end};
 }
 
 /** \internal Overwrites c(0:n) with y, where n = pivots.size(), S = {i < n : is_non_negligible(pivots(i))}, and

@@ -368,6 +368,17 @@ class FullPivLU : public SolverBase<FullPivLU<MatrixType_, PermutationIndex_> >,
  protected:
   EIGEN_STATIC_ASSERT_NON_INTEGER(Scalar)
 
+#ifndef EIGEN_PARSED_BY_DOXYGEN
+  // Leading: the counted pivots are 0, ..., end - 1.
+  template <bool Leading, typename RhsType, typename DstType>
+  void _solve_impl_counted(const RhsType& rhs, DstType& dst,
+                           const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
+
+  template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
+  void _solve_impl_transposed_counted(const RhsType& rhs, DstType& dst,
+                                      const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
+#endif
+
   void computeInPlace();
 
   MatrixType m_lu;
@@ -722,38 +733,34 @@ struct image_retval<FullPivLU<MatrixType_, PermutationIndex_>>
 template <typename MatrixType_, typename PermutationIndex_>
 template <typename RhsType, typename DstType>
 void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, DstType& dst) const {
-  /* The decomposition PAQ = LU can be rewritten as A = P^{-1} L U Q^{-1}.
-   * So we proceed as follows:
-   * Step 1: compute c = P * rhs.
-   * Step 2: replace c by the solution x to Lx = c. Exists because L is invertible.
-   * Step 3: replace c by the solution x to U_r x = c, with U_r = the rows of U that rank() counts. May or may not
-   *         exist. x is zero at negligible pivots.
-   * Step 4: result = Q * c;
-   */
+  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
+  const internal::counted_pivot_range counted = internal::counted_pivots(*this, nonzeroPivots(), is_non_negligible);
+  if (counted.end == 0)
+    dst.setZero();
+  else if (EIGEN_PREDICT_TRUE(counted.leading))
+    _solve_impl_counted<true>(rhs, dst, is_non_negligible, counted.end);
+  else
+    _solve_impl_counted<false>(rhs, dst, is_non_negligible, counted.end);
+}
 
+template <typename MatrixType_, typename PermutationIndex_>
+template <bool Leading, typename RhsType, typename DstType>
+void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_counted(
+    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   const Index rows = this->rows(), cols = this->cols();
   const Index smalldim = (std::min)(rows, cols);
-  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
-  const Index end = internal::counted_pivots_end(*this, nonzeroPivots(), is_non_negligible);
-
-  if (end == 0) {
-    dst.setZero();
-    return;
-  }
 
   typename RhsType::PlainObject c(rhs.rows(), rhs.cols());
 
-  // Step 1
   c = permutationP() * rhs;
-
-  // Step 2
   m_lu.topLeftCorner(smalldim, smalldim).template triangularView<UnitLower>().solveInPlace(c.topRows(smalldim));
   if (rows > cols) c.bottomRows(rows - cols).noalias() -= m_lu.bottomRows(rows - cols) * c.topRows(cols);
 
-  // Step 3
-  internal::counted_upper_solve(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
+  if (Leading)
+    m_lu.topLeftCorner(end, end).template triangularView<Upper>().solveInPlace(c.topRows(end));
+  else
+    internal::counted_upper_solve(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
 
-  // Step 4
   for (Index i = 0; i < end; ++i) dst.row(permutationQ().indices().coeff(i)) = c.row(i);
   for (Index i = end; i < m_lu.cols(); ++i) dst.row(permutationQ().indices().coeff(i)).setZero();
 }
@@ -761,6 +768,20 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, 
 template <typename MatrixType_, typename PermutationIndex_>
 template <bool Conjugate, typename RhsType, typename DstType>
 void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const RhsType& rhs, DstType& dst) const {
+  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
+  const internal::counted_pivot_range counted = internal::counted_pivots(*this, nonzeroPivots(), is_non_negligible);
+  if (counted.end == 0)
+    dst.setZero();
+  else if (EIGEN_PREDICT_TRUE(counted.leading))
+    _solve_impl_transposed_counted<Conjugate, true>(rhs, dst, is_non_negligible, counted.end);
+  else
+    _solve_impl_transposed_counted<Conjugate, false>(rhs, dst, is_non_negligible, counted.end);
+}
+
+template <typename MatrixType_, typename PermutationIndex_>
+template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
+void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed_counted(
+    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   /* The decomposition PAQ = LU can be rewritten as A = P^{-1} L U Q^{-1},
    * and since permutations are real and unitary, we can write this
    * as   A^T = Q U^T L^T P,
@@ -775,13 +796,6 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
 
   const Index rows = this->rows(), cols = this->cols();
   const Index smalldim = (std::min)(rows, cols);
-  const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
-  const Index end = internal::counted_pivots_end(*this, nonzeroPivots(), is_non_negligible);
-
-  if (end == 0) {
-    dst.setZero();
-    return;
-  }
 
   typename RhsType::PlainObject c(rhs.rows(), rhs.cols());
 
@@ -789,7 +803,15 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const Rhs
   c = permutationQ().inverse() * rhs;
 
   // Step 2
-  internal::counted_upper_solve_transposed<Conjugate>(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
+  if (Leading)
+    m_lu.topLeftCorner(end, end)
+        .template triangularView<Upper>()
+        .transpose()
+        .template conjugateIf<Conjugate>()
+        .solveInPlace(c.topRows(end));
+  else
+    internal::counted_upper_solve_transposed<Conjugate>(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible,
+                                                        c);
   c.middleRows(end, smalldim - end).setZero();
 
   // Step 3
