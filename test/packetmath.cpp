@@ -2255,6 +2255,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       }
       if (g_first_pass) {
         verify_powers_of_two(function);
+        verify_largest(function);
         verify_zeros(function);
       }
     }
@@ -2265,10 +2266,22 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     }
   }
 
-  // Says which function and which lane failed.
-  static bool check(bool ok, const char* what, int function, const Scalar* x, const Scalar* y, int lane) {
+  static const char* rounding_mode_name(int mode) {
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    if (mode == FE_UPWARD) return "upward";
+    if (mode == FE_DOWNWARD) return "downward";
+    if (mode == FE_TOWARDZERO) return "toward zero";
+#endif
+    EIGEN_UNUSED_VARIABLE(mode);
+    return "to nearest";
+  }
+
+  // Says what failed. mode is the rounding mode of y.
+  static bool check(bool ok, const char* what, int function, const Scalar* x, const Scalar* y, int lane, int mode,
+                    Scalar expected) {
     if (!ok) {
-      std::cerr << what << ": " << log_function_name(function) << " in lane " << lane << std::hexfloat;
+      std::cerr << what << ", rounding " << rounding_mode_name(mode) << ": " << log_function_name(function)
+                << " in lane " << lane << std::hexfloat << ", expected " << expected;
       for (int i = 0; i < kSize; ++i) std::cerr << "\n  f(" << x[i] << ") = " << y[i];
       std::cerr << std::defaultfloat << std::endl;
     }
@@ -2290,7 +2303,8 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     // Without a wider type the reference may itself be off by an ulp, for acosh by two.
     const int max_ulps = kWiderReference ? 0 : function == kACosh ? 3 : 2;
     for (int i = 0; i < kSize; ++i) {
-      VERIFY(check(test::areWithinUlps(expected + i, y + i, 1, max_ulps), "round to nearest", function, x, y, i));
+      VERIFY(check(test::areWithinUlps(expected + i, y + i, 1, max_ulps), "accuracy", function, x, y, i,
+                   std::fegetround(), expected[i]));
     }
     verify_directed_rounding(function, x, ref);
   }
@@ -2336,6 +2350,37 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     }
   }
 
+  // The two largest arguments give the same results beside special values, which decide the path, as beside an ordinary
+  // number, and in the right order, in every rounding mode.
+  static void verify_largest(int function) {
+    if (function == kATanh) return;
+    const int saved = std::fegetround();
+    std::vector<int> modes{saved};
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    modes.insert(modes.end(), {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO});
+#endif
+    const Scalar max = NumTraits<Scalar>::highest();
+    for (const int mode : modes) {
+      if (std::fesetround(mode) != 0) continue;
+      std::fesetround(saved);
+      Scalar previous = Scalar(0);
+      for (const Scalar argument : {std::nextafter(max, Scalar(0)), max}) {
+        Scalar alone = Scalar(0);
+        for (const Scalar other : {Scalar(1.25), NumTraits<Scalar>::infinity(), Scalar(-1)}) {
+          Scalar x[kSize], y[kSize];
+          for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? argument : other;
+          std::fesetround(mode);
+          store_log_function<Scalar, Packet>(function, x, y);
+          std::fesetround(saved);
+          if (other == Scalar(1.25)) alone = y[0];
+          VERIFY(check((numext::isfinite)(y[0]) && y[0] == alone, "largest arguments", function, x, y, 0, mode, alone));
+        }
+        VERIFY(alone >= previous && "order of the largest arguments");
+        previous = alone;
+      }
+    }
+  }
+
   static void verify_directed_rounding(int function, const Scalar* x, const Scalar* ref) {
 #if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
     constexpr int kEpsilons = !kWiderReference ? 4 : EIGEN_ARCH_ARM ? 3 : 2;
@@ -2349,7 +2394,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
         // The last term is for subnormal results.
         const Scalar bound = Scalar(kEpsilons) * NumTraits<Scalar>::epsilon() * numext::abs(ref[i]) +
                              std::numeric_limits<Scalar>::denorm_min();
-        VERIFY(check(numext::abs(y[i] - ref[i]) <= bound, "directed rounding", function, x, y, i));
+        VERIFY(check(numext::abs(y[i] - ref[i]) <= bound, "accuracy", function, x, y, i, mode, ref[i]));
       }
     }
 #else
@@ -2390,9 +2435,12 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
               // Only atanh lets the cubic term round away from x. With VSX a product of zeros is -0 when rounding
               // downward.
               const Scalar bound = function == kATanh ? NumTraits<Scalar>::epsilon() * value : Scalar(0);
-              const bool any_sign = EIGEN_ARCH_PPC && function == kATanh && value == Scalar(0);
+              bool any_sign = false;
+#if EIGEN_ARCH_PPC && defined(FE_DOWNWARD)
+              any_sign = function == kATanh && value == Scalar(0) && mode == FE_DOWNWARD;
+#endif
               VERIFY(check((any_sign || std::signbit(y[i]) == std::signbit(x[i])) && numext::abs(y[i] - x[i]) <= bound,
-                           "tiny argument", function, x, y, i));
+                           "tiny argument", function, x, y, i, mode, x[i]));
             }
           }
         }
@@ -2452,12 +2500,12 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
           for (int i = 0; i < kSize; ++i) x[i] = i == lane ? c.x : ordinary;
           store_log_function<Scalar, Packet>(c.function, x, y);
           const bool same = (numext::isnan)(c.y) ? (numext::isnan)(y[lane]) : y[lane] == c.y;
-          VERIFY(check(same, "special value", c.function, x, y, lane));
+          VERIFY(check(same, "special value", c.function, x, y, lane, std::fegetround(), c.y));
           const Scalar expected = static_cast<Scalar>(log_function_reference(c.function, Reference(ordinary)));
           for (int i = 0; i < kSize; ++i) {
             if (i == lane) continue;
             VERIFY(check(test::areWithinUlps(&expected, y + i, 1, kWiderReference ? 1 : 3), "beside a special value",
-                         c.function, x, y, i));
+                         c.function, x, y, i, std::fegetround(), expected));
           }
         }
       }
