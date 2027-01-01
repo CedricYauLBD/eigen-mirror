@@ -2359,14 +2359,14 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
 #if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
     modes.insert(modes.end(), {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO});
 #endif
-    const Scalar max = NumTraits<Scalar>::highest();
+    const Scalar max = NumTraits<Scalar>::highest(), inf = NumTraits<Scalar>::infinity();
     for (const int mode : modes) {
       if (std::fesetround(mode) != 0) continue;
       std::fesetround(saved);
       Scalar previous = Scalar(0);
       for (const Scalar argument : {std::nextafter(max, Scalar(0)), max}) {
         Scalar alone = Scalar(0);
-        for (const Scalar other : {Scalar(1.25), NumTraits<Scalar>::infinity(), Scalar(-1)}) {
+        for (const Scalar other : {Scalar(1.25), inf, Scalar(-1)}) {
           Scalar x[kSize], y[kSize];
           for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? argument : other;
           std::fesetround(mode);
@@ -2374,8 +2374,11 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
           std::fesetround(saved);
           if (other == Scalar(1.25)) alone = y[0];
           VERIFY(check((numext::isfinite)(y[0]) && y[0] == alone, "largest arguments", function, x, y, 0, mode, alone));
+          VERIFY(check(alone >= previous, "order of the largest arguments", function, x, y, 0, mode, previous));
+          for (int i = 1; i < kSize && other == inf; ++i) {
+            VERIFY(check(y[i] == inf, "infinity beside the largest arguments", function, x, y, i, mode, inf));
+          }
         }
-        VERIFY(alone >= previous && "order of the largest arguments");
         previous = alone;
       }
     }
