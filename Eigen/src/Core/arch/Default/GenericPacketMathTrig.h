@@ -840,9 +840,13 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, floa
 }
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, double) {
-  constexpr double coeffs[] = {0.06919775654880631, 0.0658704893162622,  0.07695541802714075, 0.09090833344110331,
-                               0.11111112142117933, 0.14285714277959205, 0.20000000000028215, 0.333333333333333};
-  return ppolevl<Packet, 7>::run(z, coeffs);
+  // Estrin's scheme: a chain of 3 operations instead of 7.
+  const Packet z2 = pmul(z, z), z4 = pmul(z2, z2);
+  const Packet p0 = pmadd(z, pset1<Packet>(0.06919775654880631), pset1<Packet>(0.0658704893162622));
+  const Packet p1 = pmadd(z, pset1<Packet>(0.07695541802714075), pset1<Packet>(0.09090833344110331));
+  const Packet p2 = pmadd(z, pset1<Packet>(0.11111112142117933), pset1<Packet>(0.14285714277959205));
+  const Packet p3 = pmadd(z, pset1<Packet>(0.20000000000028215), pset1<Packet>(0.333333333333333));
+  return pmadd(z4, pmadd(z2, p0, p1), pmadd(z2, p2, p3));
 }
 
 // ln(2) / 2 = kHi + kLo = kShort + kShortLo; the product of e with the short constant is exact.
@@ -852,11 +856,13 @@ template <>
 struct patanh_half_ln2<float> {
   static constexpr float kHi = 0.346573591f, kLo = -9.52327150e-10f;
   static constexpr float kShort = 0.346572876f, kShortLo = 7.14303410e-07f;
+  static constexpr float kShift = 1536.0f;  // 1.5 * 2^(23 - 13)
 };
 template <>
 struct patanh_half_ln2<double> {
   static constexpr double kHi = 0.34657359027997264, kLo = 1.1595234069231498e-17;
   static constexpr double kShort = 0.34657359027994517, kShortLo = 2.7489615093541856e-14;
+  static constexpr double kShift = 100663296.0;  // 1.5 * 2^(52 - 26)
 };
 
 template <typename Packet>
@@ -887,23 +893,21 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void patanh_split(const Packet& u, const P
   s = unary_pow::exponent_bits_sub(v, minus_steps);
 }
 
-// For 1/2 < x < 1. v and u - s are exact, and so is the rounding error du of u. a = e ln(2) / 2 + r is rounded, and
-// g / (u + s) corrects b, the part of r that a really contains: g = (u - s) - b (u + s), with du included.
+// For 1/2 < x < 1. s and n = (1 + x) - s are exact. a = e ln(2) / 2 + r is rounded, and g / (u + s) corrects b, the
+// part of r that a really contains: g = n - b (1 + x + s) with the exact sum.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_large(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using Constants = patanh_half_ln2<Scalar>;
   constexpr Scalar kUnit = plog_exponent_unit<Scalar>::value;
   const Packet one = pset1<Packet>(Scalar(1));
-  Packet u = padd(one, x);
-  pbarrier(u);
-  Packet u_minus_one = psub(u, one);
-  pbarrier(u_minus_one);
-  const Packet du = psub(x, u_minus_one);
-
+  const Packet u = padd(one, x);
   Packet e, s;
   patanh_split(u, psub(one, x), e, s);
-  const Packet n = psub(u, s), d = padd(u, s);
+  Packet n = psub(one, s);
+  pbarrier(n);
+  n = padd(n, x);
+  const Packet d = padd(u, s);
   const Packet inverse = pdiv(one, d);
   const Packet r = pmul(n, inverse);
   const Packet z = pmul(r, r);
@@ -913,32 +917,29 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_large(const Packet& x) {
     pbarrier(a);
     Packet b = pnmadd(e, cst_half_ln2, a);
     pbarrier(b);
-    Packet g = pnmadd(b, n, pnmadd(b, padd(s, s), n));  // u + s = 2 s + n
-    g = padd(g, pnmadd(b, du, du));
+    const Packet g = pnmadd(b, n, pnmadd(b, padd(s, s), n));  // 1 + x + s = 2 s + n
     const Packet tail = pmadd(inverse, g, pmul(e, pset1<Packet>(Constants::kLo * kUnit)));
     return padd(a, pmadd(pmul(r, z), patanh_series(z, Scalar()), tail));
   } else {
-    // Without FMA the head h of r has half the digits, and so have the factors of its products.
-    const Packet h = plog_high_part(r), two_h = padd(h, h), s_hi = plog_high_part(s);
-    Packet g = psub(n, pmul(two_h, s_hi));
+    // Without FMA r is rounded to a multiple h of a power of 2 that makes e kShort + h exact, and h and the head of d
+    // have half the digits, so that their product is exact.
+    const Packet shift = pset1<Packet>(Constants::kShift);
+    Packet h = padd(r, shift);
+    pbarrier(h);
+    h = psub(h, shift);
+    pbarrier(h);
+    const Packet d_hi = plog_high_part(d);
+    Packet d_lo = psub(one, d_hi);
+    pbarrier(d_lo);
+    d_lo = padd(d_lo, s);
+    pbarrier(d_lo);
+    d_lo = padd(d_lo, x);
+    Packet g = psub(n, pmul(h, d_hi));
     pbarrier(g);
-    Packet s_lo = psub(s, s_hi);
-    pbarrier(s_lo);
-    g = psub(g, pmul(two_h, s_lo));
-    pbarrier(g);
-    g = psub(g, pmul(h, n));
-    pbarrier(g);
-    g = padd(g, psub(du, pmul(h, du)));
+    g = psub(g, pmul(h, d_lo));
     Packet tail = padd(pmul(inverse, g), pmul(e, pset1<Packet>(Constants::kShortLo * kUnit)));
     tail = padd(tail, pmul(pmul(r, z), patanh_series(z, Scalar())));
-    const Packet e_k = pmul(e, pset1<Packet>(Constants::kShort * kUnit));
-    Packet a = padd(e_k, h);
-    pbarrier(a);
-    Packet b = psub(a, e_k);
-    pbarrier(b);
-    Packet lost = psub(h, b);
-    pbarrier(lost);
-    tail = padd(tail, lost);
+    const Packet a = padd(pmul(e, pset1<Packet>(Constants::kShort * kUnit)), h);
     pbarrier(tail);
     return padd(a, tail);
   }
