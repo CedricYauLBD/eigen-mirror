@@ -121,21 +121,21 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet generic_log1p(const P
 
 /** \internal \returns log(1+x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet generic_log1p_float(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_float(const Packet& x);
 
 /** \internal \returns log(1+x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet generic_log1p_double(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_double(const Packet& x);
 
 /** \internal \returns log(1+x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog1p_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog1p_float(const Packet& x) {
   return generic_log1p_float(x);
 }
 
 /** \internal \returns log(1+x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog1p_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog1p_double(const Packet& x) {
   return generic_log1p_double(x);
 }
 
@@ -205,11 +205,11 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet ptanh_double(const Pa
 
 /** \internal \returns atanh(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_float(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_float(const Packet& x);
 
 /** \internal \returns atanh(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_double(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_double(const Packet& x);
 
 /** \internal \returns sinh(x) for single precision float */
 template <typename Packet>
@@ -229,27 +229,27 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pcosh_double(const Pa
 
 /** \internal \returns asinh(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_float(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_float(const Packet& x);
 
 /** \internal \returns asinh(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_double(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_double(const Packet& x);
 
 /** \internal \returns acosh(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_float(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_float(const Packet& x);
 
 /** \internal \returns acosh(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_double(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_double(const Packet& x);
 
 /** \internal \returns log10(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog10_float(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_float(const Packet& x);
 
 /** \internal \returns log10(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog10_double(const Packet& x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_double(const Packet& x);
 
 /** \internal \returns sqrt(x) for complex types */
 template <typename Packet>

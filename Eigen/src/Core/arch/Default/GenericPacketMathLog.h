@@ -570,7 +570,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>&
 // log, log2, log10 and log1p
 //----------------------------------------------------------------------
 
-// MSVC calls most of these functions for each packet, and a called function saves every vector register that any of its
+// MSVC may call these functions for each packet, and a called function saves every vector register that any of its
 // paths needs. So with MSVC the rare path is a function of its own.
 struct plog_rare_out_of_line : bool_constant<(EIGEN_COMP_MSVC_STRICT != 0)> {};
 
@@ -613,12 +613,14 @@ template <typename Packet>
 EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog2_double(const Packet _x) {
   return plog_impl<LogBase::k2, plog_rare_out_of_line::value>(_x);
 }
+// EIGEN_STRONG_INLINE, here and for the inverse hyperbolic functions, because MSVC would not inline these in every
+// loop.
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog10_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_float(const Packet& x) {
   return plog_impl<LogBase::k10, plog_rare_out_of_line::value>(x);
 }
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog10_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_double(const Packet& x) {
   return plog_impl<LogBase::k10, plog_rare_out_of_line::value>(x);
 }
 
@@ -679,11 +681,11 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x) {
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet generic_log1p_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_float(const Packet& x) {
   return plog1p_impl<plog_rare_out_of_line::value>(x);
 }
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet generic_log1p_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_double(const Packet& x) {
   return plog1p_impl<plog_rare_out_of_line::value>(x);
 }
 

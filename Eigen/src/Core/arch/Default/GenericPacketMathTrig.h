@@ -1031,12 +1031,12 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_impl(const Packet& x) {
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_float(const Packet& x) {
   return patanh_impl(x);
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_double(const Packet& x) {
   return patanh_impl(x);
 }
 
@@ -1377,12 +1377,12 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_impl(const Packet& x) {
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_float(const Packet& x) {
   return pasinh_impl(x);
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_double(const Packet& x) {
   return pasinh_impl(x);
 }
 
@@ -1452,12 +1452,12 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pacosh_impl(const Packet& x) {
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_float(const Packet& x) {
   return pacosh_impl(x);
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_double(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_double(const Packet& x) {
   return pacosh_impl(x);
 }
 
