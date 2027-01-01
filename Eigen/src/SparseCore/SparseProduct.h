@@ -100,46 +100,18 @@ template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, SparseTriangularShape, SparseShape, ProductType>
     : public generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {};
 
-// dense = sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    Index dstRows = src.rows();
-    Index dstCols = src.cols();
-    if ((dst.rows() != dstRows) || (dst.cols() != dstCols)) dst.resize(dstRows, dstCols);
-
-    generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// dense += sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::add_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    generic_product_impl<Lhs, Rhs>::addTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// dense -= sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::sub_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    generic_product_impl<Lhs, Rhs>::subTo(dst, src.lhs(), src.rhs());
+// Sparse products also support mixed source and destination scalars.
+template <typename Dst, typename Lhs, typename Rhs, typename Func>
+struct Assignment<Dst, Product<Lhs, Rhs, AliasFreeProduct>, Func, Sparse2Dense,
+                  std::enable_if_t<is_product_assignment<
+                      Func, typename Dst::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>::value>> {
+  using Src = Product<Lhs, Rhs, AliasFreeProduct>;
+  static void run(Dst& dst, const Src& src, const Func& func) {
+    EIGEN_IF_CONSTEXPR (is_plain_assign<Func>::value) {
+      const Index rows = src.rows(), cols = src.cols();
+      if (dst.rows() != rows || dst.cols() != cols) dst.resize(rows, cols);
+    }
+    product_assignment<generic_product_impl<Lhs, Rhs>>::run_host(dst, src, func);
   }
 };
 
@@ -332,7 +304,9 @@ template <typename Lhs, typename Rhs>
 SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
     const Product<Lhs, Rhs, AliasFreeProduct>& src) {
   SparseMatrix dst(src.rows(), src.cols());
-  internal::generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
+  using Impl = internal::generic_product_impl<Lhs, Rhs>;
+  using Assign = internal::assign_op<Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>;
+  internal::product_assignment<Impl>::run_host(dst, src, Assign{});
   this->swap(dst);
   return *this;
 }

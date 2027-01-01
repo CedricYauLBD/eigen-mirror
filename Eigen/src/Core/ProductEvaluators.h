@@ -155,8 +155,33 @@ struct generic_product_impl;
 template <typename Lhs, typename Rhs>
 struct evaluator_assume_aliasing<Product<Lhs, Rhs, DefaultProduct>> : std::true_type {};
 
-// This is the default evaluator implementation for products:
-// It creates a temporary and call generic_product_impl
+template <typename Func, typename D, typename S = D>
+using is_product_assignment =
+    bool_constant<std::is_same<Func, assign_op<D, S>>::value || std::is_same<Func, add_assign_op<D, S>>::value ||
+                  std::is_same<Func, sub_assign_op<D, S>>::value>;
+
+// Map each assignment to one kernel. Sparse callers size the destination themselves and
+// use run_host so NVCC never instantiates a device call to a host-only sparse kernel.
+template <typename Impl, bool CheckSize = false>
+struct product_assignment {
+#define EIGEN_PRODUCT_ASSIGNMENT(Func, Method)                                                              \
+  template <typename Dst, typename Src, typename D, typename S>                                             \
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func<D, S>& func) { \
+    EIGEN_IF_CONSTEXPR (CheckSize) resize_if_allowed(dst, src, func);                                       \
+    Impl::Method(dst, src.lhs(), src.rhs());                                                                \
+  }                                                                                                         \
+  template <typename Dst, typename Src, typename D, typename S>                                             \
+  static EIGEN_STRONG_INLINE void run_host(Dst& dst, const Src& src, const Func<D, S>&) {                   \
+    Impl::Method(dst, src.lhs(), src.rhs());                                                                \
+  }
+
+  EIGEN_PRODUCT_ASSIGNMENT(assign_op, evalTo)
+  EIGEN_PRODUCT_ASSIGNMENT(add_assign_op, addTo)
+  EIGEN_PRODUCT_ASSIGNMENT(sub_assign_op, subTo)
+#undef EIGEN_PRODUCT_ASSIGNMENT
+};
+
+// The default product evaluator owns the result and leaves operand nesting to the selected kernel.
 template <typename Lhs, typename Rhs, int Options, int ProductTag, typename LhsShape, typename RhsShape>
 struct product_evaluator<Product<Lhs, Rhs, Options>, ProductTag, LhsShape, RhsShape>
     : public evaluator<typename Product<Lhs, Rhs, Options>::PlainObject> {
@@ -169,67 +194,20 @@ struct product_evaluator<Product<Lhs, Rhs, Options>, ProductTag, LhsShape, RhsSh
       : m_result(xpr.rows(), xpr.cols()) {
     internal::construct_at<Base>(this, m_result);
 
-    // FIXME shall we handle nested_eval here?,
-    // if so, then we must take care at removing the call to nested_eval in the specializations (e.g., in
-    // permutation_matrix_product, transposition_matrix_product, etc.)
-    //     typedef typename internal::nested_eval<Lhs,Rhs::ColsAtCompileTime>::type LhsNested;
-    //     typedef typename internal::nested_eval<Rhs,Lhs::RowsAtCompileTime>::type RhsNested;
-    //     typedef internal::remove_all_t<LhsNested> LhsNestedCleaned;
-    //     typedef internal::remove_all_t<RhsNested> RhsNestedCleaned;
-    //
-    //     const LhsNested lhs(xpr.lhs());
-    //     const RhsNested rhs(xpr.rhs());
-    //
-    //     generic_product_impl<LhsNestedCleaned, RhsNestedCleaned>::evalTo(m_result, lhs, rhs);
-
-    generic_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag>::evalTo(m_result, xpr.lhs(), xpr.rhs());
+    using Impl = generic_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag>;
+    product_assignment<Impl>::run(m_result, xpr, assign_op<typename PlainObject::Scalar, typename XprType::Scalar>{});
   }
 
  protected:
   PlainObject m_result;
 };
 
-// The following three shortcuts are enabled only if the scalar types match exactly.
-// TODO: we could enable them for different scalar types when the product is not vectorized.
-
-// Dense = Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::assign_op<Scalar, Scalar>& func) {
-    resize_if_allowed(dst, src, func);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// Dense += Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::add_assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::add_assign_op<Scalar, Scalar>&) {
-    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::addTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// Dense -= Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::sub_assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::sub_assign_op<Scalar, Scalar>&) {
-    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::subTo(dst, src.lhs(), src.rhs());
-  }
-};
+// Direct dense product kernels require matching scalar types.
+template <typename Dst, typename Lhs, typename Rhs, int Options, typename Func>
+struct Assignment<Dst, Product<Lhs, Rhs, Options>, Func, Dense2Dense,
+                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct) &&
+                                   (additive_assign_sign<Func>::value != 0)>>
+    : product_assignment<generic_product_impl<Lhs, Rhs>, true> {};
 
 // Dense ?= scalar * Product
 // TODO: we should apply that rule if that's really helpful
@@ -251,10 +229,7 @@ struct Assignment<
         product_can_scale_unit_triangle<Lhs, Rhs>::value && std::is_same<Scale, Scalar>::value &&
         std::is_same<typename Lhs::Scalar, Scalar>::value && std::is_same<typename Dst::Scalar, Scalar>::value &&
         std::is_same<typename traits<Dst>::XprKind, MatrixXpr>::value && ((int(Dst::Flags) & DirectAccessBit) != 0) &&
-        (Rhs::ColsAtCompileTime != 1 || Dst::IsVectorAtCompileTime) &&
-        (std::is_same<Func, assign_op<Scalar, Scalar>>::value ||
-         std::is_same<Func, add_assign_op<Scalar, Scalar>>::value ||
-         std::is_same<Func, sub_assign_op<Scalar, Scalar>>::value)>> {
+        (Rhs::ColsAtCompileTime != 1 || Dst::IsVectorAtCompileTime) && is_product_assignment<Func, Scalar>::value>> {
   using Src = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func& func) {
     Scalar alpha = src.lhs().functor().m_other;
