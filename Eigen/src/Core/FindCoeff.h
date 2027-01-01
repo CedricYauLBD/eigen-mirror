@@ -236,7 +236,19 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
     Scalar best = result;
     Index bestIndex = index;
     Index size = eval.size();
-    if (size > PacketSize) {
+    if (size <= PacketSize) {
+      // Selects, because a branch is hard to predict while better coefficients are frequent. If GCC unrolls this loop,
+      // it can turn them into branches.
+#if EIGEN_GNUC_STRICT_AT_LEAST(8, 0, 0)
+#pragma GCC unroll 1
+#endif
+      for (Index i = 1; i < size; i++) {
+        Scalar xprCoeff = eval.coeff(i);
+        bool better = func.compareCoeff(best, xprCoeff);
+        bestIndex = better ? i : bestIndex;
+        best = better ? xprCoeff : best;
+      }
+    } else {
       Index lastPacket = size - PacketSize;
 
       /* initialization performed in calling function */
@@ -264,18 +276,17 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       bool firstWins = (bestIndex == 0) & !func.compareCoeff(result, best);
       if (firstWins) return;
 
-      best = eval.coeff(bestIndex);
+      // Find the coefficient in the winning packet.
+      Index begin = bestIndex;
+      best = eval.coeff(begin);
+      for (Index i = 1; i < PacketSize; i++) {
+        Scalar xprCoeff = eval.coeff(begin + i);
+        bool better = func.compareCoeff(best, xprCoeff);
+        bestIndex = better ? begin + i : bestIndex;
+        best = better ? xprCoeff : best;
+      }
     }
 
-    // At most one packet of coefficients remains. Selects, because a branch is hard to predict while better
-    // coefficients are frequent.
-    Index begin = bestIndex;
-    for (Index i = 1; i < PacketSize && begin + i < size; i++) {
-      Scalar xprCoeff = eval.coeff(begin + i);
-      bool better = func.compareCoeff(best, xprCoeff);
-      bestIndex = better ? begin + i : bestIndex;
-      best = better ? xprCoeff : best;
-    }
     result = best;
     index = bestIndex;
   }
