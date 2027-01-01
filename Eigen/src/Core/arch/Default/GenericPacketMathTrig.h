@@ -808,7 +808,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS T ptanh_double(const T& a_x)
 // Below 2^-12 and 2^-27 the next term of asinh(x) = x - x^3 / 6 + ... and atanh(x) = x + x^3 / 3 + ... is at most 1/3
 // ulp, so x is the nearest number.
 template <typename Scalar>
-constexpr Scalar pcubic_term_threshold() {
+EIGEN_DEVICE_FUNC constexpr Scalar pcubic_term_threshold() {
   return std::is_same<Scalar, double>::value ? Scalar(7.450580596923828e-9) : Scalar(2.44140625e-4);
 }
 
@@ -1266,7 +1266,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual(const Packet& y,
 
 // 2^63 or 2^511, safely below the overflow of x^2. For larger x, 1 is negligible beside x^2.
 template <typename Scalar>
-constexpr Scalar psquare_overflow_threshold() {
+EIGEN_DEVICE_FUNC constexpr Scalar psquare_overflow_threshold() {
   return std::is_same<Scalar, double>::value ? Scalar(6.7039039649712985e153) : Scalar(9.2233720368547758e18f);
 }
 
