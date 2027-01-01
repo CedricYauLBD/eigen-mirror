@@ -243,11 +243,15 @@ struct plog_constants<float, LogBase::k10> {
   static constexpr float kExpShort = 0.301025391f, kExpShortLo = 4.60503907e-06f;
 };
 
-// C S(z) with S(z) = (2 atanh(sqrt(z)) / sqrt(z) - 2) / z for 0 <= z <= (3 - 2 sqrt(2))^2, by Sollya's fpminimax.
+// C S(z) with S(z) = (2 atanh(sqrt(z)) / sqrt(z) - 2) / z for 0 <= z <= b = (3 - 2 sqrt(2))^2. Sollya 8.0, prec = 200,
+// with n = 7 and d = 53 for double, n = 3 and d = 24 for float:
+//   fpminimax(C * (2 * atanh(sqrt(x)) / sqrt(x) - 2), [|1, ..., n|], [|d...|], [1b-40; b], absolute, floating);
+// For C = 1 the absolute error of z S(z) is 2.5e-18 in double and 1.6e-9 in float.
 template <typename Scalar, LogBase Base>
 struct plog_series;
 // A polynomial of degree 6 as (u t + c4) (w t + c5) + c6 with u = z + c0, w = c2 z + c3 and t = z u + c1: as many
-// operations as in Horner's scheme, in a chain of four instead of six.
+// operations as in Horner's scheme, in a chain of four instead of six. Comparing powers of z with the polynomial of
+// plog_series gives c0 to c6, which reproduce its coefficients to 2.3e-16.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_two_cubics(const Packet& z, const double* c) {
   const Packet u = padd(z, pset1<Packet>(c[0]));
@@ -326,8 +330,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Pac
   return pmul(pmul(z, pset1<Packet>(+kScale)), v);
 }
 
-// P with C log(1 + f) = C f + f^2 P(f), from f and w = f^2. The coefficients were tuned to reduce the largest error of
-// the whole function over all floats, rounding included; the rounded C is part of the fit.
+// P with C log(1 + f) = C f + f^2 P(f), from f and w = f^2, for 1 + f in [sqrt(1/2), sqrt(2)). The coefficients enter
+// nonlinearly, so there is no minimax algorithm. They start from a least-squares fit of the formula with the rounded C.
+// A random search then moves them, evaluating the rounded function on every float where its error can be large. Largest
+// error in ULP: log 0.93, log2 0.96, log10 0.98, log1p 0.94, asinh and acosh 0.90.
 template <typename Coefficients>
 struct plog_composition_deg14 {
   template <typename Packet>

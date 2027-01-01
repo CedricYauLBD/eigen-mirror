@@ -810,7 +810,9 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS T ptanh_double(const T& a_x)
 // where u = 1 + x, v = 1 - x and s = 2^e v is close to u.
 
 // P for float is a composition: a cubic polynomial in b, b quadratic in a, a linear in z. Degree 6 in z for the
-// operations of degree 4.
+// operations of degree 4. The coefficients come from a least-squares fit of the formula and a random search with the
+// rounded function, as in plog_composition_deg14. The relative error of the formula is 1.8e-8, the largest error of the
+// function for |x| <= 1/2 is 0.78 ULP with FMA and 0.85 ULP without.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const Packet& z, float) {
   const Packet a = pmadd(pset1<Packet>(-0.488500357f), z, pset1<Packet>(-0.41405192f));
@@ -819,6 +821,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const
   p = pmadd(p, b, pset1<Packet>(0.306636423f));
   return pmadd(pmul(x, z), p, x);
 }
+// P for double is a quotient with a monic denominator. It is one of 400 least-squares fits, each for another value of
+// the lowest coefficient of the denominator, chosen for a small error of the rounded function with and without FMA. The
+// relative error of the formula is 1.1e-17, the largest error found for |x| <= 1/2 is 0.77 ULP with FMA and 0.85 ULP
+// without.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const Packet& z, double) {
   constexpr double alpha[] = {-907.075480875729, 5018.011335989052, -8375.173588999965, 4341.207283195565};
@@ -832,7 +838,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const
   return pmadd(pmul(x, z), pdiv(p, q), x);
 }
 
-// (atanh(r) / r - 1) / z with z = r^2 for |r| <= 1/5
+// (atanh(r) / r - 1) / z with z = r^2 for |r| <= 1/5. Sollya 8.0, prec = 200, with n = 8 and d = 53 for double, n = 3
+// and d = 24 for float:
+//   fpminimax(atanh(sqrt(x)) / sqrt(x) - 1, [|1, ..., n|], [|d...|], [1b-40; 1/25], absolute, floating);
+// The relative error of atanh(r) is 1.4e-19 in double and 2.8e-9 in float.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, float) {
   constexpr float coeffs[] = {0.151811332f, 0.199788615f, 0.333334744f};
@@ -843,7 +852,7 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, doub
   // Estrin's scheme: a chain of 3 operations instead of 7.
   const Packet z2 = pmul(z, z), z4 = pmul(z2, z2);
   const Packet p0 = pmadd(z, pset1<Packet>(0.06919775654880631), pset1<Packet>(0.0658704893162622));
-  const Packet p1 = pmadd(z, pset1<Packet>(0.07695541802714075), pset1<Packet>(0.09090833344110331));
+  const Packet p1 = pmadd(z, pset1<Packet>(0.07695541802714075), pset1<Packet>(0.0909083334411031));
   const Packet p2 = pmadd(z, pset1<Packet>(0.11111112142117933), pset1<Packet>(0.14285714277959205));
   const Packet p3 = pmadd(z, pset1<Packet>(0.20000000000028215), pset1<Packet>(0.333333333333333));
   return pmadd(z4, pmadd(z2, p0, p1), pmadd(z2, p2, p3));
@@ -1231,7 +1240,10 @@ EIGEN_DEVICE_FUNC constexpr Scalar psquare_overflow_threshold() {
   return std::is_same<Scalar, double>::value ? Scalar(6.7039039649712985e153) : Scalar(9.2233720368547758e18f);
 }
 
-// asinh(x) = x + x^3 P(x^2) for |x| <= 1/2.
+// asinh(x) = x + x^3 P(x^2) for |x| <= 1/2. Sollya 8.0, prec = 250, with n = 12 and d = 53 for double, n = 5 and d = 24
+// for float:
+//   fpminimax(asinh(sqrt(x)) / sqrt(x) - 1, [|1, ..., n|], [|d...|], [1b-50; 1/4], absolute, floating);
+// The relative error of asinh(x) is 6.8e-19 in double and 1.4e-9 in float.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_small(const Packet& x, float) {
   constexpr float coeffs[] = {-0.0132355038f, 0.0281673819f, -0.0443839952f, 0.0749864578f, -0.166666433f};
