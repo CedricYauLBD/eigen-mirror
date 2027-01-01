@@ -242,51 +242,36 @@ struct Assignment<
 };
 
 //----------------------------------------
-// Catch "Dense ?= xpr + Product<>" expression to save one temporary
-// FIXME: consider enabling these rules for all product types, not only Dense and DefaultProduct.
+// Split dst ?= xpr +/- lhs * rhs into two assignments. Protect both operands from aliasing
+// before writing the first term, and preserve each term's scalar type for mixed products.
+template <typename Op, typename A, typename B>
+using is_product_sum_op =
+    bool_constant<std::is_same<Op, scalar_sum_op<A, B>>::value || std::is_same<Op, scalar_difference_op<A, B>>::value>;
 
-template <typename OtherXpr, typename Lhs, typename Rhs>
+template <typename Op, typename Other, typename Lhs, typename Rhs>
 struct evaluator_assume_aliasing<
-    CwiseBinaryOp<
-        internal::scalar_sum_op<typename OtherXpr::Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-        const OtherXpr, const Product<Lhs, Rhs, DefaultProduct>>,
-    DenseShape> : std::true_type {};
+    CwiseBinaryOp<Op, const Other, const Product<Lhs, Rhs, DefaultProduct>>,
+    std::enable_if_t<is_product_sum_op<Op, typename Other::Scalar, typename Product<Lhs, Rhs>::Scalar>::value,
+                     DenseShape>> : std::true_type {};
 
-template <typename OtherXpr, typename Lhs, typename Rhs>
-struct evaluator_assume_aliasing<
-    CwiseBinaryOp<
-        internal::scalar_difference_op<typename OtherXpr::Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-        const OtherXpr, const Product<Lhs, Rhs, DefaultProduct>>,
-    DenseShape> : std::true_type {};
-
-template <typename DstXprType, typename OtherXpr, typename ProductType, typename Func1, typename Func2>
-struct assignment_from_xpr_op_product {
-  template <typename SrcXprType, typename InitialFunc>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const InitialFunc& /*func*/) {
-    call_assignment_no_alias(dst, src.lhs(), Func1());
-    call_assignment_no_alias(dst, src.rhs(), Func2());
+template <typename Dst, typename Other, typename Lhs, typename Rhs, template <typename, typename> class Op,
+          typename OtherScalar, typename ProdScalar, template <typename, typename> class Assign, typename DstScalar,
+          typename SrcScalar>
+struct Assignment<Dst, CwiseBinaryOp<Op<OtherScalar, ProdScalar>, const Other, const Product<Lhs, Rhs, DefaultProduct>>,
+                  Assign<DstScalar, SrcScalar>, Dense2Dense,
+                  std::enable_if_t<is_product_sum_op<Op<OtherScalar, ProdScalar>, OtherScalar, ProdScalar>::value &&
+                                   is_product_assignment<Assign<DstScalar, SrcScalar>, DstScalar, SrcScalar>::value>> {
+  using Src = CwiseBinaryOp<Op<OtherScalar, ProdScalar>, const Other, const Product<Lhs, Rhs, DefaultProduct>>;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Assign<DstScalar, SrcScalar>&) {
+    constexpr bool subtract =
+        std::is_same<Assign<DstScalar, SrcScalar>, sub_assign_op<DstScalar, SrcScalar>>::value !=
+        std::is_same<Op<OtherScalar, ProdScalar>, scalar_difference_op<OtherScalar, ProdScalar>>::value;
+    using Update =
+        std::conditional_t<subtract, sub_assign_op<DstScalar, ProdScalar>, add_assign_op<DstScalar, ProdScalar>>;
+    call_assignment_no_alias(dst, src.lhs(), Assign<DstScalar, OtherScalar>());
+    call_assignment_no_alias(dst, src.rhs(), Update());
   }
 };
-
-#define EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(ASSIGN_OP, BINOP, ASSIGN_OP2)                             \
-  template <typename DstXprType, typename OtherXpr, typename Lhs, typename Rhs, typename DstScalar, \
-            typename SrcScalar, typename OtherScalar, typename ProdScalar>                          \
-  struct Assignment<DstXprType,                                                                     \
-                    CwiseBinaryOp<internal::BINOP<OtherScalar, ProdScalar>, const OtherXpr,         \
-                                  const Product<Lhs, Rhs, DefaultProduct>>,                         \
-                    internal::ASSIGN_OP<DstScalar, SrcScalar>, Dense2Dense>                         \
-      : assignment_from_xpr_op_product<DstXprType, OtherXpr, Product<Lhs, Rhs, DefaultProduct>,     \
-                                       internal::ASSIGN_OP<DstScalar, OtherScalar>,                 \
-                                       internal::ASSIGN_OP2<DstScalar, ProdScalar>> {}
-
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(assign_op, scalar_sum_op, add_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(add_assign_op, scalar_sum_op, add_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(sub_assign_op, scalar_sum_op, sub_assign_op);
-
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(assign_op, scalar_difference_op, sub_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(add_assign_op, scalar_difference_op, sub_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(sub_assign_op, scalar_difference_op, add_assign_op);
 
 //----------------------------------------
 
