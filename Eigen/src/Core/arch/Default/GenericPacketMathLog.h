@@ -650,9 +650,13 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   Packet result = plog_core<LogBase::kE, kCorrection>(p, Scalar(), UseFma());
   if (EIGEN_PREDICT_FALSE(any_special)) {
     result = plog_special_values(u, result);
-    // 1 + x overflows for the largest x when rounding upward.
-    constexpr Scalar kLogHighest = std::is_same<Scalar, double>::value ? Scalar(709.782712893384) : Scalar(88.7228394f);
-    result = pselect(pcmp_eq(x, pset1<Packet>(NumTraits<Scalar>::highest())), pset1<Packet>(kLogHighest), result);
+    // 1 + x overflows only for the largest x and when rounding upward. The constant is log(x) rounded upward.
+    constexpr Scalar kLogHighest =
+        std::is_same<Scalar, double>::value ? Scalar(709.7827128933841) : Scalar(88.7228394f);
+    Packet infinity = pinf<Packet>();
+    EIGEN_FAST_MATH_CONSTANT_BARRIER(infinity);
+    const Packet overflow_mask = pand(pcmp_eq(u, infinity), pcmp_eq(x, pset1<Packet>(NumTraits<Scalar>::highest())));
+    result = pselect(overflow_mask, pset1<Packet>(kLogHighest), result);
   }
   return pselect(small_mask, x, result);
 }
