@@ -2351,7 +2351,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
   }
 
   // The two largest arguments give the same results beside special values, which decide the path, as beside an ordinary
-  // number, and in the right order, in every rounding mode.
+  // number, and in the right order, in every rounding mode. Nor do they change the results of their neighbors.
   static void verify_largest(int function) {
     if (function == kATanh) return;
     const int saved = std::fegetround();
@@ -2367,16 +2367,22 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       for (const Scalar argument : {std::nextafter(max, Scalar(0)), max}) {
         Scalar alone = Scalar(0);
         for (const Scalar other : {Scalar(1.25), inf, Scalar(-1)}) {
-          Scalar x[kSize], y[kSize];
-          for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? argument : other;
+          Scalar x[kSize], y[kSize], others[kSize], neighbors[kSize];
+          for (int i = 0; i < kSize; ++i) {
+            others[i] = other;
+            x[i] = i == 0 ? argument : other;
+          }
           std::fesetround(mode);
+          store_log_function<Scalar, Packet>(function, others, neighbors);
           store_log_function<Scalar, Packet>(function, x, y);
           std::fesetround(saved);
           if (other == Scalar(1.25)) alone = y[0];
           VERIFY(check((numext::isfinite)(y[0]) && y[0] == alone, "largest arguments", function, x, y, 0, mode, alone));
           VERIFY(check(alone >= previous, "order of the largest arguments", function, x, y, 0, mode, previous));
-          for (int i = 1; i < kSize && other == inf; ++i) {
-            VERIFY(check(y[i] == inf, "infinity beside the largest arguments", function, x, y, i, mode, inf));
+          for (int i = 1; i < kSize; ++i) {
+            const Scalar expected = other == inf ? inf : neighbors[i];
+            const bool same = (numext::isnan)(expected) ? (numext::isnan)(y[i]) : y[i] == expected;
+            VERIFY(check(same, "beside the largest arguments", function, x, y, i, mode, expected));
           }
         }
         previous = alone;
