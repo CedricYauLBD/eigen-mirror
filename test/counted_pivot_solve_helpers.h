@@ -9,7 +9,7 @@
 namespace Eigen {
 
 // A random rows by cols matrix a = X Y + E. with X is rows * r, Y is r x cols, with r in [1, min(rows, cols) - 2].
-// The marix E is noise near the default threshold for determining if a pivot is negligible or not. 
+// The matrix E is noise near the default threshold for determining if a pivot is negligible or not.
 // This results in matrices that are likely to have negligible and counted pivots interleaved.
 template <typename MatrixType>
 MatrixType random_low_rank_plus_noise(Index rows, Index cols,
