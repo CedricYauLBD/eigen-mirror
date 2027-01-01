@@ -96,6 +96,7 @@ void outer_product_mixed_special_values() {
 
 template <typename ProductType, typename Mat>
 void check_scaled_product(const ProductType& product, const Mat& expected) {
+  STATIC_CHECK((std::is_same<typename internal::evaluator<ProductType>::XprType, ProductType>::value));
   Mat actual = product;
   VERIFY_IS_EQUAL(actual, expected);
   actual = product + Mat::Zero(expected.rows(), expected.cols());

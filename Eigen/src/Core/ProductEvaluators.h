@@ -82,53 +82,55 @@ template <typename Factor, typename Lhs>
 struct product_can_fold_scalar_factor<Factor, Lhs, SelfAdjointShape>
     : bool_constant<product_can_fold_scalar<Lhs>::value && std::is_convertible<Factor, typename Lhs::Scalar>::value> {};
 
-// The lazy selfadjoint/diagonal evaluator would conjugate a folded complex factor.
-template <typename Factor, typename Lhs, typename Rhs>
-struct product_evaluator_can_fold_scalar
-    : bool_constant<product_can_fold_scalar_factor<Factor, Lhs>::value &&
-                    !(std::is_same<typename evaluator_traits<Lhs>::Shape, SelfAdjointShape>::value &&
-                      std::is_same<typename evaluator_traits<Rhs>::Shape, DiagonalShape>::value)> {};
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+using scaled_product_xpr =
+    CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
+                  const Product<Lhs, Rhs, DefaultProduct>>;
 
-template <typename Xpr, bool Fold = product_evaluator_can_fold_scalar<typename Xpr::Lhs::Scalar, typename Xpr::Rhs::Lhs,
-                                                                      typename Xpr::Rhs::Rhs>::value>
-struct scaled_product_evaluator_type {
-  // The assignment kernel extracts selfadjoint factors; materializing also protects nested aliases.
-  using type =
-      std::conditional_t<product_can_fold_scalar_factor<typename Xpr::Lhs::Scalar, typename Xpr::Rhs::Lhs>::value,
-                         evaluator<EvalToTemp<Xpr>>, binary_evaluator<Xpr>>;
-};
+// Share the scaled operand of (s * A) * B. Returning the whole product through a
+// helper slowed small self-adjoint updates with GCC 13.
+template <typename Xpr>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) scaled_product_lhs(const Xpr& xpr) {
+  return xpr.lhs().functor().m_other * xpr.rhs().lhs();
+}
 
 template <typename Xpr>
-struct scaled_product_evaluator_type<Xpr, true> {
-  using type =
-      evaluator<remove_all_t<decltype((std::declval<Xpr>().lhs().functor().m_other * std::declval<Xpr>().rhs().lhs()) *
-                                      std::declval<Xpr>().rhs().rhs())>>;
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto fold_product_scalar(const Xpr& xpr, std::true_type) {
+  return scaled_product_lhs(xpr) * xpr.rhs().rhs();
+}
+
+template <typename Xpr>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Xpr& fold_product_scalar(const Xpr& xpr, std::false_type) {
+  return xpr;
+}
+
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+struct evaluator_assume_aliasing<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>> : std::true_type {};
+
+// A lazy selfadjoint/diagonal product would conjugate the scale. In that case let assignment extract it
+// into a temporary, which also protects nested aliases.
+template <typename Xpr>
+struct scaled_product_evaluator {
+  using Lhs = typename Xpr::Rhs::Lhs;
+  using Rhs = typename Xpr::Rhs::Rhs;
+  static constexpr bool CanAssign = product_can_fold_scalar_factor<typename Xpr::Lhs::Scalar, Lhs>::value;
+  using Fold =
+      bool_constant<CanAssign && !(std::is_same<typename evaluator_traits<Lhs>::Shape, SelfAdjointShape>::value &&
+                                   std::is_same<typename evaluator_traits<Rhs>::Shape, DiagonalShape>::value)>;
+  using Nested = decltype(fold_product_scalar(std::declval<const Xpr&>(), Fold{}));
+  using type = std::conditional_t<Fold::value, evaluator<Nested>,
+                                  std::conditional_t<CanAssign, evaluator<EvalToTemp<Xpr>>, binary_evaluator<Xpr>>>;
 };
 
-// Catch "scalar * ( A * B )" and transform it to "(scalar*A) * B"
-// TODO: we should apply that rule only if that's really helpful
-template <typename Lhs, typename Rhs, typename Scalar1, typename Scalar2, typename Plain1>
-struct evaluator_assume_aliasing<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                               const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                               const Product<Lhs, Rhs, DefaultProduct>>> : std::true_type {};
-template <typename Lhs, typename Rhs, typename Scalar1, typename Scalar2, typename Plain1>
-struct evaluator<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                               const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                               const Product<Lhs, Rhs, DefaultProduct>>>
-    : scaled_product_evaluator_type<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                                  const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                                  const Product<Lhs, Rhs, DefaultProduct>>>::type {
-  using XprType = CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                const Product<Lhs, Rhs, DefaultProduct>>;
-  using Base = typename scaled_product_evaluator_type<XprType>::type;
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+struct evaluator<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>>
+    : scaled_product_evaluator<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>>::type {
+  using XprType = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
+  using Traits = scaled_product_evaluator<XprType>;
+  using Base = typename Traits::type;
 
-  template <bool Fold = product_evaluator_can_fold_scalar<Scalar1, Lhs, Rhs>::value, std::enable_if_t<Fold, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr)
-      : Base(xpr.lhs().functor().m_other * xpr.rhs().lhs() * xpr.rhs().rhs()) {}
-
-  template <bool Fold = product_evaluator_can_fold_scalar<Scalar1, Lhs, Rhs>::value, std::enable_if_t<!Fold, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr) : Base(xpr) {}
+      : Base(fold_product_scalar(xpr, typename Traits::Fold{})) {}
 };
 
 template <typename Lhs, typename Rhs, int DiagIndex>
@@ -232,29 +234,19 @@ struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::sub_assign_o
 // Dense ?= scalar * Product
 // TODO: we should apply that rule if that's really helpful
 // for instance, this is not good for inner products
-template <typename DstXprType, typename Lhs, typename Rhs, typename AssignFunc, typename Scalar, typename ScalarBis,
-          typename Plain>
-struct Assignment<DstXprType,
-                  CwiseBinaryOp<internal::scalar_product_op<ScalarBis, Scalar>,
-                                const CwiseNullaryOp<internal::scalar_constant_op<ScalarBis>, Plain>,
-                                const Product<Lhs, Rhs, DefaultProduct>>,
-                  AssignFunc, Dense2Dense, std::enable_if_t<product_can_fold_scalar_factor<ScalarBis, Lhs>::value>> {
-  using SrcXprType = CwiseBinaryOp<internal::scalar_product_op<ScalarBis, Scalar>,
-                                   const CwiseNullaryOp<internal::scalar_constant_op<ScalarBis>, Plain>,
-                                   const Product<Lhs, Rhs, DefaultProduct>>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const AssignFunc& func) {
-    call_assignment_no_alias(dst, (src.lhs().functor().m_other * src.rhs().lhs()) * src.rhs().rhs(), func);
+template <typename Dst, typename Lhs, typename Rhs, typename Func, typename Scalar, typename Scale, typename Plain>
+struct Assignment<Dst, scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>, Func, Dense2Dense,
+                  std::enable_if_t<product_can_fold_scalar_factor<Scale, Lhs>::value>> {
+  using Src = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func& func) {
+    call_assignment_no_alias(dst, scaled_product_lhs(src) * src.rhs().rhs(), func);
   }
 };
 
 // Follow BLAS zero-scale semantics: clear overwrites, but leave compound updates unchanged without reading operands.
 template <typename Dst, typename Lhs, typename Rhs, typename Func, typename Scalar, typename Scale, typename Plain>
 struct Assignment<
-    Dst,
-    CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
-                  const Product<Lhs, Rhs, DefaultProduct>>,
-    Func, Dense2Dense,
+    Dst, scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>, Func, Dense2Dense,
     std::enable_if_t<
         product_can_scale_unit_triangle<Lhs, Rhs>::value && std::is_same<Scale, Scalar>::value &&
         std::is_same<typename Lhs::Scalar, Scalar>::value && std::is_same<typename Dst::Scalar, Scalar>::value &&
@@ -263,8 +255,7 @@ struct Assignment<
         (std::is_same<Func, assign_op<Scalar, Scalar>>::value ||
          std::is_same<Func, add_assign_op<Scalar, Scalar>>::value ||
          std::is_same<Func, sub_assign_op<Scalar, Scalar>>::value)>> {
-  using Src = CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
-                            const Product<Lhs, Rhs, DefaultProduct>>;
+  using Src = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func& func) {
     Scalar alpha = src.lhs().functor().m_other;
     resize_if_allowed(dst, src, func);
