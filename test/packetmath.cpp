@@ -2117,14 +2117,14 @@ constexpr bool has_log_function(int function) {
 #ifdef EIGEN_VECTORIZE_MSA
   constexpr bool kHasGenericLog = false;
 #else
-  constexpr bool kHasGenericLog = PacketTraits::HasLog;
+  constexpr bool kHasGenericLog = bool(PacketTraits::HasLog);
 #endif
   return function <= kLog2    ? kHasGenericLog
-         : function == kLog10 ? PacketTraits::HasLog10
-         : function == kLog1p ? PacketTraits::HasLog1p
-         : function == kASinh ? PacketTraits::HasASinh
-         : function == kACosh ? PacketTraits::HasACosh
-                              : PacketTraits::HasATanh;
+         : function == kLog10 ? bool(PacketTraits::HasLog10)
+         : function == kLog1p ? bool(PacketTraits::HasLog1p)
+         : function == kASinh ? bool(PacketTraits::HasASinh)
+         : function == kACosh ? bool(PacketTraits::HasACosh)
+                              : bool(PacketTraits::HasATanh);
 }
 
 // Close to 1, std::acosh loses digits in long double with MinGW-w64 and is off by up to 3 ulps in double with MSVC.
