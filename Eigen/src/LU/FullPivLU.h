@@ -368,17 +368,6 @@ class FullPivLU : public SolverBase<FullPivLU<MatrixType_, PermutationIndex_> >,
  protected:
   EIGEN_STATIC_ASSERT_NON_INTEGER(Scalar)
 
-#ifndef EIGEN_PARSED_BY_DOXYGEN
-  // Leading: the counted pivots are 0, ..., end - 1.
-  template <bool Leading, typename RhsType, typename DstType>
-  void _solve_impl_counted(const RhsType& rhs, DstType& dst,
-                           const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
-
-  template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
-  void _solve_impl_transposed_counted(const RhsType& rhs, DstType& dst,
-                                      const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
-#endif
-
   void computeInPlace();
 
   MatrixType m_lu;
@@ -735,18 +724,12 @@ template <typename RhsType, typename DstType>
 void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl(const RhsType& rhs, DstType& dst) const {
   const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
   const internal::counted_pivot_range counted = internal::counted_pivots(*this, nonzeroPivots(), is_non_negligible);
-  if (counted.end == 0)
+  const Index end = counted.end;
+  if (end == 0) {
     dst.setZero();
-  else if (EIGEN_PREDICT_TRUE(counted.leading))
-    _solve_impl_counted<true>(rhs, dst, is_non_negligible, counted.end);
-  else
-    _solve_impl_counted<false>(rhs, dst, is_non_negligible, counted.end);
-}
+    return;
+  }
 
-template <typename MatrixType_, typename PermutationIndex_>
-template <bool Leading, typename RhsType, typename DstType>
-void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_counted(
-    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   const Index rows = this->rows(), cols = this->cols();
   const Index smalldim = (std::min)(rows, cols);
 
@@ -756,7 +739,7 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_counted(
   m_lu.topLeftCorner(smalldim, smalldim).template triangularView<UnitLower>().solveInPlace(c.topRows(smalldim));
   if (rows > cols) c.bottomRows(rows - cols).noalias() -= m_lu.bottomRows(rows - cols) * c.topRows(cols);
 
-  if (Leading)
+  if (EIGEN_PREDICT_TRUE(counted.leading))
     m_lu.topLeftCorner(end, end).template triangularView<Upper>().solveInPlace(c.topRows(end));
   else
     internal::counted_upper_solve(m_lu, m_lu.diagonal().head(end).cwiseAbs(), is_non_negligible, c);
@@ -770,18 +753,12 @@ template <bool Conjugate, typename RhsType, typename DstType>
 void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed(const RhsType& rhs, DstType& dst) const {
   const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
   const internal::counted_pivot_range counted = internal::counted_pivots(*this, nonzeroPivots(), is_non_negligible);
-  if (counted.end == 0)
+  const Index end = counted.end;
+  if (end == 0) {
     dst.setZero();
-  else if (EIGEN_PREDICT_TRUE(counted.leading))
-    _solve_impl_transposed_counted<Conjugate, true>(rhs, dst, is_non_negligible, counted.end);
-  else
-    _solve_impl_transposed_counted<Conjugate, false>(rhs, dst, is_non_negligible, counted.end);
-}
+    return;
+  }
 
-template <typename MatrixType_, typename PermutationIndex_>
-template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
-void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed_counted(
-    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   /* The decomposition PAQ = LU can be rewritten as A = P^{-1} L U Q^{-1},
    * and since permutations are real and unitary, we can write this
    * as   A^T = Q U^T L^T P,
@@ -803,7 +780,7 @@ void FullPivLU<MatrixType_, PermutationIndex_>::_solve_impl_transposed_counted(
   c = permutationQ().inverse() * rhs;
 
   // Step 2
-  if (Leading)
+  if (EIGEN_PREDICT_TRUE(counted.leading))
     m_lu.topLeftCorner(end, end)
         .template triangularView<Upper>()
         .transpose()

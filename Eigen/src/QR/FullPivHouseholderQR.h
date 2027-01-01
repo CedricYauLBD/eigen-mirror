@@ -329,17 +329,6 @@ class FullPivHouseholderQR : public SolverBase<FullPivHouseholderQR<MatrixType_,
  protected:
   EIGEN_STATIC_ASSERT_NON_INTEGER(Scalar)
 
-#ifndef EIGEN_PARSED_BY_DOXYGEN
-  // Leading: the counted pivots are 0, ..., end - 1.
-  template <bool Leading, typename RhsType, typename DstType>
-  void _solve_impl_counted(const RhsType& rhs, DstType& dst,
-                           const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
-
-  template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
-  void _solve_impl_transposed_counted(const RhsType& rhs, DstType& dst,
-                                      const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const;
-#endif
-
   void computeInPlace();
 
   MatrixType m_qr;
@@ -499,18 +488,12 @@ void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl(const Rhs
   const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
   const internal::counted_pivot_range counted =
       internal::counted_pivots(*this, internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots()), is_non_negligible);
-  if (counted.end == 0)
+  const Index end = counted.end;
+  if (end == 0) {
     dst.setZero();
-  else if (EIGEN_PREDICT_TRUE(counted.leading))
-    _solve_impl_counted<true>(rhs, dst, is_non_negligible, counted.end);
-  else
-    _solve_impl_counted<false>(rhs, dst, is_non_negligible, counted.end);
-}
+    return;
+  }
 
-template <typename MatrixType_, typename PermutationIndex_>
-template <bool Leading, typename RhsType, typename DstType>
-void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_counted(
-    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   typename RhsType::PlainObject c(rhs);
 
   Matrix<typename RhsType::Scalar, 1, RhsType::ColsAtCompileTime> temp(rhs.cols());
@@ -522,7 +505,7 @@ void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_counted(
   }
 
   // Need `.real()` because a computed pivot is a real Householder beta.
-  if (Leading)
+  if (EIGEN_PREDICT_TRUE(counted.leading))
     m_qr.topLeftCorner(end, end).template triangularView<Upper>().solveInPlace(c.topRows(end));
   else
     internal::counted_upper_solve(m_qr, m_qr.diagonal().head(end).real().cwiseAbs(), is_non_negligible, c);
@@ -539,22 +522,16 @@ void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_transpose
   const internal::rank_pivot_test<RealScalar> is_non_negligible(numext::abs(maxPivot()), threshold());
   const internal::counted_pivot_range counted =
       internal::counted_pivots(*this, internal::pivoted_qr_solve_pivots(m_qr, nonzeroPivots()), is_non_negligible);
-  if (counted.end == 0)
+  const Index end = counted.end;
+  if (end == 0) {
     dst.setZero();
-  else if (EIGEN_PREDICT_TRUE(counted.leading))
-    _solve_impl_transposed_counted<Conjugate, true>(rhs, dst, is_non_negligible, counted.end);
-  else
-    _solve_impl_transposed_counted<Conjugate, false>(rhs, dst, is_non_negligible, counted.end);
-}
+    return;
+  }
 
-template <typename MatrixType_, typename PermutationIndex_>
-template <bool Conjugate, bool Leading, typename RhsType, typename DstType>
-void FullPivHouseholderQR<MatrixType_, PermutationIndex_>::_solve_impl_transposed_counted(
-    const RhsType& rhs, DstType& dst, const internal::rank_pivot_test<RealScalar>& is_non_negligible, Index end) const {
   typename RhsType::PlainObject c(m_cols_permutation.transpose() * rhs);
 
   // As in pivotCoeff(), a computed pivot is a real Householder beta.
-  if (Leading)
+  if (EIGEN_PREDICT_TRUE(counted.leading))
     m_qr.topLeftCorner(end, end)
         .template triangularView<Upper>()
         .transpose()
