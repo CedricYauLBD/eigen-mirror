@@ -81,7 +81,8 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special_impl(const Packet& x
   using PacketI = typename unpacket_traits<Packet>::integer_packet;
   using Format = plog_format<typename unpacket_traits<Packet>::type>;
   using Bits = typename Format::Bits;
-  const PacketI shifted = padd(preinterpret<PacketI>(x), pset1<PacketI>(Bits(Format::kOffset)));
+  // In the form of plog_bits_add, so that the compiler shares the operation with plog_split.
+  const PacketI shifted = psub(preinterpret<PacketI>(x), pset1<PacketI>(Bits(-Format::kOffset)));
   return predux_any(preinterpret<Packet>(pcmp_lt(shifted, pset1<PacketI>(Bits(Format::kOffset + Format::kStep)))));
 }
 // Packet4d without AVX2.
@@ -432,18 +433,26 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_composition(const plog_pa
 //   C log(1 + f) = A f + r (z C S(z) + 2 (C - A) - A f).
 // f is exact, and the last multiply-add rounds A f only together with the rest. A close to C keeps the rest small.
 // A = 1 for log needs no product; the A of the other two has at most 9 bits.
+// The operations after the division decide the speed on many Arm processors, so they are as few as possible.
 template <LogBase Base, LogCorrection Correction, typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Packet>& p, const Packet& r) {
   using Constants = plog_constants<double, Base>;
   const Packet z = pmul(r, r);
   EIGEN_IF_CONSTEXPR (Base == LogBase::kE) {
-    Packet small = pmul(p.e, pset1<Packet>(+Constants::kExpShortLo));
+    // f - (r f + small) with the small terms negated: in the directed rounding modes the last two errors partly cancel.
+    const Packet cst_lo = pset1<Packet>(-Constants::kExpShortLo);
+    Packet small;
     EIGEN_IF_CONSTEXPR (Correction == LogCorrection::kScaled) {
-      small = pmadd(p.correction, plog_relative_factor(r, z), small);
+      // The correction times plog_relative_factor in two parts.
+      small = pmsub(p.e, cst_lo, pmul(p.correction, pset1<Packet>(0.5)));
+      small = pnmadd(p.correction, psub(z, r), small);
+    } else {
+      small = pmul(p.e, cst_lo);
     }
-    small = pmadd(pmul(r, z), plog_series<double, Base>::run(z), small);
-    // f - (r f - small) instead of f + (small - r f): in the directed rounding modes the last two errors partly cancel.
-    const Packet y = psub(p.f, pmsub(r, p.f, small));
+    Packet rz = pmul(r, z);
+    pbarrier(rz);  // Clang would otherwise negate r in an operation of its own.
+    small = pnmadd(rz, plog_series<double, Base>::run(z), small);
+    const Packet y = psub(p.f, pmadd(r, p.f, small));
     return pmadd(p.e, pset1<Packet>(+Constants::kExpShort), y);
   } else {
     const Packet lead = pset1<Packet>(+Constants::kLead);
