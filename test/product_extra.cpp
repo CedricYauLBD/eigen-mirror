@@ -1044,6 +1044,190 @@ void gemv_remainder_sweep() {
   }
 }
 
+// The col-major kernel for matching complex scalars accumulates real products and combines them once per column block.
+// y += alpha * A * x for one combination of conjugations, with a strided x, an unaligned block of A, and sentinels
+// between the coefficients of a strided y.
+template <typename Scalar, bool ConjA, bool ConjX>
+void gemv_complex_split_case(Index rows, Index cols, Index xinc, Index yinc) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Wide = std::complex<long double>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Scalar alpha = internal::random<Scalar>();
+  const Scalar sentinel(RealScalar(12345));
+  const Mat big = Mat::Random(rows + 1, cols + 1);
+  Vec xbuf = Vec::Random(cols * xinc);
+  Map<const Vec, 0, InnerStride<>> x(xbuf.data(), cols, InnerStride<>(xinc));
+  const auto a = big.bottomRightCorner(rows, cols);
+  Vec ybuf = Vec::Constant(rows * yinc + 1, sentinel);
+  Map<Vec, 0, InnerStride<>> y(ybuf.data() + 1, rows, InnerStride<>(yinc));
+  y.setRandom();
+  const Vec y0 = y;
+  y.noalias() += alpha * (a.template conjugateIf<ConjA>() * x.template conjugateIf<ConjX>());
+  for (Index i = 0; i < rows; ++i) {
+    Wide expected = Wide(y0(i));
+    long double magnitude = numext::abs(expected);
+    for (Index j = 0; j < cols; ++j) {
+      Wide aij(a(i, j)), xj(x(j));
+      EIGEN_IF_CONSTEXPR (ConjA) aij = std::conj(aij);
+      EIGEN_IF_CONSTEXPR (ConjX) xj = std::conj(xj);
+      const Wide term = Wide(alpha) * aij * xj;
+      expected += term;
+      magnitude += numext::abs(term);
+    }
+    // Each real part of u and v is a recursive sum of cols products, off by at most cols * eps / 2 of its magnitude.
+    // Combining them, alpha and the sum with y add a few roundings.
+    const long double bound = (cols + 8) * (long double)NumTraits<RealScalar>::epsilon() * magnitude;
+    VERIFY(numext::abs(Wide(y(i)) - expected) <= bound);
+  }
+  VERIFY_IS_EQUAL(ybuf(0), sentinel);
+  for (Index k = 0; k < rows * yinc; ++k)
+    if (k % yinc != 0) VERIFY_IS_EQUAL(ybuf(k + 1), sentinel);
+}
+
+// An infinity or NaN in row i of A, or anywhere in x, must reach y(i), in every pass over the rows.
+template <typename Scalar>
+void gemv_complex_nonfinite(Index rows, Index cols) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const RealScalar inf = NumTraits<RealScalar>::infinity();
+  const RealScalar nan = NumTraits<RealScalar>::quiet_NaN();
+  const Scalar alpha(RealScalar(0.5), RealScalar(-2));
+  for (const Scalar& bad : {Scalar(inf, 0), Scalar(0, -inf), Scalar(nan, 0), Scalar(0, nan)}) {
+    Mat a = Mat::Random(rows, cols);
+    Vec x = Vec::Random(cols);
+    const Index i = internal::random<Index>(0, rows - 1), j = internal::random<Index>(0, cols - 1);
+    a(i, j) = bad;
+    Vec y = Vec::Zero(rows);
+    y.noalias() += alpha * (a.conjugate() * x);
+    for (Index k = 0; k < rows; ++k) VERIFY_IS_EQUAL((numext::isfinite)(y(k)), k != i);
+    a(i, j) = Scalar(1);
+    x(j) = bad;
+    y.setZero();
+    y.noalias() += alpha * (a * x);
+    for (Index k = 0; k < rows; ++k) VERIFY(!(numext::isfinite)(y(k)));
+  }
+}
+
+// Real data stored as complex keeps exact zeros in the other component.
+template <typename Scalar>
+void gemv_complex_exact_zeros(Index rows, Index cols) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  for (const Scalar& unit : {Scalar(1, 0), Scalar(0, 1)}) {
+    const Mat a = Mat::Random(rows, cols).real().template cast<Scalar>() * unit;
+    const Vec x = Vec::Random(cols).real().template cast<Scalar>();
+    Vec y = Vec::Zero(rows);
+    y.noalias() += Scalar(2) * (a * x);
+    for (Index k = 0; k < rows; ++k)
+      VERIFY_IS_EQUAL(numext::real(unit) != 0 ? numext::imag(y(k)) : numext::real(y(k)), RealScalar(0));
+  }
+}
+
+// The kernel leaves y alone for no column, also for an infinite alpha and a negative zero in y. Products return before
+// they reach it, so call it directly.
+template <typename Scalar>
+void gemv_complex_no_columns(Index rows) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mapper = internal::const_blas_data_mapper<Scalar, Index, ColMajor>;
+  using RhsMapper = internal::const_blas_data_mapper<Scalar, Index, RowMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const Scalar unused(1);
+  Vec y = Vec::Constant(rows, Scalar(-RealScalar(0), -RealScalar(0)));
+  internal::general_matrix_vector_product<Index, Scalar, Mapper, ColMajor, false, Scalar, RhsMapper, false,
+                                          BuiltIn>::run(rows, 0, Mapper(&unused, rows), RhsMapper(&unused, 1), y.data(),
+                                                        1, Scalar(NumTraits<RealScalar>::infinity()));
+  for (Index k = 0; k < rows; ++k) {
+    VERIFY(numext::real(y(k)) == 0 && std::signbit(numext::real(y(k))));
+    VERIFY(numext::imag(y(k)) == 0 && std::signbit(numext::imag(y(k))));
+  }
+}
+
+// Equal rows of A give equal results in every pass over the rows, at magnitudes where the split sums overflow too. The
+// col-major kernel guarantees this where it takes the split accumulators: all its rows see the same lane operations.
+template <typename Scalar>
+void gemv_complex_equal_rows(Index rows, Index cols) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const auto same = [](RealScalar p, RealScalar q) { return (numext::isnan)(p) ? (numext::isnan)(q) : p == q; };
+  const RealScalar big = RealScalar(0.6) * NumTraits<RealScalar>::highest();
+  const RealScalar c = RealScalar(1) / numext::sqrt(RealScalar(3));
+  for (bool overflow : {false, true}) {
+    Vec row = Vec::Random(cols), x = Vec::Random(cols);
+    if (overflow) {
+      for (Index j = 0; j < cols; ++j) {
+        const RealScalar s = j % 2 ? -c : c;
+        row(j) = Scalar(1, s);
+        x(j) = Scalar(big, big * s);
+      }
+    }
+    const Mat a = row.transpose().replicate(rows, 1);
+    Vec y = Vec::Zero(rows);
+    y.noalias() += a * x;
+    for (Index k = 1; k < rows; ++k)
+      VERIFY(same(numext::real(y(k)), numext::real(y(0))) && same(numext::imag(y(k)), numext::imag(y(0))));
+  }
+}
+
+// Partial sums of the complex products below highest() / (2 * cols) stay finite.
+template <typename Scalar>
+void gemv_complex_no_overflow(Index rows, Index cols) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using Vec = Matrix<Scalar, Dynamic, 1>;
+  const RealScalar big = NumTraits<RealScalar>::highest() / RealScalar(2 * cols);
+  const Mat a = Mat::Constant(rows, cols, Scalar(RealScalar(0.5), RealScalar(0.5)));
+  const Vec x = Vec::Constant(cols, Scalar(big, big));
+  Vec y = Vec::Zero(rows);
+  y.noalias() += a * x;
+  const Scalar expected(0, big * RealScalar(cols));
+  for (Index k = 0; k < rows; ++k) VERIFY_IS_APPROX(y(k), expected);
+}
+
+template <typename Scalar>
+void gemv_complex_split() {
+#if defined(EIGEN_VECTORIZE_SSE) && !EIGEN_ARCH_i386
+  constexpr bool Split = true;
+#elif EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON) && !defined(__ARM_FEATURE_COMPLEX)
+  constexpr bool Split = std::is_same<Scalar, std::complex<float>>::value;
+#else
+  constexpr bool Split = false;
+#endif
+#ifndef EIGEN_VECTORIZE_VSX  // AltiVec replaces the kernel for complex operands.
+  using Mapper = internal::const_blas_data_mapper<Scalar, Index, ColMajor>;
+  using RhsMapper = internal::const_blas_data_mapper<Scalar, Index, RowMajor>;
+  // BuiltIn: with EIGEN_USE_BLAS the default version is the BLAS wrapper.
+  STATIC_CHECK((internal::general_matrix_vector_product<Index, Scalar, Mapper, ColMajor, false, Scalar, RhsMapper,
+                                                        false, BuiltIn>::Split == Split));
+#endif
+  const Index PS = internal::packet_traits<Scalar>::size;
+  for (Index rows = 1; rows <= 20 * PS + 2; ++rows) {
+    for (Index cols : {1, 2, 3, 5, 17, 130}) {
+      gemv_complex_split_case<Scalar, false, false>(rows, cols, 1, 1);
+      gemv_complex_split_case<Scalar, true, false>(rows, cols, 1, 1);
+      gemv_complex_split_case<Scalar, false, true>(rows, cols, 3, 1);
+      gemv_complex_split_case<Scalar, true, true>(rows, cols, 1, 2);
+      gemv_complex_exact_zeros<Scalar>(rows, cols);
+      gemv_complex_no_overflow<Scalar>(rows, cols);
+#ifndef EIGEN_USE_BLAS
+      EIGEN_IF_CONSTEXPR (Split) gemv_complex_equal_rows<Scalar>(rows, cols);
+#endif
+    }
+    gemv_complex_nonfinite<Scalar>(rows, internal::random<Index>(1, 20));
+    gemv_complex_no_columns<Scalar>(rows);
+  }
+  // Columns further apart than the L1 cache holds are taken 4 at a time. Fix its size so that they are.
+  std::ptrdiff_t l1, l2, l3;
+  internal::manage_caching_sizes(GetAction, &l1, &l2, &l3);
+  setCpuCacheSizes(16 * 1024, l2, l3);
+  gemv_complex_split_case<Scalar, false, false>(4099, 131, 1, 1);
+  gemv_complex_split_case<Scalar, true, false>(4099, 131, 1, 1);
+  setCpuCacheSizes(l1, l2, l3);
+}
+
 // Locks the BLAS contract that GEMM/GEMV leave the destination unchanged when
 // alpha == 0, including under non-finite inputs in A/x/B that would otherwise
 // taint the result via 0 * Inf = NaN.
@@ -1768,4 +1952,6 @@ EIGEN_DECLARE_TEST(product_extra) {
   CALL_SUBTEST_16((gemv_remainder_sweep<std::complex<float>, RowMajor>()));
   CALL_SUBTEST_16((gemv_remainder_sweep<std::complex<double>, ColMajor>()));
   CALL_SUBTEST_16((gemv_remainder_sweep<std::complex<double>, RowMajor>()));
+  CALL_SUBTEST_21(gemv_complex_split<std::complex<float>>());
+  CALL_SUBTEST_22(gemv_complex_split<std::complex<double>>());
 }

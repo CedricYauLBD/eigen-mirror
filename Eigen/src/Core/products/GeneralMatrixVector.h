@@ -151,9 +151,79 @@ struct gemv_segment_loader<Packet, Order, Mapper, true> {
   }
 };
 
+// The accumulator of the column-major kernel, and how to start, feed and read it.
+template <typename LhsPacket, typename RhsPacket, typename ResPacket, bool ConjugateLhs, bool ConjugateRhs, bool Split>
+struct gemv_colmajor_ops {
+  using Helper = conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>;
+  using AccPacket = ResPacket;
+  using Multiplier = RhsPacket;
+
+  template <typename RhsScalar>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Multiplier broadcast(const RhsScalar& x) {
+    return pset1<RhsPacket>(x);
+  }
+};
+
+// Matching complex operands. The kernel multiplies them on their real packets: for coefficients a of a column and its
+// factor x it accumulates
+//   u += a real(x),  v += a imag(x)
+// without shuffles, and combines the sums once per block of columns:
+//   a x = u + i v,  conj(a) x = conj(u) + i conj(v).
+// The partial sums can overflow where those of the complex products would not.
+template <typename LhsPacket, typename RhsPacket, typename ResPacket, bool ConjugateLhs, bool ConjugateRhs>
+struct gemv_colmajor_ops<LhsPacket, RhsPacket, ResPacket, ConjugateLhs, ConjugateRhs, true> {
+  using Scalar = typename unpacket_traits<ResPacket>::type;
+  using RealPacket = typename unpacket_traits<ResPacket>::as_real;
+  using AccPacket = DoublePacket<RealPacket>;
+  using Multiplier = AccPacket;
+  using Helper = gemv_colmajor_ops;
+
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Multiplier broadcast(const Scalar& x) {
+    const Scalar y = conj_if<ConjugateRhs>()(x);
+    return Multiplier{pset1<RealPacket>(numext::real(y)), pset1<RealPacket>(numext::imag(y))};
+  }
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE AccPacket pmadd(const ResPacket& a, const Multiplier& x,
+                                                        const AccPacket& c) const {
+    return AccPacket{internal::pmadd(a.v, x.first, c.first), internal::pmadd(a.v, x.second, c.second)};
+  }
+};
+
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void gemv_set_zero(Packet& c) {
+  c = pzero(Packet{});
+}
+template <typename RealPacket>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void gemv_set_zero(DoublePacket<RealPacket>& c) {
+  gemv_set_zero(c.first);
+  gemv_set_zero(c.second);
+}
+
+// The sum of the products that an accumulator of the column-major kernel holds.
+template <bool ConjugateLhs, typename ResPacket>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE ResPacket gemv_sum(const ResPacket& c) {
+  return c;
+}
+template <bool ConjugateLhs, typename ResPacket, typename RealPacket>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE ResPacket gemv_sum(const DoublePacket<RealPacket>& c) {
+  const ResPacket u(c.first), v(c.second);
+  EIGEN_IF_CONSTEXPR (ConjugateLhs) return padd(pconj(u), pcplxflip(v));
+  return psub(u, pconj(pcplxflip(v)));
+}
+
+// Where the split accumulators pay off. They take twice the registers of complex ones, which the 8 registers of 32-bit
+// x86 do not hold. FCMA's fused complex multiply-add needs no shuffles to begin with. On AArch64 they pay off only for
+// complex<float>.
+#if ((defined(EIGEN_VECTORIZE_SSE) && !EIGEN_ARCH_i386) ||                                      \
+     (EIGEN_ARCH_ARM64 && defined(EIGEN_VECTORIZE_NEON) && !defined(__ARM_FEATURE_COMPLEX))) && \
+    !defined(EIGEN_GPU_COMPILE_PHASE)
+static constexpr bool kGemvSplitComplex = true;
+#else
+static constexpr bool kGemvSplitComplex = false;
+#endif
+
 /* Optimized col-major matrix * vector product:
  * This algorithm processes the matrix per vertical panels,
- * which are then processed horizontally per chunk of 8*PacketSize x 1 vertical segments.
+ * which are then processed horizontally per chunk of BlockPackets*PacketSize x 1 vertical segments.
  *
  * Mixing type logic: C += alpha * A * B
  *  |  A  |  B  |alpha| comments
@@ -186,6 +256,19 @@ struct general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, Conj
   using RhsPacketQuarter = typename QuarterTraits::RhsPacket;
   using ResPacketQuarter = typename QuarterTraits::ResPacket;
 
+  // Both operands have the same complex type, whose packets wrap real ones.
+  static constexpr bool Split = kGemvSplitComplex && bool(Traits::Vectorizable) &&
+                                (std::is_same<ResScalar, std::complex<float>>::value ||
+                                 (std::is_same<ResScalar, std::complex<double>>::value && !EIGEN_ARCH_ARM64)) &&
+                                std::is_same<LhsScalar, ResScalar>::value &&
+                                std::is_same<RhsScalar, ResScalar>::value &&
+                                std::is_same<LhsPacket, ResPacket>::value && std::is_same<RhsPacket, ResPacket>::value;
+  using Ops = gemv_colmajor_ops<LhsPacket, RhsPacket, ResPacket, ConjugateLhs, ConjugateRhs, Split>;
+  // Full packets per row block. The split accumulators of 6 packets fill 16 registers.
+  static constexpr int BlockPackets = Split && EIGEN_ARCH_DEFAULT_NUMBER_OF_REGISTERS < 32 ? 6 : 8;
+  static constexpr bool UseSegment = gemv_use_packet_segment<LhsPacket, RhsPacket, ResPacket>::value &&
+                                     gemv_mapper_is_contiguous<LhsMapper, ColMajor>::value;
+
   EIGEN_DEVICE_FUNC inline static void run(Index rows, Index cols, const LhsMapper& lhs, const RhsMapper& rhs,
                                            ResScalar* res, Index resIncr, RhsScalar alpha);
 
@@ -193,24 +276,48 @@ struct general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, Conj
   // are not split into blocks. The mappers are taken by value so that the loops need not reload them.
   static Index overwrite_rows(Index rows, Index cols, LhsMapper lhs, RhsMapper rhs, ResScalar* res, RhsScalar alpha);
 
+  // res += alpha * lhs * rhs for one or two columns, multiplying complex numbers directly in every row.
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void few_columns(std::true_type, Index rows, Index cols,
+                                                                const LhsMapper& lhs, const RhsMapper& rhs,
+                                                                ResScalar* res, const ResPacket& palpha);
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void few_columns(std::false_type, Index, Index, const LhsMapper&,
+                                                                const RhsMapper&, ResScalar*, const ResPacket&) {}
+
+  // The rows from i on, fewer than a packet, each broadcast to all lanes. They see the same lane operations as the full
+  // packets, so equal rows of lhs give equal results.
+  template <typename RowOps>
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void process_last_rows(std::true_type, Index i, Index rows, Index j2,
+                                                                      Index jend, const LhsMapper& lhs,
+                                                                      const RhsMapper& rhs, ResScalar* res,
+                                                                      const ResPacket& palpha);
+  template <typename RowOps>
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void process_last_rows(std::false_type, Index, Index, Index, Index,
+                                                                      const LhsMapper&, const RhsMapper&, ResScalar*,
+                                                                      const ResPacket&) {}
+
   // Processes N full packets of rows starting at row i and, if Segment, the next count < ResPacketSize rows as one
   // masked packet, all in a single pass over the columns [j2, jend).
-  template <int N, bool Segment = false>
-  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void process_rows(
-      Index i, Index j2, Index jend, const LhsMapper& lhs, const RhsMapper& rhs, ResScalar* res,
-      const ResPacket& palpha, conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>& pcj, Index count = 0);
+  template <int N, bool Segment = false, typename RowOps = Ops>
+  EIGEN_DEVICE_FUNC static EIGEN_ALWAYS_INLINE void process_rows(Index i, Index j2, Index jend, const LhsMapper& lhs,
+                                                                 const RhsMapper& rhs, ResScalar* res,
+                                                                 const ResPacket& palpha, typename RowOps::Helper& pcj,
+                                                                 Index count = 0);
 
   // Finishes the rows from i on, full_packets < 10 full packets followed by 0 < count < ResPacketSize rows, in one
   // process_rows pass. Out of line: it runs at most once per column block, and only when rows is not a multiple of
   // the packet size. lhs is taken by value: a reference would make run() keep its copy in memory, which clang fills
   // with a load that cannot be forwarded from the caller's stores.
-  EIGEN_DEVICE_FUNC static EIGEN_DONT_INLINE void process_segment_tail(
-      std::true_type, Index full_packets, Index i, Index j2, Index jend, LhsMapper lhs, const RhsMapper& rhs,
-      ResScalar* res, const ResPacket& palpha, conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>& pcj,
-      Index count);
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void process_segment_tail(
-      std::false_type, Index, Index, Index, Index, const LhsMapper&, const RhsMapper&, ResScalar*, const ResPacket&,
-      conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>&, Index) {}
+  template <typename RowOps>
+  EIGEN_DEVICE_FUNC static EIGEN_DONT_INLINE void process_segment_tail(std::true_type, Index full_packets, Index i,
+                                                                       Index j2, Index jend, LhsMapper lhs,
+                                                                       const RhsMapper& rhs, ResScalar* res,
+                                                                       const ResPacket& palpha,
+                                                                       typename RowOps::Helper& pcj, Index count);
+  template <typename RowOps>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void process_segment_tail(std::false_type, Index, Index, Index, Index,
+                                                                         const LhsMapper&, const RhsMapper&, ResScalar*,
+                                                                         const ResPacket&, typename RowOps::Helper&,
+                                                                         Index) {}
 };
 
 // Apple AArch64 cores have four FMA pipes of latency four: the col-major kernel's eight accumulator chains sustain half
@@ -226,7 +333,7 @@ template <int N>
 struct gemv_colmajor_unroller {
   template <typename Packet, int... K>
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void init_zero_impl(std::integer_sequence<int, K...>, Packet* c) {
-    int unused[] = {0, ((c[K] = pzero(Packet{})), 0)...};
+    int unused[] = {0, (gemv_set_zero(c[K]), 0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   }
 
@@ -240,11 +347,12 @@ struct gemv_colmajor_unroller {
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd_impl(std::integer_sequence<int, K...>, AccPacket* c,
                                                               const LhsMapper& lhs, Index i, Index j,
                                                               const RhsPacket& b0, ConjHelper& pcj) {
-    int unused[] = {
-        0,
-        ((c[K] = pcj.pmadd(
-              gemv_packet_loader<LhsPacket, RhsPacket, ColMajor, Alignment>::run(lhs, i + LhsStride * K, j), b0, c[K])),
-         0)...};
+    // A split multiplier holds real packets; the loader needs the complex packet.
+    using OtherPacket = std::conditional_t<is_double_packet<RhsPacket>::value, LhsPacket, RhsPacket>;
+    int unused[] = {0, ((c[K] = pcj.pmadd(gemv_packet_loader<LhsPacket, OtherPacket, ColMajor, Alignment>::run(
+                                              lhs, i + LhsStride * K, j),
+                                          b0, c[K])),
+                        0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   }
 
@@ -255,24 +363,27 @@ struct gemv_colmajor_unroller {
     madd_impl<LhsPacket, LhsStride, Alignment>(std::make_integer_sequence<int, N>{}, c, lhs, i, j, b0, pcj);
   }
 
-  template <int K, typename ResPacket, int ResStride, typename ResScalar, typename Index>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store_one(const ResPacket* c, ResScalar* res, Index i,
+  template <int K, bool ConjugateLhs, typename ResPacket, int ResStride, typename AccPacket, typename ResScalar,
+            typename Index>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store_one(const AccPacket* c, ResScalar* res, Index i,
                                                               const ResPacket& palpha) {
     ResScalar* r = res + i + ResStride * K;
-    pstoreu(r, pmadd(c[K], palpha, ploadu<ResPacket>(r)));
+    pstoreu(r, pmadd(gemv_sum<ConjugateLhs, ResPacket>(c[K]), palpha, ploadu<ResPacket>(r)));
   }
 
-  template <typename ResPacket, int ResStride, typename ResScalar, typename Index, int... K>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store_impl(std::integer_sequence<int, K...>, const ResPacket* c,
+  template <bool ConjugateLhs, typename ResPacket, int ResStride, typename AccPacket, typename ResScalar,
+            typename Index, int... K>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store_impl(std::integer_sequence<int, K...>, const AccPacket* c,
                                                                ResScalar* res, Index i, const ResPacket& palpha) {
-    int unused[] = {0, (store_one<K, ResPacket, ResStride>(c, res, i, palpha), 0)...};
+    int unused[] = {0, (store_one<K, ConjugateLhs, ResPacket, ResStride>(c, res, i, palpha), 0)...};
     EIGEN_UNUSED_VARIABLE(unused);
   }
 
-  template <typename ResPacket, int ResStride, typename ResScalar, typename Index>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store(const ResPacket* c, ResScalar* res, Index i,
+  template <bool ConjugateLhs, typename ResPacket, int ResStride, typename AccPacket, typename ResScalar,
+            typename Index>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store(const AccPacket* c, ResScalar* res, Index i,
                                                           const ResPacket& palpha) {
-    store_impl<ResPacket, ResStride>(std::make_integer_sequence<int, N>{}, c, res, i, palpha);
+    store_impl<ConjugateLhs, ResPacket, ResStride>(std::make_integer_sequence<int, N>{}, c, res, i, palpha);
   }
 };
 
@@ -287,51 +398,57 @@ struct gemv_colmajor_unroller<0> {
   EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void madd(AccPacket*, const LhsMapper&, Index, Index, const RhsPacket&,
                                                          ConjHelper&) {}
 
-  template <typename ResPacket, int ResStride, typename ResScalar, typename Index>
-  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store(const ResPacket*, ResScalar*, Index, const ResPacket&) {}
+  template <bool ConjugateLhs, typename ResPacket, int ResStride, typename AccPacket, typename ResScalar,
+            typename Index>
+  EIGEN_DEVICE_FUNC static EIGEN_STRONG_INLINE void store(const AccPacket*, ResScalar*, Index, const ResPacket&) {}
 };
 
 template <typename Index, typename LhsScalar, typename LhsMapper, bool ConjugateLhs, typename RhsScalar,
           typename RhsMapper, bool ConjugateRhs, int Version>
-template <int N, bool Segment>
+template <int N, bool Segment, typename RowOps>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void
 general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
                               Version>::process_rows(Index i, Index j2, Index jend, const LhsMapper& lhs,
                                                      const RhsMapper& rhs, ResScalar* res, const ResPacket& palpha,
-                                                     conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>& pcj,
-                                                     Index count) {
+                                                     typename RowOps::Helper& pcj, Index count) {
   enum { LhsAlignment = Unaligned, LhsPacketSize = Traits::LhsPacketSize, ResPacketSize = Traits::ResPacketSize };
   using Unroller = gemv_colmajor_unroller<N>;
   const Index iseg = i + N * ResPacketSize;
 
   // c_seg accumulates the masked partial packet when Segment is set. It is not part of c: a wider array grows the
   // stack frame GCC estimates for run() and stops it from being inlined.
-  ResPacket c[static_cast<std::size_t>(N > 0 ? N : 1)];
+  typename RowOps::AccPacket c[static_cast<std::size_t>(N > 0 ? N : 1)];
   Unroller::init_zero(c);
-  ResPacket c_seg = pzero(ResPacket{});
+  typename RowOps::AccPacket c_seg;
+  gemv_set_zero(c_seg);
   for (Index j = j2; j < jend; ++j) {
-    RhsPacket b0 = pset1<RhsPacket>(rhs(j, 0));
+    typename RowOps::Multiplier b0 = RowOps::broadcast(rhs(j, 0));
     Unroller::template madd<LhsPacket, LhsPacketSize, LhsAlignment>(c, lhs, i, j, b0, pcj);
     EIGEN_IF_CONSTEXPR (Segment) {
       c_seg = pcj.pmadd(gemv_segment_loader<LhsPacket, ColMajor, LhsMapper>::run(lhs, iseg, j, count), b0, c_seg);
     }
   }
-  Unroller::template store<ResPacket, ResPacketSize>(c, res, i, palpha);
+  Unroller::template store<ConjugateLhs, ResPacket, ResPacketSize>(c, res, i, palpha);
   EIGEN_IF_CONSTEXPR (Segment) {
-    pstoreuSegment(res + iseg, pmadd(c_seg, palpha, ploaduSegment<ResPacket>(res + iseg, 0, count)), 0, count);
+    pstoreuSegment(
+        res + iseg,
+        pmadd(gemv_sum<ConjugateLhs, ResPacket>(c_seg), palpha, ploaduSegment<ResPacket>(res + iseg, 0, count)), 0,
+        count);
   }
 }
 
 template <typename Index, typename LhsScalar, typename LhsMapper, bool ConjugateLhs, typename RhsScalar,
           typename RhsMapper, bool ConjugateRhs, int Version>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void general_matrix_vector_product<
-    Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
-    Version>::process_segment_tail(std::true_type, Index full_packets, Index i, Index j2, Index jend, LhsMapper lhs,
-                                   const RhsMapper& rhs, ResScalar* res, const ResPacket& palpha,
-                                   conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs>& pcj, Index count) {
-#define EIGEN_GEMV_PROCESS_ROW(n)                                          \
-  case n:                                                                  \
-    process_rows<n, true>(i, j2, jend, lhs, rhs, res, palpha, pcj, count); \
+template <typename RowOps>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void
+general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
+                              Version>::process_segment_tail(std::true_type, Index full_packets, Index i, Index j2,
+                                                             Index jend, LhsMapper lhs, const RhsMapper& rhs,
+                                                             ResScalar* res, const ResPacket& palpha,
+                                                             typename RowOps::Helper& pcj, Index count) {
+#define EIGEN_GEMV_PROCESS_ROW(n)                                                  \
+  case n:                                                                          \
+    process_rows<n, true, RowOps>(i, j2, jend, lhs, rhs, res, palpha, pcj, count); \
     break
   switch (full_packets) {
     EIGEN_GEMV_PROCESS_ROW(0);
@@ -353,6 +470,48 @@ EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE void general_matrix_vector_product<
 
 template <typename Index, typename LhsScalar, typename LhsMapper, bool ConjugateLhs, typename RhsScalar,
           typename RhsMapper, bool ConjugateRhs, int Version>
+template <typename RowOps>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void
+general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
+                              Version>::process_last_rows(std::true_type, Index i, Index rows, Index j2, Index jend,
+                                                          const LhsMapper& lhs, const RhsMapper& rhs, ResScalar* res,
+                                                          const ResPacket& palpha) {
+  typename RowOps::Helper pcj;
+  for (; i < rows; ++i) {
+    typename RowOps::AccPacket c;
+    gemv_set_zero(c);
+    for (Index j = j2; j < jend; ++j) c = pcj.pmadd(pset1<LhsPacket>(lhs(i, j)), RowOps::broadcast(rhs(j, 0)), c);
+    res[i] = pfirst(pmadd(gemv_sum<ConjugateLhs, ResPacket>(c), palpha, pset1<ResPacket>(res[i])));
+  }
+}
+
+template <typename Index, typename LhsScalar, typename LhsMapper, bool ConjugateLhs, typename RhsScalar,
+          typename RhsMapper, bool ConjugateRhs, int Version>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void
+general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
+                              Version>::few_columns(std::true_type, Index rows, Index cols, const LhsMapper& lhs,
+                                                    const RhsMapper& rhs, ResScalar* res, const ResPacket& palpha) {
+  using PlainOps = gemv_colmajor_ops<LhsPacket, RhsPacket, ResPacket, ConjugateLhs, ConjugateRhs, false>;
+  static constexpr int ResPacketSize = Traits::ResPacketSize;
+  using UnsignedIndex = std::make_unsigned_t<Index>;
+  const Index count = UseSegment ? Index(UnsignedIndex(rows) % ResPacketSize) : Index(0);
+  // As in run(), the 8-packet blocks leave at least 2 full packets to the masked pass.
+  const Index n8 = rows - (count > 0 ? 10 : 8) * ResPacketSize + 1;
+  typename PlainOps::Helper pcj;
+  Index i = 0;
+  for (; i < n8; i += 8 * ResPacketSize) process_rows<8, false, PlainOps>(i, 0, cols, lhs, rhs, res, palpha, pcj);
+  if (count > 0) {
+    process_segment_tail<PlainOps>(bool_constant<UseSegment>(), Index(UnsignedIndex(rows - i) / ResPacketSize), i, 0,
+                                   cols, lhs, rhs, res, palpha, pcj, count);
+    return;
+  }
+  for (; rows - i >= ResPacketSize; i += ResPacketSize)
+    process_rows<1, false, PlainOps>(i, 0, cols, lhs, rhs, res, palpha, pcj);
+  process_last_rows<PlainOps>(std::true_type(), i, rows, Index(0), cols, lhs, rhs, res, palpha);
+}
+
+template <typename Index, typename LhsScalar, typename LhsMapper, bool ConjugateLhs, typename RhsScalar,
+          typename RhsMapper, bool ConjugateRhs, int Version>
 EIGEN_DEVICE_FUNC inline void
 general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLhs, RhsScalar, RhsMapper, ConjugateRhs,
                               Version>::run(Index rows, Index cols, const LhsMapper& alhs, const RhsMapper& rhs,
@@ -368,7 +527,7 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
   LhsMapper lhs(alhs);
 
   conj_helper<LhsScalar, RhsScalar, ConjugateLhs, ConjugateRhs> cj;
-  conj_helper<LhsPacket, RhsPacket, ConjugateLhs, ConjugateRhs> pcj;
+  typename Ops::Helper pcj;
   conj_helper<LhsPacketHalf, RhsPacketHalf, ConjugateLhs, ConjugateRhs> pcj_half;
   conj_helper<LhsPacketQuarter, RhsPacketQuarter, ConjugateLhs, ConjugateRhs> pcj_quarter;
 
@@ -383,14 +542,12 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
     ResPacketSizeQuarter = QuarterTraits::ResPacketSize,
     LhsPacketSize = Traits::LhsPacketSize,
     HasHalf = (int)ResPacketSizeHalf < (int)ResPacketSize,
-    HasQuarter = (int)ResPacketSizeQuarter < (int)ResPacketSizeHalf,
-    UseSegment = gemv_use_packet_segment<LhsPacket, RhsPacket, ResPacket>::value &&
-                 gemv_mapper_is_contiguous<LhsMapper, ColMajor>::value
+    HasQuarter = (int)ResPacketSizeQuarter < (int)ResPacketSizeHalf
   };
 
   using UnsignedIndex = std::make_unsigned_t<Index>;
   // With segments, the count trailing rows of a partial packet take one masked pass together with the full packets
-  // before them. The 8-packet blocks then stop while at least 2 full packets remain, so that pass is never a lone
+  // before them. The BlockPackets blocks then stop while at least 2 full packets remain, so that pass is never a lone
   // packet whose accumulator chain is bound by the FMA latency. Exact multiples of the packet size keep the 4, 3, 2
   // and 1-packet passes.
   const Index count = UseSegment ? Index(UnsignedIndex(rows) % ResPacketSize) : Index(0);
@@ -399,7 +556,7 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
                            (std::is_same<ResScalar, float>::value || std::is_same<ResScalar, double>::value) &&
                            std::is_same<LhsPacket, ResPacket>::value && std::is_same<RhsPacket, ResPacket>::value;
   const Index n16 = Sixteen ? rows - (count > 0 ? 18 : 16) * ResPacketSize + 1 : Index(0);
-  const Index n8 = rows - (count > 0 ? 10 : 8) * ResPacketSize + 1;
+  const Index n_block = rows - (count > 0 ? BlockPackets + 2 : BlockPackets) * ResPacketSize + 1;
   const Index n4 = rows - 4 * ResPacketSize + 1;
   const Index n3 = rows - 3 * ResPacketSize + 1;
   const Index n2 = rows - 2 * ResPacketSize + 1;
@@ -417,6 +574,14 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
   ResPacketHalf palpha_half = pset1<ResPacketHalf>(alpha);
   ResPacketQuarter palpha_quarter = pset1<ResPacketQuarter>(alpha);
 
+  EIGEN_IF_CONSTEXPR (Split) {
+    // One or two complex products per row cost less than combining split sums. No column leaves res alone.
+    if (cols > 0 && cols <= 2) {
+      few_columns(bool_constant<Split>(), rows, cols, lhs, rhs, res, palpha);
+      return;
+    }
+  }
+
   for (Index j2 = 0; j2 < cols; j2 += block_cols) {
     Index jend = numext::mini(j2 + block_cols, cols);
     Index i = 0;
@@ -427,10 +592,18 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
                          static_cast<std::size_t>(l2) / 4))
         for (; i < n16; i += ResPacketSize * 16) process_rows<16>(i, j2, jend, lhs, rhs, res, palpha, pcj);
     }
-    for (; i < n8; i += ResPacketSize * 8) process_rows<8>(i, j2, jend, lhs, rhs, res, palpha, pcj);
+    for (; i < n_block; i += ResPacketSize * BlockPackets)
+      process_rows<BlockPackets>(i, j2, jend, lhs, rhs, res, palpha, pcj);
     if (count > 0) {
-      process_segment_tail(bool_constant<UseSegment>(), Index(UnsignedIndex(rows - i) / ResPacketSize), i, j2, jend,
-                           lhs, rhs, res, palpha, pcj, count);
+      // With 16 registers the masked pass spills beyond 5 full packets of split accumulators.
+      EIGEN_IF_CONSTEXPR (Split && BlockPackets < 8) {
+        if (rows - i >= BlockPackets * ResPacketSize) {
+          process_rows<4>(i, j2, jend, lhs, rhs, res, palpha, pcj);
+          i += 4 * ResPacketSize;
+        }
+      }
+      process_segment_tail<Ops>(bool_constant<UseSegment>(), Index(UnsignedIndex(rows - i) / ResPacketSize), i, j2,
+                                jend, lhs, rhs, res, palpha, pcj, count);
     } else {
 #define EIGEN_GEMV_PROCESS_ROW(k)                             \
   if (i < n##k) {                                             \
@@ -443,6 +616,10 @@ general_matrix_vector_product<Index, LhsScalar, LhsMapper, ColMajor, ConjugateLh
       EIGEN_GEMV_PROCESS_ROW(2);
       EIGEN_GEMV_PROCESS_ROW(1);
 #undef EIGEN_GEMV_PROCESS_ROW
+      EIGEN_IF_CONSTEXPR (Split) {
+        process_last_rows<Ops>(bool_constant<Split>(), i, rows, j2, jend, lhs, rhs, res, palpha);
+        i = rows;
+      }
       EIGEN_IF_CONSTEXPR (HasHalf) {
         if (i < n_half) {
           ResPacketHalf c0 = pzero(ResPacketHalf{});

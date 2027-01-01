@@ -210,11 +210,14 @@ BENCHMARK(BM_GemvTrans<float>) GEMV_SIZES ->Name("GemvTrans_float");
 BENCHMARK(BM_GemvTrans<double>) GEMV_SIZES ->Name("GemvTrans_double");
 
 // Complex types: all four variants exercise distinct kernel code paths.
-// Only cfloat is benchmarked since cdouble exercises the same paths but slower.
 BENCHMARK(BM_Gemv<std::complex<float>>) GEMV_SIZES ->Name("Gemv_cfloat");
 BENCHMARK(BM_GemvTrans<std::complex<float>>) GEMV_SIZES ->Name("GemvTrans_cfloat");
 BENCHMARK(BM_GemvConj<std::complex<float>>) GEMV_SIZES ->Name("GemvConj_cfloat");
 BENCHMARK(BM_GemvAdj<std::complex<float>>) GEMV_SIZES ->Name("GemvAdj_cfloat");
+BENCHMARK(BM_Gemv<std::complex<double>>) GEMV_SIZES ->Name("Gemv_cdouble");
+BENCHMARK(BM_GemvTrans<std::complex<double>>) GEMV_SIZES ->Name("GemvTrans_cdouble");
+BENCHMARK(BM_GemvConj<std::complex<double>>) GEMV_SIZES ->Name("GemvConj_cdouble");
+BENCHMARK(BM_GemvAdj<std::complex<double>>) GEMV_SIZES ->Name("GemvAdj_cdouble");
 
 BENCHMARK_TEMPLATE(BM_GemvDynamicUnitStride, float, ColMajor)
     ->Args({2000, 64})->Args({40000, 8})->Args({1024, 1024})->Name("GemvDynUnitStride_CM_float");
@@ -224,6 +227,15 @@ BENCHMARK_TEMPLATE(BM_GemvDynamicUnitStride, float, RowMajor)
     ->Args({64, 2000})->Args({8, 40000})->Args({1024, 1024})->Name("GemvDynUnitStride_RM_float");
 BENCHMARK_TEMPLATE(BM_GemvDynamicUnitStride, double, RowMajor)
     ->Args({64, 2000})->Args({8, 40000})->Args({1024, 1024})->Name("GemvDynUnitStride_RM_double");
+
+// Extents from less than a packet to a few row blocks, with and without a partial packet, and few columns.
+#define GEMV_COMPLEX_SMALL_SIZES \
+    ->Args({3, 3})->Args({4, 4})->Args({16, 16})->Args({17, 17})->Args({48, 48})->Args({96, 96})->Args({192, 192}) \
+    ->Args({384, 384})->Args({7, 2})->Args({63, 2})->Args({127, 1})->Args({127, 2}) \
+    ->Args({256, 2})->Args({256, 3})->Args({256, 4})->Args({10000, 1})->Args({10000, 2})->Args({10000, 4})
+BENCHMARK(BM_Gemv<std::complex<float>>) GEMV_COMPLEX_SMALL_SIZES ->Name("Gemv_cfloat");
+BENCHMARK(BM_Gemv<std::complex<double>>) GEMV_COMPLEX_SMALL_SIZES ->Name("Gemv_cdouble");
+#undef GEMV_COMPLEX_SMALL_SIZES
 
 #undef GEMV_SIZES
 // clang-format on
