@@ -136,6 +136,28 @@ void split_flushed_squares() {
   }
 }
 
+// abs().maxCoeff(&i) of a vector returns the first of equal values, also where the scalar and the packet abs round them
+// differently.
+template <typename Scalar>
+void split_first_of_ties() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  for (int trial = 0; trial < 200; ++trial) {
+    const Index size = internal::random<Index>(1, 70);
+    const Index p = internal::random<Index>(0, size - 1), q = internal::random<Index>(0, size - 1);
+    Array<Scalar, Dynamic, 1> x = Array<Scalar, Dynamic, 1>::Zero(size);
+    x(p) = x(q) = internal::random<Scalar>();
+    // The two abs differ here for complex<float>.
+    if (trial % 2 == 0)
+      x(p) = x(q) = Scalar(numext::ldexp(RealScalar(-0x1cf2f6a), -25), numext::ldexp(RealScalar(-0x17a7554), -25));
+    Index index = -1;
+    x.abs().maxCoeff(&index);
+    VERIFY_IS_EQUAL(index, numext::mini(p, q));
+    x = Array<Scalar, Dynamic, 1>::Constant(size, x(p));
+    x.abs().minCoeff(&index);
+    VERIFY_IS_EQUAL(index, 0);
+  }
+}
+
 template <typename Scalar, int StorageOrder>
 void split_layouts() {
   using RealScalar = typename NumTraits<Scalar>::Real;
@@ -228,11 +250,13 @@ EIGEN_DECLARE_TEST(complex_real_functions) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(split_special_values<std::complex<float>>());
     CALL_SUBTEST_1(split_flushed_squares<std::complex<float>>());
+    CALL_SUBTEST_1(split_first_of_ties<std::complex<float>>());
     CALL_SUBTEST_1((split_layouts<std::complex<float>, ColMajor>()));
     CALL_SUBTEST_1((split_layouts<std::complex<float>, RowMajor>()));
     CALL_SUBTEST_1(split_fixed_sizes<std::complex<float>>());
     CALL_SUBTEST_2(split_special_values<std::complex<double>>());
     CALL_SUBTEST_2(split_flushed_squares<std::complex<double>>());
+    CALL_SUBTEST_2(split_first_of_ties<std::complex<double>>());
     CALL_SUBTEST_2((split_layouts<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_2((split_layouts<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_2(split_fixed_sizes<std::complex<double>>());
