@@ -31,10 +31,25 @@ struct Pow {
   }
 };
 
-// Finds the largest coefficient of an expression of each of many vectors, in a new order on every pass. Otherwise the
-// branch predictor memorizes the positions. If the second argument is 1, the position is always 0, as in the pivot
-// search of a diagonally dominant matrix. It is not a template parameter, because a second caller of the search can
-// keep it from being inlined.
+// Calls search(j) for each of `count` inputs, in a new order on every pass. Otherwise the branch predictor memorizes
+// the positions.
+template <typename Search>
+EIGEN_ALWAYS_INLINE void runShuffled(benchmark::State& state, Index count, Search search) {
+  std::vector<Index> order(static_cast<std::size_t>(count));
+  std::iota(order.begin(), order.end(), Index(0));
+  std::mt19937 generator(1);
+  for (auto _ : state) {
+    state.PauseTiming();
+    std::shuffle(order.begin(), order.end(), generator);
+    state.ResumeTiming();
+    for (Index j : order) search(j);
+  }
+  state.SetItemsProcessed(state.iterations() * count);
+}
+
+// Finds the largest coefficient of an expression of each of many vectors. If the second argument is 1, the position is
+// always 0, as in the pivot search of a diagonally dominant matrix. It is not a template parameter, because a second
+// caller of the search can keep it from being inlined.
 template <typename Scalar, typename Op>
 void BM_MaxCoeffIndex(benchmark::State& state) {
   using VectorType = Matrix<Scalar, Dynamic, 1>;
@@ -57,22 +72,40 @@ void BM_MaxCoeffIndex(benchmark::State& state) {
       return;
     }
   }
-  std::vector<Index> order(static_cast<std::size_t>(count));
-  std::iota(order.begin(), order.end(), Index(0));
-  std::mt19937 generator(1);
-  for (auto _ : state) {
-    state.PauseTiming();
-    std::shuffle(order.begin(), order.end(), generator);
-    state.ResumeTiming();
-    for (Index j : order) {
-      const ConstMap x(input.data() + j * size, size);
-      Index index;
-      Scalar value = Op::run(x).maxCoeff(&index);
-      benchmark::DoNotOptimize(value);
-      benchmark::DoNotOptimize(index);
+  runShuffled(state, count, [&](Index j) {
+    const ConstMap x(input.data() + j * size, size);
+    Index index;
+    Scalar value = Op::run(x).maxCoeff(&index);
+    benchmark::DoNotOptimize(value);
+    benchmark::DoNotOptimize(index);
+  });
+}
+
+// The same for blocks of state.range(0) rows and 16 columns, which have no linear access.
+template <typename Scalar, typename Op>
+void BM_MaxCoeffBlock(benchmark::State& state) {
+  using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
+  const Index rows = state.range(0), cols = 16;
+  const Index count = std::min<Index>(4096, (Index(1) << 20) / (rows * cols * Index(sizeof(Scalar))));
+  const MatrixType input = MatrixType::Random(rows + 1, cols * count);
+  for (Index j = 0; j < count; ++j) {
+    const auto x = input.block(1, j * cols, rows, cols);
+    const MatrixType y = Op::run(x);
+    Index row = 0, col = 0;
+    Op::run(x).maxCoeff(&row, &col);
+    // Packets and scalars can round differently.
+    if (!internal::isApprox(y(row, col), y.maxCoeff())) {
+      state.SkipWithError("position does not match the reference");
+      return;
     }
   }
-  state.SetItemsProcessed(state.iterations() * count);
+  runShuffled(state, count, [&](Index j) {
+    Index row, col;
+    Scalar value = Op::run(input.block(1, j * cols, rows, cols)).maxCoeff(&row, &col);
+    benchmark::DoNotOptimize(value);
+    benchmark::DoNotOptimize(row);
+    benchmark::DoNotOptimize(col);
+  });
 }
 
 template <int MaxDense>
@@ -91,6 +124,16 @@ BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Abs)->Apply(absArgs<33>);
 BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, double, Abs)->Apply(absArgs<17>);
 BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Exp)->Apply(mathArgs);
 BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Pow)->Apply(mathArgs);
+
+// Inner sizes with and without a remainder of packets and coefficients
+#define BLOCK_SIZES \
+  ->DenseRange(2, 16, 2)->Arg(17)->Arg(24)->Arg(31)->Arg(32)->Arg(33)->Arg(40)->Arg(63)->Arg(64)->Arg(100)
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Abs) BLOCK_SIZES;
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Abs) BLOCK_SIZES;
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Exp) BLOCK_SIZES;
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Exp) BLOCK_SIZES;
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Pow) BLOCK_SIZES;
+#undef BLOCK_SIZES
 
 }  // namespace
 }  // namespace Eigen

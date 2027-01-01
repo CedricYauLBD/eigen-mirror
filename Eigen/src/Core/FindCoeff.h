@@ -179,14 +179,11 @@ struct find_coeff_long_inner_loop<Evaluator, Func, true> {
         c = func.mergePacket(c, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize));
         d = func.mergePacket(d, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize));
       }
-      if (groupEnd < innerSize) {
-        // The last four packets overlap the previous ones, which does not change a maximum or minimum.
-        Index i = innerSize - 4 * PacketSize;
+      for (Index i = groupEnd; i < packetEnd; i += PacketSize)
         a = func.mergePacket(a, eval.template packetByOuterInner<Unaligned, Packet>(j, i));
-        b = func.mergePacket(b, eval.template packetByOuterInner<Unaligned, Packet>(j, i + PacketSize));
-        c = func.mergePacket(c, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 2 * PacketSize));
-        d = func.mergePacket(d, eval.template packetByOuterInner<Unaligned, Packet>(j, i + 3 * PacketSize));
-      }
+      // The last packet overlaps the previous one, which does not change a maximum or minimum.
+      if (packetEnd < innerSize)
+        a = func.mergePacket(a, eval.template packetByOuterInner<Unaligned, Packet>(j, innerSize - PacketSize));
       a = func.mergePacket(func.mergePacket(a, b), func.mergePacket(c, d));
       if (predux_any(func.comparePacket(pset1<Packet>(best), a))) {
         best = func.predux(a);
@@ -271,8 +268,10 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
-  static constexpr bool MayBeLong =
-      functor_traits<Func>::MergePackets && !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
+  // Not for expensive expressions: the position search evaluates packets again, and compilers do not inline the
+  // expression into all of the packets of the long loop.
+  static constexpr bool MayBeLong = functor_traits<Func>::MergePackets && Evaluator::CoeffReadCost < 8 &&
+                                    !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& outer,
                                            Index& inner) {
     Index outerSize = eval.outerSize();
@@ -281,6 +280,8 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
       ScalarImpl::run(eval, func, result, outer, inner);
       return;
     }
+    // Packets and scalars can round coefficient 0 differently, and the loops compare packets.
+    result = pfirst(eval.template packetByOuterInner<Unaligned, Packet>(0, 0));
     if (MayBeLong && innerSize >= 4 * PacketSize) {
       // Copies, because compilers keep results whose addresses escape out of registers in the other loops.
       Scalar best = result;
@@ -294,7 +295,6 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
     Index packetEnd = numext::round_down(innerSize, PacketSize);
 
     /* initialization performed in calling function */
-    /* result = eval.coeff(0, 0); */
     /* outer = 0; */
     /* inner = 0; */
 
@@ -509,13 +509,14 @@ struct complex_score_screen<scalar_score_coeff_op<std::complex<RealScalar>>, Pac
 
 // The scalar loop is as fast for fewer coefficients. The packet size hardly matters: wide packets skip more, but each
 // better coefficient makes the search score a whole packet.
-template <typename Xpr>
-struct complex_score_screen_min_size : std::integral_constant<int, Xpr::IsVectorAtCompileTime ? 96 : 64> {};
+struct complex_score_screen_min_size : std::integral_constant<int, 64> {};
 
+// Only matrices, because no solver searches a vector by this score.
 template <typename Xpr, typename RealScalar = typename Xpr::RealScalar>
 struct has_complex_score_screen
-    : bool_constant<((evaluator<Xpr>::Flags & PacketAccessBit) != 0) && packet_traits<RealScalar>::HasCmp &&
-                    !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, complex_score_screen_min_size<Xpr>::value)> {};
+    : bool_constant<!Xpr::IsVectorAtCompileTime && ((evaluator<Xpr>::Flags & PacketAccessBit) != 0) &&
+                    packet_traits<RealScalar>::HasCmp &&
+                    !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, complex_score_screen_min_size::value)> {};
 
 // Specializations of scalar_score_coeff_op by users do not have the member Score_is_abs.
 template <typename Scoring, typename Xpr, typename Enable = void>
@@ -537,7 +538,7 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
 
   static EIGEN_DEVICE_FUNC inline void run(const Derived& xpr, Func& func, RealScalar& result, Index& outer,
                                            Index& inner) {
-    if (xpr.size() < complex_score_screen_min_size<remove_all_t<Xpr>>::value) {
+    if (xpr.size() < complex_score_screen_min_size::value) {
       find_coeff_evaluator<Derived> scalarEval(xpr);
       find_coeff_loop<find_coeff_evaluator<Derived>, Func, /*Linear*/ false, /*Vectorize*/ false>::run(
           scalarEval, func, result, outer, inner);
@@ -595,12 +596,6 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
       for (; i < packetEnd; i += PacketSize) visitPacket(eval.template packetByOuterInner<Unaligned, Packet>(j, i), i);
       if (i < innerSize) visitCoeffs(i, innerSize);
     }
-  }
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(const Derived& xpr, Func& func, RealScalar& result,
-                                                        Index& index) {
-    Index outer = 0, inner = 0;
-    run(xpr, func, result, outer, inner);
-    index = outer * xpr.innerSize() + inner;
   }
 };
 

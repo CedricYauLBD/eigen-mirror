@@ -162,6 +162,8 @@ static void BM_HouseholderQR_Solve(benchmark::State& state) {
 // --- Size configurations ---
 
 // clang-format off
+// Sizes at which the pivot search is a large part of the time
+#define SMALL_QR_SIZES ->Args({2, 2})->Args({4, 4})->Args({8, 8})->Args({12, 12})->Args({16, 16})->Args({24, 24})
 // Square sizes + tall-thin sizes + shapes whose last panel leaves a few columns over.
 #define QR_SIZES \
     ->Args({32, 32})->Args({64, 64})->Args({80, 80})->Args({128, 128})->Args({256, 256})->Args({512, 512}) \
@@ -173,7 +175,7 @@ static void BM_HouseholderQR_Solve(benchmark::State& state) {
 BENCHMARK(BM_HouseholderQR<float>) QR_SIZES ->Name("HouseholderQR_float");
 BENCHMARK(BM_ColPivHouseholderQR<float>) QR_SIZES ->Args({1, 32768})->Name("ColPivHouseholderQR_float");
 BENCHMARK(BM_RandColPivHouseholderQR<float>) QR_SIZES ->Args({1, 32768})->Name("RandColPivHouseholderQR_float");
-BENCHMARK(BM_FullPivHouseholderQR<float>) QR_SIZES ->Name("FullPivHouseholderQR_float");
+BENCHMARK(BM_FullPivHouseholderQR<float>) SMALL_QR_SIZES QR_SIZES ->Name("FullPivHouseholderQR_float");
 BENCHMARK(BM_COD<float>) QR_SIZES ->Name("COD_float");
 BENCHMARK(BM_RandCOD<float>) QR_SIZES ->Name("RandCOD_float");
 BENCHMARK(BM_HouseholderQR_Solve<float>) QR_SIZES ->Name("HouseholderQR_Solve_float");
@@ -182,14 +184,15 @@ BENCHMARK(BM_HouseholderQR_Solve<float>) QR_SIZES ->Name("HouseholderQR_Solve_fl
 BENCHMARK(BM_HouseholderQR<double>) QR_SIZES ->Name("HouseholderQR_double");
 BENCHMARK(BM_ColPivHouseholderQR<double>) QR_SIZES ->Name("ColPivHouseholderQR_double");
 BENCHMARK(BM_RandColPivHouseholderQR<double>) QR_SIZES ->Name("RandColPivHouseholderQR_double");
-BENCHMARK(BM_FullPivHouseholderQR<double>) QR_SIZES ->Name("FullPivHouseholderQR_double");
+BENCHMARK(BM_FullPivHouseholderQR<double>) SMALL_QR_SIZES QR_SIZES ->Name("FullPivHouseholderQR_double");
 BENCHMARK(BM_COD<double>) QR_SIZES ->Name("COD_double");
 BENCHMARK(BM_RandCOD<double>) QR_SIZES ->Name("RandCOD_double");
 BENCHMARK(BM_HouseholderQR_Solve<double>) QR_SIZES ->Name("HouseholderQR_Solve_double");
 
 // Register: complex
-BENCHMARK(BM_FullPivHouseholderQR<std::complex<float>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_float");
-BENCHMARK(BM_FullPivHouseholderQR<std::complex<double>>) QR_SIZES ->Name("FullPivHouseholderQR_complex_double");
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<float>>) SMALL_QR_SIZES QR_SIZES ->Name("FullPivHouseholderQR_complex_float");
+BENCHMARK(BM_FullPivHouseholderQR<std::complex<double>>) SMALL_QR_SIZES QR_SIZES ->Name("FullPivHouseholderQR_complex_double");
 
+#undef SMALL_QR_SIZES
 #undef QR_SIZES
 // clang-format on
