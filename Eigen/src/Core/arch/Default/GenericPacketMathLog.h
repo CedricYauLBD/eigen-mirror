@@ -206,26 +206,29 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_special_values(const Packet& x
 //----------------------------------------------------------------------
 
 // A name with Lo holds what is missing in the constant before it. The Short constants have so few bits that their
-// product with e is exact. kLead is a number close to C with few bits, and kLeadRest = 2 (C - kLead).
+// product with e is exact. kLead is a number A close to C for which kLeadRest = 2 (C / A - 1) is a multiple of 2^-20,
+// and kLeadInverse = 1 / A. Both A and 1 / A are this close to a double only for some A: to 3e-18.
 template <typename Scalar, LogBase Base>
 struct plog_constants;
 template <>
 struct plog_constants<double, LogBase::kE> {
   static constexpr double kScale = 1.0;
   static constexpr double kExpShort = 0.6931471805598903, kExpShortLo = 5.497923018708371e-14;
-  static constexpr double kLead = 1.0, kLeadRest = 0.0;
+  static constexpr double kLead = 1.0, kLeadInverse = 1.0, kLeadRest = 0.0;
 };
 template <>
 struct plog_constants<double, LogBase::k2> {
   static constexpr double kScale = 1.4426950408889634;
   static constexpr double kExpShort = 1.0, kExpShortLo = 0.0;
-  static constexpr double kLead = 1.453125, kLeadRest = -0.020859918222073184;
+  static constexpr double kLead = 1.4525755791794617, kLeadInverse = 0.6884323365568937,
+                          kLeadRest = -0.013604164123535156;
 };
 template <>
 struct plog_constants<double, LogBase::k10> {
   static constexpr double kScale = 0.4342944819032518;
   static constexpr double kExpShort = 0.30102999566395283, kExpShortLo = 2.8363394551044964e-14;
-  static constexpr double kLead = 0.44140625, kLeadRest = -0.014223536193496344;
+  static constexpr double kLead = 0.4329941483336273, kLeadInverse = 2.3095000333110454,
+                          kLeadRest = 0.0060062408447265625;
 };
 template <>
 struct plog_constants<float, LogBase::kE> {
@@ -243,10 +246,12 @@ struct plog_constants<float, LogBase::k10> {
   static constexpr float kExpShort = 0.301025391f, kExpShortLo = 4.60503907e-06f;
 };
 
-// C S(z) with S(z) = (2 atanh(sqrt(z)) / sqrt(z) - 2) / z for 0 <= z <= b = (3 - 2 sqrt(2))^2. Sollya 8.0, prec = 200,
-// with n = 7 and d = 53 for double, n = 3 and d = 24 for float:
-//   fpminimax(C * (2 * atanh(sqrt(x)) / sqrt(x) - 2), [|1, ..., n|], [|d...|], [1b-40; b], absolute, floating);
-// For C = 1 the absolute error of z S(z) is 2.5e-18 in double and 1.6e-9 in float.
+// S(z) with z S(z) = (C / A) (2 atanh(s) / s - 2) and s = sqrt(z) / A, for 0 <= z <= A^2 (3 - 2 sqrt(2))^2. A is kLead
+// for double. For float A = 1, and the factor is C. Sollya 8.0, prec = 200, with n = 7 and d = 53 for double, n = 3 and
+// d = 24 for float:
+//   s = sqrt(x) / A; b = A^2 * (3 - 2 * sqrt(2))^2;
+//   fpminimax(C / A * (2 * atanh(s) / s - 2), [|1, ..., n|], [|d...|], [1b-40; b], absolute, floating);
+// The absolute error of z S(z) is 2.5e-18 in double and, for C = 1, 1.6e-9 in float.
 template <typename Scalar, LogBase Base>
 struct plog_series;
 // A polynomial of degree 6 as (u t + c4) (w t + c5) + c6 with u = z + c0, w = c2 z + c3 and t = z u + c1: as many
@@ -272,8 +277,9 @@ template <>
 struct plog_series<double, LogBase::k2> {
   template <typename Packet>
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
-    constexpr double coeffs[] = {0.7985411628245837,   1.2877095615155394, 0.21345552745131605, -0.29042350056456506,
-                                 -0.06952330788363292, 0.6523138386633034, 0.6949408056769589};
+    constexpr double coeffs[] = {1.6849034229518651,     5.732882778279526,   0.0007892704944956624,
+                                 -0.0022658320203520553, -0.6530756324913102, 0.02265727549455032,
+                                 0.2267417766786424};
     return plog_two_cubics(z, coeffs);
   }
 };
@@ -281,8 +287,8 @@ template <>
 struct plog_series<double, LogBase::k10> {
   template <typename Packet>
   static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet run(const Packet& z) {
-    constexpr double coeffs[] = {0.7985258961057793,   1.287689323004936,   0.06425899817567236, -0.08742945376009802,
-                                 -0.06951968387099713, 0.19637032103890037, 0.20919895224091523};
+    constexpr double coeffs[] = {0.1497137159688477,     0.045263300271928715, 18225.787827149463, -4649.162537337916,
+                                 -0.0004581663736054088, 367.05222393195197,   2.5769823953154476};
     return plog_two_cubics(z, coeffs);
   }
 };
@@ -439,10 +445,9 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_composition(const plog_pa
   }
 }
 
-// Double with FMA. For any number A
-//   C log(1 + f) = A f + r (z C S(z) + 2 (C - A) - A f).
-// f is exact, and the last multiply-add rounds A f only together with the rest. A close to C keeps the rest small.
-// A = 1 for log needs no product; the A of the other two has at most 9 bits.
+// Double with FMA. For any number A, with r = A f / (2 + f) and z = r^2,
+//   C log(1 + f) = A f + r (z S(z) + 2 (C / A - 1) - f).
+// The last multiply-add rounds A f only together with the rest, which is small for A close to C. log has A = 1.
 // The operations after the division decide the speed on many Arm processors, so they are as few as possible.
 template <LogBase Base, LogCorrection Correction, typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Packet>& p, const Packet& r) {
@@ -451,23 +456,25 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core_fma(const plog_parts<Pack
   EIGEN_IF_CONSTEXPR (Base == LogBase::kE) {
     // f - (r f + small) with the small terms negated: in the directed rounding modes the last two errors partly cancel.
     const Packet cst_lo = pset1<Packet>(-Constants::kExpShortLo);
-    Packet small;
+    Packet small, f = p.f;
     EIGEN_IF_CONSTEXPR (Correction == LogCorrection::kScaled) {
-      // The correction times plog_relative_factor in two parts.
+      // With dx = correction / 2, dx / (1 + f) = dx - 2 r dx + 2 r^2 dx - ... Here is dx, and r (f + 2 dx) has the next
+      // term. The rest is at most 0.06 dx.
       small = pmsub(p.e, cst_lo, pmul(p.correction, pset1<Packet>(0.5)));
-      small = pnmadd(p.correction, psub(z, r), small);
+      f = padd(f, p.correction);
     } else {
       small = pmul(p.e, cst_lo);
     }
     Packet rz = pmul(r, z);
     pbarrier(rz);  // Clang would otherwise negate r in an operation of its own.
     small = pnmadd(rz, plog_series<double, Base>::run(z), small);
-    const Packet y = psub(p.f, pmadd(r, p.f, small));
+    const Packet y = psub(p.f, pmadd(r, f, small));
     return pmadd(p.e, pset1<Packet>(+Constants::kExpShort), y);
   } else {
     const Packet lead = pset1<Packet>(+Constants::kLead);
-    const Packet series = pmadd(z, plog_series<double, Base>::run(z), pset1<Packet>(+Constants::kLeadRest));
-    const Packet q = pnmadd(p.f, lead, series);
+    // Exact: both are multiples of 2^-53, and the difference is below 1/2.
+    const Packet head = psub(pset1<Packet>(+Constants::kLeadRest), p.f);
+    const Packet q = pmadd(z, plog_series<double, Base>::run(z), head);
     EIGEN_IF_CONSTEXPR (Base == LogBase::k2) {
       Packet y = pmadd(p.f, lead, pmul(r, q));
       pbarrier(y);
@@ -565,7 +572,9 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>&
 }
 template <LogBase Base, LogCorrection Correction, typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, double, true_type) {
-  return plog_core_fma<Base, Correction>(p, pdiv(p.f, p.den));
+  constexpr double kInverse = plog_constants<double, Base>::kLeadInverse;
+  const Packet den = Base == LogBase::kE ? p.den : pmadd(p.f, pset1<Packet>(+kInverse), pset1<Packet>(2.0 * kInverse));
+  return plog_core_fma<Base, Correction>(p, pdiv(p.f, den));
 }
 template <LogBase Base, LogCorrection Correction, typename Packet, typename Scalar>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>& p, Scalar, false_type) {
