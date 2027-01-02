@@ -136,25 +136,61 @@ void split_flushed_squares() {
   }
 }
 
-// abs().maxCoeff(&i) of a vector returns the first of equal values, also where the scalar and the packet abs round them
-// differently.
-template <typename Scalar>
-void split_first_of_ties() {
+// Packets and scalars can round abs differently. Searches with the position return the first of equal values, and never
+// a coefficient whose abs is smaller than that of another one in both.
+template <typename Xpr>
+void split_search(Xpr x) {
+  using Scalar = typename Xpr::Scalar;
   using RealScalar = typename NumTraits<Scalar>::Real;
+  // Positions are indices in storage order.
+  auto coeffs = x.template reshaped<AutoOrder>();
+  const auto max_index = [&x]() {
+    Index row = -1, col = -1;
+    x.abs().maxCoeff(&row, &col);
+    return Xpr::IsRowMajor ? row * x.cols() + col : col * x.rows() + row;
+  };
+  const auto packet_abs = [](const Scalar& value) -> RealScalar {
+    return Array<Scalar, 16, 1>::Constant(value).abs().eval()(0);
+  };
+  const Index p = internal::random<Index>(0, x.size() - 1), q = internal::random<Index>(0, x.size() - 1);
+
+  // The packet and the scalar abs of `a` differ for complex<float>, where `ulp` is the spacing of its components.
+  const RealScalar ulp = numext::ldexp(RealScalar(1), -24);
+  const Scalar a = Scalar(RealScalar(-0xe797b5), RealScalar(-0xbd3aaa)) * ulp;
+  for (const Scalar& value : {a, internal::random<Scalar>()}) {
+    x.setZero();
+    coeffs(p) = coeffs(q) = value;
+    VERIFY_IS_EQUAL(max_index(), numext::mini(p, q));
+    x.setConstant(value);
+    VERIFY_IS_EQUAL(max_index(), 0);
+    Index row = -1, col = -1;
+    x.abs().minCoeff(&row, &col);
+    VERIFY(row == 0 && col == 0);
+  }
+
+  // Nearly equal values, also with one of them at coefficient 0.
+  const Scalar b = a + Scalar(RealScalar(internal::random<int>(-4, 4)), RealScalar(internal::random<int>(-4, 4))) * ulp;
+  for (Index first : {Index(0), p}) {
+    x.setZero();
+    coeffs(first) = a;
+    coeffs(q) = b;
+    const Index best = max_index();
+    VERIFY(best == first || best == q);
+    const Scalar found = coeffs(best), other = coeffs(first + q - best);
+    VERIFY(numext::abs(found) >= numext::abs(other) || packet_abs(found) >= packet_abs(other));
+  }
+}
+
+template <typename Scalar>
+void split_searches() {
   for (int trial = 0; trial < 200; ++trial) {
-    const Index size = internal::random<Index>(1, 70);
-    const Index p = internal::random<Index>(0, size - 1), q = internal::random<Index>(0, size - 1);
-    Array<Scalar, Dynamic, 1> x = Array<Scalar, Dynamic, 1>::Zero(size);
-    x(p) = x(q) = internal::random<Scalar>();
-    // The two abs differ here for complex<float>.
-    if (trial % 2 == 0)
-      x(p) = x(q) = Scalar(numext::ldexp(RealScalar(-0x1cf2f6a), -25), numext::ldexp(RealScalar(-0x17a7554), -25));
-    Index index = -1;
-    x.abs().maxCoeff(&index);
-    VERIFY_IS_EQUAL(index, numext::mini(p, q));
-    x = Array<Scalar, Dynamic, 1>::Constant(size, x(p));
-    x.abs().minCoeff(&index);
-    VERIFY_IS_EQUAL(index, 0);
+    const Index rows = internal::random<Index>(1, 70), cols = internal::random<Index>(1, 6);
+    split_search(Array<Scalar, Dynamic, 1>(rows));
+    // Blocks without linear access.
+    Array<Scalar, Dynamic, Dynamic, ColMajor> col_major(rows + 1, cols);
+    split_search(col_major.topRows(rows));
+    Array<Scalar, Dynamic, Dynamic, RowMajor> row_major(cols, rows + 1);
+    split_search(row_major.leftCols(rows));
   }
 }
 
@@ -250,13 +286,13 @@ EIGEN_DECLARE_TEST(complex_real_functions) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(split_special_values<std::complex<float>>());
     CALL_SUBTEST_1(split_flushed_squares<std::complex<float>>());
-    CALL_SUBTEST_1(split_first_of_ties<std::complex<float>>());
+    CALL_SUBTEST_1(split_searches<std::complex<float>>());
     CALL_SUBTEST_1((split_layouts<std::complex<float>, ColMajor>()));
     CALL_SUBTEST_1((split_layouts<std::complex<float>, RowMajor>()));
     CALL_SUBTEST_1(split_fixed_sizes<std::complex<float>>());
     CALL_SUBTEST_2(split_special_values<std::complex<double>>());
     CALL_SUBTEST_2(split_flushed_squares<std::complex<double>>());
-    CALL_SUBTEST_2(split_first_of_ties<std::complex<double>>());
+    CALL_SUBTEST_2(split_searches<std::complex<double>>());
     CALL_SUBTEST_2((split_layouts<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_2((split_layouts<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_2(split_fixed_sizes<std::complex<double>>());

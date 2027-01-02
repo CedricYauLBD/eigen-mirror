@@ -368,7 +368,8 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       /* bestIndex = 0; */
 
       // Start with the first packet, because a branch on whether it holds a better coefficient is hard to predict.
-      best = func.predux(eval.template packet<Alignment, Packet>(0));
+      Packet firstPacket = eval.template packet<Alignment, Packet>(0);
+      best = func.predux(firstPacket);
       Packet resultPacket = pset1<Packet>(best);
 
       for (Index k = PacketSize; k < lastPacket; k += PacketSize) {
@@ -384,8 +385,9 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
       Packet xprPacket = eval.template packet<Unaligned, Packet>(lastPacket);
       if (predux_any(func.comparePacket(resultPacket, xprPacket))) bestIndex = lastPacket;
 
-      // Coefficient 0 is the best one, as in the pivot search of a diagonally dominant matrix.
-      bool firstWins = (bestIndex == 0) & !func.compareCoeff(result, best);
+      // Coefficient 0 is the best one, as in the pivot search of a diagonally dominant matrix. Compares packet
+      // values, because the scalar value of coefficient 0, `result`, can be rounded differently.
+      bool firstWins = (bestIndex == 0) & !func.compareCoeff(pfirst(firstPacket), best);
       if (firstWins) return;
 
       // Find the coefficient in the winning packet.

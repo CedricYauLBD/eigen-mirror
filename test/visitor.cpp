@@ -966,7 +966,8 @@ void checkSquaredModulusSearchRuns(std::true_type) {
   RealScalar result = numext::abs(m(0, 0));
   Index outer = 0, inner = 0;
   VERIFY((internal::find_coeff_impl<Xpr, MaxFunctor>::runPackets(Xpr(m), functor, result, outer, inner)));
-  VERIFY_IS_EQUAL(result, m.cwiseAbs().maxCoeff());
+  // Not m.cwiseAbs(), whose packets can round differently.
+  VERIFY_IS_EQUAL(result, Xpr(m).maxCoeff());
 }
 template <typename MatrixType>
 void checkSquaredModulusSearchRuns(std::false_type) {}
@@ -1257,6 +1258,23 @@ void blockSearchRounding() {
   }
 }
 
+// The same for vectors, whose search has a shortcut for coefficient 0.
+template <typename Scalar>
+void vectorSearchRounding() {
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  const Index packet_size = internal::packet_traits<Scalar>::size;
+  for (Index size : {packet_size + 1, 2 * packet_size, 4 * packet_size + packet_size / 2}) {
+    for (Index k = 1; k < size; ++k) {
+      VectorType x = VectorType::Constant(size, Scalar(-1));
+      x(0) = Scalar(1);
+      x(k) = Scalar(1.25);
+      Index index = -1;
+      x.unaryExpr(scalar_rounds_up_op<Scalar>()).maxCoeff(&index);
+      VERIFY_IS_EQUAL(index, k);
+    }
+  }
+}
+
 EIGEN_DECLARE_TEST(visitor) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(matrixVisitor(Matrix<float, 1, 1>()));
@@ -1350,6 +1368,8 @@ EIGEN_DECLARE_TEST(visitor) {
   CALL_SUBTEST_20(blockSearchSubnormalAndZeros<double>());
   CALL_SUBTEST_20(blockSearchRounding<float>());
   CALL_SUBTEST_20(blockSearchRounding<double>());
+  CALL_SUBTEST_20(vectorSearchRounding<float>());
+  CALL_SUBTEST_20(vectorSearchRounding<double>());
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_20((blockSearch<float, ColMajor>()));
     CALL_SUBTEST_20((blockSearch<double, RowMajor>()));
