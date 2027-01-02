@@ -160,6 +160,9 @@ EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE const
  *
  * This function computes the coefficient-wise power.
  *
+ * As for a scalar exponent, packets of std::complex<float> powers can differ from std::pow, also between equal inputs
+ * of one array; see pow(const ScalarExponent&).
+ *
  * Example: \include Cwise_array_power_array.cpp
  * Output: \verbinclude Cwise_array_power_array.out
  */

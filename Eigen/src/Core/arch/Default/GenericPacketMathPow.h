@@ -741,8 +741,9 @@ namespace unary_pow {
 
 // Integer exponents up to this magnitude use repeated squaring; larger ones take generic_pow where that can represent
 // them. Squaring takes one step per exponent bit and one per set bit: measured on SSE2, AVX2, AVX-512 and NEON,
-// generic_pow overtakes it between 15 and 64 for float and between 15 and 200 for double. Complex bases have no packet
-// generic_pow, so their limit applies to their scalar path alone.
+// generic_pow overtakes it between 15 and 64 for float and between 15 and 200 for double. Complex bases have no
+// generic_pow: for a larger floating-point exponent they take std::pow, or pow_complex_impl in packets of
+// complex<float>.
 template <typename Scalar>
 constexpr numext::uint64_t max_squaring_exponent() {
   constexpr bool kIsDouble = std::is_same<typename NumTraits<Scalar>::Real, double>::value;
