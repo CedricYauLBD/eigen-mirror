@@ -379,12 +379,6 @@ struct structured_product_impl : generic_product_impl_base<Op, Rhs, structured_p
   using Scalar = typename Product<Op, Rhs>::Scalar;
 
   template <typename Dest>
-  static void evalTo(Dest& dst, const Op& lhs, const Rhs& rhs) {
-    dst.setZero();
-    scaleAndAddTo(dst, lhs, rhs, Scalar(1));
-  }
-
-  template <typename Dest>
   static void scaleAndAddTo(Dest& dst, const Op& lhs, const Rhs& rhs, const Scalar& alpha) {
     using RhsNested = typename nested_eval<Rhs, Op::RowsAtCompileTime>::type;
     RhsNested actualRhs(rhs);

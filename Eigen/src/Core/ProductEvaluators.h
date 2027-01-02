@@ -82,53 +82,55 @@ template <typename Factor, typename Lhs>
 struct product_can_fold_scalar_factor<Factor, Lhs, SelfAdjointShape>
     : bool_constant<product_can_fold_scalar<Lhs>::value && std::is_convertible<Factor, typename Lhs::Scalar>::value> {};
 
-// The lazy selfadjoint/diagonal evaluator would conjugate a folded complex factor.
-template <typename Factor, typename Lhs, typename Rhs>
-struct product_evaluator_can_fold_scalar
-    : bool_constant<product_can_fold_scalar_factor<Factor, Lhs>::value &&
-                    !(std::is_same<typename evaluator_traits<Lhs>::Shape, SelfAdjointShape>::value &&
-                      std::is_same<typename evaluator_traits<Rhs>::Shape, DiagonalShape>::value)> {};
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+using scaled_product_xpr =
+    CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
+                  const Product<Lhs, Rhs, DefaultProduct>>;
 
-template <typename Xpr, bool Fold = product_evaluator_can_fold_scalar<typename Xpr::Lhs::Scalar, typename Xpr::Rhs::Lhs,
-                                                                      typename Xpr::Rhs::Rhs>::value>
-struct scaled_product_evaluator_type {
-  // The assignment kernel extracts selfadjoint factors; materializing also protects nested aliases.
-  using type =
-      std::conditional_t<product_can_fold_scalar_factor<typename Xpr::Lhs::Scalar, typename Xpr::Rhs::Lhs>::value,
-                         evaluator<EvalToTemp<Xpr>>, binary_evaluator<Xpr>>;
-};
+// Share the scaled operand of (s * A) * B. Returning the whole product through a
+// helper slowed small self-adjoint updates with GCC 13.
+template <typename Xpr>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE decltype(auto) scaled_product_lhs(const Xpr& xpr) {
+  return xpr.lhs().functor().m_other * xpr.rhs().lhs();
+}
 
 template <typename Xpr>
-struct scaled_product_evaluator_type<Xpr, true> {
-  using type =
-      evaluator<remove_all_t<decltype((std::declval<Xpr>().lhs().functor().m_other * std::declval<Xpr>().rhs().lhs()) *
-                                      std::declval<Xpr>().rhs().rhs())>>;
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE auto fold_product_scalar(const Xpr& xpr, std::true_type) {
+  return scaled_product_lhs(xpr) * xpr.rhs().rhs();
+}
+
+template <typename Xpr>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE const Xpr& fold_product_scalar(const Xpr& xpr, std::false_type) {
+  return xpr;
+}
+
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+struct evaluator_assume_aliasing<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>> : std::true_type {};
+
+// A lazy selfadjoint/diagonal product would conjugate the scale. In that case let assignment extract it
+// into a temporary, which also protects nested aliases.
+template <typename Xpr>
+struct scaled_product_evaluator {
+  using Lhs = typename Xpr::Rhs::Lhs;
+  using Rhs = typename Xpr::Rhs::Rhs;
+  static constexpr bool CanAssign = product_can_fold_scalar_factor<typename Xpr::Lhs::Scalar, Lhs>::value;
+  using Fold =
+      bool_constant<CanAssign && !(std::is_same<typename evaluator_traits<Lhs>::Shape, SelfAdjointShape>::value &&
+                                   std::is_same<typename evaluator_traits<Rhs>::Shape, DiagonalShape>::value)>;
+  using Nested = decltype(fold_product_scalar(std::declval<const Xpr&>(), Fold{}));
+  using type = std::conditional_t<Fold::value, evaluator<Nested>,
+                                  std::conditional_t<CanAssign, evaluator<EvalToTemp<Xpr>>, binary_evaluator<Xpr>>>;
 };
 
-// Catch "scalar * ( A * B )" and transform it to "(scalar*A) * B"
-// TODO: we should apply that rule only if that's really helpful
-template <typename Lhs, typename Rhs, typename Scalar1, typename Scalar2, typename Plain1>
-struct evaluator_assume_aliasing<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                               const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                               const Product<Lhs, Rhs, DefaultProduct>>> : std::true_type {};
-template <typename Lhs, typename Rhs, typename Scalar1, typename Scalar2, typename Plain1>
-struct evaluator<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                               const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                               const Product<Lhs, Rhs, DefaultProduct>>>
-    : scaled_product_evaluator_type<CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                                  const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                                  const Product<Lhs, Rhs, DefaultProduct>>>::type {
-  using XprType = CwiseBinaryOp<internal::scalar_product_op<Scalar1, Scalar2>,
-                                const CwiseNullaryOp<internal::scalar_constant_op<Scalar1>, Plain1>,
-                                const Product<Lhs, Rhs, DefaultProduct>>;
-  using Base = typename scaled_product_evaluator_type<XprType>::type;
+template <typename Scale, typename Scalar, typename Plain, typename Lhs, typename Rhs>
+struct evaluator<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>>
+    : scaled_product_evaluator<scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>>::type {
+  using XprType = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
+  using Traits = scaled_product_evaluator<XprType>;
+  using Base = typename Traits::type;
 
-  template <bool Fold = product_evaluator_can_fold_scalar<Scalar1, Lhs, Rhs>::value, std::enable_if_t<Fold, int> = 0>
   EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr)
-      : Base(xpr.lhs().functor().m_other * xpr.rhs().lhs() * xpr.rhs().rhs()) {}
-
-  template <bool Fold = product_evaluator_can_fold_scalar<Scalar1, Lhs, Rhs>::value, std::enable_if_t<!Fold, int> = 0>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE explicit evaluator(const XprType& xpr) : Base(xpr) {}
+      : Base(fold_product_scalar(xpr, typename Traits::Fold{})) {}
 };
 
 template <typename Lhs, typename Rhs, int DiagIndex>
@@ -153,8 +155,28 @@ struct generic_product_impl;
 template <typename Lhs, typename Rhs>
 struct evaluator_assume_aliasing<Product<Lhs, Rhs, DefaultProduct>> : std::true_type {};
 
-// This is the default evaluator implementation for products:
-// It creates a temporary and call generic_product_impl
+// Map each assignment to one kernel. Sparse callers size the destination themselves and
+// use run_host so NVCC never instantiates a device call to a host-only sparse kernel.
+template <typename Impl, bool CheckSize = false>
+struct product_assignment {
+#define EIGEN_PRODUCT_ASSIGNMENT(Func, Method)                                                              \
+  template <typename Dst, typename Src, typename D, typename S>                                             \
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func<D, S>& func) { \
+    EIGEN_IF_CONSTEXPR (CheckSize) resize_if_allowed(dst, src, func);                                       \
+    Impl::Method(dst, src.lhs(), src.rhs());                                                                \
+  }                                                                                                         \
+  template <typename Dst, typename Src, typename D, typename S>                                             \
+  static EIGEN_STRONG_INLINE void run_host(Dst& dst, const Src& src, const Func<D, S>&) {                   \
+    Impl::Method(dst, src.lhs(), src.rhs());                                                                \
+  }
+
+  EIGEN_PRODUCT_ASSIGNMENT(assign_op, evalTo)
+  EIGEN_PRODUCT_ASSIGNMENT(add_assign_op, addTo)
+  EIGEN_PRODUCT_ASSIGNMENT(sub_assign_op, subTo)
+#undef EIGEN_PRODUCT_ASSIGNMENT
+};
+
+// The default product evaluator owns the result and leaves operand nesting to the selected kernel.
 template <typename Lhs, typename Rhs, int Options, int ProductTag, typename LhsShape, typename RhsShape>
 struct product_evaluator<Product<Lhs, Rhs, Options>, ProductTag, LhsShape, RhsShape>
     : public evaluator<typename Product<Lhs, Rhs, Options>::PlainObject> {
@@ -167,104 +189,43 @@ struct product_evaluator<Product<Lhs, Rhs, Options>, ProductTag, LhsShape, RhsSh
       : m_result(xpr.rows(), xpr.cols()) {
     internal::construct_at<Base>(this, m_result);
 
-    // FIXME shall we handle nested_eval here?,
-    // if so, then we must take care at removing the call to nested_eval in the specializations (e.g., in
-    // permutation_matrix_product, transposition_matrix_product, etc.)
-    //     typedef typename internal::nested_eval<Lhs,Rhs::ColsAtCompileTime>::type LhsNested;
-    //     typedef typename internal::nested_eval<Rhs,Lhs::RowsAtCompileTime>::type RhsNested;
-    //     typedef internal::remove_all_t<LhsNested> LhsNestedCleaned;
-    //     typedef internal::remove_all_t<RhsNested> RhsNestedCleaned;
-    //
-    //     const LhsNested lhs(xpr.lhs());
-    //     const RhsNested rhs(xpr.rhs());
-    //
-    //     generic_product_impl<LhsNestedCleaned, RhsNestedCleaned>::evalTo(m_result, lhs, rhs);
-
-    generic_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag>::evalTo(m_result, xpr.lhs(), xpr.rhs());
+    using Impl = generic_product_impl<Lhs, Rhs, LhsShape, RhsShape, ProductTag>;
+    product_assignment<Impl>::run(m_result, xpr, assign_op<typename PlainObject::Scalar, typename XprType::Scalar>{});
   }
 
  protected:
   PlainObject m_result;
 };
 
-// The following three shortcuts are enabled only if the scalar types match exactly.
-// TODO: we could enable them for different scalar types when the product is not vectorized.
-
-// Dense = Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::assign_op<Scalar, Scalar>& func) {
-    resize_if_allowed(dst, src, func);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// Dense += Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::add_assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::add_assign_op<Scalar, Scalar>&) {
-    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::addTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// Dense -= Product
-template <typename DstXprType, typename Lhs, typename Rhs, int Options, typename Scalar>
-struct Assignment<DstXprType, Product<Lhs, Rhs, Options>, internal::sub_assign_op<Scalar, Scalar>, Dense2Dense,
-                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct)>> {
-  using SrcXprType = Product<Lhs, Rhs, Options>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const internal::sub_assign_op<Scalar, Scalar>&) {
-    EIGEN_INTERNAL_ASSERT_SAME_SHAPE(dst, src);
-    // FIXME shall we handle nested_eval here?
-    generic_product_impl<Lhs, Rhs>::subTo(dst, src.lhs(), src.rhs());
-  }
-};
+// Direct dense product kernels require matching scalar types.
+template <typename Dst, typename Lhs, typename Rhs, int Options, typename Func>
+struct Assignment<Dst, Product<Lhs, Rhs, Options>, Func, Dense2Dense,
+                  std::enable_if_t<(Options == DefaultProduct || Options == AliasFreeProduct) &&
+                                   (additive_assign_sign<Func>::value != 0)>>
+    : product_assignment<generic_product_impl<Lhs, Rhs>, true> {};
 
 // Dense ?= scalar * Product
 // TODO: we should apply that rule if that's really helpful
 // for instance, this is not good for inner products
-template <typename DstXprType, typename Lhs, typename Rhs, typename AssignFunc, typename Scalar, typename ScalarBis,
-          typename Plain>
-struct Assignment<DstXprType,
-                  CwiseBinaryOp<internal::scalar_product_op<ScalarBis, Scalar>,
-                                const CwiseNullaryOp<internal::scalar_constant_op<ScalarBis>, Plain>,
-                                const Product<Lhs, Rhs, DefaultProduct>>,
-                  AssignFunc, Dense2Dense, std::enable_if_t<product_can_fold_scalar_factor<ScalarBis, Lhs>::value>> {
-  using SrcXprType = CwiseBinaryOp<internal::scalar_product_op<ScalarBis, Scalar>,
-                                   const CwiseNullaryOp<internal::scalar_constant_op<ScalarBis>, Plain>,
-                                   const Product<Lhs, Rhs, DefaultProduct>>;
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const AssignFunc& func) {
-    call_assignment_no_alias(dst, (src.lhs().functor().m_other * src.rhs().lhs()) * src.rhs().rhs(), func);
+template <typename Dst, typename Lhs, typename Rhs, typename Func, typename Scalar, typename Scale, typename Plain>
+struct Assignment<Dst, scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>, Func, Dense2Dense,
+                  std::enable_if_t<product_can_fold_scalar_factor<Scale, Lhs>::value>> {
+  using Src = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func& func) {
+    call_assignment_no_alias(dst, scaled_product_lhs(src) * src.rhs().rhs(), func);
   }
 };
 
 // Follow BLAS zero-scale semantics: clear overwrites, but leave compound updates unchanged without reading operands.
 template <typename Dst, typename Lhs, typename Rhs, typename Func, typename Scalar, typename Scale, typename Plain>
 struct Assignment<
-    Dst,
-    CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
-                  const Product<Lhs, Rhs, DefaultProduct>>,
-    Func, Dense2Dense,
+    Dst, scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>, Func, Dense2Dense,
     std::enable_if_t<
         product_can_scale_unit_triangle<Lhs, Rhs>::value && std::is_same<Scale, Scalar>::value &&
         std::is_same<typename Lhs::Scalar, Scalar>::value && std::is_same<typename Dst::Scalar, Scalar>::value &&
         std::is_same<typename traits<Dst>::XprKind, MatrixXpr>::value && ((int(Dst::Flags) & DirectAccessBit) != 0) &&
-        (Rhs::ColsAtCompileTime != 1 || Dst::IsVectorAtCompileTime) &&
-        (std::is_same<Func, assign_op<Scalar, Scalar>>::value ||
-         std::is_same<Func, add_assign_op<Scalar, Scalar>>::value ||
-         std::is_same<Func, sub_assign_op<Scalar, Scalar>>::value)>> {
-  using Src = CwiseBinaryOp<scalar_product_op<Scale, Scalar>, const CwiseNullaryOp<scalar_constant_op<Scale>, Plain>,
-                            const Product<Lhs, Rhs, DefaultProduct>>;
+        (Rhs::ColsAtCompileTime != 1 || Dst::IsVectorAtCompileTime) && is_product_assignment<Func, Scalar>::value>> {
+  using Src = scaled_product_xpr<Scale, Scalar, Plain, Lhs, Rhs>;
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Func& func) {
     Scalar alpha = src.lhs().functor().m_other;
     resize_if_allowed(dst, src, func);
@@ -276,51 +237,36 @@ struct Assignment<
 };
 
 //----------------------------------------
-// Catch "Dense ?= xpr + Product<>" expression to save one temporary
-// FIXME: consider enabling these rules for all product types, not only Dense and DefaultProduct.
+// Split dst ?= xpr +/- lhs * rhs into two assignments. Protect both operands from aliasing
+// before writing the first term, and preserve each term's scalar type for mixed products.
+template <typename Op, typename A, typename B>
+using is_product_sum_op =
+    bool_constant<std::is_same<Op, scalar_sum_op<A, B>>::value || std::is_same<Op, scalar_difference_op<A, B>>::value>;
 
-template <typename OtherXpr, typename Lhs, typename Rhs>
+template <typename Op, typename Other, typename Lhs, typename Rhs>
 struct evaluator_assume_aliasing<
-    CwiseBinaryOp<
-        internal::scalar_sum_op<typename OtherXpr::Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-        const OtherXpr, const Product<Lhs, Rhs, DefaultProduct>>,
-    DenseShape> : std::true_type {};
+    CwiseBinaryOp<Op, const Other, const Product<Lhs, Rhs, DefaultProduct>>,
+    std::enable_if_t<is_product_sum_op<Op, typename Other::Scalar, typename Product<Lhs, Rhs>::Scalar>::value,
+                     DenseShape>> : std::true_type {};
 
-template <typename OtherXpr, typename Lhs, typename Rhs>
-struct evaluator_assume_aliasing<
-    CwiseBinaryOp<
-        internal::scalar_difference_op<typename OtherXpr::Scalar, typename Product<Lhs, Rhs, DefaultProduct>::Scalar>,
-        const OtherXpr, const Product<Lhs, Rhs, DefaultProduct>>,
-    DenseShape> : std::true_type {};
-
-template <typename DstXprType, typename OtherXpr, typename ProductType, typename Func1, typename Func2>
-struct assignment_from_xpr_op_product {
-  template <typename SrcXprType, typename InitialFunc>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(DstXprType& dst, const SrcXprType& src,
-                                                        const InitialFunc& /*func*/) {
-    call_assignment_no_alias(dst, src.lhs(), Func1());
-    call_assignment_no_alias(dst, src.rhs(), Func2());
+template <typename Dst, typename Other, typename Lhs, typename Rhs, template <typename, typename> class Op,
+          typename OtherScalar, typename ProdScalar, template <typename, typename> class Assign, typename DstScalar,
+          typename SrcScalar>
+struct Assignment<Dst, CwiseBinaryOp<Op<OtherScalar, ProdScalar>, const Other, const Product<Lhs, Rhs, DefaultProduct>>,
+                  Assign<DstScalar, SrcScalar>, Dense2Dense,
+                  std::enable_if_t<is_product_sum_op<Op<OtherScalar, ProdScalar>, OtherScalar, ProdScalar>::value &&
+                                   is_product_assignment<Assign<DstScalar, SrcScalar>, DstScalar, SrcScalar>::value>> {
+  using Src = CwiseBinaryOp<Op<OtherScalar, ProdScalar>, const Other, const Product<Lhs, Rhs, DefaultProduct>>;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void run(Dst& dst, const Src& src, const Assign<DstScalar, SrcScalar>&) {
+    constexpr bool subtract =
+        std::is_same<Assign<DstScalar, SrcScalar>, sub_assign_op<DstScalar, SrcScalar>>::value !=
+        std::is_same<Op<OtherScalar, ProdScalar>, scalar_difference_op<OtherScalar, ProdScalar>>::value;
+    using Update =
+        std::conditional_t<subtract, sub_assign_op<DstScalar, ProdScalar>, add_assign_op<DstScalar, ProdScalar>>;
+    call_assignment_no_alias(dst, src.lhs(), Assign<DstScalar, OtherScalar>());
+    call_assignment_no_alias(dst, src.rhs(), Update());
   }
 };
-
-#define EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(ASSIGN_OP, BINOP, ASSIGN_OP2)                             \
-  template <typename DstXprType, typename OtherXpr, typename Lhs, typename Rhs, typename DstScalar, \
-            typename SrcScalar, typename OtherScalar, typename ProdScalar>                          \
-  struct Assignment<DstXprType,                                                                     \
-                    CwiseBinaryOp<internal::BINOP<OtherScalar, ProdScalar>, const OtherXpr,         \
-                                  const Product<Lhs, Rhs, DefaultProduct>>,                         \
-                    internal::ASSIGN_OP<DstScalar, SrcScalar>, Dense2Dense>                         \
-      : assignment_from_xpr_op_product<DstXprType, OtherXpr, Product<Lhs, Rhs, DefaultProduct>,     \
-                                       internal::ASSIGN_OP<DstScalar, OtherScalar>,                 \
-                                       internal::ASSIGN_OP2<DstScalar, ProdScalar>> {}
-
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(assign_op, scalar_sum_op, add_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(add_assign_op, scalar_sum_op, add_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(sub_assign_op, scalar_sum_op, sub_assign_op);
-
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(assign_op, scalar_difference_op, sub_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(add_assign_op, scalar_difference_op, sub_assign_op);
-EIGEN_CATCH_ASSIGN_XPR_OP_PRODUCT(sub_assign_op, scalar_difference_op, add_assign_op);
 
 //----------------------------------------
 
@@ -1039,38 +985,29 @@ template <typename Lhs, typename Rhs>
 struct generic_product_impl<Lhs, Rhs, DenseShape, DenseShape, CoeffBasedProductMode> {
   using Scalar = typename Product<Lhs, Rhs>::Scalar;
 
+  // The generic packet path is already tuned for plain assignment. A cascade can
+  // regress float tails there, but helps updates and widens mixed real/complex products.
+  template <typename Dst, typename Func>
+  using UseCascade =
+      bool_constant<product_packet_cascade_traits<dst_ordered_product_evaluator<Lhs, Rhs, Dst>, Dst, Func>::Enable &&
+                    (!is_plain_assign<Func>::value || dst_ordered_product_evaluator<Lhs, Rhs, Dst>::MixedRealComplex)>;
+
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void evalTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // Same as: dst.noalias() = lhs.lazyProduct(rhs);
-    // but easier on the compiler side.
-    // Small plain matrices can use the native packet overload without the cascade.
-    // The packet cascade is a measured win for the compound (+=, -=) case, but
-    // for plain assignment the generic InnerVectorized path is already well
-    // tuned -- the cascade was at best neutral there and could regress float
-    // (whose packet half-chain bottoms out at Packet4f, so odd-size tails fall
-    // to scalars). Mixed products also use the cascade when it widens their packets.
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<(ProdEval::MixedRealComplex && Traits::Enable)>(), Func(), dst, lhs, rhs);
+    using Func = assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // dst.noalias() += lhs.lazyProduct(rhs);
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::add_assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<Traits::Enable>(), Func(), dst, lhs, rhs);
+    using Func = add_assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   template <typename Dst>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dst& dst, const Lhs& lhs, const Rhs& rhs) {
-    // dst.noalias() -= lhs.lazyProduct(rhs);
-    using ProdEval = dst_ordered_product_evaluator<Lhs, Rhs, Dst>;
-    using Func = internal::sub_assign_op<typename Dst::Scalar, Scalar>;
-    using Traits = product_packet_cascade_traits<ProdEval, Dst, Func>;
-    product_packet_assign(bool_constant<Traits::Enable>(), Func(), dst, lhs, rhs);
+    using Func = sub_assign_op<typename Dst::Scalar, Scalar>;
+    product_packet_assign(UseCascade<Dst, Func>(), Func(), dst, lhs, rhs);
   }
 
   // This is a special evaluation path called from generic_product_impl<...,GemmProduct> in file GeneralMatrixMatrix.h
@@ -2772,9 +2709,26 @@ struct product_evaluator<Product<Lhs, Rhs, ProductKind>, ProductTag, DiagonalSha
       : Base(xpr, xpr.rhs().nestedExpression(), xpr.lhs().diagonal()) {}
 };
 
-// Fallback for indexed products whose operand shape has no direct accumulator.
-template <typename Lhs, typename Rhs, typename Derived>
-struct product_accumulate_through_temporary {
+// Indexed products can accumulate directly from dense, triangular, self-adjoint and band operands.
+// Other shapes require a temporary and the destination's own compound assignment.
+template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape,
+          bool Direct =
+              std::is_same<MatrixShape, DenseShape>::value || std::is_same<MatrixShape, TriangularShape>::value ||
+              std::is_same<MatrixShape, SelfAdjointShape>::value || std::is_same<MatrixShape, BandShape>::value>
+struct indexed_product_accumulation {
+  template <typename Dest>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+    Derived::accumulate(dst, lhs, rhs, add_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
+  }
+
+  template <typename Dest>
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
+    Derived::accumulate(dst, lhs, rhs, sub_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
+  }
+};
+
+template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape>
+struct indexed_product_accumulation<Lhs, Rhs, Derived, MatrixShape, false> {
   template <typename Dest>
   static EIGEN_DEVICE_FUNC void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
     typename Product<Lhs, Rhs>::PlainObject tmp(lhs.rows(), rhs.cols());
@@ -2789,30 +2743,6 @@ struct product_accumulate_through_temporary {
     dst -= tmp;
   }
 };
-
-template <typename Lhs, typename Rhs, typename Derived, typename MatrixShape>
-struct indexed_product_accumulation : product_accumulate_through_temporary<Lhs, Rhs, Derived> {};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {
-  template <typename Dest>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void addTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    Derived::accumulate(dst, lhs, rhs, add_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
-  }
-
-  template <typename Dest>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void subTo(Dest& dst, const Lhs& lhs, const Rhs& rhs) {
-    Derived::accumulate(dst, lhs, rhs, sub_assign_op<typename Dest::Scalar, typename Product<Lhs, Rhs>::Scalar>());
-  }
-};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, TriangularShape>
-    : indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {};
-
-template <typename Lhs, typename Rhs, typename Derived>
-struct indexed_product_accumulation<Lhs, Rhs, Derived, SelfAdjointShape>
-    : indexed_product_accumulation<Lhs, Rhs, Derived, DenseShape> {};
 
 template <int Side, bool Transposed, typename Dest, typename Indices, typename Expression, typename Func>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void indexed_matrix_update(Dest& dst, const Indices& indices,
@@ -2874,6 +2804,10 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, DenseShape> 
   using MatrixType = typename nested_eval<ExpressionType, 1>::type;
   using MatrixTypeCleaned = remove_all_t<MatrixType>;
 
+  template <typename Matrix>
+  using SubVector = Block<Matrix, Side == OnTheLeft ? 1 : Matrix::RowsAtCompileTime,
+                          Side == OnTheRight ? 1 : Matrix::ColsAtCompileTime>;
+
   template <typename Dest, typename Indices, typename Func>
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void accumulate(Dest& dst, const Indices& indices,
                                                                const ExpressionType& xpr, const Func& func) {
@@ -2903,30 +2837,16 @@ struct permutation_matrix_product<ExpressionType, Side, Transposed, DenseShape> 
         mask.coeffRef(k0) = true;
         for (Index k = convert_index<Index>(perm.indices().coeff(k0)); k != k0;
              k = convert_index<Index>(perm.indices().coeff(k))) {
-          Block<Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime,
-                Side == OnTheRight ? 1 : Dest::ColsAtCompileTime>(dst, k)
-              .swap(Block < Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime,
-                    Side == OnTheRight
-                        ? 1
-                        : Dest::ColsAtCompileTime > (dst, ((Side == OnTheLeft) ^ Transposed) ? k0 : kPrev));
-
+          SubVector<Dest>(dst, k).swap(SubVector<Dest>(dst, ((Side == OnTheLeft) ^ Transposed) ? k0 : kPrev));
           mask.coeffRef(k) = true;
           kPrev = k;
         }
       }
     } else {
       for (Index i = 0; i < n; ++i) {
-        Block<Dest, Side == OnTheLeft ? 1 : Dest::RowsAtCompileTime, Side == OnTheRight ? 1 : Dest::ColsAtCompileTime>(
-            dst, ((Side == OnTheLeft) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i)
-
-            =
-
-                Block < const MatrixTypeCleaned,
-            Side == OnTheLeft ? 1 : MatrixTypeCleaned::RowsAtCompileTime,
-            Side == OnTheRight
-                ? 1
-                : MatrixTypeCleaned::ColsAtCompileTime >
-                      (mat, ((Side == OnTheRight) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i);
+        SubVector<Dest>(dst, ((Side == OnTheLeft) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i) =
+            SubVector<const MatrixTypeCleaned>(
+                mat, ((Side == OnTheRight) ^ Transposed) ? convert_index<Index>(perm.indices().coeff(i)) : i);
       }
     }
   }

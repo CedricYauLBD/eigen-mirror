@@ -43,6 +43,18 @@ Derived& SparseMatrixBase<Derived>::operator*=(const SparseMatrixBase<OtherDeriv
 
 namespace internal {
 
+template <typename Lhs, typename Rhs, typename Dst, typename Keep = sparse_product_keep_all,
+          typename Addend = sparse_product_no_addend>
+void eval_sparse_product(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Keep& keep = Keep(),
+                         const Addend& addend = Addend()) {
+  using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
+  using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
+  LhsNested lhsNested(lhs);
+  RhsNested rhsNested(rhs);
+  conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>, Dst>::run(
+      lhsNested, rhsNested, dst, keep, addend);
+}
+
 // sparse * sparse
 template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {
@@ -74,12 +86,7 @@ struct generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {
   // sparse = sparse * sparse
   template <typename Dest>
   static void evalTo(Dest& dst, const Lhs& lhs, const Rhs& rhs, SparseShape) {
-    using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
-    using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
-    LhsNested lhsNested(lhs);
-    RhsNested rhsNested(rhs);
-    internal::conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>, Dest>::run(
-        lhsNested, rhsNested, dst);
+    eval_sparse_product<Lhs, Rhs>(dst, lhs, rhs);
   }
 
   // dense = sparse * sparse
@@ -100,46 +107,18 @@ template <typename Lhs, typename Rhs, int ProductType>
 struct generic_product_impl<Lhs, Rhs, SparseTriangularShape, SparseShape, ProductType>
     : public generic_product_impl<Lhs, Rhs, SparseShape, SparseShape, ProductType> {};
 
-// dense = sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    Index dstRows = src.rows();
-    Index dstCols = src.cols();
-    if ((dst.rows() != dstRows) || (dst.cols() != dstCols)) dst.resize(dstRows, dstCols);
-
-    generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// dense += sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::add_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::add_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    generic_product_impl<Lhs, Rhs>::addTo(dst, src.lhs(), src.rhs());
-  }
-};
-
-// dense -= sparse-product (can be sparse*sparse, sparse*perm, etc.)
-template <typename DstXprType, typename Lhs, typename Rhs>
-struct Assignment<
-    DstXprType, Product<Lhs, Rhs, AliasFreeProduct>,
-    internal::sub_assign_op<typename DstXprType::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>,
-    Sparse2Dense> {
-  using SrcXprType = Product<Lhs, Rhs, AliasFreeProduct>;
-  static void run(DstXprType& dst, const SrcXprType& src,
-                  const internal::sub_assign_op<typename DstXprType::Scalar, typename SrcXprType::Scalar>&) {
-    generic_product_impl<Lhs, Rhs>::subTo(dst, src.lhs(), src.rhs());
+// Sparse products also support mixed source and destination scalars.
+template <typename Dst, typename Lhs, typename Rhs, typename Func>
+struct Assignment<Dst, Product<Lhs, Rhs, AliasFreeProduct>, Func, Sparse2Dense,
+                  std::enable_if_t<is_product_assignment<
+                      Func, typename Dst::Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>::value>> {
+  using Src = Product<Lhs, Rhs, AliasFreeProduct>;
+  static void run(Dst& dst, const Src& src, const Func& func) {
+    EIGEN_IF_CONSTEXPR (is_plain_assign<Func>::value) {
+      const Index rows = src.rows(), cols = src.cols();
+      if (dst.rows() != rows || dst.cols() != cols) dst.resize(rows, cols);
+    }
+    product_assignment<generic_product_impl<Lhs, Rhs>>::run_host(dst, src, func);
   }
 };
 
@@ -151,12 +130,7 @@ template <bool PruneProduct = false, typename Dst, typename Lhs, typename Rhs, t
 void sparse_product_add_to(Dst& dst, const Lhs& lhs, const Rhs& rhs, const Scale& scale, const Merge& merge = Merge(),
                            const Keep& keep = Keep()) {
   eigen_assert(dst.rows() == lhs.rows() && dst.cols() == rhs.cols() && "invalid sparse matrix sum");
-  using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
-  using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
-  LhsNested lhsNested(lhs);
-  RhsNested rhsNested(rhs);
-  conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>, Dst>::run(
-      lhsNested, rhsNested, dst, keep, sparse_product_addend<Dst, Scale, Merge, PruneProduct>(dst, scale, merge));
+  eval_sparse_product(dst, lhs, rhs, keep, sparse_product_addend<Dst, Scale, Merge, PruneProduct>(dst, scale, merge));
 }
 
 // Whether the product selectors' final res = result writes into dst: a SparseMatrix, a SparseVector, or an inner
@@ -227,6 +201,13 @@ struct sparse_compound_assign<Dst, Product<Lhs, Rhs, AliasFreeProduct>,
   }
 };
 
+template <typename Dst, typename Src>
+auto sparse_product_pruning(const Src& src) {
+  using Real = typename NumTraits<typename Dst::Scalar>::Real;
+  // Products of narrow integers promote to int.
+  return sparse_product_keep_above<Real>{static_cast<Real>(numext::abs(src.reference()) * src.epsilon())};
+}
+
 // dst += (lhs * rhs).pruned(reference, epsilon) and dst -= (lhs * rhs).pruned(reference, epsilon): the product is
 // pruned before dst is merged with it, so dst keeps all its entries, and an entry is c + p, c + 0 or 0 + p (or the
 // differences), as dst + pruned product gives. The vectors of dst must have increasing indices, as that sum requires.
@@ -240,10 +221,8 @@ struct sparse_compound_assign<Dst, SparseView<Product<Lhs, Rhs, AliasFreeProduct
  private:
   template <typename Merge>
   static void run(Dst& dst, const Src& src, const Merge& merge) {
-    using RealScalar = typename NumTraits<typename Dst::Scalar>::Real;
-    sparse_product_keep_above<RealScalar> keep{static_cast<RealScalar>(numext::abs(src.reference()) * src.epsilon())};
     sparse_product_add_to<true>(dst, src.nestedExpression().lhs(), src.nestedExpression().rhs(),
-                                sparse_product_unscaled(), merge, keep);
+                                sparse_product_unscaled(), merge, sparse_product_pruning<Dst>(src));
   }
 };
 
@@ -299,6 +278,12 @@ struct sparse_compound_assign<
   }
 };
 
+template <typename Dst, typename Lhs, typename Rhs, int Options>
+void eval_pruned_product(Dst& dst, const SparseView<Product<Lhs, Rhs, Options>>& src) {
+  const auto& product = src.nestedExpression();
+  eval_sparse_product<Lhs, Rhs>(dst, product.lhs(), product.rhs(), sparse_product_pruning<Dst>(src));
+}
+
 template <typename Lhs, typename Rhs, int Options>
 struct unary_evaluator<SparseView<Product<Lhs, Rhs, Options> >, IteratorBased>
     : public evaluator<typename Product<Lhs, Rhs, DefaultProduct>::PlainObject> {
@@ -308,16 +293,7 @@ struct unary_evaluator<SparseView<Product<Lhs, Rhs, Options> >, IteratorBased>
 
   explicit unary_evaluator(const XprType& xpr) : m_result(xpr.rows(), xpr.cols()) {
     internal::construct_at<Base>(this, m_result);
-    using LhsNested = typename nested_eval<Lhs, Dynamic>::type;
-    using RhsNested = typename nested_eval<Rhs, Dynamic>::type;
-    LhsNested lhsNested(xpr.nestedExpression().lhs());
-    RhsNested rhsNested(xpr.nestedExpression().rhs());
-
-    using RealScalar = typename PlainObject::RealScalar;
-    // The product of narrow integers is an int, which brace initialization would not narrow.
-    sparse_product_keep_above<RealScalar> keep{static_cast<RealScalar>(numext::abs(xpr.reference()) * xpr.epsilon())};
-    internal::conservative_sparse_sparse_product_selector<remove_all_t<LhsNested>, remove_all_t<RhsNested>,
-                                                          PlainObject>::run(lhsNested, rhsNested, m_result, keep);
+    eval_pruned_product(m_result, xpr);
   }
 
  protected:
@@ -332,7 +308,9 @@ template <typename Lhs, typename Rhs>
 SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, StorageIndex_>::operator=(
     const Product<Lhs, Rhs, AliasFreeProduct>& src) {
   SparseMatrix dst(src.rows(), src.cols());
-  internal::generic_product_impl<Lhs, Rhs>::evalTo(dst, src.lhs(), src.rhs());
+  using Impl = internal::generic_product_impl<Lhs, Rhs>;
+  using Assign = internal::assign_op<Scalar, typename Product<Lhs, Rhs, AliasFreeProduct>::Scalar>;
+  internal::product_assignment<Impl>::run_host(dst, src, Assign{});
   this->swap(dst);
   return *this;
 }
@@ -346,18 +324,9 @@ SparseMatrix<Scalar, Options_, StorageIndex_>& SparseMatrix<Scalar, Options_, St
   EIGEN_STATIC_ASSERT(
       (std::is_same<Scalar, typename SparseView<Product<Lhs, Rhs, AliasFreeProduct>>::Scalar>::value),
       YOU_MIXED_DIFFERENT_NUMERIC_TYPES__YOU_NEED_TO_USE_THE_CAST_METHOD_OF_MATRIXBASE_TO_CAST_NUMERIC_TYPES_EXPLICITLY)
-  using LhsNested = typename internal::nested_eval<Lhs, Dynamic>::type;
-  using RhsNested = typename internal::nested_eval<Rhs, Dynamic>::type;
-  LhsNested lhsNested(src.nestedExpression().lhs());
-  RhsNested rhsNested(src.nestedExpression().rhs());
   // Built aside and swapped in, so that the product may read this matrix.
   SparseMatrix dst(src.rows(), src.cols());
-  internal::sparse_product_keep_above<RealScalar> keep{
-      static_cast<RealScalar>(numext::abs(src.reference()) * src.epsilon())};
-  using Selector =
-      internal::conservative_sparse_sparse_product_selector<internal::remove_all_t<LhsNested>,
-                                                            internal::remove_all_t<RhsNested>, SparseMatrix>;
-  Selector::run(lhsNested, rhsNested, dst, keep);
+  internal::eval_pruned_product(dst, src);
   this->swap(dst);
   return *this;
 }
