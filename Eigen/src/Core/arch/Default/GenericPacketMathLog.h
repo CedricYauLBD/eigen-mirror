@@ -336,10 +336,10 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_scaled_series_no_fma(const Pac
   return pmul(pmul(z, pset1<Packet>(+kScale)), v);
 }
 
-// P with C log(1 + f) = C f + f^2 P(f), from f and w = f^2, for 1 + f in [sqrt(1/2), sqrt(2)). The coefficients enter
-// nonlinearly, so there is no minimax algorithm. They start from a least-squares fit of the formula with the rounded C.
-// A random search then moves them, evaluating the rounded function on every float where its error can be large. Largest
-// error in ULP: log 0.93, log2 0.96, log10 0.98, log1p 0.94, asinh and acosh 0.90.
+// P with C log(1 + f) = C f + f^2 P(f), from f and w = f^2, for 1 + f in [sqrt(1/2), sqrt(2)). The coefficients start
+// from a least-squares fit of the formula with the rounded C. A random search then moves them, evaluating the rounded
+// function on every float where its error can be large. Largest error in ULP: log 0.93, log2 0.96, log10 0.98,
+// log1p 0.94, asinh and acosh 0.90.
 template <typename Coefficients>
 struct plog_composition_deg14 {
   template <typename Packet>
