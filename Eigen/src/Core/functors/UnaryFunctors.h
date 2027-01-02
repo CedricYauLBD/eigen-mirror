@@ -564,7 +564,7 @@ struct scalar_log1p_op {
 template <typename Scalar>
 struct functor_traits<scalar_log1p_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasLog1p;
-  static constexpr int Cost = math_function_cost<Scalar>({8, 17, 1}, {9, 25, 1});
+  static constexpr int Cost = math_function_cost<Scalar>({8, 17, 1}, {9, 24, 1});
 };
 
 /** \internal
@@ -885,7 +885,7 @@ struct scalar_atanh_op {
 template <typename Scalar>
 struct functor_traits<scalar_atanh_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasATanh;
-  static constexpr int Cost = math_function_cost<Scalar>({11, 29, 1}, {16, 31, 1});
+  static constexpr int Cost = math_function_cost<Scalar>({11, 23, 1}, {21, 28, 2});
 };
 
 /** \internal
@@ -922,7 +922,7 @@ struct scalar_asinh_op {
 template <typename Scalar>
 struct functor_traits<scalar_asinh_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasASinh;
-  static constexpr int Cost = math_function_cost<Scalar>({11, 23, 2}, {18, 32, 2});
+  static constexpr int Cost = math_function_cost<Scalar>({16, 24, 2}, {30, 34, 2});
 };
 
 /** \internal
