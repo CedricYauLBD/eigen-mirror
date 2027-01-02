@@ -64,6 +64,11 @@ struct default_packet_traits {
     HasRound = 1,
 
     HasArg = 0,
+    // packet_traits<std::complex<T>> only: abs, abs2 and arg of complex values as real packets, via
+    // psplit_complex_unordered.
+    HasRealAbs = 0,
+    HasRealAbs2 = 0,
+    HasRealArg = 0,
     // This flag is used to indicate whether packet comparison is supported.
     // pcmp_eq and pcmp_lt should be defined for it to be true.
     HasCmp = 0,
@@ -2041,6 +2046,15 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patan2(const Packet& y, const Packe
   Packet result = patan(arg);
   result = padd(result, shift);
   return result;
+}
+
+/** \internal psplit_complex_unordered(a, b, re, im), which backends with a HasReal* trait define, sets re and im
+ * to the real and imaginary parts of the values of the complex packets a and b, in an order that the backend chooses,
+ * the same for both. Every caller must pass the result of its elementwise function of re and im through
+ * pfinish_split_complex, which restores the order: the values of a, then those of b. */
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pfinish_split_complex(const Packet& x) {
+  return x;
 }
 
 /** \internal \returns the argument of \a a as a complex number */

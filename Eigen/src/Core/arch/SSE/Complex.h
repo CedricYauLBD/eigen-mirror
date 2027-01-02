@@ -52,6 +52,9 @@ struct packet_traits<std::complex<float> > : default_packet_traits {
     HasMin = 0,
     HasMax = 0,
     HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1,
   };
 };
 #endif
@@ -244,6 +247,12 @@ EIGEN_STRONG_INLINE Packet2cf pdupimag<Packet2cf>(const Packet2cf& a) {
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet2cf, Packet4f)
 
+// The values come out in order here, so pfinish_split_complex is the identity.
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet2cf& a, const Packet2cf& b, Packet4f& re, Packet4f& im) {
+  re = _mm_shuffle_ps(a.v, b.v, 0x88);
+  im = _mm_shuffle_ps(a.v, b.v, 0xDD);
+}
+
 template <>
 EIGEN_STRONG_INLINE Packet2cf pdiv<Packet2cf>(const Packet2cf& a, const Packet2cf& b) {
   return pdiv_complex(a, b);
@@ -280,6 +289,9 @@ struct packet_traits<std::complex<double> > : default_packet_traits {
     HasMin = 0,
     HasMax = 0,
     HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1,
     HasExp = 1
   };
 };
@@ -399,6 +411,11 @@ EIGEN_STRONG_INLINE std::complex<double> pfirst<Packet1cd>(const Packet1cd& a) {
 }
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet1cd, Packet2d)
+
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet1cd& a, const Packet1cd& b, Packet2d& re, Packet2d& im) {
+  re = _mm_unpacklo_pd(a.v, b.v);
+  im = _mm_unpackhi_pd(a.v, b.v);
+}
 
 template <>
 EIGEN_STRONG_INLINE Packet1cd pdiv<Packet1cd>(const Packet1cd& a, const Packet1cd& b) {

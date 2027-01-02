@@ -49,7 +49,10 @@ struct packet_traits<std::complex<float> > : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1
   };
 };
 #endif
@@ -224,6 +227,25 @@ EIGEN_STRONG_INLINE std::complex<float> predux_mul<Packet4cf>(const Packet4cf& a
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet4cf, Packet8f)
 
+#ifdef EIGEN_VECTORIZE_AVX2
+// In-lane shuffles, which leave the middle pairs of values swapped.
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet4cf& a, const Packet4cf& b, Packet8f& re, Packet8f& im) {
+  re = _mm256_shuffle_ps(a.v, b.v, 0x88);
+  im = _mm256_shuffle_ps(a.v, b.v, 0xDD);
+}
+template <>
+EIGEN_STRONG_INLINE Packet8f pfinish_split_complex<Packet8f>(const Packet8f& x) {
+  return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(x), 0xD8));
+}
+#else
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet4cf& a, const Packet4cf& b, Packet8f& re, Packet8f& im) {
+  const __m256 lo = _mm256_permute2f128_ps(a.v, b.v, 0x20);
+  const __m256 hi = _mm256_permute2f128_ps(a.v, b.v, 0x31);
+  re = _mm256_shuffle_ps(lo, hi, 0x88);
+  im = _mm256_shuffle_ps(lo, hi, 0xDD);
+}
+#endif
+
 template <>
 EIGEN_STRONG_INLINE Packet4cf pdiv<Packet4cf>(const Packet4cf& a, const Packet4cf& b) {
   return pdiv_complex(a, b);
@@ -273,7 +295,10 @@ struct packet_traits<std::complex<double> > : default_packet_traits {
     HasAbs2 = 0,
     HasMin = 0,
     HasMax = 0,
-    HasSetLinear = 0
+    HasSetLinear = 0,
+    HasRealAbs = 1,
+    HasRealAbs2 = 1,
+    HasRealArg = 1
   };
 };
 #endif
@@ -436,6 +461,24 @@ EIGEN_STRONG_INLINE std::complex<double> predux_mul<Packet2cd>(const Packet2cd& 
 }
 
 EIGEN_MAKE_CONJ_HELPER_CPLX_REAL(Packet2cd, Packet4d)
+
+#ifdef EIGEN_VECTORIZE_AVX2
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet2cd& a, const Packet2cd& b, Packet4d& re, Packet4d& im) {
+  re = _mm256_unpacklo_pd(a.v, b.v);
+  im = _mm256_unpackhi_pd(a.v, b.v);
+}
+template <>
+EIGEN_STRONG_INLINE Packet4d pfinish_split_complex<Packet4d>(const Packet4d& x) {
+  return _mm256_permute4x64_pd(x, 0xD8);
+}
+#else
+EIGEN_STRONG_INLINE void psplit_complex_unordered(const Packet2cd& a, const Packet2cd& b, Packet4d& re, Packet4d& im) {
+  const __m256d lo = _mm256_permute2f128_pd(a.v, b.v, 0x20);
+  const __m256d hi = _mm256_permute2f128_pd(a.v, b.v, 0x31);
+  re = _mm256_unpacklo_pd(lo, hi);
+  im = _mm256_unpackhi_pd(lo, hi);
+}
+#endif
 
 template <>
 EIGEN_STRONG_INLINE Packet2cd pdiv<Packet2cd>(const Packet2cd& a, const Packet2cd& b) {

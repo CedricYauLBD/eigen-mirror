@@ -42,7 +42,8 @@ means that the STL's function \c std::foo will be potentially called if it is co
   using <a href="http://en.cppreference.com/w/cpp/numeric/math/fabs">std::abs</a>; \n
   abs(a[i]);
   </td>
-  <td>SSE2, AVX (i32,f,d)</td>
+  <td>SSE2, AVX (i32,f,d)\n
+  SSE2, AVX, AVX-512, AArch64 NEON (fc,fd)</td>
 </tr>
 <tr>
   <td class="code">
@@ -84,7 +85,8 @@ means that the STL's function \c std::foo will be potentially called if it is co
   using <a href="http://en.cppreference.com/w/cpp/numeric/complex/arg">std::arg</a>; \n
   arg(a[i]);
   </td>
-  <td>All engines (fc,fd)</td>
+  <td>SSE2, AVX, AVX-512, AArch64 NEON (fc,fd); not with fast-math. \n
+  Largest error found: 5.06 ULP</td>
 </tr>
 <tr>
 <th colspan="4">Exponential functions</th>
@@ -258,7 +260,8 @@ means that the STL's function \c std::foo will be potentially called if it is co
   real:    a[i]*a[i] \n
   complex:  real(a[i])*real(a[i]) \n
   &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; + imag(a[i])*imag(a[i])</td>
-  <td>All (i32,f,d)</td>
+  <td>All (i32,f,d)\n
+  SSE2, AVX, AVX-512, AArch64 NEON (fc,fd)</td>
 </tr>
 <tr>
 <th colspan="4">Trigonometric functions</th>
