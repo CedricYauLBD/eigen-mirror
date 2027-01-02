@@ -306,6 +306,125 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pexp_complex(const Pa
   return result;
 }
 
+//----------------------------------------------------------------------
+// Complex trigonometric and hyperbolic functions
+//----------------------------------------------------------------------
+
+// Replaces the elements of `result` whose lanes are set in `special` with the scalar function of the element of z.
+template <ComplexHyperbolic Func, typename Packet>
+EIGEN_DONT_INLINE Packet phyperbolic_complex_special(const Packet& z, const Packet& result,
+                                                     const typename unpacket_traits<Packet>::as_real& special) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using RealPacket = typename unpacket_traits<Packet>::as_real;
+  using RealScalar = typename unpacket_traits<RealPacket>::type;
+  constexpr int size = unpacket_traits<Packet>::size;
+  Scalar in[static_cast<std::size_t>(size)];
+  Scalar out[static_cast<std::size_t>(size)];
+  RealScalar flags[static_cast<std::size_t>(2 * size)];
+  pstoreu(in, z);
+  pstoreu(out, result);
+  pstoreu(flags, pand(special, pset1<RealPacket>(RealScalar(1))));
+  for (int k = 0; k < size; ++k) {
+    if (numext::is_exactly_zero(flags[2 * k])) continue;
+    EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Sinh) {
+      out[k] = numext::sinh(in[k]);
+    } else EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Cosh) {
+      out[k] = numext::cosh(in[k]);
+    } else EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Tanh) {
+      out[k] = numext::tanh(in[k]);
+    } else EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Sin) {
+      out[k] = numext::sin(in[k]);
+    } else EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Cos) {
+      out[k] = numext::cos(in[k]);
+    } else {
+      out[k] = numext::tan(in[k]);
+    }
+  }
+  return ploadu<Packet>(out);
+}
+
+// With w = x + iy,
+//   sinh w = sinh x cos y + i cosh x sin y,
+//   cosh w = cosh x cos y + i sinh x sin y,
+//   tanh w = (sinh x cosh x + i sin y cos y) / (sinh^2 x + cos^2 y),
+// the last by Kahan, "Branch cuts for complex elementary functions", 1987, rearranged so that the denominator is a sum
+// of squares and nothing cancels. Dividing numerator and denominator by cosh^2 x gives, with t = tanh x,
+// u = cos y / cosh x and v = sin y / cosh x,
+//   tanh w = (t + i u v) / (t^2 + u^2),
+// which does not overflow.
+//
+// Elements with a non-finite part, and for sinh and cosh those with |x| > (max_exponent - 3) ln 2, near where cosh x
+// overflows, take the scalar function.
+template <ComplexHyperbolic Func, typename Packet>
+EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phyperbolic_complex(const Packet& z) {
+  using RealPacket = typename unpacket_traits<Packet>::as_real;
+  using RealScalar = typename unpacket_traits<RealPacket>::type;
+  constexpr bool kIsTrig =
+      Func == ComplexHyperbolic::Sin || Func == ComplexHyperbolic::Cos || Func == ComplexHyperbolic::Tan;
+  constexpr bool kIsTanh = Func == ComplexHyperbolic::Tanh || Func == ComplexHyperbolic::Tan;
+
+  // w is z for the hyperbolic functions; sin z = swap(sinh(swap z)), tan z = swap(tanh(swap z)) and
+  // cos z = cosh(swap(conj z)), where swap exchanges the real and imaginary parts.
+  Packet w = z;
+  EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Cos) w = pconj(w);
+  EIGEN_IF_CONSTEXPR (kIsTrig) w = pcplxflip(w);
+
+  const RealPacket even_mask = peven_mask(w.v);
+  RealPacket x = pdupreal(w).v;
+  RealPacket y = pdupimag(w).v;
+  // Otherwise Clang computes x * x as pdupreal(w * w), which raises FE_OVERFLOW for a large y. The same rewrite is
+  // valid for products of y.
+  pbarrier(x);
+  pbarrier(y);
+  const RealPacket abs_x = pabs(x);
+
+  const RealPacket highest = pset1<RealPacket>(NumTraits<RealScalar>::highest());
+  // cosh x is finite below this.
+  const RealScalar x_max = RealScalar(NumTraits<RealScalar>::max_exponent() - 3) * RealScalar(EIGEN_LN2);
+  const RealPacket regular =
+      pand(pcmp_le(abs_x, kIsTanh ? highest : pset1<RealPacket>(x_max)), pcmp_le(pabs(y), highest));
+
+  // Past x_tanh, |Im tanh w| <= 2 exp(-2 |x|) < denorm_min / 2 and Re tanh w rounds to +-1; 1 / cosh x stays normal.
+  const RealScalar x_tanh = RealScalar(NumTraits<RealScalar>::digits() - NumTraits<RealScalar>::min_exponent() + 4) *
+                            RealScalar(EIGEN_LN2 / 2);
+  const RealPacket ax = kIsTanh ? pmin(abs_x, pset1<RealPacket>(x_tanh)) : abs_x;
+  // sinh |x| and cosh |x| from e = exp(|x|) / 2, as in psinh and pcosh.
+  const RealPacket e = generic_half_exp(ax);
+  const RealPacket inv_4e = pdiv(pset1<RealPacket>(RealScalar(0.25)), e);
+  const RealPacket cosh_x = padd(e, inv_4e);
+  const RealPacket sign_x = pand(x, psignmask<RealPacket>());
+  const RealPacket below_one = pcmp_lt(abs_x, pset1<RealPacket>(RealScalar(1)));
+  // The polynomial runs in every element. For tanh, the clamped argument keeps it from raising FE_OVERFLOW.
+  const RealPacket sinh_x =
+      pselect(below_one, psinh_small_impl<RealPacket>::run(por(ax, sign_x)), por(psub(e, inv_4e), sign_x));
+
+  const RealPacket sincos_y = psincos_selector<RealPacket>(y);  // sin y, cos y
+
+  Packet result;
+  EIGEN_IF_CONSTEXPR (kIsTanh) {
+    const RealPacket sin_y = pdupreal(Packet(sincos_y)).v;
+    const RealPacket cos_y = pdupimag(Packet(sincos_y)).v;
+    const RealPacket t = pdiv(sinh_x, cosh_x);
+    const RealPacket u = pdiv(cos_y, cosh_x);
+    const RealPacket v = pdiv(sin_y, cosh_x);
+    const RealPacket den = pmadd(u, u, pmul(t, t));
+    result = Packet(pdiv(pselect(even_mask, t, pmul(u, v)), den));
+  } else {
+    // [sinh x cos y, cosh x sin y] for sinh and [cosh x cos y, sinh x sin y] for cosh.
+    const RealPacket cossin_y = pcplxflip(Packet(sincos_y)).v;
+    constexpr bool kIsCosh = Func == ComplexHyperbolic::Cosh || Func == ComplexHyperbolic::Cos;
+    const RealPacket hyp = kIsCosh ? pselect(even_mask, cosh_x, sinh_x) : pselect(even_mask, sinh_x, cosh_x);
+    result = Packet(pmul(hyp, cossin_y));
+  }
+  EIGEN_IF_CONSTEXPR (Func == ComplexHyperbolic::Sin || Func == ComplexHyperbolic::Tan) result = pcplxflip(result);
+
+  const RealPacket special = pandnot(ptrue(regular), regular);
+  if (EIGEN_PREDICT_FALSE(predux_any(special))) {
+    return phyperbolic_complex_special<Func>(z, result, special);
+  }
+  return result;
+}
+
 // \internal psqrt_complex. Only when `scaled` does it scale the elements outside [2 * min, highest / 4] and handle
 // infinities (step 6), which psqrt_complex guarantees are absent otherwise.
 template <typename Packet>

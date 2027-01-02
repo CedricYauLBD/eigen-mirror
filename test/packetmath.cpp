@@ -12,6 +12,7 @@
 #include <utility>
 #include "packetmath_test_shared.h"
 #include "random_without_cast_overflow.h"
+#include "complex_trig_reference.h"
 #include "fp_control.h"
 #include "packetmath_data_movement.h"
 #include "trig_reduction_cases.h"
@@ -3733,6 +3734,267 @@ void exp_complex_test(Scalar* data1, Scalar* data2, Scalar* ref, int size) {
   exp_complex_test_impl<Scalar, Packet>::run(data1, data2, ref, size);
 }
 
+// The periodic functions of a finite argument, however large, raise no FE_OVERFLOW, FE_INVALID or FE_DIVBYZERO, also
+// next to an ordinary element. op is a function of packets and ref the same function of scalars. make(y) is the
+// argument whose periodic part is y.
+template <typename Scalar, typename Packet, typename PacketOp, typename Ref, typename Make>
+void check_periodic_exceptions(const char* name, const PacketOp& op, const Ref& ref, const Make& make) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  const RealScalar highest = NumTraits<RealScalar>::highest();
+  Scalar in[static_cast<std::size_t>(PacketSize)], out[static_cast<std::size_t>(PacketSize)];
+  for (const RealScalar large : {RealScalar(1e10f), RealScalar(1e20f), numext::sqrt(highest), highest}) {
+    for (const RealScalar y : {large, -large}) {
+      for (const RealScalar other : {y, RealScalar(1), RealScalar(20)}) {
+        for (int i = 0; i < PacketSize; ++i) in[i] = make(i == 0 ? y : other);
+        const int raised = raised_exceptions<PacketSize, PacketSize>(in, out, [&](const Scalar* from, Scalar* to) {
+          internal::pstoreu(to, op(internal::ploadu<Packet>(from)));
+        });
+        if (raised != 0) std::cout << name << "(" << in[0] << ", " << other << ") raised " << raised << std::endl;
+        VERIFY_IS_EQUAL(raised, 0);
+        for (int i = 0; i < PacketSize; ++i) VERIFY_IS_APPROX(out[i], ref(in[i]));
+      }
+    }
+  }
+}
+
+template <typename Scalar, typename Packet,
+          bool Enable = (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) &&
+                        internal::packet_traits<Scalar>::HasSin && internal::packet_traits<Scalar>::HasCos &&
+                        internal::packet_traits<Scalar>::HasTan>
+struct trig_real_exceptions_test_impl {
+  static void run() {
+    const auto identity = [](const Scalar& y) { return y; };
+#define EIGEN_TEST_REAL_TRIG(NAME)                                                                                  \
+  check_periodic_exceptions<Scalar, Packet>(                                                                        \
+      #NAME, [](const Packet& a) { return internal::p##NAME(a); }, [](const Scalar& y) { return numext::NAME(y); }, \
+      identity)
+    EIGEN_TEST_REAL_TRIG(sin);
+    EIGEN_TEST_REAL_TRIG(cos);
+    EIGEN_TEST_REAL_TRIG(tan);
+#undef EIGEN_TEST_REAL_TRIG
+  }
+};
+
+template <typename Scalar, typename Packet>
+struct trig_real_exceptions_test_impl<Scalar, Packet, false> {
+  static void run() {}
+};
+
+// sin, cos, tan, sinh, cosh and tanh of complex packets, against a reference evaluated in a wider type.
+template <typename Scalar, typename Packet, bool HasTrig = internal::packet_traits<Scalar>::HasSin>
+struct trig_complex_test_impl {
+  using RealScalar = typename Scalar::value_type;
+  using Wide = std::conditional_t<std::is_same<RealScalar, float>::value, double, long double>;
+  static constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  // Without a wider type the reference rounds too.
+  static constexpr bool kWide = std::numeric_limits<Wide>::digits >= std::numeric_limits<RealScalar>::digits + 8;
+
+  // Both components within `tol_eps` * eps * |reference| of the reference, with zeros of the same sign.
+  static bool close(const Scalar& actual, const std::complex<Wide>& expected, RealScalar tol_eps) {
+    const RealScalar got[] = {numext::real(actual), numext::imag(actual)};
+    const Wide ref[] = {numext::real(expected), numext::imag(expected)};
+    for (int k = 0; k < 2; ++k) {
+      const RealScalar r = static_cast<RealScalar>(ref[k]);
+      if ((numext::isnan)(r)) {
+        if (!(numext::isnan)(got[k])) return false;
+      } else if ((numext::isinf)(r) || (kWide && ref[k] == Wide(0))) {
+        if (!(got[k] == r && std::signbit(got[k]) == std::signbit(r))) return false;
+      } else if (r == RealScalar(0)) {
+        // Underflow: two roundings in the subnormal range can give the smallest subnormal.
+        if (!(numext::abs(got[k]) <= std::numeric_limits<RealScalar>::denorm_min() &&
+              std::signbit(got[k]) == std::signbit(r)))
+          return false;
+      } else {
+        // 32-bit ARM NEON flushes subnormal results to zero.
+        const RealScalar flush = EIGEN_ARCH_ARM ? (std::numeric_limits<RealScalar>::min)() : RealScalar(0);
+        const Wide tol = Wide(tol_eps) * Wide(NumTraits<RealScalar>::epsilon()) * numext::abs(ref[k]) +
+                         Wide(2) * Wide(std::numeric_limits<RealScalar>::denorm_min()) + Wide(flush);
+        if (!(numext::abs(Wide(got[k]) - ref[k]) <= tol)) return false;
+      }
+    }
+    return true;
+  }
+
+  static bool same_bits(const Scalar& a, const Scalar& b) {
+    const RealScalar x[] = {numext::real(a), numext::imag(a)}, y[] = {numext::real(b), numext::imag(b)};
+    for (int k = 0; k < 2; ++k) {
+      if ((numext::isnan)(x[k]) && (numext::isnan)(y[k])) continue;
+      if (!(x[k] == y[k] && std::signbit(x[k]) == std::signbit(y[k]))) return false;
+    }
+    return true;
+  }
+
+  template <typename PacketOp, typename ScalarOp, typename WideOp>
+  static void check(const char* name, bool trig, RealScalar tol_eps, const PacketOp& packet_op,
+                    const ScalarOp& scalar_op, const WideOp& wide_op) {
+    Scalar in[static_cast<std::size_t>(PacketSize)], out[static_cast<std::size_t>(PacketSize)];
+    const auto apply = [&]() { internal::pstoreu(out, packet_op(internal::ploadu<Packet>(in))); };
+    const auto wide = [&](const Scalar& z) {
+      return wide_op(std::complex<Wide>(Wide(numext::real(z)), Wide(numext::imag(z))));
+    };
+    const RealScalar bound = kWide ? tol_eps : RealScalar(2) * tol_eps;
+    // The packet code passes these to the scalar function: non-finite arguments, and for all but tan and tanh a
+    // hyperbolic argument near or above where cosh overflows.
+    const bool clamps = name[0] == 't';
+    const RealScalar x_max = RealScalar(NumTraits<RealScalar>::max_exponent() - 3) * RealScalar(EIGEN_LN2);
+    const auto takes_scalar = [&](const Scalar& z) {
+      const RealScalar x = trig ? numext::imag(z) : numext::real(z);
+      return !(numext::isfinite)(numext::real(z)) || !(numext::isfinite)(numext::imag(z)) ||
+             (!clamps && numext::abs(x) > x_max);
+    };
+    // An element matches the scalar function, or, where the packet code evaluates it, the wider reference.
+    const auto matches = [&](const Scalar& z, const Scalar& actual) {
+      const bool ok = same_bits(actual, scalar_op(z)) || (!takes_scalar(z) && close(actual, wide(z), bound));
+      if (!ok) std::cout << name << "(" << z << ") = " << actual << ", expected " << scalar_op(z) << std::endl;
+      return ok;
+    };
+
+    // Ordinary arguments, small ones, and ones near the zeros of sin and cos, where x is the argument of the
+    // hyperbolic functions and y that of the periodic ones.
+    const RealScalar scales[][2] = {{1, 1}, {10, 100}, {RealScalar(1e-3), 2}, {30, RealScalar(1e4)}, {80, 3}};
+    for (int repeat = 0; repeat < 200; ++repeat) {
+      for (const auto& scale : scales) {
+        for (int i = 0; i < PacketSize; ++i) {
+          RealScalar x = scale[0] * internal::random<RealScalar>(-1, 1);
+          RealScalar y = scale[1] * internal::random<RealScalar>(-1, 1);
+          if (repeat % 4 == 3) {
+            y = RealScalar(internal::random<int>(-64, 64)) * RealScalar(EIGEN_PI / 2);
+          }
+          in[i] = trig ? Scalar(y, x) : Scalar(x, y);
+        }
+        apply();
+        for (int i = 0; i < PacketSize; ++i) {
+          const bool ok = close(out[i], wide(in[i]), bound);
+          if (!ok) std::cout << name << "(" << in[i] << ") = " << out[i] << std::endl;
+          VERIFY(ok);
+        }
+      }
+    }
+
+    const RealScalar inf = std::numeric_limits<RealScalar>::infinity();
+    const RealScalar nan = std::numeric_limits<RealScalar>::quiet_NaN();
+    const RealScalar log_highest = numext::log(NumTraits<RealScalar>::highest());
+    const RealScalar edges[] = {0,
+                                -RealScalar(0),
+                                1,
+                                -1,
+                                RealScalar(EIGEN_PI / 2),
+                                RealScalar(-EIGEN_PI),
+                                (std::numeric_limits<RealScalar>::min)(),
+                                -std::numeric_limits<RealScalar>::denorm_min(),
+                                25,
+                                -log_highest + RealScalar(3),
+                                log_highest - RealScalar(0.5),
+                                log_highest + RealScalar(0.5),
+                                -log_highest - RealScalar(8),
+                                NumTraits<RealScalar>::highest(),
+                                -NumTraits<RealScalar>::highest(),
+                                inf,
+                                -inf,
+                                nan};
+    for (const RealScalar a : edges) {
+      for (const RealScalar b : edges) {
+#if EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
+        if ((a != 0 && numext::abs(a) < (std::numeric_limits<RealScalar>::min)()) ||
+            (b != 0 && numext::abs(b) < (std::numeric_limits<RealScalar>::min)()))
+          continue;
+#endif
+        const Scalar z(a, b);
+        for (int i = 0; i < PacketSize; ++i) in[i] = z;
+        apply();
+        for (int i = 0; i < PacketSize; ++i) VERIFY(matches(z, out[i]));
+      }
+    }
+
+    // C99 Annex G, signs of zeros included: f(conj z) = conj f(z), and f(-z) = f(z) for cos and cosh, -f(z) for the
+    // others.
+    const bool even = name[0] == 'c';
+    for (const RealScalar a : {RealScalar(0), RealScalar(0.75), RealScalar(3)}) {
+      for (const RealScalar b : {RealScalar(0), RealScalar(1.25), RealScalar(4)}) {
+        const auto eval = [&](const Scalar& z) {
+          for (int i = 0; i < PacketSize; ++i) in[i] = z;
+          apply();
+          return out[0];
+        };
+        // Evaluated before VERIFY: with eval() inside it, MSVC 14.44 /O2 /arch:AVX2 fails on a correct result.
+        const Scalar w = eval(Scalar(a, b));
+        const Scalar w_conj = eval(Scalar(a, -b));
+        const Scalar w_neg = eval(Scalar(-a, -b));
+        VERIFY(same_bits(w_conj, numext::conj(w)));
+        VERIFY(same_bits(w_neg, even ? w : Scalar(-w)));
+      }
+    }
+
+    // An element's result does not depend on the other elements of its packet.
+    EIGEN_IF_CONSTEXPR (PacketSize > 1) {
+      for (const RealScalar special : {inf, nan, NumTraits<RealScalar>::highest(), log_highest + RealScalar(1)}) {
+        for (int i = 0; i < PacketSize; ++i) in[i] = Scalar(RealScalar(0.25) + RealScalar(i), RealScalar(-1.5));
+        apply();
+        Scalar alone[static_cast<std::size_t>(PacketSize)];
+        std::copy(out, out + PacketSize, alone);
+        for (int k = 0; k < PacketSize; ++k) {
+          const Scalar ordinary = in[k];
+          in[k] = trig ? Scalar(special, special) : Scalar(special, RealScalar(1));
+          apply();
+          VERIFY(matches(in[k], out[k]));
+          for (int i = 0; i < PacketSize; ++i) {
+            if (i != k) VERIFY(same_bits(out[i], alone[i]));
+          }
+          in[k] = ordinary;
+        }
+      }
+    }
+  }
+
+  // tanh and tan of a large hyperbolic argument are about +-1 and +-i, and raise no FE_OVERFLOW, FE_INVALID or
+  // FE_DIVBYZERO.
+  template <typename PacketOp>
+  static void check_saturation(const char* name, bool trig, const PacketOp& packet_op) {
+    Scalar in[static_cast<std::size_t>(PacketSize)], out[static_cast<std::size_t>(PacketSize)];
+    for (const RealScalar large : {RealScalar(100), RealScalar(1e20f), NumTraits<RealScalar>::highest()}) {
+      for (const RealScalar x : {large, -large}) {
+        for (int i = 0; i < PacketSize; ++i) in[i] = trig ? Scalar(RealScalar(1), x) : Scalar(x, RealScalar(1));
+        const int raised = raised_exceptions<PacketSize, PacketSize>(in, out, [&](const Scalar* from, Scalar* to) {
+          internal::pstoreu(to, packet_op(internal::ploadu<Packet>(from)));
+        });
+        if (raised != 0) std::cout << name << "(" << in[0] << ") raised " << raised << std::endl;
+        VERIFY_IS_EQUAL(raised, 0);
+        for (int i = 0; i < PacketSize; ++i) {
+          VERIFY_IS_EQUAL(trig ? numext::imag(out[i]) : numext::real(out[i]), RealScalar(x > 0 ? 1 : -1));
+        }
+      }
+    }
+  }
+
+  static void run() {
+    check_saturation("tan", true, [](const Packet& a) { return internal::ptan(a); });
+    check_saturation("tanh", false, [](const Packet& a) { return internal::ptanh(a); });
+#define EIGEN_TEST_COMPLEX_TRIG(NAME, TRIG, TOL)                                                   \
+  check_periodic_exceptions<Scalar, Packet>(                                                       \
+      #NAME, [](const Packet& a) { return internal::p##NAME(a); },                                 \
+      [](const Scalar& z) { return Scalar(complex_trig_reference::NAME(std::complex<Wide>(z))); }, \
+      [](RealScalar y) { return (TRIG) ? Scalar(y, RealScalar(1)) : Scalar(RealScalar(1), y); });  \
+  check(                                                                                           \
+      #NAME, TRIG, RealScalar(TOL), [](const Packet& a) { return internal::p##NAME(a); },          \
+      [](const Scalar& z) { return std::NAME(z); },                                                \
+      [](const std::complex<Wide>& z) { return complex_trig_reference::NAME(z); })
+    // The largest errors found are 3.1 eps for sin, cos, sinh and cosh and 5.9 eps for tan and tanh.
+    EIGEN_TEST_COMPLEX_TRIG(sin, true, 5);
+    EIGEN_TEST_COMPLEX_TRIG(cos, true, 5);
+    EIGEN_TEST_COMPLEX_TRIG(tan, true, 8);
+    EIGEN_TEST_COMPLEX_TRIG(sinh, false, 5);
+    EIGEN_TEST_COMPLEX_TRIG(cosh, false, 5);
+    EIGEN_TEST_COMPLEX_TRIG(tanh, false, 8);
+#undef EIGEN_TEST_COMPLEX_TRIG
+  }
+};
+
+template <typename Scalar, typename Packet>
+struct trig_complex_test_impl<Scalar, Packet, false> {
+  static void run() {}
+};
+
 // Computes q = pdiv(x, y) for the packets x and y stored in operands, and returns the FE_DIVBYZERO, FE_INVALID and
 // FE_OVERFLOW flags it raised.
 template <typename Packet, typename Scalar>
@@ -4443,6 +4705,17 @@ void packetmath_complex() {
                        typename std::conditional<std::is_same<RealScalar, float>::value, double, long double>::type>();
   }
   exp_complex_test<Scalar, Packet>(data1, data2, ref, size);
+  // The backends that vectorize them, and only where the real sin and cos are.
+#if (defined(EIGEN_VECTORIZE_SSE) || (defined(EIGEN_VECTORIZE_NEON) && EIGEN_ARCH_ARM64)) && \
+    !defined(EIGEN_VECTORIZE_GENERIC)
+  VERIFY_IS_EQUAL(int(PacketTraits::HasSin), int(EIGEN_FAST_MATH));
+  VERIFY_IS_EQUAL(int(PacketTraits::HasCos), int(EIGEN_FAST_MATH));
+  VERIFY_IS_EQUAL(int(PacketTraits::HasTan), int(EIGEN_FAST_MATH));
+  VERIFY_IS_EQUAL(int(PacketTraits::HasSinh), int(EIGEN_FAST_MATH));
+  VERIFY_IS_EQUAL(int(PacketTraits::HasCosh), int(EIGEN_FAST_MATH));
+  VERIFY_IS_EQUAL(int(PacketTraits::HasTanh), int(EIGEN_FAST_MATH));
+#endif
+  trig_complex_test_impl<Scalar, Packet>::run();
 }
 
 template <typename Scalar, typename Packet>
@@ -5022,6 +5295,7 @@ struct runall<Scalar, PacketType, false, false> {  // i.e. float or double
     packetmath_scatter_gather<Scalar, PacketType>();
     packetmath_notcomplex<Scalar, PacketType>();
     packetmath_real<Scalar, PacketType>();
+    trig_real_exceptions_test_impl<Scalar, PacketType>::run();
   }
 };
 

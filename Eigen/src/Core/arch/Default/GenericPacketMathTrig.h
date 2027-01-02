@@ -309,12 +309,18 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
   const PacketI cst_one = pset1<PacketI>(ScalarI(1));
 
   Packet x_abs = pabs(x);
+  bool any_huge = false;
 
   // Scale x by 2/Pi
   PacketI q_int;
   Packet s;
 
   if (EIGEN_PREDICT_FALSE(predux_any(pcmp_le(pset1<Packet>(small_th), x_abs)))) {
+    // Huge elements are recomputed below. Reduce 0 in their place, so that no product raises FE_OVERFLOW and no
+    // conversion to PacketI raises FE_INVALID.
+    const Packet is_huge = pcmp_lt(pset1<Packet>(huge_th), x_abs);
+    any_huge = predux_any(is_huge);
+    if (EIGEN_PREDICT_FALSE(any_huge)) x_abs = pandnot(x_abs, is_huge);
     // Medium path: use double-word product x * (2/pi) for precise quadrant computation.
     Packet prod_hi, prod_lo;
     twoprod<Packet, true>(x_abs, cst_2oPI_hi, prod_hi, prod_lo);
@@ -407,8 +413,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
 
   // For inputs above huge_th the medium-path reduction loses too much precision. A vectorized
   // Payne-Hanek reduction was investigated and judged not worthwhile (high implementation cost
-  // for what is in practice a rare path), so these inputs fall back to the scalar libm.
-  if (EIGEN_PREDICT_FALSE(predux_any(pcmp_le(pset1<Packet>(huge_th), x_abs)))) {
+  // for what is in practice a rare path), so these inputs, infinities included, fall back to the scalar libm.
+  if (EIGEN_PREDICT_FALSE(any_huge)) {
     const int PacketSize = unpacket_traits<Packet>::size;
     EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment)
     double sincos_vals[static_cast<std::size_t>(PacketSize)];
@@ -417,7 +423,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
     pstoreu(sincos_vals, sFinalRes);
     for (int k = 0; k < PacketSize; ++k) {
       double val = x_cpy[k];
-      if (numext::abs(val) > huge_th && (numext::isfinite)(val)) {
+      if (numext::abs(val) > huge_th) {
         EIGEN_IF_CONSTEXPR (Func == TrigFunction::Sin) {
           sincos_vals[k] = numext::sin(val);
         } else EIGEN_IF_CONSTEXPR (Func == TrigFunction::Cos) {
@@ -881,6 +887,43 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_double(const P
 // sinh / cosh
 //----------------------------------------------------------------------
 
+// sinh(x) for |x| < 1, where exp(x) - exp(-x) cancels.
+template <typename Packet, typename Scalar = typename unpacket_traits<Packet>::type>
+struct psinh_small_impl;
+
+template <typename Packet>
+struct psinh_small_impl<Packet, float> {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x) {
+    constexpr float alpha[] = {2.7557314045e-06f, 1.9841270114e-04f, 8.3333335817e-03f, 1.6666666716e-01f};
+    const Packet x2 = pmul(x, x);
+    const Packet p = ppolevl<Packet, 3>::run(x2, alpha);
+    return pmadd(pmul(x2, x), p, x);
+  }
+};
+
+template <typename Packet>
+struct psinh_small_impl<Packet, double> {
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet run(const Packet& x) {
+    // Taylor series: sinh(x) = x + x^3/3! + x^5/5! + ... + x^19/19!
+    // Polynomial form: sinh(x) = x + x^3 * P(x^2) where P(t) = sum_{k=0}^{8} t^k/(2k+3)!
+    // ppolevl stores highest-degree coefficient first.
+    constexpr double alpha[] = {
+        8.2206352466243297e-18,  // t^8: 1/19!
+        2.8114572543455206e-15,  // t^7: 1/17!
+        7.6471637318198164e-13,  // t^6: 1/15!
+        1.6059043836821613e-10,  // t^5: 1/13!
+        2.5052108385441718e-08,  // t^4: 1/11!
+        2.7557319223985893e-06,  // t^3: 1/9!
+        1.9841269841269841e-04,  // t^2: 1/7!
+        8.3333333333333332e-03,  // t^1: 1/5!
+        1.6666666666666666e-01,  // t^0: 1/3!
+    };
+    const Packet x2 = pmul(x, x);
+    const Packet p = ppolevl<Packet, 8>::run(x2, alpha);
+    return pmadd(pmul(x2, x), p, x);
+  }
+};
+
 /** \internal \returns the hyperbolic sine of \a x (coeff-wise).
     Uses sinh(x) = (exp(x) - exp(-x)) / 2.
     For |x| >= 1, the value h = exp(|x|) / 2 comes from generic_half_exp, which scales the exponent instead of
@@ -899,10 +942,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psinh_float(const Pac
 
   // For |x| < 1, use a polynomial approximation to avoid
   // cancellation in exp(x) - exp(-x).
-  constexpr float alpha[] = {2.7557314045e-06f, 1.9841270114e-04f, 8.3333335817e-03f, 1.6666666716e-01f};
-  const Packet x2 = pmul(x, x);
-  Packet p_small = ppolevl<Packet, 3>::run(x2, alpha);
-  p_small = pmadd(pmul(x2, x), p_small, x);
+  const Packet p_small = psinh_small_impl<Packet>::run(x);
 
   // e = exp(|x|) / 2, from one evaluation of the exponential.
   const Packet one = pset1<Packet>(1.0f);
@@ -933,23 +973,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psinh_double(const Pa
   const Packet abs_x = pandnot(x, sign_mask);
   const Packet x_sign = pand(x, sign_mask);
 
-  // Taylor series: sinh(x) = x + x^3/3! + x^5/5! + ... + x^19/19!
-  // Polynomial form: sinh(x) = x + x^3 * P(x^2) where P(t) = sum_{k=0}^{8} t^k/(2k+3)!
-  // ppolevl stores highest-degree coefficient first.
-  constexpr double alpha[] = {
-      8.2206352466243297e-18,  // t^8: 1/19!
-      2.8114572543455206e-15,  // t^7: 1/17!
-      7.6471637318198164e-13,  // t^6: 1/15!
-      1.6059043836821613e-10,  // t^5: 1/13!
-      2.5052108385441718e-08,  // t^4: 1/11!
-      2.7557319223985893e-06,  // t^3: 1/9!
-      1.9841269841269841e-04,  // t^2: 1/7!
-      8.3333333333333332e-03,  // t^1: 1/5!
-      1.6666666666666666e-01,  // t^0: 1/3!
-  };
-  const Packet x2 = pmul(x, x);
-  Packet p_small = ppolevl<Packet, 8>::run(x2, alpha);
-  p_small = pmadd(pmul(x2, x), p_small, x);
+  const Packet p_small = psinh_small_impl<Packet>::run(x);
 
   // e = exp(|x|) / 2, from one evaluation of the exponential.
   const Packet one = pset1<Packet>(1.0);
