@@ -81,11 +81,11 @@ void BM_MaxCoeffIndex(benchmark::State& state) {
   });
 }
 
-// The same for blocks of state.range(0) rows and 16 columns, which have no linear access.
+// The same for blocks of state.range(0) rows and state.range(1) columns, which have no linear access.
 template <typename Scalar, typename Op>
 void BM_MaxCoeffBlock(benchmark::State& state) {
   using MatrixType = Matrix<Scalar, Dynamic, Dynamic>;
-  const Index rows = state.range(0), cols = 16;
+  const Index rows = state.range(0), cols = state.range(1);
   const Index count = std::min<Index>(4096, (Index(1) << 20) / (rows * cols * Index(sizeof(Scalar))));
   const MatrixType input = MatrixType::Random(rows + 1, cols * count);
   for (Index j = 0; j < count; ++j) {
@@ -125,15 +125,19 @@ BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, double, Abs)->Apply(absArgs<17>);
 BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Exp)->Apply(mathArgs);
 BENCHMARK_TEMPLATE(BM_MaxCoeffIndex, float, Pow)->Apply(mathArgs);
 
-// Inner sizes with and without a remainder of packets and coefficients
-#define BLOCK_SIZES \
-  ->DenseRange(2, 16, 2)->Arg(17)->Arg(24)->Arg(31)->Arg(32)->Arg(33)->Arg(40)->Arg(63)->Arg(64)->Arg(100)
-BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Abs) BLOCK_SIZES;
-BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Abs) BLOCK_SIZES;
-BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Exp) BLOCK_SIZES;
-BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Exp) BLOCK_SIZES;
-BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Pow) BLOCK_SIZES;
-#undef BLOCK_SIZES
+// Inner sizes with and without a remainder of packets and coefficients, and few outer vectors
+void blockArgs(benchmark::internal::Benchmark* b) {
+  for (int rows : {2, 4, 6, 8, 10, 12, 14, 16, 17, 24, 31, 32, 33, 40, 63, 64, 100}) b->Args({rows, 16});
+  for (int cols : {1, 2, 4}) {
+    for (int rows : {8, 64, 1000}) b->Args({rows, cols});
+  }
+}
+
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Abs)->Apply(blockArgs);
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Abs)->Apply(blockArgs);
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Exp)->Apply(blockArgs);
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, double, Exp)->Apply(blockArgs);
+BENCHMARK_TEMPLATE(BM_MaxCoeffBlock, float, Pow)->Apply(blockArgs);
 
 }  // namespace
 }  // namespace Eigen
