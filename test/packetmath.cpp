@@ -3734,6 +3734,53 @@ void exp_complex_test(Scalar* data1, Scalar* data2, Scalar* ref, int size) {
   exp_complex_test_impl<Scalar, Packet>::run(data1, data2, ref, size);
 }
 
+// The periodic functions of a finite argument, however large, raise no FE_OVERFLOW, FE_INVALID or FE_DIVBYZERO, also
+// next to an ordinary element. op is a function of packets and ref the same function of scalars. make(y) is the
+// argument whose periodic part is y.
+template <typename Scalar, typename Packet, typename PacketOp, typename Ref, typename Make>
+void check_periodic_exceptions(const char* name, const PacketOp& op, const Ref& ref, const Make& make) {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  constexpr int PacketSize = internal::unpacket_traits<Packet>::size;
+  const RealScalar highest = NumTraits<RealScalar>::highest();
+  Scalar in[static_cast<std::size_t>(PacketSize)], out[static_cast<std::size_t>(PacketSize)];
+  for (const RealScalar large : {RealScalar(1e10f), RealScalar(1e20f), numext::sqrt(highest), highest}) {
+    for (const RealScalar y : {large, -large}) {
+      for (const RealScalar other : {y, RealScalar(1), RealScalar(20)}) {
+        for (int i = 0; i < PacketSize; ++i) in[i] = make(i == 0 ? y : other);
+        const int raised = raised_exceptions<PacketSize, PacketSize>(in, out, [&](const Scalar* from, Scalar* to) {
+          internal::pstoreu(to, op(internal::ploadu<Packet>(from)));
+        });
+        if (raised != 0) std::cout << name << "(" << in[0] << ", " << other << ") raised " << raised << std::endl;
+        VERIFY_IS_EQUAL(raised, 0);
+        for (int i = 0; i < PacketSize; ++i) VERIFY_IS_APPROX(out[i], ref(in[i]));
+      }
+    }
+  }
+}
+
+template <typename Scalar, typename Packet,
+          bool Enable = (std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value) &&
+                        internal::packet_traits<Scalar>::HasSin && internal::packet_traits<Scalar>::HasCos &&
+                        internal::packet_traits<Scalar>::HasTan>
+struct trig_real_exceptions_test_impl {
+  static void run() {
+    const auto identity = [](const Scalar& y) { return y; };
+#define EIGEN_TEST_REAL_TRIG(NAME)                                                                                  \
+  check_periodic_exceptions<Scalar, Packet>(                                                                        \
+      #NAME, [](const Packet& a) { return internal::p##NAME(a); }, [](const Scalar& y) { return numext::NAME(y); }, \
+      identity)
+    EIGEN_TEST_REAL_TRIG(sin);
+    EIGEN_TEST_REAL_TRIG(cos);
+    EIGEN_TEST_REAL_TRIG(tan);
+#undef EIGEN_TEST_REAL_TRIG
+  }
+};
+
+template <typename Scalar, typename Packet>
+struct trig_real_exceptions_test_impl<Scalar, Packet, false> {
+  static void run() {}
+};
+
 // sin, cos, tan, sinh, cosh and tanh of complex packets, against a reference evaluated in a wider type.
 template <typename Scalar, typename Packet, bool HasTrig = internal::packet_traits<Scalar>::HasSin>
 struct trig_complex_test_impl {
@@ -3923,10 +3970,14 @@ struct trig_complex_test_impl {
   static void run() {
     check_saturation("tan", true, [](const Packet& a) { return internal::ptan(a); });
     check_saturation("tanh", false, [](const Packet& a) { return internal::ptanh(a); });
-#define EIGEN_TEST_COMPLEX_TRIG(NAME, TRIG, TOL)                                          \
-  check(                                                                                  \
-      #NAME, TRIG, RealScalar(TOL), [](const Packet& a) { return internal::p##NAME(a); }, \
-      [](const Scalar& z) { return std::NAME(z); },                                       \
+#define EIGEN_TEST_COMPLEX_TRIG(NAME, TRIG, TOL)                                                   \
+  check_periodic_exceptions<Scalar, Packet>(                                                       \
+      #NAME, [](const Packet& a) { return internal::p##NAME(a); },                                 \
+      [](const Scalar& z) { return Scalar(complex_trig_reference::NAME(std::complex<Wide>(z))); }, \
+      [](RealScalar y) { return (TRIG) ? Scalar(y, RealScalar(1)) : Scalar(RealScalar(1), y); });  \
+  check(                                                                                           \
+      #NAME, TRIG, RealScalar(TOL), [](const Packet& a) { return internal::p##NAME(a); },          \
+      [](const Scalar& z) { return std::NAME(z); },                                                \
       [](const std::complex<Wide>& z) { return complex_trig_reference::NAME(z); })
     // The largest errors found are 3.1 eps for sin, cos, sinh and cosh and 5.9 eps for tan and tanh.
     EIGEN_TEST_COMPLEX_TRIG(sin, true, 5);
@@ -5139,6 +5190,7 @@ struct runall<Scalar, PacketType, false, false> {  // i.e. float or double
     packetmath_scatter_gather<Scalar, PacketType>();
     packetmath_notcomplex<Scalar, PacketType>();
     packetmath_real<Scalar, PacketType>();
+    trig_real_exceptions_test_impl<Scalar, PacketType>::run();
   }
 };
 

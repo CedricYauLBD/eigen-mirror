@@ -370,8 +370,12 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet phyperbolic_complex(c
   EIGEN_IF_CONSTEXPR (kIsTrig) w = pcplxflip(w);
 
   const RealPacket even_mask = peven_mask(w.v);
-  const RealPacket x = pdupreal(w).v;
-  const RealPacket y = pdupimag(w).v;
+  RealPacket x = pdupreal(w).v;
+  RealPacket y = pdupimag(w).v;
+  // Otherwise Clang computes x * x as pdupreal(w * w), which raises FE_OVERFLOW for a large y. The same rewrite is
+  // valid for products of y.
+  pbarrier(x);
+  pbarrier(y);
   const RealPacket abs_x = pabs(x);
 
   const RealPacket highest = pset1<RealPacket>(NumTraits<RealScalar>::highest());

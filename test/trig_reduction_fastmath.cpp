@@ -29,6 +29,24 @@ void check_trig_reduction() {
   }
 }
 
+// Arguments beyond the range of the packet reduction take the scalar functions, also next to ordinary ones.
+void check_huge_arguments() {
+  // volatile keeps the references scalar calls: with fast-math the compiler may vectorize them.
+  const volatile double values[] = {1e15, 0.5, -1e300, 20.0, NumTraits<double>::highest(), -1e10, -1e14, 3.0, 1.5e14};
+  constexpr int kCount = 9;
+  ArrayXd x(kCount), sin_ref(kCount), cos_ref(kCount), tan_ref(kCount);
+  for (int i = 0; i < kCount; ++i) {
+    x[i] = values[i];
+    sin_ref[i] = std::sin(values[i]);
+    cos_ref[i] = std::cos(values[i]);
+    tan_ref[i] = std::tan(values[i]);
+  }
+  const ArrayXd sine = x.sin(), cosine = x.cos(), tangent = x.tan();
+  VERIFY(test::areWithinUlps(sin_ref.data(), sine.data(), kCount, 4));
+  VERIFY(test::areWithinUlps(cos_ref.data(), cosine.data(), kCount, 4));
+  VERIFY(test::areWithinUlps(tan_ref.data(), tangent.data(), kCount, 4));
+}
+
 template <typename Packet>
 void check_error_free_transformations() {
   const double low = std::ldexp(1.0, -54);
@@ -44,6 +62,7 @@ void check_error_free_transformations() {
 
 EIGEN_DECLARE_TEST(trig_reduction_fastmath) {
   CALL_SUBTEST(check_trig_reduction());
+  CALL_SUBTEST(check_huge_arguments());
   CALL_SUBTEST(check_error_free_transformations<double>());
   CALL_SUBTEST(check_error_free_transformations<internal::packet_traits<double>::type>());
 }

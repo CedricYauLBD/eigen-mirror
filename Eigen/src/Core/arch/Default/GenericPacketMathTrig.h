@@ -309,12 +309,18 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
   const PacketI cst_one = pset1<PacketI>(ScalarI(1));
 
   Packet x_abs = pabs(x);
+  bool any_huge = false;
 
   // Scale x by 2/Pi
   PacketI q_int;
   Packet s;
 
   if (EIGEN_PREDICT_FALSE(predux_any(pcmp_le(pset1<Packet>(small_th), x_abs)))) {
+    // Huge elements are recomputed below. Reduce 0 in their place, so that no product raises FE_OVERFLOW and no
+    // conversion to PacketI raises FE_INVALID.
+    const Packet is_huge = pcmp_lt(pset1<Packet>(huge_th), x_abs);
+    any_huge = predux_any(is_huge);
+    if (EIGEN_PREDICT_FALSE(any_huge)) x_abs = pandnot(x_abs, is_huge);
     // Medium path: use double-word product x * (2/pi) for precise quadrant computation.
     Packet prod_hi, prod_lo;
     twoprod<Packet, true>(x_abs, cst_2oPI_hi, prod_hi, prod_lo);
@@ -407,8 +413,8 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
 
   // For inputs above huge_th the medium-path reduction loses too much precision. A vectorized
   // Payne-Hanek reduction was investigated and judged not worthwhile (high implementation cost
-  // for what is in practice a rare path), so these inputs fall back to the scalar libm.
-  if (EIGEN_PREDICT_FALSE(predux_any(pcmp_le(pset1<Packet>(huge_th), x_abs)))) {
+  // for what is in practice a rare path), so these inputs, infinities included, fall back to the scalar libm.
+  if (EIGEN_PREDICT_FALSE(any_huge)) {
     const int PacketSize = unpacket_traits<Packet>::size;
     EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment)
     double sincos_vals[static_cast<std::size_t>(PacketSize)];
@@ -417,7 +423,7 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet psincos_double(const 
     pstoreu(sincos_vals, sFinalRes);
     for (int k = 0; k < PacketSize; ++k) {
       double val = x_cpy[k];
-      if (numext::abs(val) > huge_th && (numext::isfinite)(val)) {
+      if (numext::abs(val) > huge_th) {
         EIGEN_IF_CONSTEXPR (Func == TrigFunction::Sin) {
           sincos_vals[k] = numext::sin(val);
         } else EIGEN_IF_CONSTEXPR (Func == TrigFunction::Cos) {
