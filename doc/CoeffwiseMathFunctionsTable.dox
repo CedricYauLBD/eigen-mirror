@@ -43,7 +43,7 @@ means that the STL's function \c std::foo will be potentially called if it is co
   abs(a[i]);
   </td>
   <td>SSE2, AVX (i32,f,d)\n
-  SSE2, AVX, AVX-512 (fc,fd), AArch64 NEON (fc)</td>
+  SSE2, AVX, AVX-512, AArch64 NEON (fc,fd)</td>
 </tr>
 <tr>
   <td class="code">

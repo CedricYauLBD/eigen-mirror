@@ -60,6 +60,20 @@ static void BM_AbsMaxCoeffIndex(benchmark::State& state) {
 }
 
 template <typename Scalar>
+static void BM_AbsMaxCoeffVectorIndex(benchmark::State& state) {
+  const Index n = state.range(0);
+  Matrix<Scalar, Dynamic, 1> x = Matrix<Scalar, Dynamic, 1>::Random(n);
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(x.data());
+    Index index;
+    auto r = x.cwiseAbs().maxCoeff(&index);
+    benchmark::DoNotOptimize(r);
+    benchmark::DoNotOptimize(index);
+  }
+  state.SetItemsProcessed(state.iterations() * n);
+}
+
+template <typename Scalar>
 static void BM_ColwiseAbsSum(benchmark::State& state) {
   using Mat = Matrix<Scalar, Dynamic, Dynamic>;
   const Index n = state.range(0);
@@ -85,6 +99,7 @@ static void BM_ColwiseAbsSum(benchmark::State& state) {
   BENCHMARK(BM_L1Norm<SCALAR>)->VECTOR_SIZES->Name("L1Norm_" SUFFIX);                                          \
   BENCHMARK(BM_Abs2MaxCoeff<SCALAR>)->VECTOR_SIZES->Name("Abs2MaxCoeff_" SUFFIX);                              \
   BENCHMARK(BM_AbsMaxCoeffIndex<SCALAR>)->Arg(3)->Arg(8)->Arg(31)->Arg(256)->Name("AbsMaxCoeffIndex_" SUFFIX); \
+  BENCHMARK(BM_AbsMaxCoeffVectorIndex<SCALAR>)->VECTOR_SIZES->Name("AbsMaxCoeffVectorIndex_" SUFFIX);          \
   BENCHMARK(BM_ColwiseAbsSum<SCALAR>)->Arg(3)->Arg(8)->Arg(31)->Arg(256)->Name("ColwiseAbsSum_" SUFFIX);
 
 REGISTER(std::complex<float>, "cf")

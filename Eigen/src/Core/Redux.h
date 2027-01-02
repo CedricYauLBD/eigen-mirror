@@ -728,12 +728,47 @@ struct redux_has_runtime_unit_stride_path {
                                 (int(inner_stride_at_compile_time<Storage>::value) != 1);
 };
 
+// Whether XprType has real coefficients computed from complex ones, as in x.abs().
+template <typename XprType>
+struct redux_reads_complex : bool_constant<!NumTraits<typename XprType::Scalar>::IsComplex &&
+                                           NumTraits<typename unwrap_unary<XprType>::type::Scalar>::IsComplex> {};
+template <typename XprType, int BlockRows, int BlockCols, bool InnerPanel>
+struct redux_reads_complex<Block<XprType, BlockRows, BlockCols, InnerPanel>>
+    : redux_reads_complex<remove_all_t<XprType>> {};
+template <typename XprType, int Size>
+struct redux_reads_complex<VectorBlock<XprType, Size>> : redux_reads_complex<remove_all_t<XprType>> {};
+
+// Compilers do not inline the packet loop of an expensive expression, and the call takes longer than the reduction of a
+// few coefficients. Those are reduced here instead.
+template <typename Func, typename Evaluator, typename Traits = redux_traits<Func, Evaluator>,
+          bool Enable = (Evaluator::CoeffReadCost > 16) && int(Traits::Traversal) == LinearVectorizedTraversal &&
+                        int(Traits::Unrolling) == NoUnrolling>
+struct short_redux_impl : redux_impl<Func, Evaluator> {};
+
+template <typename Func, typename Evaluator, typename Traits>
+struct short_redux_impl<Func, Evaluator, Traits, true> {
+  using Scalar = typename Evaluator::Scalar;
+
+  template <typename XprType>
+  static EIGEN_STRONG_INLINE Scalar run(const Evaluator& eval, const Func& func, const XprType& xpr) {
+    // A packet from complex coefficients costs as much as two or three scalars.
+    constexpr int MinVectorizedSize = plain_enum_max(Traits::PacketSize, redux_reads_complex<XprType>::value ? 4 : 1);
+    const Index size = xpr.size();
+    if (size >= MinVectorizedSize) return redux_impl<Func, Evaluator>::run(eval, func, xpr);
+    Scalar res = eval.coeff(0);
+    // Not in the loop, because Apple clang moves a loop that starts at 1 out of line.
+    if (size > 1) res = func(res, eval.coeff(1));
+    for (Index index = 2; index < size; ++index) res = func(res, eval.coeff(index));
+    return res;
+  }
+};
+
 template <typename Func, typename Evaluator, typename XprType,
           bool = redux_has_runtime_unit_stride_path<Func, Evaluator>::value>
 struct redux_dispatch {
   static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE typename Evaluator::Scalar run(const Evaluator& thisEval,
                                                                               const Func& func, const XprType& xpr) {
-    return redux_impl<Func, Evaluator>::run(thisEval, func, xpr);
+    return short_redux_impl<Func, Evaluator>::run(thisEval, func, xpr);
   }
 };
 
@@ -756,9 +791,9 @@ struct redux_dispatch<Func, Evaluator, XprType, true> {
       using ContiguousEvaluator = redux_evaluator<typename Rewrap::type>;
       const MapType map(storage.data(), storage.size());
       const typename Rewrap::type& contiguous = Rewrap::apply(xpr, map);
-      return redux_impl<Func, ContiguousEvaluator>::run(ContiguousEvaluator(contiguous), func, contiguous);
+      return short_redux_impl<Func, ContiguousEvaluator>::run(ContiguousEvaluator(contiguous), func, contiguous);
     }
-    return redux_impl<Func, Evaluator>::run(thisEval, func, xpr);
+    return short_redux_impl<Func, Evaluator>::run(thisEval, func, xpr);
   }
 };
 

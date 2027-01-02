@@ -175,6 +175,29 @@ struct functor_traits<min_coeff_functor<Scalar, NaNPropagation_>> : min_max_trai
   static constexpr int NaNPropagation = NaNPropagation_;
 };
 
+// Below this size, a search of complex coefficients is as fast without packets.
+struct complex_search_min_size : std::integral_constant<int, 16> {};
+
+// The smallest size for which a vector is searched with packets. In a matrix, each inner vector must have at least half
+// as many coefficients, and at least as many as a packet.
+template <typename Xpr>
+struct packet_search_min_size : std::integral_constant<int, packet_traits<typename Xpr::Scalar>::size + 1> {};
+template <typename RealScalar, typename Xpr>
+struct packet_search_min_size<CwiseUnaryOp<scalar_abs_op<std::complex<RealScalar>>, Xpr>> : complex_search_min_size {};
+template <typename RealScalar, typename Xpr>
+struct packet_search_min_size<CwiseUnaryOp<scalar_abs2_op<std::complex<RealScalar>>, Xpr>> : complex_search_min_size {};
+template <typename Xpr, int BlockRows, int BlockCols, bool InnerPanel>
+struct packet_search_min_size<Block<Xpr, BlockRows, BlockCols, InnerPanel>>
+    : packet_search_min_size<remove_all_t<Xpr>> {};
+template <typename Xpr, int Size>
+struct packet_search_min_size<VectorBlock<Xpr, Size>> : packet_search_min_size<remove_all_t<Xpr>> {};
+
+// Whether packets of Scalar can hold positions: needs plset, and NumTraits<Scalar>::digits() as a constant expression.
+template <typename Scalar>
+struct packet_holds_positions
+    : bool_constant<std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value ||
+                    std::is_same<Scalar, half>::value || std::is_same<Scalar, bfloat16>::value> {};
+
 template <typename Evaluator, typename Func, bool Linear, bool Vectorize>
 struct find_coeff_loop;
 template <typename Evaluator, typename Func>
@@ -226,7 +249,8 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
   using Scalar = typename Evaluator::Scalar;
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
-  static constexpr bool IsExpensive = Evaluator::CoeffReadCost >= 8;
+  static constexpr int MinInnerSize = plain_enum_max(PacketSize, Evaluator::MinPacketSearchSize / 2);
+  static constexpr bool IsExpensive = Evaluator::IsExpensive;
   // Not for expensive expressions, because compilers do not inline them into all of the packets.
   static constexpr bool Unroll =
       !IsExpensive && !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime, 4 * PacketSize);
@@ -274,12 +298,44 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ false, /*Vectorize*/ true> {
     return a;
   }
 
+  // Inner vectors with at least SelectSize coefficients in total are searched with selects, because a branch is hard to
+  // predict while better coefficients are frequent. They are rare in the others.
+  static constexpr int SelectSize = 32;
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void runShort(const Evaluator& eval, Func& func, Scalar& result,
+                                                             Index& outer, Index& inner) {
+    const Index outerSize = eval.outerSize(), innerSize = eval.innerSize();
+    Scalar best = result;
+    Index bestOuter = outer, bestInner = inner, j = 0;
+    for (; j < outerSize && j * innerSize < SelectSize; j++) {
+      for (Index i = 0; i < innerSize; i++) {
+        Scalar xprCoeff = eval.coeffByOuterInner(j, i);
+        bool better = func.compareCoeff(best, xprCoeff);
+        bestOuter = better ? j : bestOuter;
+        bestInner = better ? i : bestInner;
+        best = better ? xprCoeff : best;
+      }
+    }
+    for (; j < outerSize; j++) {
+      for (Index i = 0; i < innerSize; i++) {
+        Scalar xprCoeff = eval.coeffByOuterInner(j, i);
+        if (func.compareCoeff(best, xprCoeff)) {
+          bestOuter = j;
+          bestInner = i;
+          best = xprCoeff;
+        }
+      }
+    }
+    result = best;
+    outer = bestOuter;
+    inner = bestInner;
+  }
+
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& outer,
                                            Index& inner) {
     Index outerSize = eval.outerSize();
     Index innerSize = eval.innerSize();
-    if (innerSize < PacketSize) {
-      ScalarImpl::run(eval, func, result, outer, inner);
+    if (innerSize < MinInnerSize) {
+      runShort(eval, func, result, outer, inner);
       return;
     }
 
@@ -342,13 +398,62 @@ struct find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true> {
   using Packet = typename Evaluator::Packet;
   static constexpr int PacketSize = unpacket_traits<Packet>::size;
   static constexpr int Alignment = Evaluator::Alignment;
+  static constexpr int MinSize = Evaluator::MinPacketSearchSize;
+  using ScalarImpl = find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ false>;
+  static constexpr bool OnePass = Evaluator::IsExpensive && packet_holds_positions<Scalar>::value;
+
+  // Evaluates each packet once, because a second evaluation is expensive.
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void runOnePass(const Evaluator& eval, Func& func, Scalar& result,
+                                                               Index& index, std::true_type) {
+    // Scalar holds all integers up to this one.
+    constexpr int MaxPosition = 1 << plain_enum_min(NumTraits<Scalar>::digits(), 20);
+    constexpr int SelectSize = plain_enum_min(16 * PacketSize, MaxPosition);
+    const Index size = eval.size(), lastPacket = size - PacketSize, selectEnd = numext::mini(size, Index(SelectSize));
+
+    // Each lane keeps the first of its best coefficients, and the position of it. Selects, because better coefficients
+    // are frequent at the start. The last packet can overlap the previous one.
+    Packet bests = eval.template packet<Alignment, Packet>(0);
+    const Packet lanes = plset<Packet>(Scalar(0));
+    Packet positions = lanes;
+    for (Index k = PacketSize; k < selectEnd; k += PacketSize) {
+      const Index begin = numext::mini(k, lastPacket);
+      const Packet xprPacket = eval.template packet<Unaligned, Packet>(begin);
+      const Packet better = func.comparePacket(bests, xprPacket);
+      bests = pselect(better, xprPacket, bests);
+      positions = pselect(better, plset<Packet>(static_cast<Scalar>(begin)), positions);
+    }
+
+    // A branch, because better coefficients are rare from here on.
+    Index offset = 0;
+    Packet resultPacket = pset1<Packet>(func.predux(bests));
+    for (Index k = SelectSize; k < size; k += PacketSize) {
+      const Index begin = numext::mini(k, lastPacket);
+      const Packet xprPacket = eval.template packet<Unaligned, Packet>(begin);
+      if (predux_any(func.comparePacket(resultPacket, xprPacket))) {
+        bests = xprPacket;
+        positions = lanes;
+        offset = begin;
+        resultPacket = pset1<Packet>(func.predux(bests));
+      }
+    }
+
+    const Packet worse = func.comparePacket(bests, resultPacket);
+    const Scalar position = predux_min(pselect(worse, pset1<Packet>(Scalar(MaxPosition)), positions));
+    // Every lane can be worse if the reduction flushes subnormals to zero and the comparison does not.
+    if (!(position < Scalar(MaxPosition))) return ScalarImpl::run(eval, func, result, index);
+    index = offset + static_cast<Index>(position);
+    result = eval.coeff(index);
+  }
+  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE void runOnePass(const Evaluator&, Func&, Scalar&, Index&,
+                                                               std::false_type) {}
 
   static EIGEN_DEVICE_FUNC inline void run(const Evaluator& eval, Func& func, Scalar& result, Index& index) {
+    if (OnePass && eval.size() >= MinSize) return runOnePass(eval, func, result, index, bool_constant<OnePass>());
     // Copies, because compilers keep results whose addresses escape in memory if this is not inlined.
     Scalar best = result;
     Index bestIndex = index;
     Index size = eval.size();
-    if (size <= PacketSize) {
+    if (OnePass || size <= PacketSize) {
       // Selects, because a branch is hard to predict while better coefficients are frequent. If GCC unrolls this loop,
       // it can turn them into branches.
 #if EIGEN_GNUC_STRICT_AT_LEAST(8, 0, 0) && !defined(EIGEN_GPUCC)
@@ -415,6 +520,9 @@ struct find_coeff_evaluator : public evaluator<Derived> {
   static constexpr bool IsRowMajor = bool(Flags & RowMajorBit);
   static constexpr int MaxInnerSizeAtCompileTime =
       IsRowMajor ? Derived::MaxColsAtCompileTime : Derived::MaxRowsAtCompileTime;
+  static constexpr int MinPacketSearchSize = packet_search_min_size<Derived>::value;
+  // Whether a search should avoid evaluating coefficients again.
+  static constexpr bool IsExpensive = int(Base::CoeffReadCost) >= 8;
   EIGEN_DEVICE_FUNC inline find_coeff_evaluator(const Derived& xpr) : Base(xpr), m_xpr(xpr) {}
 
   EIGEN_DEVICE_FUNC inline Scalar coeffByOuterInner(Index outer, Index inner) const {
@@ -479,9 +587,6 @@ struct find_coeff_impl {
   }
 };
 
-// Fewer coefficients are compared by their scores, which is as fast.
-struct squared_modulus_search_min_size : std::integral_constant<int, 16> {};
-
 // Only matrices, because no solver searches a vector by this score.
 template <typename Xpr, typename Evaluator = find_coeff_evaluator<Xpr>>
 struct has_squared_modulus_search
@@ -489,7 +594,7 @@ struct has_squared_modulus_search
                     min_max_traits<typename Xpr::RealScalar>::MergePackets &&
                     !enum_lt_not_dynamic(Evaluator::MaxInnerSizeAtCompileTime,
                                          packet_traits<typename Xpr::Scalar>::size) &&
-                    !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, squared_modulus_search_min_size::value)> {};
+                    !enum_lt_not_dynamic(Xpr::MaxSizeAtCompileTime, complex_search_min_size::value)> {};
 
 // Specializations of scalar_score_coeff_op by users do not have the member Score_is_abs.
 template <typename Scoring, typename Xpr, typename Enable = void>
@@ -517,7 +622,7 @@ struct find_coeff_impl<CwiseUnaryOp<Scoring, Xpr>, max_coeff_functor<RealScalar,
     // Copies, because compilers keep results whose addresses escape out of registers in the scalar loop.
     RealScalar best = result;
     Index bestOuter = outer, bestInner = inner;
-    if (xpr.innerSize() < PacketSize || xpr.size() < squared_modulus_search_min_size::value ||
+    if (xpr.innerSize() < PacketSize || xpr.size() < complex_search_min_size::value ||
         !runPackets(xpr, func, best, bestOuter, bestInner)) {
       using ScalarEvaluator = find_coeff_evaluator<Derived>;
       find_coeff_loop<ScalarEvaluator, Func, /*Linear*/ false, /*Vectorize*/ false>::run(ScalarEvaluator(xpr), func,

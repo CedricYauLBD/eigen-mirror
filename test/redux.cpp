@@ -747,6 +747,24 @@ void redux_runtime_contiguous() {
   }
 }
 
+// Costly expressions shorter than a packet are reduced without the packet loop.
+template <typename Scalar>
+void redux_costly() {
+  using ArrayType = Array<Scalar, Dynamic, 1>;
+  for (Index n = 1; n <= 3 * Index(internal::packet_traits<Scalar>::size) + 1; ++n) {
+    const ArrayType x = ArrayType::Random(n);
+    const ArrayType y = x.exp();
+    Scalar sum = y(0), largest = y(0);
+    for (Index i = 1; i < n; ++i) {
+      sum += y(i);
+      largest = numext::maxi(largest, y(i));
+    }
+    VERIFY_IS_APPROX(x.exp().sum(), sum);
+    VERIFY_IS_APPROX(x.exp().maxCoeff(), largest);
+    VERIFY_IS_APPROX(x.exp().head(n).sum(), sum);
+  }
+}
+
 EIGEN_DECLARE_TEST(redux) {
   // the max size cannot be too large, otherwise reduxion operations obviously generate large errors.
   int maxsize = (std::min)(100, EIGEN_TEST_MAX_SIZE);
@@ -826,6 +844,8 @@ EIGEN_DECLARE_TEST(redux) {
   CALL_SUBTEST_12(redux_block_boundary<float>());
   CALL_SUBTEST_12(redux_block_boundary<double>());
   CALL_SUBTEST_12(redux_block_boundary<std::complex<float>>());
+  CALL_SUBTEST_12(redux_costly<float>());
+  CALL_SUBTEST_12(redux_costly<double>());
 
   // Strided (non-contiguous) reductions.
   CALL_SUBTEST_13(redux_strided<float>());

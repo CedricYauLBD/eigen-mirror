@@ -138,6 +138,63 @@ void split_flushed_squares() {
 
 // Packets and scalars can round abs differently. Searches with the position return the first of equal values, and never
 // a coefficient whose abs is smaller than that of another one in both.
+// A lane has the same bits whatever the other lanes of its packet hold.
+template <typename Scalar>
+void split_lane_independence() {
+#ifndef __FAST_MATH__
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  constexpr int kSize = internal::packet_traits<RealScalar>::size;
+  using Vec = Array<Scalar, kSize, 1>;
+  const RealScalar inf = NumTraits<RealScalar>::infinity(), nan = NumTraits<RealScalar>::quiet_NaN();
+  const RealScalar tiny = std::numeric_limits<RealScalar>::denorm_min();
+  const Vec x = Vec::Random();
+  const Array<RealScalar, kSize, 1> expected = x.abs();
+  for (const Scalar& special : {Scalar(inf, 1), Scalar(1, nan), Scalar(NumTraits<RealScalar>::highest(), 1),
+                                Scalar(tiny, 0), Scalar(0, (std::numeric_limits<RealScalar>::min)()), Scalar(0, 0)}) {
+    for (int lane = 0; lane < kSize; ++lane) {
+      Vec y = x;
+      y(lane) = special;
+      const Array<RealScalar, kSize, 1> actual = y.abs();
+      for (int i = 0; i < kSize; ++i) VERIFY(i == lane || numext::equal_strict(actual(i), expected(i)));
+    }
+  }
+#endif
+}
+
+// Searches of vectors in every NaN mode. The value is the scalar one at the index.
+template <typename Scalar>
+void split_vector_searches() {
+  using RealScalar = typename NumTraits<Scalar>::Real;
+  for (Index size = 1; size <= 300; size += size < 70 ? 1 : 23) {
+    Array<Scalar, Dynamic, 1> x = Array<Scalar, Dynamic, 1>::Random(size);
+    const Index p = internal::random<Index>(0, size - 1), q = internal::random<Index>(0, size - 1);
+    x(p) = x(q) = Scalar(3, 4);
+    Index index = -1;
+    RealScalar found = x.abs().maxCoeff(&index);
+    VERIFY_IS_EQUAL(found, numext::abs(x(index)));
+    VERIFY_IS_EQUAL(index, numext::mini(p, q));
+    found = x.abs2().maxCoeff(&index);
+    VERIFY_IS_EQUAL(found, numext::abs2(x(index)));
+    VERIFY_IS_EQUAL(index, numext::mini(p, q));
+    x(p) = x(q) = Scalar(0, 0);
+    VERIFY_IS_EQUAL(x.abs().minCoeff(&index), RealScalar(0));
+    VERIFY_IS_EQUAL(index, numext::mini(p, q));
+    VERIFY_IS_EQUAL(x.abs2().minCoeff(&index), RealScalar(0));
+    VERIFY_IS_EQUAL(index, numext::mini(p, q));
+#ifndef __FAST_MATH__
+    // |(inf, NaN)| is inf and |(NaN, 1)| is NaN.
+    if (p == q) continue;
+    const RealScalar inf = NumTraits<RealScalar>::infinity(), nan = NumTraits<RealScalar>::quiet_NaN();
+    x(p) = Scalar(inf, nan);
+    x(q) = Scalar(nan, 1);
+    VERIFY((numext::isnan)(x.abs().template maxCoeff<PropagateNaN>(&index)));
+    VERIFY_IS_EQUAL(index, q);
+    VERIFY((numext::isinf)(x.abs().template maxCoeff<PropagateNumbers>(&index)));
+    VERIFY_IS_EQUAL(index, p);
+#endif
+  }
+}
+
 template <typename Xpr>
 void split_search(Xpr x) {
   using Scalar = typename Xpr::Scalar;
@@ -205,6 +262,18 @@ void split_layouts() {
       verify_all(Map<Vec>(storage.data() + offset, n));
       verify_all(Map<Vec, 0, InnerStride<2>>(storage.data() + offset, n));
     }
+    if (n == 0) continue;
+    // The shortest vectors are reduced without packets.
+    const Map<Vec> x(storage.data(), n);
+    RealScalar sum(0), largest(0);
+    for (Index i = 0; i < n; ++i) {
+      const RealScalar modulus = numext::abs(x(i));
+      sum += modulus;
+      largest = numext::maxi(largest, modulus);
+    }
+    VERIFY_IS_APPROX(x.abs().sum(), sum);
+    VERIFY_IS_APPROX(x.abs().maxCoeff(), largest);
+    VERIFY_IS_APPROX(storage.abs().head(n).sum(), sum);
   }
   const Index rows = internal::random<Index>(1, 40), cols = internal::random<Index>(1, 40);
   const Mat m = Mat::Random(rows, cols), other = Mat::Random(rows, cols);
@@ -282,17 +351,25 @@ EIGEN_DECLARE_TEST(complex_real_functions) {
   STATIC_CHECK((!internal::split_complex_op<internal::scalar_abs_op<std::complex<long double>>>::Vectorizable));
   split_is_used<std::complex<float>>::run();
   split_is_used<std::complex<double>>::run();
+#if defined(EIGEN_VECTORIZE_SSE2) || (defined(EIGEN_VECTORIZE_NEON) && EIGEN_ARCH_ARM64)
+  STATIC_CHECK((internal::packet_traits<std::complex<float>>::HasRealAbs));
+  STATIC_CHECK((internal::packet_traits<std::complex<double>>::HasRealAbs));
+#endif
 
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(split_special_values<std::complex<float>>());
     CALL_SUBTEST_1(split_flushed_squares<std::complex<float>>());
     CALL_SUBTEST_1(split_searches<std::complex<float>>());
+    CALL_SUBTEST_1(split_vector_searches<std::complex<float>>());
+    CALL_SUBTEST_1(split_lane_independence<std::complex<float>>());
     CALL_SUBTEST_1((split_layouts<std::complex<float>, ColMajor>()));
     CALL_SUBTEST_1((split_layouts<std::complex<float>, RowMajor>()));
     CALL_SUBTEST_1(split_fixed_sizes<std::complex<float>>());
     CALL_SUBTEST_2(split_special_values<std::complex<double>>());
     CALL_SUBTEST_2(split_flushed_squares<std::complex<double>>());
     CALL_SUBTEST_2(split_searches<std::complex<double>>());
+    CALL_SUBTEST_2(split_vector_searches<std::complex<double>>());
+    CALL_SUBTEST_2(split_lane_independence<std::complex<double>>());
     CALL_SUBTEST_2((split_layouts<std::complex<double>, ColMajor>()));
     CALL_SUBTEST_2((split_layouts<std::complex<double>, RowMajor>()));
     CALL_SUBTEST_2(split_fixed_sizes<std::complex<double>>());

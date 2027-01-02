@@ -570,7 +570,7 @@ struct packet_traits<std::complex<double>> : default_packet_traits {
     HasMin = 0,
     HasMax = 0,
     HasSetLinear = 0,
-    HasRealAbs = 0,
+    HasRealAbs = EIGEN_ARCH_ARM64,
     HasRealAbs2 = EIGEN_ARCH_ARM64,
     HasRealArg = EIGEN_ARCH_ARM64
   };

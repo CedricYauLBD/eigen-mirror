@@ -1358,7 +1358,7 @@ template <typename Real>
 struct split_complex_op<scalar_abs_op<std::complex<Real>>> {
   static constexpr bool Vectorizable = packet_traits<std::complex<Real>>::HasRealAbs;
   template <typename RealPacket>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
     return pabs_split_complex(re, im);
   }
 };
@@ -1367,7 +1367,7 @@ template <typename Real>
 struct split_complex_op<scalar_abs2_op<std::complex<Real>>> {
   static constexpr bool Vectorizable = packet_traits<std::complex<Real>>::HasRealAbs2;
   template <typename RealPacket>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE RealPacket run(const RealPacket& re, const RealPacket& im) {
     return pmadd(re, re, pmul(im, im));
   }
 };
@@ -1416,8 +1416,9 @@ struct split_complex_evaluator<XprType, true> : unary_evaluator<XprType> {
 
   EIGEN_DEVICE_FUNC constexpr EIGEN_STRONG_INLINE explicit split_complex_evaluator(const XprType& xpr) : Base(xpr) {}
 
+  // Always inlined, because GCC otherwise keeps the calls in large functions, and passes the packets in memory.
   template <typename PacketType>
-  static EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType combine(const SrcPacket<PacketType>& a,
+  static EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE PacketType combine(const SrcPacket<PacketType>& a,
                                                                   const SrcPacket<PacketType>& b) {
     static_assert(2 * unpacket_traits<SrcPacket<PacketType>>::size == unpacket_traits<PacketType>::size,
                   "the backend must have a complex packet of half the size of each real packet");
@@ -1427,7 +1428,7 @@ struct split_complex_evaluator<XprType, true> : unary_evaluator<XprType> {
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index index) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE PacketType packet(Index index) const {
     using Src = SrcPacket<PacketType>;
     constexpr int Half = unpacket_traits<Src>::size;
     return combine<PacketType>(this->m_d.argImpl.template packet<Unaligned, Src>(index),
@@ -1435,7 +1436,7 @@ struct split_complex_evaluator<XprType, true> : unary_evaluator<XprType> {
   }
 
   template <int LoadMode, typename PacketType>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE PacketType packet(Index row, Index col) const {
+  EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE PacketType packet(Index row, Index col) const {
     using Src = SrcPacket<PacketType>;
     constexpr int Half = unpacket_traits<Src>::size;
     return combine<PacketType>(this->m_d.argImpl.template packet<Unaligned, Src>(row, col),

@@ -514,18 +514,31 @@ EIGEN_DEVICE_FUNC constexpr T constant_pow2(int e) {
   return result;
 }
 
-/** \internal \returns |re + i im| = 2^k sqrt((2^-k re)^2 + (2^-k im)^2), with k != 0 only where the larger square
- * would overflow or be less than min / epsilon, and inf where either argument is infinite. */
+/** \internal The range of max(|re|, |im|) in which pabs_split_complex needs no scaling. Let m >= n be |re| and |im|.
+ * With m in [lower(), upper()] neither square overflows and m^2 >= min / epsilon, so that n^2 matters only where it is
+ * normal, also with flush-to-zero. For every other finite nonzero m, 2^-k m is in that range, or, below it, every
+ * nonzero (2^-k n)^2 is normal. */
+template <typename RealScalar>
+struct abs_complex_range {
+  static constexpr int kMaxExponent = NumTraits<RealScalar>::max_exponent();
+  static constexpr int kDigits = NumTraits<RealScalar>::digits();
+  // |k| where k != 0.
+  static constexpr int kScaleExponent = kMaxExponent / 2 + kDigits + 2;
+  static EIGEN_DEVICE_FUNC constexpr RealScalar lower() {
+    return constant_pow2<RealScalar>(-(kMaxExponent - kDigits - 2) / 2);
+  }
+  static EIGEN_DEVICE_FUNC constexpr RealScalar upper() { return constant_pow2<RealScalar>(kMaxExponent / 2 - 4); }
+};
+
+/** \internal \returns |re + i im| = 2^k sqrt((2^-k re)^2 + (2^-k im)^2), with k != 0 only outside of
+ * abs_complex_range, and inf where either argument is infinite. */
 template <typename RealPacket>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS RealPacket pabs_split_complex(const RealPacket& re,
-                                                                                  const RealPacket& im) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE RealPacket pabs_split_complex_scaled(const RealPacket& re, const RealPacket& im) {
   using RealScalar = typename unpacket_traits<RealPacket>::type;
-  // Let m >= n be |re| and |im|. With m in [2^-s, 2^e] neither square overflows and m^2 >= min / epsilon, so that n^2
-  // matters only where it is normal, also with flush-to-zero. For every other finite nonzero m, 2^-k m is in that
-  // range, or, below it, every nonzero (2^-k n)^2 is normal.
-  constexpr int e = NumTraits<RealScalar>::max_exponent() / 2 - 4;
-  constexpr int s = (NumTraits<RealScalar>::max_exponent() - NumTraits<RealScalar>::digits() - 2) / 2;
-  constexpr int k = NumTraits<RealScalar>::max_exponent() / 2 + NumTraits<RealScalar>::digits() + 2;
+  using Range = abs_complex_range<RealScalar>;
+  constexpr RealScalar upper = Range::upper(), lower = Range::lower();
+  constexpr RealScalar grow = constant_pow2<RealScalar>(Range::kScaleExponent);
+  constexpr RealScalar shrink = constant_pow2<RealScalar>(-Range::kScaleExponent);
   const RealPacket one = pset1<RealPacket>(RealScalar(1));
   const RealPacket abs_re = pabs(re);
   const RealPacket abs_im = pabs(im);
@@ -533,9 +546,6 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS RealPacket pabs_split_comple
   const RealPacket swap = pcmp_lt(abs_re, abs_im);
   const RealPacket m = pselect(swap, abs_im, abs_re);
   const RealPacket n = pselect(swap, abs_re, abs_im);
-  // Not named small, which <windows.h> defines as a macro.
-  constexpr RealScalar upper = constant_pow2<RealScalar>(e), lower = constant_pow2<RealScalar>(-s);
-  constexpr RealScalar grow = constant_pow2<RealScalar>(k), shrink = constant_pow2<RealScalar>(-k);
   const RealPacket is_large = pcmp_lt(pset1<RealPacket>(upper), m);
   const RealPacket is_small = pcmp_lt(m, pset1<RealPacket>(lower));
   const RealPacket up = pset1<RealPacket>(grow);
@@ -548,6 +558,27 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS RealPacket pabs_split_comple
   const RealPacket h = pmul(psqrt(pmadd(x, x, pmul(y, y))), unscale);
   const RealPacket inf = pinf<RealPacket>();
   return pselect(por(pcmp_eq(abs_re, inf), pcmp_eq(abs_im, inf)), inf, h);
+}
+
+/** \internal \returns |re + i im|, in each lane the same as pabs_split_complex_scaled. */
+template <typename RealPacket>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE RealPacket pabs_split_complex(const RealPacket& re, const RealPacket& im) {
+  using RealScalar = typename unpacket_traits<RealPacket>::type;
+  using Range = abs_complex_range<RealScalar>;
+  constexpr RealScalar upper = Range::upper(), twice_lower = RealScalar(2) * Range::lower();
+  const RealPacket abs_re = pabs(re);
+  const RealPacket abs_im = pabs(im);
+  const RealPacket m = pmax(abs_re, abs_im);
+  const RealPacket n = pmin(abs_re, abs_im);
+  // m <= sum <= 2 m, so 2 lower <= sum <= upper implies lower <= m <= upper. A NaN in either argument stays in the sum.
+  // Zeros are frequent, so they must not take the branch.
+  const RealPacket sum = padd(abs_re, abs_im);
+  const RealPacket is_large_or_nan = pcmp_lt_or_nan(pset1<RealPacket>(upper), sum);
+  const RealPacket is_small = pandnot(pcmp_lt(sum, pset1<RealPacket>(twice_lower)), pcmp_eq(m, pzero(m)));
+  // Rarely taken, but without a branch hint and with the scaling inlined: a hint or a call makes Apple clang spill the
+  // packets of the loop around it.
+  if (predux_any(por(is_large_or_nan, is_small))) return pabs_split_complex_scaled(re, im);
+  return psqrt(pmadd(m, m, pmul(n, n)));
 }
 
 EIGEN_GCC_FAST_MATH_COMPLEX_VECTORIZE_WORKAROUND_POP

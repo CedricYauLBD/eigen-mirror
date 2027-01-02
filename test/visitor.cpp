@@ -853,6 +853,118 @@ void vectorSearch() {
   }
 }
 
+// The identity, with a cost for which the search evaluates each packet only once.
+template <typename Scalar>
+struct scalar_costly_identity_op {
+  EIGEN_DEVICE_FUNC Scalar operator()(const Scalar& x) const { return x; }
+  template <typename Packet>
+  EIGEN_DEVICE_FUNC Packet packetOp(const Packet& x) const {
+    return x;
+  }
+};
+
+namespace Eigen {
+namespace internal {
+template <typename Scalar>
+struct functor_traits<scalar_costly_identity_op<Scalar>> {
+  static constexpr int Cost = 40;
+  static constexpr bool PacketAccess = packet_traits<Scalar>::Vectorizable;
+};
+}  // namespace internal
+}  // namespace Eigen
+
+template <typename Scalar>
+void costlyVectorSearch() {
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  const scalar_costly_identity_op<Scalar> op;
+  const Index packet_size = internal::packet_traits<Scalar>::size;
+  // The search changes its loop after 16 packets, and half and bfloat16 do not hold all positions of the last size.
+  for (Index size : {Index(1), packet_size - 1, packet_size, packet_size + 1, 2 * packet_size, 3 * packet_size + 1,
+                     16 * packet_size - 1, 16 * packet_size, 16 * packet_size + 1, 17 * packet_size + packet_size / 2,
+                     19 * packet_size, Index(2100)}) {
+    if (size == 0) continue;
+    for (int trial = 0; trial < 20; ++trial) {
+      // In turn near the start, near the end, and anywhere.
+      const Index offset = internal::random<Index>(0, numext::mini(size, 2 * packet_size) - 1);
+      Index k = offset;
+      if (trial % 3 == 1) k = size - 1 - offset;
+      if (trial % 3 == 2) k = internal::random<Index>(0, size - 1);
+      const Index tie = internal::random<Index>(k, size - 1);
+      VectorType v = VectorType::Constant(size + 1, Scalar(1));
+      v(k) = v(tie) = Scalar(2);
+      checkVectorSearches(v.head(size).unaryExpr(op));
+      checkVectorSearches(v.unaryExpr(op).head(size));
+      v(k) = v(tie) = Scalar(0);
+      checkVectorSearches(v.head(size).unaryExpr(op));
+      // Better coefficients until the end.
+      for (Index i = 0; i <= size; ++i) v(i) = Scalar(float(i / (size / 100 + 1)));
+      checkVectorSearches(v.tail(size).unaryExpr(op));
+      checkVectorSearches(v.reverse().unaryExpr(op));
+      v = VectorType::Random(size + 1);
+      v(0) = NumTraits<Scalar>::highest();
+      checkVectorSearches(v.tail(size).unaryExpr(op));
+#if !defined(__FINITE_MATH_ONLY__) || !__FINITE_MATH_ONLY__
+      const Scalar nan = NumTraits<Scalar>::quiet_NaN();
+      v(k + 1) = v(tie + 1) = nan;
+      const VectorType all_nan = VectorType::Constant(size + 1, nan);
+      VectorType few_numbers = all_nan;
+      few_numbers(k + 1) = internal::random<Scalar>();
+      few_numbers(tie + 1) = internal::random<Scalar>();
+      for (const VectorType& x : {v, few_numbers, all_nan}) {
+        const auto costly = x.tail(size).unaryExpr(op);
+        checkVectorSearch<true, PropagateNaN>(costly);
+        checkVectorSearch<false, PropagateNaN>(costly);
+        checkVectorSearch<true, PropagateNumbers>(costly);
+        checkVectorSearch<false, PropagateNumbers>(costly);
+      }
+#endif
+    }
+  }
+}
+
+// The index is valid also where the reduction flushes subnormals to zero, and the comparison does not.
+template <typename Scalar>
+void costlyVectorSearchSubnormal() {
+  using VectorType = Matrix<Scalar, Dynamic, 1>;
+  const scalar_costly_identity_op<Scalar> op;
+  const Scalar tiny = std::numeric_limits<Scalar>::denorm_min();
+  for (FlushToZeroMode mode : {FlushToZeroMode::None, FlushToZeroMode::Both}) {
+    for (Index size : {Index(40), Index(700)}) {
+      const Index k = internal::random<Index>(0, size - 1);
+      VectorType v = VectorType::Ones(size);
+      v(k) = tiny;
+      Index min_index = -1, max_index = -1;
+      {
+        ScopedFlushToZero flush(mode);
+        v.unaryExpr(op).minCoeff(&min_index);
+        v = -v;
+        v.unaryExpr(op).maxCoeff(&max_index);
+      }
+      VERIFY_IS_EQUAL(min_index, k);
+      VERIFY_IS_EQUAL(max_index, k);
+    }
+  }
+}
+
+template <typename Xpr>
+constexpr bool searches_in_one_pass() {
+  using Evaluator = internal::find_coeff_evaluator<Xpr>;
+  using Func = internal::max_coeff_functor<typename Xpr::Scalar, PropagateFast>;
+  return internal::find_coeff_loop<Evaluator, Func, /*Linear*/ true, /*Vectorize*/ true>::OnePass;
+}
+
+void checkOnePassSelection() {
+  using internal::scalar_abs2_op;
+  using internal::scalar_abs_op;
+  STATIC_CHECK((searches_in_one_pass<CwiseUnaryOp<scalar_costly_identity_op<float>, const VectorXf>>()));
+  STATIC_CHECK((searches_in_one_pass<CwiseUnaryOp<scalar_abs_op<std::complex<float>>, const VectorXcf>>()));
+  STATIC_CHECK((searches_in_one_pass<CwiseUnaryOp<scalar_abs2_op<std::complex<double>>, const VectorXcd>>()));
+  STATIC_CHECK((!searches_in_one_pass<VectorXf>()));
+  STATIC_CHECK((!searches_in_one_pass<CwiseUnaryOp<scalar_abs_op<double>, const VectorXd>>()));
+  // Small integer types cannot hold the positions.
+  STATIC_CHECK((!searches_in_one_pass<CwiseUnaryOp<scalar_costly_identity_op<int8_t>, const Matrix<int8_t, -1, 1>>>()));
+}
+
 // The position and value of the largest score must be those of a loop over the coefficients,
 // also where the search first compares the squares of complex moduli.
 template <typename Scoring, typename Derived>
@@ -1218,7 +1330,7 @@ void blockSearchInexact() {
 }
 
 // Packets return x, and scalars a larger value, as if they rounded up.
-template <typename Scalar>
+template <typename Scalar, int Cost = 1>
 struct scalar_rounds_up_op {
   EIGEN_DEVICE_FUNC Scalar operator()(const Scalar& x) const { return x + Scalar(0.5); }
   template <typename Packet>
@@ -1229,9 +1341,9 @@ struct scalar_rounds_up_op {
 
 namespace Eigen {
 namespace internal {
-template <typename Scalar>
-struct functor_traits<scalar_rounds_up_op<Scalar>> {
-  static constexpr int Cost = 1;
+template <typename Scalar, int Cost_>
+struct functor_traits<scalar_rounds_up_op<Scalar, Cost_>> {
+  static constexpr int Cost = Cost_;
   static constexpr bool PacketAccess = packet_traits<Scalar>::Vectorizable;
 };
 }  // namespace internal
@@ -1259,18 +1371,20 @@ void blockSearchRounding() {
 }
 
 // The same for vectors, whose search has a shortcut for coefficient 0.
-template <typename Scalar>
+// The value is the scalar one at the index.
+template <typename Scalar, int Cost>
 void vectorSearchRounding() {
   using VectorType = Matrix<Scalar, Dynamic, 1>;
   const Index packet_size = internal::packet_traits<Scalar>::size;
-  for (Index size : {packet_size + 1, 2 * packet_size, 4 * packet_size + packet_size / 2}) {
+  for (Index size : {packet_size + 1, 2 * packet_size, 4 * packet_size + packet_size / 2, 18 * packet_size + 1}) {
     for (Index k = 1; k < size; ++k) {
       VectorType x = VectorType::Constant(size, Scalar(-1));
       x(0) = Scalar(1);
       x(k) = Scalar(1.25);
       Index index = -1;
-      x.unaryExpr(scalar_rounds_up_op<Scalar>()).maxCoeff(&index);
+      const Scalar found = x.unaryExpr(scalar_rounds_up_op<Scalar, Cost>()).maxCoeff(&index);
       VERIFY_IS_EQUAL(index, k);
+      VERIFY_IS_EQUAL(found, Scalar(1.75));
     }
   }
 }
@@ -1337,6 +1451,15 @@ EIGEN_DECLARE_TEST(visitor) {
   CALL_SUBTEST_18(vectorSearch<Eigen::half>());
   CALL_SUBTEST_18(vectorSearch<Eigen::bfloat16>());
   CALL_SUBTEST_18(vectorSearch<long double>());  // no packets
+  CALL_SUBTEST_18(costlyVectorSearch<float>());
+  CALL_SUBTEST_18(costlyVectorSearch<double>());
+  CALL_SUBTEST_18(costlyVectorSearch<Eigen::half>());
+  CALL_SUBTEST_18(costlyVectorSearch<Eigen::bfloat16>());
+  CALL_SUBTEST_18(costlyVectorSearchSubnormal<float>());
+  CALL_SUBTEST_18(costlyVectorSearchSubnormal<double>());
+  CALL_SUBTEST_18(costlyVectorSearchSubnormal<Eigen::half>());
+  CALL_SUBTEST_18(costlyVectorSearchSubnormal<Eigen::bfloat16>());
+  CALL_SUBTEST_18(checkOnePassSelection());
 
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_19((pivotSearch<float, ColMajor>()));
@@ -1368,8 +1491,10 @@ EIGEN_DECLARE_TEST(visitor) {
   CALL_SUBTEST_20(blockSearchSubnormalAndZeros<double>());
   CALL_SUBTEST_20(blockSearchRounding<float>());
   CALL_SUBTEST_20(blockSearchRounding<double>());
-  CALL_SUBTEST_20(vectorSearchRounding<float>());
-  CALL_SUBTEST_20(vectorSearchRounding<double>());
+  CALL_SUBTEST_20((vectorSearchRounding<float, 1>()));
+  CALL_SUBTEST_20((vectorSearchRounding<double, 1>()));
+  CALL_SUBTEST_20((vectorSearchRounding<float, 40>()));
+  CALL_SUBTEST_20((vectorSearchRounding<double, 40>()));
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_20((blockSearch<float, ColMajor>()));
     CALL_SUBTEST_20((blockSearch<double, RowMajor>()));
