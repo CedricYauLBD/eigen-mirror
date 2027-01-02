@@ -576,68 +576,48 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_core(const plog_parts<Packet>&
 // log, log2, log10 and log1p
 //----------------------------------------------------------------------
 
-// MSVC may call these functions for each packet, and a called function saves every vector register that any of its
-// paths needs. So with MSVC the rare path is a function of its own.
-struct plog_rare_out_of_line : bool_constant<(EIGEN_COMP_MSVC_STRICT != 0)> {};
-
 template <LogBase Base, typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog_rare(const Packet& x);
-
-template <LogBase Base, bool RareOutOfLine, typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_impl(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using UseFma = bool_constant<is_fused_madd<Packet>::value>;
   plog_parts<Packet> p;
-  EIGEN_IF_CONSTEXPR (RareOutOfLine) {
-    plog_split<Packet>::template run<false>(x, p);
-    if (EIGEN_PREDICT_FALSE(plog_any_special(x))) return plog_rare<Base>(x);
-    return plog_core<Base, LogCorrection::kNone>(p, Scalar(), UseFma());
-  } else {
-    const bool any_special = plog_split_any(x, p);
-    const Packet result = plog_core<Base, LogCorrection::kNone>(p, Scalar(), UseFma());
-    return any_special ? plog_special_values(x, result) : result;
-  }
-}
-template <LogBase Base, typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog_rare(const Packet& x) {
-  return plog_impl<Base, false>(x);
+  const bool any_special = plog_split_any(x, p);
+  const Packet result = plog_core<Base, LogCorrection::kNone>(p, Scalar(), UseFma());
+  return any_special ? plog_special_values(x, result) : result;
 }
 
-template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog_float(const Packet _x) {
-  return plog_impl<LogBase::kE, plog_rare_out_of_line::value>(_x);
-}
-template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog_double(const Packet _x) {
-  return plog_impl<LogBase::kE, plog_rare_out_of_line::value>(_x);
-}
-template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog2_float(const Packet _x) {
-  return plog_impl<LogBase::k2, plog_rare_out_of_line::value>(_x);
-}
-template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog2_double(const Packet _x) {
-  return plog_impl<LogBase::k2, plog_rare_out_of_line::value>(_x);
-}
 // EIGEN_STRONG_INLINE, here and for the inverse hyperbolic functions, because MSVC would not inline these in every
 // loop.
 template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog_float(const Packet _x) {
+  return plog_impl<LogBase::kE>(_x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog_double(const Packet _x) {
+  return plog_impl<LogBase::kE>(_x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog2_float(const Packet _x) {
+  return plog_impl<LogBase::k2>(_x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog2_double(const Packet _x) {
+  return plog_impl<LogBase::k2>(_x);
+}
+template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_float(const Packet& x) {
-  return plog_impl<LogBase::k10, plog_rare_out_of_line::value>(x);
+  return plog_impl<LogBase::k10>(x);
 }
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog10_double(const Packet& x) {
-  return plog_impl<LogBase::k10, plog_rare_out_of_line::value>(x);
+  return plog_impl<LogBase::k10>(x);
 }
-
-template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x);
 
 /** \internal \returns log(1 + x) as log(u + dx), where u = fl(1 + x) and dx = x - (u - 1) is its rounding error,
     exact but for large x, where dx / u is negligible.
     dx enters the core to first order, relative to u for float and scaled as f for double.
  */
-template <bool RareOutOfLine, typename Packet>
+template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
   using UseFma = bool_constant<is_fused_madd<Packet>::value>;
@@ -659,9 +639,6 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   // u is never subnormal: its smallest values are 0 and epsilon / 2.
   Split::template run<kScaled>(u, p);
   const bool any_special = plog_any_special(u);
-  EIGEN_IF_CONSTEXPR (RareOutOfLine) {
-    if (EIGEN_PREDICT_FALSE(any_special)) return plog1p_rare(x);
-  }
   // In double dx is 0 long before the scale reaches the smallest exponents.
   EIGEN_IF_CONSTEXPR (kScaled) {
     p.correction = Split::scaled(p, dx);
@@ -682,17 +659,12 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog1p_impl(const Packet& x) {
   return pselect(small_mask, x, result);
 }
 template <typename Packet>
-EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet plog1p_rare(const Packet& x) {
-  return plog1p_impl<false>(x);
-}
-
-template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_float(const Packet& x) {
-  return plog1p_impl<plog_rare_out_of_line::value>(x);
+  return plog1p_impl(x);
 }
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet generic_log1p_double(const Packet& x) {
-  return plog1p_impl<plog_rare_out_of_line::value>(x);
+  return plog1p_impl(x);
 }
 
 }  // end namespace internal

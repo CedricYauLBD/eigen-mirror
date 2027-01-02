@@ -537,7 +537,7 @@ template <typename Scalar>
 struct scalar_log_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::log(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog(a);
   }
 };
@@ -600,7 +600,7 @@ struct scalar_log2_op {
     return run(a, std::integral_constant<int, kKind>());
   }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog2(a);
   }
 

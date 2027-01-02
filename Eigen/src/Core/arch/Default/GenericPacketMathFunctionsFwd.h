@@ -101,19 +101,19 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet prcbrt_double(const P
 
 /** \internal \returns log(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog_float(const Packet _x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog_float(const Packet _x);
 
 /** \internal \returns log2(x) for single precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog2_float(const Packet _x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog2_float(const Packet _x);
 
 /** \internal \returns log(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog_double(const Packet _x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog_double(const Packet _x);
 
 /** \internal \returns log2(x) for double precision float */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet plog2_double(const Packet _x);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet plog2_double(const Packet _x);
 
 /** \internal \returns log(1 + x) */
 template <typename Packet>
