@@ -903,7 +903,8 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void patanh_split(const Packet& u, const P
 }
 
 // For 1/2 < x < 1. s and n = (1 + x) - s are exact. a = e ln(2) / 2 + r is rounded, and g / (u + s) corrects b, the
-// part of r that a really contains: g = n - b (1 + x + s) with the exact sum.
+// part of r that a really contains: g = n - b (u + s). The path without FMA, where a has only the head h of r,
+// needs the exact sum.
 template <typename Packet>
 EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_large(const Packet& x) {
   using Scalar = typename unpacket_traits<Packet>::type;
@@ -926,8 +927,11 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_large(const Packet& x) {
     pbarrier(a);
     Packet b = pnmadd(e, cst_half_ln2, a);
     pbarrier(b);
-    const Packet g = pnmadd(b, n, pnmadd(b, padd(s, s), n));  // 1 + x + s = 2 s + n
-    const Packet tail = pmadd(inverse, g, pmul(e, pset1<Packet>(Constants::kLo * kUnit)));
+    Packet tail = pmul(inverse, pnmadd(b, d, n));
+    // In float e kLo is below 0.07 ULP.
+    EIGEN_IF_CONSTEXPR (std::is_same<Scalar, double>::value) {
+      tail = pmadd(e, pset1<Packet>(Constants::kLo * kUnit), tail);
+    }
     return padd(a, pmadd(pmul(r, z), patanh_series(z, Scalar()), tail));
   } else {
     // Without FMA r is rounded to a multiple h of a power of 2 that makes e kShort + h exact, and h and the head of d
