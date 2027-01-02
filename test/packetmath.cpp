@@ -2239,12 +2239,13 @@ template <typename Scalar, typename Packet>
 struct packetmath_log_accuracy<Scalar, Packet, true> {
   using Reference = std::conditional_t<std::is_same<Scalar, float>::value, double, long double>;
   static constexpr int kSize = internal::unpacket_traits<Packet>::size;
+  static constexpr std::size_t kArraySize = static_cast<std::size_t>(kSize);
   static constexpr bool kWiderReference = std::numeric_limits<Reference>::digits > std::numeric_limits<Scalar>::digits;
 
   static void run() {
     for (int function = 0; function < kLogFunctionCount; ++function) {
       if (!has_log_function<Scalar>(function)) continue;
-      Scalar x[kSize];
+      Scalar x[kArraySize];
       for (int repeat = 0; repeat < 1 << 10; ++repeat) {
         // The first half has the same argument in all lanes, which reaches the branches for whole packets.
         x[0] = log_function_argument<Scalar>(function, repeat);
@@ -2290,7 +2291,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
   }
 
   static void verify_accuracy(int function, const Scalar* x) {
-    Scalar y[kSize], ref[kSize], expected[kSize];
+    Scalar y[kArraySize], ref[kArraySize], expected[kArraySize];
     store_log_function<Scalar, Packet>(function, x, y);
     for (int i = 0; i < kSize; ++i) {
       const Reference exact = log_function_reference(function, Reference(x[i]));
@@ -2344,7 +2345,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     for (int k = 0; k < count; ++k) {
       // In all lanes, and beside numbers of other magnitudes.
       for (const int stride : {0, count / kSize + 1}) {
-        Scalar x[kSize];
+        Scalar x[kArraySize];
         for (int i = 0; i < kSize; ++i) x[i] = values[static_cast<size_t>((k + i * stride) % count)];
         verify_accuracy(function, x);
       }
@@ -2368,7 +2369,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       for (const Scalar argument : {std::nextafter(max, Scalar(0)), max}) {
         Scalar alone = Scalar(0);
         for (const Scalar other : {Scalar(1.25), inf, Scalar(-1)}) {
-          Scalar x[kSize], y[kSize], others[kSize], neighbors[kSize];
+          Scalar x[kArraySize], y[kArraySize], others[kArraySize], neighbors[kArraySize];
           for (int i = 0; i < kSize; ++i) {
             others[i] = other;
             x[i] = i == 0 ? argument : other;
@@ -2395,7 +2396,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
 #if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
     constexpr int kEpsilons = !kWiderReference ? 4 : EIGEN_ARCH_ARM ? 3 : 2;
     const int saved = std::fegetround();
-    Scalar y[kSize];
+    Scalar y[kArraySize];
     for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
       if (std::fesetround(mode) != 0) continue;
       store_log_function<Scalar, Packet>(function, x, y);
@@ -2433,7 +2434,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       for (const Scalar value : values) {
         // Alone, and beside a lane that takes the longest path.
         for (const Scalar other : {value, Scalar(0.75)}) {
-          Scalar x[kSize], y[kSize];
+          Scalar x[kArraySize], y[kArraySize];
           for (const int other_lane : {0, kSize - 1}) {
             for (int i = 0; i < kSize; ++i) x[i] = i % 2 == 0 ? value : -value;
             x[other_lane] = other;
@@ -2506,7 +2507,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
       for (const Scalar fraction : {Scalar(0.25), Scalar(0.75)}) {
         const Scalar ordinary = c.function == kACosh ? Scalar(1) + fraction : fraction;
         for (int lane = 0; lane < kSize; ++lane) {
-          Scalar x[kSize], y[kSize];
+          Scalar x[kArraySize], y[kArraySize];
           for (int i = 0; i < kSize; ++i) x[i] = i == lane ? c.x : ordinary;
           store_log_function<Scalar, Packet>(c.function, x, y);
           const bool same = (numext::isnan)(c.y) ? (numext::isnan)(y[lane]) : y[lane] == c.y;
@@ -2522,11 +2523,6 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     }
   }
 
-  static bool same_bits(const Scalar& a, const Scalar& b) {
-    using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
-    return numext::bit_cast<Bits>(a) == numext::bit_cast<Bits>(b) || ((numext::isnan)(a) && (numext::isnan)(b));
-  }
-
   // The result for an argument has the same bits in every lane and beside any other arguments: those of the other
   // branches of the kernel, outside of the domain, infinity and NaN.
   static void verify_independent_lanes() {
@@ -2536,32 +2532,42 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
         Scalar(0.25), Scalar(-0.25), Scalar(0.75), Scalar(-0.75), Scalar(1),
         Scalar(-1),   Scalar(3),     Scalar(-3),   Scalar(0),     tiny,
         max,          -max,          inf,          -inf,          NumTraits<Scalar>::quiet_NaN()};
+    // Zeros, subnormal numbers and the limit between the two formulas of asinh and atanh.
+    const Scalar half = Scalar(0.5), denorm_min = std::numeric_limits<Scalar>::denorm_min();
+    std::vector<Scalar> arguments;
+    for (const Scalar& x : {Scalar(0), denorm_min, std::nextafter(half, Scalar(0)), half, std::nextafter(half, inf)}) {
+      arguments.push_back(x);
+      arguments.push_back(-x);
+    }
+    arguments.insert(arguments.end(), std::begin(neighbors), std::end(neighbors));
+    const int fixed = static_cast<int>(arguments.size());
     for (int function = kLog; function <= kATanh; ++function) {
       if (!has_log_function<Scalar>(function)) continue;
       for (int k = 0; k < 600; ++k) {
-        const Scalar argument = k < 6 ? neighbors[2 * k] : log_function_argument<Scalar>(function, k);
-        Scalar x[kSize], alone[kSize], y[kSize];
+        const Scalar argument =
+            k < fixed ? arguments[static_cast<std::size_t>(k)] : log_function_argument<Scalar>(function, k);
+        Scalar x[kArraySize], alone[kArraySize], y[kArraySize];
         for (int i = 0; i < kSize; ++i) x[i] = argument;
         store_log_function<Scalar, Packet>(function, x, alone);
         for (int i = 0; i < kSize; ++i) {
-          VERIFY(
-              check(same_bits(alone[i], alone[0]), "other lane", function, x, alone, i, std::fegetround(), alone[0]));
+          VERIFY(check(test::areEqualBits(alone, alone + i, 1), "other lane", function, x, alone, i, std::fegetround(),
+                       alone[0]));
         }
         for (const Scalar& neighbor : neighbors) {
           for (int i = 0; i < kSize; ++i) x[i] = neighbor;
           const int lane = internal::random<int>(0, kSize - 1);
           x[lane] = argument;
           store_log_function<Scalar, Packet>(function, x, y);
-          VERIFY(check(same_bits(y[lane], alone[0]), "beside other arguments", function, x, y, lane, std::fegetround(),
-                       alone[0]));
+          VERIFY(check(test::areEqualBits(alone, y + lane, 1), "beside other arguments", function, x, y, lane,
+                       std::fegetround(), alone[0]));
         }
         // All lanes different.
         for (int i = 0; i < kSize; ++i) x[i] = log_function_argument<Scalar>(function, k + i);
         const int lane = internal::random<int>(0, kSize - 1);
         x[lane] = argument;
         store_log_function<Scalar, Packet>(function, x, y);
-        VERIFY(check(same_bits(y[lane], alone[0]), "beside other arguments", function, x, y, lane, std::fegetround(),
-                     alone[0]));
+        VERIFY(check(test::areEqualBits(alone, y + lane, 1), "beside other arguments", function, x, y, lane,
+                     std::fegetround(), alone[0]));
       }
     }
   }
@@ -2584,7 +2590,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
          {Scalar(0), norm_min / Scalar(4), norm_min, NumTraits<Scalar>::highest(), NumTraits<Scalar>::infinity()}) {
       for (int function = kLog; function < kLog1p; ++function) {
         if (!has_log_function<Scalar>(function)) continue;
-        Scalar x[kSize], y[kSize];
+        Scalar x[kArraySize], y[kArraySize];
         for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? special : ordinary[(i - 1) % 3];
         VERIFY(raised_exceptions(FE_INVALID, function, x, y) <= 0);
         for (int i = 0; i < kSize; ++i) VERIFY(!(numext::isnan)(y[i]));
@@ -2597,7 +2603,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
                                NumTraits<Scalar>::highest(), NumTraits<Scalar>::infinity()}) {
       for (int function = kLog1p; function < kATanh; ++function) {
         if (!has_log_function<Scalar>(function)) continue;
-        Scalar x[kSize], y[kSize];
+        Scalar x[kArraySize], y[kArraySize];
         // 1.25 is valid for all functions. Beside 0.25 asinh evaluates both of its formulas.
         for (const Scalar ordinary_value : {Scalar(1.25), Scalar(0.25)}) {
           if (function == kACosh && ordinary_value < Scalar(1)) continue;
@@ -2612,7 +2618,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
 #endif
     for (const Scalar pole : {Scalar(1), Scalar(-1)}) {
       if (!has_log_function<Scalar>(kATanh)) continue;
-      Scalar x[kSize], y[kSize];
+      Scalar x[kArraySize], y[kArraySize];
       for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? pole : Scalar(0.25);
       VERIFY(raised_exceptions(FE_INVALID, kATanh, x, y) <= 0);
 #if EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM64
@@ -2625,7 +2631,7 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
 
   // When rounding to nearest, log2 of a power of 2 and log10 of a power of 10 that is a Scalar are exact.
   static void verify_exact_results() {
-    Scalar x[kSize], y[kSize];
+    Scalar x[kArraySize], y[kArraySize];
     for (int n = first_exponent(); has_log_function<Scalar>(kLog2) && n < NumTraits<Scalar>::max_exponent(); ++n) {
       for (int i = 0; i < kSize; ++i) x[i] = std::ldexp(Scalar(1), n);
       store_log_function<Scalar, Packet>(kLog2, x, y);
