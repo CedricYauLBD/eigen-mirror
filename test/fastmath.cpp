@@ -384,9 +384,10 @@ void check_sign_dependent_functions() {
   }
 }
 
-// Packet exp, expm1, log1p, asinh and acosh under -ffast-math, against exact references. A wrong value, not isfinite or
-// isnan (which fast-math folds), shows an overflow or a cancellation. The inputs and the C library references go
-// through volatiles: fast-math folds calls on constants and rewrites acosh and the like, even inside std::acosh.
+// Packet exp, expm1, the logarithms and the inverse hyperbolic functions under -ffast-math, against exact references. A
+// wrong value, not isfinite or isnan (which fast-math folds), shows an overflow or a cancellation. The inputs and the C
+// library references go through volatiles: fast-math folds calls on constants and rewrites acosh and the like, even
+// inside std::acosh.
 using LongDoubleFunction = long double (*)(long double);
 
 // Whether v is finite, from its bits: fast-math folds isfinite and compares as if a NaN or an infinity never occurred.
@@ -432,6 +433,32 @@ bool check_fastmath_accuracy(const char* name, const std::vector<Scalar>& values
   return passed;
 }
 
+// Whether func(x) is an infinity with the given sign beside ordinary lanes, from its bits, and leaves these alone.
+template <typename Scalar, typename Func>
+bool check_fastmath_infinity(const char* name, Scalar x, Scalar sign, Func func) {
+  using ArrayType = Array<Scalar, Dynamic, 1>;
+  using Bits = typename numext::get_integer_by_size<sizeof(Scalar)>::unsigned_type;
+  constexpr int kMantissaBits = NumTraits<Scalar>::digits() - 1;
+  constexpr int kSignBit = int(8 * sizeof(Scalar)) - 1;
+  const Bits infinity = static_cast<Bits>(((Bits(1) << (kSignBit - kMantissaBits)) - 1) << kMantissaBits);
+  const Bits expected = static_cast<Bits>(infinity | (Bits(sign < Scalar(0)) << kSignBit));
+  ArrayType values(2 * 64);
+  for (Index i = 0; i < values.size(); ++i) {
+    const volatile Scalar v = i % 3 == 0 ? x : Scalar(0.25);
+    values[i] = v;
+  }
+  const ArrayType y = func(values);
+  for (Index i = 0; i < values.size(); ++i) values[i] = Scalar(0.25);
+  const ArrayType ordinary = func(values);
+  bool passed = true;
+  for (Index i = 0; i < y.size(); ++i) {
+    passed &= i % 3 == 0 ? numext::bit_cast<Bits>(y[i]) == expected
+                         : has_finite_bits(y[i]) && numext::abs(y[i] - ordinary[i]) <= NumTraits<Scalar>::epsilon();
+  }
+  if (!passed) std::cerr << name << " is not an infinity with the right sign, or changes its neighbors\n";
+  return passed;
+}
+
 template <typename Scalar>
 void check_exp_family_accuracy() {
   using ArrayType = Array<Scalar, Dynamic, 1>;
@@ -459,7 +486,11 @@ void check_exp_family_accuracy() {
   auto asinh_fn = [](const ArrayType& x) -> ArrayType { return x.asinh(); };
   LongDoubleFunction asinh_ref = ::asinhl;
   auto acosh_fn = [](const ArrayType& x) -> ArrayType { return x.acosh(); };
-  LongDoubleFunction acosh_ref = ::acoshl;
+  // The acoshl of MinGW-w64 loses digits close to 1.
+  LongDoubleFunction acosh_ref = [](long double x) -> long double {
+    const long double t = x - 1;
+    return x < 2 ? ::log1pl(t + ::sqrtl(t * (t + 2))) : ::acoshl(x);
+  };
   auto sinh_fn = [](const ArrayType& x) -> ArrayType { return x.sinh(); };
   LongDoubleFunction sinh_ref = ::sinhl;
   auto cosh_fn = [](const ArrayType& x) -> ArrayType { return x.cosh(); };
@@ -478,6 +509,32 @@ void check_exp_family_accuracy() {
   std::vector<Scalar> negative_huge_values;
   for (Scalar v : huge_values) negative_huge_values.push_back(-v);
   passed &= check_fastmath_accuracy("asinh", negative_huge_values, asinh_fn, asinh_ref);
+
+  auto log_fn = [](const ArrayType& x) -> ArrayType { return x.log(); };
+  LongDoubleFunction log_ref = ::logl;
+  auto log2_fn = [](const ArrayType& x) -> ArrayType { return x.log2(); };
+  LongDoubleFunction log2_ref = ::log2l;
+  auto log10_fn = [](const ArrayType& x) -> ArrayType { return x.log10(); };
+  LongDoubleFunction log10_ref = ::log10l;
+  auto atanh_fn = [](const ArrayType& x) -> ArrayType { return x.atanh(); };
+  LongDoubleFunction atanh_ref = ::atanhl;
+  // Near 1 the exponent must be exactly 0 and the split constants must stay split.
+  std::vector<Scalar> log_values = huge_values;
+  for (Scalar v : small_values) log_values.push_back(Scalar(1) + v / Scalar(4));
+  // The reciprocal of the largest number is subnormal, which fast-math may flush.
+  for (Scalar v : huge_values) log_values.push_back(Scalar(4) / v);
+  passed &= check_fastmath_accuracy("log", log_values, log_fn, log_ref);
+  passed &= check_fastmath_accuracy("log2", log_values, log2_fn, log2_ref);
+  passed &= check_fastmath_accuracy("log10", log_values, log10_fn, log10_ref);
+  std::vector<Scalar> atanh_values = {Scalar(0.999), Scalar(-0.75)};
+  for (Scalar v : small_values) atanh_values.push_back(v / Scalar(4));
+  passed &= check_fastmath_accuracy("atanh", atanh_values, atanh_fn, atanh_ref);
+  passed &= check_fastmath_infinity("log(0)", Scalar(0), Scalar(-1), log_fn);
+  passed &= check_fastmath_infinity("log2(0)", Scalar(0), Scalar(-1), log2_fn);
+  passed &= check_fastmath_infinity("log10(0)", Scalar(0), Scalar(-1), log10_fn);
+  passed &= check_fastmath_infinity("log1p(-1)", Scalar(-1), Scalar(-1), log1p_fn);
+  passed &= check_fastmath_infinity("atanh(1)", Scalar(1), Scalar(1), atanh_fn);
+  passed &= check_fastmath_infinity("atanh(-1)", Scalar(-1), Scalar(-1), atanh_fn);
 
   // acosh is defined for x >= 1: x = 1 + tiny, 1 + 1e-3, ... and the huge values.
   std::vector<Scalar> acosh_values = huge_values;

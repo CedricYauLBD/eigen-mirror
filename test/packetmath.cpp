@@ -2062,7 +2062,7 @@ Packet hyperbolic_function(int function, const Packet& x) {
   }
 }
 
-// psinh, pcosh, pasinh and patanh stay within 2 ulps of the correctly rounded value, and pacosh within 3. The cases
+// psinh and pcosh stay within 2 ulps of the correctly rounded value, and pasinh, pacosh and patanh within 1. The cases
 // of a function go into consecutive lanes, so that neighboring lanes take different branches.
 template <typename Scalar, typename Packet>
 void packetmath_hyperbolic_accuracy() {
@@ -2097,11 +2097,555 @@ void packetmath_hyperbolic_accuracy() {
           ref[i] = expected[k];
         }
         h.store(data2, hyperbolic_function(function, h.load(data1)));
-        VERIFY(test::areWithinUlps(ref, data2, PacketSize, function == 3 ? 3 : 2) && "hyperbolic functions");
+        VERIFY(test::areWithinUlps(ref, data2, PacketSize, function < 2 ? 2 : 1) && "hyperbolic functions");
       }
     }
   }
 }
+
+enum LogFunction { kLog, kLog2, kLog10, kLog1p, kASinh, kACosh, kATanh, kLogFunctionCount };
+
+inline const char* log_function_name(int function) {
+  constexpr const char* names[] = {"log", "log2", "log10", "log1p", "asinh", "acosh", "atanh"};
+  return names[function];
+}
+
+// Whether packets of Scalar have the function from the generic kernels. MSA has a log of its own.
+template <typename Scalar>
+constexpr bool has_log_function(int function) {
+  using PacketTraits = internal::packet_traits<Scalar>;
+#ifdef EIGEN_VECTORIZE_MSA
+  constexpr bool kHasGenericLog = false;
+#else
+  constexpr bool kHasGenericLog = bool(PacketTraits::HasLog);
+#endif
+  return function <= kLog2    ? kHasGenericLog
+         : function == kLog10 ? bool(PacketTraits::HasLog10)
+         : function == kLog1p ? bool(PacketTraits::HasLog1p)
+         : function == kASinh ? bool(PacketTraits::HasASinh)
+         : function == kACosh ? bool(PacketTraits::HasACosh)
+                              : bool(PacketTraits::HasATanh);
+}
+
+// Close to 1, std::acosh loses digits in long double with MinGW-w64 and is off by up to 3 ulps in double with MSVC.
+template <typename Scalar>
+Scalar acosh_reference(Scalar x) {
+  if (x >= Scalar(2)) return std::acosh(x);
+  const Scalar t = x - Scalar(1);
+  return std::log1p(t + std::sqrt(t * (t + Scalar(2))));
+}
+
+template <typename Scalar>
+Scalar log_function_reference(int function, Scalar x) {
+  switch (function) {
+    case kLog:
+      return std::log(x);
+    case kLog2:
+      return std::log2(x);
+    case kLog10:
+      return std::log10(x);
+    case kLog1p:
+      return std::log1p(x);
+    case kASinh:
+      return std::asinh(x);
+    case kACosh:
+      return acosh_reference(x);
+    default:
+      return std::atanh(x);
+  }
+}
+
+template <typename Packet, typename Scalar, typename Func>
+void store_packet_function(std::true_type, const Scalar* x, Scalar* y, Func func) {
+  internal::pstoreu(y, func(internal::ploadu<Packet>(x)));
+}
+template <typename Packet, typename Scalar, typename Func>
+void store_packet_function(std::false_type, const Scalar*, Scalar*, Func) {}
+
+// Not inline, so that the compiler cannot move the calculation across a change of the rounding mode.
+template <typename Scalar, typename Packet>
+EIGEN_DONT_INLINE void store_log_function(int function, const Scalar* x, Scalar* y) {
+  // The lambdas are generic, because a packet need not have all of the functions.
+  switch (function) {
+    case kLog:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kLog)>(), x, y,
+                                           [](const auto& p) { return internal::plog(p); });
+    case kLog2:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kLog2)>(), x, y,
+                                           [](const auto& p) { return internal::plog2(p); });
+    case kLog10:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kLog10)>(), x, y,
+                                           [](const auto& p) { return internal::plog10(p); });
+    case kLog1p:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kLog1p)>(), x, y,
+                                           [](const auto& p) { return internal::plog1p(p); });
+    case kASinh:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kASinh)>(), x, y,
+                                           [](const auto& p) { return internal::pasinh(p); });
+    case kACosh:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kACosh)>(), x, y,
+                                           [](const auto& p) { return internal::pacosh(p); });
+    default:
+      return store_packet_function<Packet>(internal::bool_constant<has_log_function<Scalar>(kATanh)>(), x, y,
+                                           [](const auto& p) { return internal::patanh(p); });
+  }
+}
+
+// Arguments of all magnitudes in the domain of the function, and the places where the kernels are weakest or change
+// branch: next to 1, sqrt(1/2) and sqrt(2) times powers of 2, 1/2, and the ends of the domain and of the range of
+// Scalar. k picks the kind, so that the lanes of a packet take different branches.
+template <typename Scalar>
+Scalar log_function_argument(int function, int k) {
+  const Scalar eps = NumTraits<Scalar>::epsilon();
+  const Scalar max_exponent = Scalar(NumTraits<Scalar>::max_exponent());
+  const Scalar near_one = Scalar(1) + Scalar(internal::random<int>(-64, 64)) * eps;
+  // 32-bit ARM flushes subnormals.
+  const Scalar min_exponent = Scalar(2) - max_exponent - Scalar(EIGEN_ARCH_ARM ? 0 : NumTraits<Scalar>::digits() - 1);
+  const Scalar positive = std::exp2(internal::random<Scalar>(min_exponent, max_exponent - Scalar(0.01)));
+  const Scalar moderate = std::exp2(internal::random<Scalar>(Scalar(-3), Scalar(3)));
+  const Scalar power = std::exp2(Scalar(internal::random<int>(-20, 20)));
+  const Scalar sign = internal::random<bool>() ? Scalar(1) : Scalar(-1);
+  Scalar x = moderate;
+  if (k % 6 == 1) x = positive;
+  if (k % 6 == 2) x = near_one * numext::sqrt(k % 4 == 0 ? Scalar(2) : Scalar(0.5)) * power;
+  if (k % 6 == 3) x = near_one * power;
+  if (k % 6 == 4) x = std::exp2(internal::random<Scalar>(Scalar(-60), Scalar(0)));
+  if (k % 6 == 5) x = near_one;
+  switch (function) {
+    case kLog1p:
+      return sign < Scalar(0) && x < Scalar(1) ? -x : x;
+    case kASinh:
+      return sign * x;
+    case kACosh:
+      if (k % 6 == 4) return Scalar(1) + x;
+      return x < Scalar(1) ? Scalar(1) / numext::sqrt(x) : x;
+    case kATanh:
+      if (x >= Scalar(1)) x = Scalar(1) / numext::sqrt(x);
+      if (x == Scalar(1)) x = Scalar(0.5);
+      return sign * x;
+    default:
+      return k % 6 == 4 ? Scalar(1) + sign * x / Scalar(2) : x;
+  }
+}
+
+// The logarithms and the inverse hyperbolic functions stay within 1 ulp of the correctly rounded value when rounding to
+// nearest, and within 2 epsilon in the other rounding modes, where a change of the argument reduction or of the last
+// sums shows first. The mode must not move the sign of a zero argument of log1p, asinh and atanh either.
+template <typename Scalar, typename Packet, bool Enable>
+struct packetmath_log_accuracy {
+  static void run() {}
+};
+template <typename Scalar, typename Packet>
+struct packetmath_log_accuracy<Scalar, Packet, true> {
+  using Reference = std::conditional_t<std::is_same<Scalar, float>::value, double, long double>;
+  static constexpr int kSize = internal::unpacket_traits<Packet>::size;
+  static constexpr std::size_t kArraySize = static_cast<std::size_t>(kSize);
+  static constexpr bool kWiderReference = std::numeric_limits<Reference>::digits > std::numeric_limits<Scalar>::digits;
+
+  static void run() {
+    for (int function = 0; function < kLogFunctionCount; ++function) {
+      if (!has_log_function<Scalar>(function)) continue;
+      Scalar x[kArraySize];
+      for (int repeat = 0; repeat < 1 << 10; ++repeat) {
+        // The first half has the same argument in all lanes, which reaches the branches for whole packets.
+        x[0] = log_function_argument<Scalar>(function, repeat);
+        for (int i = 1; i < kSize; ++i) {
+          x[i] = repeat < 1 << 9 ? x[0] : log_function_argument<Scalar>(function, internal::random<int>(0, 11));
+        }
+        verify_accuracy(function, x);
+      }
+      if (g_first_pass) {
+        verify_powers_of_two(function);
+        verify_largest(function);
+        verify_zeros(function);
+      }
+    }
+    if (g_first_pass) {
+      verify_exact_results();
+      verify_special_values();
+      verify_exceptions();
+      verify_independent_lanes();
+    }
+  }
+
+  static const char* rounding_mode_name(int mode) {
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    if (mode == FE_UPWARD) return "upward";
+    if (mode == FE_DOWNWARD) return "downward";
+    if (mode == FE_TOWARDZERO) return "toward zero";
+#endif
+    EIGEN_UNUSED_VARIABLE(mode);
+    return "to nearest";
+  }
+
+  // Says what failed. mode is the rounding mode of y.
+  static bool check(bool ok, const char* what, int function, const Scalar* x, const Scalar* y, int lane, int mode,
+                    Scalar expected) {
+    if (!ok) {
+      std::cerr << what << ", rounding " << rounding_mode_name(mode) << ": " << log_function_name(function)
+                << " in lane " << lane << std::hexfloat << ", expected " << expected;
+      for (int i = 0; i < kSize; ++i) std::cerr << "\n  f(" << x[i] << ") = " << y[i];
+      std::cerr << std::defaultfloat << std::endl;
+    }
+    return ok;
+  }
+
+  static void verify_accuracy(int function, const Scalar* x) {
+    Scalar y[kArraySize], ref[kArraySize], expected[kArraySize];
+    store_log_function<Scalar, Packet>(function, x, y);
+    for (int i = 0; i < kSize; ++i) {
+      const Reference exact = log_function_reference(function, Reference(x[i]));
+      ref[i] = expected[i] = static_cast<Scalar>(exact);
+      if (!kWiderReference || Reference(ref[i]) == exact) continue;
+      // An error below 1 ulp also allows the neighbor on the other side of the exact value.
+      const Scalar infinity = NumTraits<Scalar>::infinity();
+      const Scalar other = std::nextafter(ref[i], Reference(ref[i]) < exact ? infinity : -infinity);
+      if (y[i] == other) expected[i] = other;
+    }
+    // Without a wider type the reference may itself be off by an ulp, for acosh by two.
+    const int max_ulps = kWiderReference ? 0 : function == kACosh ? 3 : 2;
+    for (int i = 0; i < kSize; ++i) {
+      VERIFY(check(test::areWithinUlps(expected + i, y + i, 1, max_ulps), "accuracy", function, x, y, i,
+                   std::fegetround(), expected[i]));
+    }
+    verify_directed_rounding(function, x, ref);
+  }
+
+  // The exponent of the smallest power of 2. 32-bit ARM flushes subnormals.
+  static int first_exponent() {
+    return std::numeric_limits<Scalar>::min_exponent - (EIGEN_ARCH_ARM ? 1 : std::numeric_limits<Scalar>::digits);
+  }
+
+  // Almost all paths change at a power of 2, so take each of them and both numbers next to it.
+  static void verify_powers_of_two(int function) {
+    const Scalar max = NumTraits<Scalar>::highest(), infinity = NumTraits<Scalar>::infinity();
+    const Scalar smallest = std::ldexp(Scalar(1), first_exponent());
+    std::vector<Scalar> values;
+    const auto add = [&](Scalar x) {
+      if (x < smallest) return;
+      if ((function == kACosh && x < Scalar(1)) || (function == kATanh && x >= Scalar(1))) return;
+      values.push_back(x);
+      if (function == kASinh || function == kATanh || (function == kLog1p && x < Scalar(1))) values.push_back(-x);
+    };
+    for (int n = first_exponent(); n < NumTraits<Scalar>::max_exponent(); ++n) {
+      const Scalar power = std::ldexp(Scalar(1), n);
+      add(std::nextafter(power, Scalar(0)));
+      add(power);
+      add(std::nextafter(power, infinity));
+    }
+    // Faults that random arguments rarely find: the threshold of the cubic term of atanh, A of log10, and the
+    // approximate division of 32-bit ARM.
+    for (const double x : {4.8828119e-4, 0.71996480810761265, 1.4160240, 0.28278890, 0.29598954, 1.2833506}) {
+      add(Scalar(x));
+    }
+    // plog_any_special of SSE2 compares only the upper halves of the bits.
+    add((std::numeric_limits<Scalar>::min)() * Scalar(1 - 4.76837158203125e-07));
+    add(max);  // 1 + max overflows when rounding upward.
+    const int count = static_cast<int>(values.size());
+    for (int k = 0; k < count; ++k) {
+      // In all lanes, and beside numbers of other magnitudes.
+      for (const int stride : {0, count / kSize + 1}) {
+        Scalar x[kArraySize];
+        for (int i = 0; i < kSize; ++i) x[i] = values[static_cast<size_t>((k + i * stride) % count)];
+        verify_accuracy(function, x);
+      }
+    }
+  }
+
+  // The two largest arguments give the same results beside special values, which decide the path, as beside an ordinary
+  // number, and in the right order, in every rounding mode. Nor do they change the results of their neighbors.
+  static void verify_largest(int function) {
+    if (function == kATanh) return;
+    const int saved = std::fegetround();
+    std::vector<int> modes{saved};
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    modes.insert(modes.end(), {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO});
+#endif
+    const Scalar max = NumTraits<Scalar>::highest(), inf = NumTraits<Scalar>::infinity();
+    for (const int mode : modes) {
+      if (std::fesetround(mode) != 0) continue;
+      std::fesetround(saved);
+      Scalar previous = Scalar(0);
+      for (const Scalar argument : {std::nextafter(max, Scalar(0)), max}) {
+        Scalar alone = Scalar(0);
+        for (const Scalar other : {Scalar(1.25), inf, Scalar(-1)}) {
+          Scalar x[kArraySize], y[kArraySize], others[kArraySize], neighbors[kArraySize];
+          for (int i = 0; i < kSize; ++i) {
+            others[i] = other;
+            x[i] = i == 0 ? argument : other;
+          }
+          std::fesetround(mode);
+          store_log_function<Scalar, Packet>(function, others, neighbors);
+          store_log_function<Scalar, Packet>(function, x, y);
+          std::fesetround(saved);
+          if (other == Scalar(1.25)) alone = y[0];
+          VERIFY(check((numext::isfinite)(y[0]) && y[0] == alone, "largest arguments", function, x, y, 0, mode, alone));
+          VERIFY(check(alone >= previous, "order of the largest arguments", function, x, y, 0, mode, previous));
+          for (int i = 1; i < kSize; ++i) {
+            const Scalar expected = other == inf ? inf : neighbors[i];
+            const bool same = (numext::isnan)(expected) ? (numext::isnan)(y[i]) : y[i] == expected;
+            VERIFY(check(same, "beside the largest arguments", function, x, y, i, mode, expected));
+          }
+        }
+        previous = alone;
+      }
+    }
+  }
+
+  static void verify_directed_rounding(int function, const Scalar* x, const Scalar* ref) {
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    constexpr int kEpsilons = !kWiderReference ? 4 : EIGEN_ARCH_ARM ? 3 : 2;
+    const int saved = std::fegetround();
+    Scalar y[kArraySize];
+    for (const int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+      if (std::fesetround(mode) != 0) continue;
+      store_log_function<Scalar, Packet>(function, x, y);
+      std::fesetround(saved);
+      for (int i = 0; i < kSize; ++i) {
+        // The last term is for subnormal results.
+        const Scalar bound = Scalar(kEpsilons) * NumTraits<Scalar>::epsilon() * numext::abs(ref[i]) +
+                             std::numeric_limits<Scalar>::denorm_min();
+        VERIFY(check(numext::abs(y[i] - ref[i]) <= bound, "accuracy", function, x, y, i, mode, ref[i]));
+      }
+    }
+#else
+    EIGEN_UNUSED_VARIABLE(function);
+    EIGEN_UNUSED_VARIABLE(x);
+    EIGEN_UNUSED_VARIABLE(ref);
+#endif
+  }
+
+  // log1p, asinh and atanh return a zero with its sign, and any argument whose next term is far below half an ulp, in
+  // every rounding mode.
+  static void verify_zeros(int function) {
+    if (function < kLog1p || function == kACosh) return;
+    const int saved = std::fegetround();
+    std::vector<int> modes{saved};
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    modes.insert(modes.end(), {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO});
+#endif
+    const Scalar tiny = NumTraits<Scalar>::epsilon() * NumTraits<Scalar>::epsilon();
+    std::vector<Scalar> values{Scalar(0), tiny, tiny * tiny};
+    if (function == kLog1p) values.push_back(NumTraits<Scalar>::epsilon() / Scalar(2));
+#if !EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
+    if (function != kATanh) values.push_back(std::numeric_limits<Scalar>::denorm_min());
+#endif
+    for (const int mode : modes) {
+      for (const Scalar value : values) {
+        // Alone, and beside a lane that takes the longest path.
+        for (const Scalar other : {value, Scalar(0.75)}) {
+          Scalar x[kArraySize], y[kArraySize];
+          for (const int other_lane : {0, kSize - 1}) {
+            for (int i = 0; i < kSize; ++i) x[i] = i % 2 == 0 ? value : -value;
+            x[other_lane] = other;
+            if (std::fesetround(mode) != 0) continue;
+            store_log_function<Scalar, Packet>(function, x, y);
+            std::fesetround(saved);
+            for (int i = 0; i < kSize; ++i) {
+              if (i == other_lane) continue;
+              // Only atanh lets the cubic term round away from x. With VSX a product of zeros is -0 when rounding
+              // downward.
+              const Scalar bound = function == kATanh ? NumTraits<Scalar>::epsilon() * value : Scalar(0);
+              bool any_sign = false;
+#if EIGEN_ARCH_PPC && defined(FE_DOWNWARD)
+              any_sign = function == kATanh && value == Scalar(0) && mode == FE_DOWNWARD;
+#endif
+              VERIFY(check((any_sign || std::signbit(y[i]) == std::signbit(x[i])) && numext::abs(y[i] - x[i]) <= bound,
+                           "tiny argument", function, x, y, i, mode, x[i]));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The ends of the domain and arguments outside of it, which must not disturb the ordinary lanes beside them.
+  static void verify_special_values() {
+    const Scalar inf = NumTraits<Scalar>::infinity(), nan = NumTraits<Scalar>::quiet_NaN();
+    const Scalar below = Scalar(1) - NumTraits<Scalar>::epsilon() / Scalar(2);
+    const Scalar above = Scalar(1) + NumTraits<Scalar>::epsilon();
+    const Scalar max = NumTraits<Scalar>::highest(), tiny = (std::numeric_limits<Scalar>::min)();
+    struct Case {
+      int function;
+      Scalar x, y;
+    };
+    std::vector<Case> cases{{kLog1p, Scalar(-1), -inf},
+                            {kLog1p, -above, nan},
+                            {kLog1p, -max, nan},
+                            {kLog1p, -inf, nan},
+                            {kLog1p, inf, inf},
+                            {kLog1p, nan, nan},
+                            {kASinh, inf, inf},
+                            {kASinh, -inf, -inf},
+                            {kASinh, nan, nan},
+                            {kACosh, inf, inf},
+                            {kACosh, Scalar(1), Scalar(0)},
+                            {kACosh, below, nan},
+                            {kACosh, Scalar(0), nan},
+                            {kACosh, -max, nan},
+                            {kACosh, -inf, nan},
+                            {kACosh, nan, nan},
+                            {kATanh, Scalar(1), inf},
+                            {kATanh, Scalar(-1), -inf},
+                            {kATanh, above, nan},
+                            {kATanh, -above, nan},
+                            {kATanh, max, nan},
+                            {kATanh, -max, nan},
+                            {kATanh, inf, nan},
+                            {kATanh, -inf, nan},
+                            {kATanh, nan, nan}};
+    for (int function = kLog; function <= kLog10; ++function) {
+      for (const Case& c : {Case{function, Scalar(0), -inf}, Case{function, Scalar(1), Scalar(0)},
+                            Case{function, inf, inf}, Case{function, -tiny, nan}, Case{function, -max, nan},
+                            Case{function, -inf, nan}, Case{function, nan, nan}}) {
+        cases.push_back(c);
+      }
+    }
+    for (const Case& c : cases) {
+      if (!has_log_function<Scalar>(c.function)) continue;
+      // Both paths of asinh and atanh.
+      for (const Scalar fraction : {Scalar(0.25), Scalar(0.75)}) {
+        const Scalar ordinary = c.function == kACosh ? Scalar(1) + fraction : fraction;
+        for (int lane = 0; lane < kSize; ++lane) {
+          Scalar x[kArraySize], y[kArraySize];
+          for (int i = 0; i < kSize; ++i) x[i] = i == lane ? c.x : ordinary;
+          store_log_function<Scalar, Packet>(c.function, x, y);
+          const bool same = (numext::isnan)(c.y) ? (numext::isnan)(y[lane]) : y[lane] == c.y;
+          VERIFY(check(same, "special value", c.function, x, y, lane, std::fegetround(), c.y));
+          const Scalar expected = static_cast<Scalar>(log_function_reference(c.function, Reference(ordinary)));
+          for (int i = 0; i < kSize; ++i) {
+            if (i == lane) continue;
+            VERIFY(check(test::areWithinUlps(&expected, y + i, 1, kWiderReference ? 1 : 3), "beside a special value",
+                         c.function, x, y, i, std::fegetround(), expected));
+          }
+        }
+      }
+    }
+  }
+
+  // The result for an argument has the same bits in every lane and beside any other arguments: those of the other
+  // branches of the kernel, outside of the domain, infinity and NaN.
+  static void verify_independent_lanes() {
+    const Scalar inf = NumTraits<Scalar>::infinity();
+    const Scalar max = NumTraits<Scalar>::highest(), tiny = (std::numeric_limits<Scalar>::min)();
+    const Scalar neighbors[] = {
+        Scalar(0.25), Scalar(-0.25), Scalar(0.75), Scalar(-0.75), Scalar(1),
+        Scalar(-1),   Scalar(3),     Scalar(-3),   Scalar(0),     tiny,
+        max,          -max,          inf,          -inf,          NumTraits<Scalar>::quiet_NaN()};
+    // Zeros, subnormal numbers and the limit between the two formulas of asinh and atanh.
+    const Scalar half = Scalar(0.5), denorm_min = std::numeric_limits<Scalar>::denorm_min();
+    std::vector<Scalar> arguments;
+    for (const Scalar& x : {Scalar(0), denorm_min, std::nextafter(half, Scalar(0)), half, std::nextafter(half, inf)}) {
+      arguments.push_back(x);
+      arguments.push_back(-x);
+    }
+    arguments.insert(arguments.end(), std::begin(neighbors), std::end(neighbors));
+    const int fixed = static_cast<int>(arguments.size());
+    for (int function = kLog; function <= kATanh; ++function) {
+      if (!has_log_function<Scalar>(function)) continue;
+      for (int k = 0; k < 600; ++k) {
+        const Scalar argument =
+            k < fixed ? arguments[static_cast<std::size_t>(k)] : log_function_argument<Scalar>(function, k);
+        Scalar x[kArraySize], alone[kArraySize], y[kArraySize];
+        for (int i = 0; i < kSize; ++i) x[i] = argument;
+        store_log_function<Scalar, Packet>(function, x, alone);
+        for (int i = 0; i < kSize; ++i) {
+          VERIFY(check(test::areEqualBits(alone, alone + i, 1), "other lane", function, x, alone, i, std::fegetround(),
+                       alone[0]));
+        }
+        for (const Scalar& neighbor : neighbors) {
+          for (int i = 0; i < kSize; ++i) x[i] = neighbor;
+          const int lane = internal::random<int>(0, kSize - 1);
+          x[lane] = argument;
+          store_log_function<Scalar, Packet>(function, x, y);
+          VERIFY(check(test::areEqualBits(alone, y + lane, 1), "beside other arguments", function, x, y, lane,
+                       std::fegetround(), alone[0]));
+        }
+        // All lanes different.
+        for (int i = 0; i < kSize; ++i) x[i] = log_function_argument<Scalar>(function, k + i);
+        const int lane = internal::random<int>(0, kSize - 1);
+        x[lane] = argument;
+        store_log_function<Scalar, Packet>(function, x, y);
+        VERIFY(check(test::areEqualBits(alone, y + lane, 1), "beside other arguments", function, x, y, lane,
+                     std::fegetround(), alone[0]));
+      }
+    }
+  }
+
+  // log, log2 and log10 of valid arguments do not raise the invalid exception beside special ones, and neither does the
+  // pole of atanh. log1p, asinh and acosh do not overflow where the square of the argument would.
+  // The flags of mask that function(x) raises, or -1 where the environment cannot be held.
+  static int raised_exceptions(int mask, int function, const Scalar* x, Scalar* y) {
+    return fp_exceptions_raised_by_staged<kSize, kSize>(mask, x, y, [function](const Scalar* in, Scalar* out) {
+      store_log_function<Scalar, Packet>(function, in, out);
+    });
+  }
+
+  static void verify_exceptions() {
+#if defined(FE_INVALID) && defined(FE_DIVBYZERO)
+    const Scalar norm_min = (std::numeric_limits<Scalar>::min)();
+    // 2.25 has the bits that make a signaling NaN together with those of 1.
+    const Scalar ordinary[] = {Scalar(2.25), Scalar(3.7), Scalar(0.75)};
+    for (const Scalar special :
+         {Scalar(0), norm_min / Scalar(4), norm_min, NumTraits<Scalar>::highest(), NumTraits<Scalar>::infinity()}) {
+      for (int function = kLog; function < kLog1p; ++function) {
+        if (!has_log_function<Scalar>(function)) continue;
+        Scalar x[kArraySize], y[kArraySize];
+        for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? special : ordinary[(i - 1) % 3];
+        VERIFY(raised_exceptions(FE_INVALID, function, x, y) <= 0);
+        for (int i = 0; i < kSize; ++i) VERIFY(!(numext::isnan)(y[i]));
+      }
+    }
+#ifdef FE_OVERFLOW
+    const Scalar square_overflows = std::ldexp(Scalar(1), NumTraits<Scalar>::max_exponent() / 2);
+    const Scalar cube_overflows = std::ldexp(Scalar(1), NumTraits<Scalar>::max_exponent() / 3 + 1);
+    for (const Scalar large : {cube_overflows, std::nextafter(square_overflows, Scalar(0)), square_overflows,
+                               NumTraits<Scalar>::highest(), NumTraits<Scalar>::infinity()}) {
+      for (int function = kLog1p; function < kATanh; ++function) {
+        if (!has_log_function<Scalar>(function)) continue;
+        Scalar x[kArraySize], y[kArraySize];
+        // 1.25 is valid for all functions. Beside 0.25 asinh evaluates both of its formulas.
+        for (const Scalar ordinary_value : {Scalar(1.25), Scalar(0.25)}) {
+          if (function == kACosh && ordinary_value < Scalar(1)) continue;
+          // log1p(infinity) raises the invalid exception, as it always did.
+          if (function == kLog1p && !(numext::isfinite)(large)) continue;
+          for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? large : ordinary_value;
+          VERIFY(raised_exceptions(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW, function, x, y) <= 0);
+          for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL((numext::isfinite)(y[i]), (numext::isfinite)(x[i]));
+        }
+      }
+    }
+#endif
+    for (const Scalar pole : {Scalar(1), Scalar(-1)}) {
+      if (!has_log_function<Scalar>(kATanh)) continue;
+      Scalar x[kArraySize], y[kArraySize];
+      for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? pole : Scalar(0.25);
+      VERIFY(raised_exceptions(FE_INVALID, kATanh, x, y) <= 0);
+#if EIGEN_ARCH_i386_OR_x86_64 || EIGEN_ARCH_ARM64
+      VERIFY(raised_exceptions(FE_DIVBYZERO, kATanh, x, y) != 0);
+#endif
+      VERIFY_IS_EQUAL(y[0], pole * NumTraits<Scalar>::infinity());
+    }
+#endif
+  }
+
+  // When rounding to nearest, log2 of a power of 2 and log10 of a power of 10 that is a Scalar are exact.
+  static void verify_exact_results() {
+    Scalar x[kArraySize], y[kArraySize];
+    for (int n = first_exponent(); has_log_function<Scalar>(kLog2) && n < NumTraits<Scalar>::max_exponent(); ++n) {
+      for (int i = 0; i < kSize; ++i) x[i] = std::ldexp(Scalar(1), n);
+      store_log_function<Scalar, Packet>(kLog2, x, y);
+      for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL(y[i], Scalar(n));
+    }
+    Scalar power = Scalar(1);
+    const int max_power = !has_log_function<Scalar>(kLog10) ? -1 : std::is_same<Scalar, float>::value ? 10 : 22;
+    for (int n = 0; n <= max_power; ++n, power *= Scalar(10)) {
+      for (int i = 0; i < kSize; ++i) x[i] = power;
+      store_log_function<Scalar, Packet>(kLog10, x, y);
+      for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL(y[i], Scalar(n));
+    }
+  }
+};
 
 template <typename Scalar, typename Packet>
 void packetmath_real() {
@@ -2125,6 +2669,10 @@ void packetmath_real() {
   if (g_first_pass) packetmath_rcbrt_float_error<Scalar, Packet>();
   if (g_first_pass) packetmath_expm1_accuracy<Scalar, Packet>();
   if (g_first_pass) packetmath_hyperbolic_accuracy<Scalar, Packet>();
+  {
+    constexpr bool kIsFloatOrDouble = std::is_same<Scalar, float>::value || std::is_same<Scalar, double>::value;
+    packetmath_log_accuracy<Scalar, Packet, kIsFloatOrDouble && (PacketSize > 1)>::run();
+  }
   if (g_first_pass) {
     constexpr bool kIsFloat = std::is_same<Scalar, float>::value;
     constexpr bool kIsDouble = std::is_same<Scalar, double>::value;
@@ -2887,8 +3435,8 @@ std::enable_if_t<!NumTraits<Scalar>::IsComplex, void> packetmath_ieee_special_va
   run_ieee_cases<PacketTraits::HasACosh, Scalar, Packet>(acosh_fun());
 }
 
-// log, log2, log1p and the x86 float rsqrt handle special inputs only in packets that contain one, so place each
-// special input alone among ordinary lanes, in every lane.
+// The logarithms, the inverse hyperbolic functions and the x86 float rsqrt handle special inputs only in packets that
+// contain one, so place each special input alone among ordinary lanes, in every lane.
 template <typename Scalar, typename Packet>
 std::enable_if_t<NumTraits<Scalar>::IsComplex || NumTraits<Scalar>::IsInteger, void> packetmath_special_value_lanes() {}
 
@@ -2907,20 +3455,29 @@ packetmath_special_value_lanes() {
 #if !EIGEN_ARCH_ARM  // 32-bit ARM flushes subnormals.
   EIGEN_IF_CONSTEXPR (std::numeric_limits<Scalar>::has_denorm == std::denorm_present) {
     specials.push_back(std::numeric_limits<Scalar>::denorm_min());
+    specials.push_back(-std::numeric_limits<Scalar>::denorm_min());
     specials.push_back(norm_min / Scalar(2));
   }
 #endif
   EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment) Scalar data1[static_cast<std::size_t>(PacketSize)];
   EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment) Scalar data2[static_cast<std::size_t>(PacketSize)];
   EIGEN_ALIGN_TO_BOUNDARY(unpacket_traits<Packet>::alignment) Scalar ref[static_cast<std::size_t>(PacketSize)];
-  for (Scalar special : specials) {
-    for (int k = 0; k < PacketSize; ++k) {
-      for (int i = 0; i < PacketSize; ++i) data1[i] = Scalar(2);
-      data1[k] = special;
-      CHECK_CWISE1_IF(PacketTraits::HasLog, std::log, internal::plog);
-      CHECK_CWISE1_IF(PacketTraits::HasLog, log2, internal::plog2);
-      CHECK_CWISE1_IF(PacketTraits::HasLog1p, std::log1p, internal::plog1p);
-      CHECK_CWISE1_IF(kCheckRsqrt, numext::rsqrt, internal::prsqrt);
+  // asinh and atanh have a path of their own for packets with nothing but small numbers, and asinh and acosh have one
+  // for numbers whose square overflows.
+  for (Scalar ordinary : {Scalar(2), Scalar(0.25), NumTraits<Scalar>::highest() / Scalar(4)}) {
+    for (Scalar special : specials) {
+      for (int k = 0; k < PacketSize; ++k) {
+        for (int i = 0; i < PacketSize; ++i) data1[i] = ordinary;
+        data1[k] = special;
+        CHECK_CWISE1_IF(PacketTraits::HasLog, std::log, internal::plog);
+        CHECK_CWISE1_IF(PacketTraits::HasLog, log2, internal::plog2);
+        CHECK_CWISE1_IF(PacketTraits::HasLog10, std::log10, internal::plog10);
+        CHECK_CWISE1_IF(PacketTraits::HasLog1p, std::log1p, internal::plog1p);
+        CHECK_CWISE1_IF(PacketTraits::HasASinh, std::asinh, internal::pasinh);
+        CHECK_CWISE1_IF(PacketTraits::HasACosh, std::acosh, internal::pacosh);
+        CHECK_CWISE1_IF(PacketTraits::HasATanh, std::atanh, internal::patanh);
+        CHECK_CWISE1_IF(kCheckRsqrt, numext::rsqrt, internal::prsqrt);
+      }
     }
   }
 }

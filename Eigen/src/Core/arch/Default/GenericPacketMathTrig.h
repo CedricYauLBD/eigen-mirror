@@ -805,76 +805,213 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS T ptanh_double(const T& a_x)
   return ptanh_saturate(a_x, pdiv(p, q), plus_clamp, bool_constant<is_scalar<T>::value>());
 }
 
+// atanh(x) = x + x^3 P(x^2) for |x| <= 1/2, with a rational P for double. Otherwise
+//   atanh(x) = log((1 + x) / (1 - x)) / 2 = e ln(2) / 2 + atanh(r),  r = (u - s) / (u + s),
+// where u = 1 + x, v = 1 - x and s = 2^e v is close to u.
+
+// P for float is a composition: a cubic polynomial in b, b quadratic in a, a linear in z. Degree 6 in z for the
+// operations of degree 4. The coefficients come from a least-squares fit of the formula and a random search with the
+// rounded function, as in plog_composition_deg14. The relative error of the formula is 1.8e-8, the largest error of the
+// function for |x| <= 1/2 is 0.78 ULP with FMA and 0.85 ULP without.
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_float(const Packet& x) {
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const Packet& z, float) {
+  const Packet a = pmadd(pset1<Packet>(-0.488500357f), z, pset1<Packet>(-0.41405192f));
+  const Packet b = pmadd(a, a, pset1<Packet>(-0.116743118f));
+  Packet p = pmadd(b, b, pset1<Packet>(0.485145509f));
+  p = pmadd(p, b, pset1<Packet>(0.306636423f));
+  return pmadd(pmul(x, z), p, x);
+}
+// P for double is a quotient with a monic denominator. It is one of 400 least-squares fits, each for another value of
+// the lowest coefficient of the denominator, chosen for a small error of the rounded function with and without FMA. The
+// relative error of the formula is 1.1e-17, the largest error found for |x| <= 1/2 is 0.77 ULP with FMA and 0.85 ULP
+// without.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_small(const Packet& x, const Packet& z, double) {
+  constexpr double alpha[] = {-907.075480875729, 5018.011335989052, -8375.173588999965, 4341.207283195565};
+  const Packet p = ppolevl<Packet, 3>::run(z, alpha);
+  Packet q = padd(z, pset1<Packet>(12.89565494888604));  // monic
+  q = pmadd(q, z, pset1<Packet>(1190.4796206024762));
+  q = pmadd(q, z, pset1<Packet>(-10487.200932807515));
+  q = pmadd(q, z, pset1<Packet>(29236.298112780914));
+  q = pmadd(q, z, pset1<Packet>(-32939.6938767519));
+  q = pmadd(q, z, pset1<Packet>(13023.621849586692));
+  return pmadd(pmul(x, z), pdiv(p, q), x);
+}
+
+// (atanh(r) / r - 1) / z with z = r^2 for |r| <= 1/5. Sollya 8.0, prec = 200, with n = 8 and d = 53 for double, n = 3
+// and d = 24 for float:
+//   fpminimax(atanh(sqrt(x)) / sqrt(x) - 1, [|1, ..., n|], [|d...|], [1b-40; 1/25], absolute, floating);
+// The relative error of atanh(r) is 1.4e-19 in double and 2.8e-9 in float.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, float) {
+  constexpr float coeffs[] = {0.151811332f, 0.199788615f, 0.333334744f};
+  return ppolevl<Packet, 2>::run(z, coeffs);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_series(const Packet& z, double) {
+  // Estrin's scheme: a chain of 3 operations instead of 7.
+  const Packet z2 = pmul(z, z), z4 = pmul(z2, z2);
+  const Packet p0 = pmadd(z, pset1<Packet>(0.06919775654880631), pset1<Packet>(0.0658704893162622));
+  const Packet p1 = pmadd(z, pset1<Packet>(0.07695541802714075), pset1<Packet>(0.0909083334411031));
+  const Packet p2 = pmadd(z, pset1<Packet>(0.11111112142117933), pset1<Packet>(0.14285714277959205));
+  const Packet p3 = pmadd(z, pset1<Packet>(0.20000000000028215), pset1<Packet>(0.333333333333333));
+  return pmadd(z4, pmadd(z2, p0, p1), pmadd(z2, p2, p3));
+}
+
+// ln(2) / 2 = kHi + kLo = kShort + kShortLo; the product of e with the short constant is exact.
+template <typename Scalar>
+struct patanh_half_ln2;
+template <>
+struct patanh_half_ln2<float> {
+  static constexpr float kHi = 0.346573591f, kLo = -9.52327150e-10f;
+  static constexpr float kShort = 0.346572876f, kShortLo = 7.14303410e-07f;
+  static constexpr float kShift = 1536.0f;  // 1.5 * 2^(23 - 13)
+};
+template <>
+struct patanh_half_ln2<double> {
+  static constexpr double kHi = 0.34657359027997264, kLo = 1.1595234069231498e-17;
+  static constexpr double kShort = 0.34657359027994517, kShortLo = 2.7489615093541856e-14;
+  static constexpr double kShift = 100663296.0;  // 1.5 * 2^(52 - 26)
+};
+
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_exponent(const Packet& steps, float) {
+  using PacketI = typename unpacket_traits<Packet>::integer_packet;
+  return pcast<PacketI, Packet>(preinterpret<PacketI>(steps));
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_exponent(const Packet& steps, double) {
+  return plog_exponent(unary_pow::exponent_bits_shift_right(steps), 0);
+}
+// e and s = 2^e v with |u - s| / (u + s) <= 1/5, for u in [1, 2] and v in (0, 1]. e is in units of
+// plog_exponent_unit.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE void patanh_split(const Packet& u, const Packet& v, Packet& e, Packet& s) {
   using Scalar = typename unpacket_traits<Packet>::type;
-  static_assert(std::is_same<Scalar, float>::value, "Scalar type must be float");
+  using Format = plog_format<Scalar>;
+  using Bits = typename make_unsigned<typename Format::Bits>::type;
+  constexpr Bits kMinusHalfStep = Bits(0) - (Bits(1) << (Format::kMantissaBits - 1));
+  // The difference of the bit patterns is a good enough logarithm of u / v.
+  const Packet difference = unary_pow::exponent_bits_sub(u, v);
+  // The bits of 1 are those of the exponent field without the highest one, which u / v < 2^64 does not need. Without it
+  // v = 0, for x = 1, gives a finite power.
+  const Packet one = pset1<Packet>(Scalar(1));
+  const Packet steps = pand(unary_pow::exponent_bits_sub(difference, pset1frombits<Packet>(Bits(kMinusHalfStep))), one);
+  const Packet minus_steps = unary_pow::exponent_bits_sub(pzero(u), steps);
+  e = patanh_exponent(steps, Scalar());
+  s = unary_pow::exponent_bits_sub(v, minus_steps);
+}
 
-  // For |x| in [0:0.5] we use a polynomial approximation of the form
-  // P(x) = x + x^3*(alpha[4] + x^2 * (alpha[3] + x^2 * (... x^2 * alpha[0]) ... )).
-  constexpr float alpha[] = {0.1819281280040740966796875f, 8.2311116158962249755859375e-2f,
-                             0.14672131836414337158203125f, 0.1997792422771453857421875f, 0.3333373963832855224609375f};
-  const Packet x2 = pmul(x, x);
-  const Packet x3 = pmul(x, x2);
-  Packet p = ppolevl<Packet, 4>::run(x2, alpha);
-  p = pmadd(x3, p, x);
-
-  const Packet half = pset1<Packet>(0.5f);
-  const Packet one = pset1<Packet>(1.0f);
-  const Packet x_gt_half = pcmp_le(half, pabs(x));
-  // Fast exit: if all |x| <= 0.5, skip the expensive plog/pdiv branch.
-  if (!predux_any(x_gt_half)) {
-    return p;
+// For 1/2 < x < 1. s and n = (1 + x) - s are exact. a = e ln(2) / 2 + r is rounded, and g / (u + s) corrects b, the
+// part of r that a really contains: g = n - b (u + s). The path without FMA, where a has only the head h of r,
+// needs the exact sum.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_large(const Packet& x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using Constants = patanh_half_ln2<Scalar>;
+  constexpr Scalar kUnit = plog_exponent_unit<Scalar>::value;
+  const Packet one = pset1<Packet>(Scalar(1));
+  const Packet u = padd(one, x);
+  Packet e, s;
+  patanh_split(u, psub(one, x), e, s);
+  Packet n = psub(one, s);
+  pbarrier(n);
+  n = padd(n, x);
+  const Packet d = padd(u, s);
+  const Packet inverse = pdiv(one, d);
+  const Packet r = pmul(n, inverse);
+  const Packet z = pmul(r, r);
+  EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) {
+    const Packet cst_half_ln2 = pset1<Packet>(Constants::kHi * kUnit);
+    Packet a = pmadd(e, cst_half_ln2, r);
+    pbarrier(a);
+    Packet b = pnmadd(e, cst_half_ln2, a);
+    pbarrier(b);
+    Packet tail = pmul(inverse, pnmadd(b, d, n));
+    // In float e kLo is below 0.07 ULP.
+    EIGEN_IF_CONSTEXPR (std::is_same<Scalar, double>::value) {
+      tail = pmadd(e, pset1<Packet>(Constants::kLo * kUnit), tail);
+    }
+    return padd(a, pmadd(pmul(r, z), patanh_series(z, Scalar()), tail));
+  } else {
+    // Without FMA r is rounded to a multiple h of a power of 2 that makes e kShort + h exact, and h and the head of d
+    // have half the digits, so that their product is exact.
+    const Packet shift = pset1<Packet>(Constants::kShift);
+    Packet h = padd(r, shift);
+    pbarrier(h);
+    h = psub(h, shift);
+    pbarrier(h);
+    const Packet d_hi = plog_high_part(d);
+    Packet d_lo = psub(one, d_hi);
+    pbarrier(d_lo);
+    d_lo = padd(d_lo, s);
+    pbarrier(d_lo);
+    d_lo = padd(d_lo, x);
+    Packet g = psub(n, pmul(h, d_hi));
+    pbarrier(g);
+    g = psub(g, pmul(h, d_lo));
+    Packet tail = padd(pmul(inverse, g), pmul(e, pset1<Packet>(Constants::kShortLo * kUnit)));
+    tail = padd(tail, pmul(pmul(r, z), patanh_series(z, Scalar())));
+    const Packet a = padd(pmul(e, pset1<Packet>(Constants::kShort * kUnit)), h);
+    pbarrier(tail);
+    return padd(a, tail);
   }
+}
 
-  // For |x| in ]0.5:1.0] we use atanh = 0.5*ln((1+x)/(1-x));
-  Packet r = pdiv(padd(one, x), psub(one, x));
-  r = pmul(half, plog(r));
+// Replaces y where |x| >= 1 by 1 / 0 = inf for |x| = 1 and 0 / 0 = NaN for |x| > 1, which raise the right exceptions.
+// The call keeps the constants of this rare case out of the loop.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_DONT_INLINE Packet patanh_outside(const Packet& y, const Packet& abs_x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet one = pset1<Packet>(Scalar(1));
+  Packet outside_mask = pcmp_le(one, abs_x), invalid_mask = pcmp_lt(one, abs_x);
+  // As in pasinh_large.
+  pbarrier(outside_mask);
+  pbarrier(invalid_mask);
+  Packet numerator = pandnot(one, invalid_mask), denominator = pandnot(one, outside_mask);
+  pbarrier(numerator);
+  pbarrier(denominator);
+  // -ffast-math may divide by way of a reciprocal estimate, which gives NaN for 1 / 0. The mask makes it an infinity.
+  const Packet quotient = pand(pdiv(numerator, denominator), pinf<Packet>());
+  Packet result = por(pselect(outside_mask, quotient, y), invalid_mask);
+  EIGEN_FAST_MATH_CONSTANT_BARRIER(result);
+  return result;
+}
 
-  const Packet x_eq_one = pcmp_eq(one, pabs(x));
-  const Packet x_gt_one = pcmp_lt(one, pabs(x));
-  const Packet sign_mask = psignmask<Packet>();
-  const Packet x_sign = pand(sign_mask, x);
-  const Packet inf = pinf<Packet>();
-  return por(x_gt_one, pselect(x_eq_one, por(x_sign, inf), pselect(x_gt_half, r, p)));
+/** \internal \returns the inverse hyperbolic tangent of \a x (coeff-wise).
+    Every lane takes the formula for its own |x|, so the result does not depend on the other lanes.
+*/
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet patanh_impl(const Packet& x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet x2 = pmul(x, x);
+  // Comparing x^2 saves the absolute value if all |x| <= 1/2.
+  const Packet large_mask = pcmp_lt(pset1<Packet>(Scalar(0.25)), x2);
+  const Packet small = patanh_small(x, x2, Scalar());
+  // Without the hint GCC puts the path for nothing but small numbers out of the loop, which makes it up to 20 % slower
+  // in double and with FMA.
+  constexpr bool kIsGcc = EIGEN_COMP_GNUC_STRICT || (EIGEN_COMP_MINGW && !EIGEN_COMP_CLANG);
+  constexpr bool kHint = kIsGcc && (std::is_same<Scalar, double>::value || is_fused_madd<Packet>::value);
+  const bool any_large = predux_any(large_mask);
+  if (kHint ? EIGEN_PREDICT_TRUE(!any_large) : !any_large) return small;
+  const Packet abs_x = pabs(x);
+  Packet large = patanh_large(abs_x);
+  if (EIGEN_PREDICT_FALSE(predux_any(pcmp_le(pset1<Packet>(Scalar(1)), abs_x)))) {
+    // The copies keep the stack out of the common path.
+    const Packet large_copy = large, abs_x_copy = abs_x;
+    large = patanh_outside(large_copy, abs_x_copy);
+  }
+  return pselect(large_mask, por(large, pand(x, psignmask<Packet>())), small);
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet patanh_double(const Packet& x) {
-  using Scalar = typename unpacket_traits<Packet>::type;
-  static_assert(std::is_same<Scalar, double>::value, "Scalar type must be double");
-  // For x in [-0.5:0.5] we use a rational approximation of the form
-  // R(x) = x + x^3*P(x^2)/Q(x^2), where P is or order 4 and Q is of order 5.
-  constexpr double alpha[] = {3.3071338469301391e-03, -4.7129526768798737e-02, 1.8185306179826699e-01,
-                              -2.5949536095445679e-01, 1.2306328729812676e-01};
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_float(const Packet& x) {
+  return patanh_impl(x);
+}
 
-  constexpr double beta[] = {-3.8679974580640881e-03, 7.6391885763341910e-02,  -4.2828141436397615e-01,
-                             9.8733495886883648e-01,  -1.0000000000000000e+00, 3.6918986189438030e-01};
-
-  const Packet x2 = pmul(x, x);
-  const Packet x3 = pmul(x, x2);
-  Packet p = ppolevl<Packet, 4>::run(x2, alpha);
-  Packet q = ppolevl<Packet, 5>::run(x2, beta);
-  Packet y_small = pmadd(x3, pdiv(p, q), x);
-
-  const Packet half = pset1<Packet>(0.5);
-  const Packet one = pset1<Packet>(1.0);
-  const Packet x_gt_half = pcmp_le(half, pabs(x));
-  // Fast exit: if all |x| <= 0.5, skip the expensive plog/pdiv branch.
-  if (!predux_any(x_gt_half)) {
-    return y_small;
-  }
-
-  // For |x| in ]0.5:1.0] we use atanh = 0.5*ln((1+x)/(1-x));
-  Packet y_large = pdiv(padd(one, x), psub(one, x));
-  y_large = pmul(half, plog(y_large));
-
-  const Packet x_eq_one = pcmp_eq(one, pabs(x));
-  const Packet x_gt_one = pcmp_lt(one, pabs(x));
-  const Packet sign_mask = psignmask<Packet>();
-  const Packet x_sign = pand(sign_mask, x);
-  const Packet inf = pinf<Packet>();
-  return por(x_gt_one, pselect(x_eq_one, por(x_sign, inf), pselect(x_gt_half, y_large, y_small)));
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet patanh_double(const Packet& x) {
+  return patanh_impl(x);
 }
 
 //----------------------------------------------------------------------
@@ -1014,98 +1151,273 @@ EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pcosh_double(const Pa
 // asinh / acosh
 //----------------------------------------------------------------------
 
-/** \internal \returns the inverse hyperbolic sine of \a x (coeff-wise).
-    Uses a single log1p call by selecting the argument before the transcendental:
-    For moderate |x|: log1p(|x| + x^2 / (1 + sqrt(1 + x^2)))
-    For large |x|:    log1p(|x| - 1) + ln2  (avoids x^2 overflow)
-    For tiny |x|, where x^2 / 6 is below half an ulp of 1, the result is x itself.
-*/
-template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_float(const Packet& x) {
-  const Packet sign_mask = psignmask<Packet>();
-  const Packet abs_x = pandnot(x, sign_mask);
-  const Packet x_sign = pand(x, sign_mask);
-  const Packet one = pset1<Packet>(1.0f);
+// Both are log(Y) with Y = x + sqrt(x^2 +- 1), a root of Y^2 - 2 x Y -+ 1 = 0. y = x + s is rounded, and so is the
+// square root s. One Newton step from y gives what y lacks, to first order Y - y = residual / s with
+//   residual = (2 x y - y^2 +- 1) / 2 = y (x - y / 2) +- 1 / 2.
+// The error of s enters only squared.
 
-  // For |x| >= 1e10, use log(2|x|) = log1p(|x| - 1) + ln2 to avoid x^2 overflow.
-  const Packet large_mask = pcmp_lt(pset1<Packet>(1e10f), abs_x);
-  // Guard x^2 against overflow in the large case.
-  const Packet x2 = pmul(abs_x, pselect(large_mask, pzero(abs_x), abs_x));
-  // For |x| < 1e10: log1p(|x| + x^2 / (1 + sqrt(1 + x^2))).
-  // Algebraically equivalent to log(|x| + sqrt(x^2 + 1))
-  // but avoids cancellation for small |x|.
-  Packet normal_arg = padd(abs_x, pdiv(x2, padd(one, psqrt(padd(one, x2)))));
-  // For |x| >= 1e10: log1p(|x| - 1), then add ln2 after.
-  Packet large_arg = psub(abs_x, one);
-  // Select argument, then call log1p once.
-  Packet result = plog1p(pselect(large_mask, large_arg, normal_arg));
-  // Add ln2 for the large path: log(2|x|) = log(|x|) + ln2 = log1p(|x|-1) + ln2.
-  const Packet ln2 = pset1<Packet>(0.6931471805599453f);
-  result = pselect(large_mask, padd(result, ln2), result);
-  // asinh(x) = x - x^3/6 + ...: below 2^-12 the result rounds to x.
-  result = pselect(pcmp_lt(abs_x, pset1<Packet>(2.44140625e-4f)), abs_x, result);
-  return por(x_sign, result);
+// log(y + residual / s) for y >= 1 and s > 0, plus extra ln(2); extra is in units of plog_exponent_unit.
+// Without FMA the head of r = f / (2 + f) is cut to half its digits, h:
+//   log(1 + f) = 2 h + g + r (z S(z) - g),  g = f - h (2 + f).
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual_no_fma(const plog_parts<Packet>& p, const Packet& r) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using Constants = plog_constants<Scalar, LogBase::kE>;
+  constexpr Scalar kUnit = plog_exponent_unit<Scalar>::value;
+  const Packet one = pset1<Packet>(Scalar(1)), half = pset1<Packet>(Scalar(0.5));
+  const Packet z = pmul(r, r);
+  const Packet h = plog_high_part(r), two_h = padd(h, h);
+  Packet g = psub(p.f, two_h);
+  pbarrier(g);
+  g = psub(g, pmul(h, p.f));
+  g = padd(g, pmul(p.correction, pmul(psub(one, h), half)));
+  const Packet series = plog_scaled_series_no_fma<LogBase::kE>(z, Scalar());
+  Packet tail = padd(g, pmul(r, psub(series, g)));
+  tail = padd(tail, pmul(p.e, pset1<Packet>(Constants::kExpShortLo * kUnit)));
+  pbarrier(tail);
+  Packet y = padd(two_h, tail);
+  pbarrier(y);
+  return padd(pmul(p.e, pset1<Packet>(Constants::kExpShort * kUnit)), y);
+}
+// With FMA, in double: a = e ln(2) / 2 + r is rounded, and g corrects b, the part of r that a really contains.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual_fma(const plog_parts<Packet>& p, const Packet& r) {
+  using HalfLn2 = patanh_half_ln2<double>;
+  const Packet half = pset1<Packet>(0.5), two = pset1<Packet>(2.0), cst_half_ln2 = pset1<Packet>(+HalfLn2::kHi);
+  const Packet z = pmul(r, r);
+  Packet a = pmadd(p.e, cst_half_ln2, r);
+  pbarrier(a);
+  Packet b = pnmadd(p.e, cst_half_ln2, a);
+  pbarrier(b);
+  Packet g = pnmadd(b, p.f, pnmadd(two, b, p.f));
+  g = pmadd(p.correction, pnmadd(b, half, half), g);
+  const Packet low = pmadd(p.e, pset1<Packet>(2 * HalfLn2::kLo), g);
+  const Packet series = plog_series<double, LogBase::kE>::run(z);
+  return pmadd(a, two, pmadd(r, pmsub(z, series, g), low));
+}
+
+// One division gives 1 / (2 + f) and 1 / s. Returns r and sets the correction.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_split_with_residual(const Packet& y, const Packet& residual,
+                                                                      const Packet& s, const Packet& extra,
+                                                                      plog_parts<Packet>& p) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using Split = plog_split<Packet>;
+  Split::template run<true>(y, p);
+  const Packet inverse = pdiv(pset1<Packet>(Scalar(1)), pmul(p.den, s));
+  p.correction = Split::scaled(p, pmul(residual, pmul(p.den, inverse)));
+  p.e = padd(p.e, extra);
+  return pmul(pmul(p.f, s), inverse);
+}
+template <typename Packet, typename Scalar>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual(const Packet& y, const Packet& residual,
+                                                                const Packet& s, const Packet& extra, Scalar,
+                                                                false_type) {
+  plog_parts<Packet> p;
+  const Packet r = plog_split_with_residual(y, residual, s, extra, p);
+  return plog_with_residual_no_fma(p, r);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual(const Packet& y, const Packet& residual,
+                                                                const Packet& s, const Packet& extra, double,
+                                                                true_type) {
+  plog_parts<Packet> p;
+  const Packet r = plog_split_with_residual(y, residual, s, extra, p);
+  return plog_with_residual_fma(p, r);
+}
+// Float with FMA needs no division for r. y s < 2^127.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_with_residual(const Packet& y, const Packet& residual,
+                                                                const Packet& s, const Packet& extra, float,
+                                                                true_type) {
+  plog_parts<Packet> p;
+  plog_split<Packet>::template run<false>(y, p);
+  p.correction = pdiv(residual, pmul(y, s));
+  p.e = padd(p.e, extra);
+  return plog_core_composition<LogBase::kE, LogCorrection::kRelative, plog_composition_deg14<plog_root_coefficients>>(
+      p);
+}
+
+// 2^63 or 2^511, safely below the overflow of x^2. For larger x, 1 is negligible beside x^2.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC constexpr Scalar psquare_overflow_threshold() {
+  return std::is_same<Scalar, double>::value ? Scalar(6.7039039649712985e153) : Scalar(9.2233720368547758e18f);
+}
+
+// asinh(x) = x + x^3 P(x^2) for |x| <= 1/2. Sollya 8.0, prec = 250, with n = 12 and d = 53 for double, n = 5 and d = 24
+// for float:
+//   fpminimax(asinh(sqrt(x)) / sqrt(x) - 1, [|1, ..., n|], [|d...|], [1b-50; 1/4], absolute, floating);
+// The relative error of asinh(x) is 6.8e-19 in double and 1.4e-9 in float.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_small(const Packet& x, float) {
+  constexpr float coeffs[] = {-0.0132355038f, 0.0281673819f, -0.0443839952f, 0.0749864578f, -0.166666433f};
+  const Packet x2 = pmul(x, x);
+  return pmadd(pmul(x, x2), ppolevl<Packet, 4>::run(x2, coeffs), x);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_small(const Packet& x, double) {
+  constexpr double c[] = {0.0017191948037076684, -0.004749144176329737, 0.007466643528303665, -0.009534523638012346,
+                          0.011513071554724977,  -0.013960245359500564, 0.017352388241944017, -0.022372138439238205,
+                          0.03038194371947677,   -0.0446428571278944,   0.07499999999984468,  -0.1666666666666661};
+  const Packet x2 = pmul(x, x);
+  Packet p;
+  EIGEN_IF_CONSTEXPR (is_fused_madd<Packet>::value) {
+    p = ppolevl<Packet, 11>::run(x2, c);
+  } else {
+    // Three cubic polynomials side by side: without FMA the chain of twelve steps is too long.
+    const Packet x4 = pmul(x2, x2), x8 = pmul(x4, x4);
+    const Packet high = ppolevl<Packet, 3>::run(x2, c);
+    const Packet middle = ppolevl<Packet, 3>::run(x2, c + 4);
+    const Packet low = ppolevl<Packet, 3>::run(x2, c + 8);
+    p = pmadd(pmadd(high, x8, middle), x8, low);
+  }
+  return pmadd(pmul(x, x2), p, x);
+}
+
+// The residual R of y = x + sqrt(x^2 + 2 c), rounded, for c = +-1/2: y (x - y / 2) + c, where the product is close to
+// -c. x - y / 2 is exact, because y is between x and 4 x for the x of asinh and acosh.
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_root_residual(const Packet& x, const Packet& y, const Packet& c,
+                                                                true_type) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  return pmadd(y, pnmadd(y, pset1<Packet>(Scalar(0.5)), x), c);
+}
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet plog_root_residual(const Packet& x, const Packet& y, const Packet& c,
+                                                                false_type) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet b = pnmadd(y, pset1<Packet>(Scalar(0.5)), x);
+  const Packet y_hi = plog_high_part(y), b_hi = plog_high_part(b);
+  Packet y_lo = psub(y, y_hi), b_lo = psub(b, b_hi);
+  pbarrier(y_lo);
+  pbarrier(b_lo);
+  Packet sum = padd(pmul(y_hi, b_hi), c);
+  pbarrier(sum);
+  sum = padd(sum, pmul(y_hi, b_lo));
+  pbarrier(sum);
+  sum = padd(sum, pmul(y_lo, b_hi));
+  pbarrier(sum);
+  return padd(sum, pmul(y_lo, b_lo));
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pasinh_double(const Packet& x) {
-  const Packet sign_mask = psignmask<Packet>();
-  const Packet abs_x = pandnot(x, sign_mask);
-  const Packet x_sign = pand(x, sign_mask);
-  const Packet one = pset1<Packet>(1.0);
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_large(const Packet& abs_x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet one = pset1<Packet>(Scalar(1)), half = pset1<Packet>(Scalar(0.5));
+  Packet large_mask = pcmp_lt(pset1<Packet>(psquare_overflow_threshold<Scalar>()), abs_x);
+  const bool any_large = predux_any(large_mask);
+  Packet a = abs_x;
+  if (EIGEN_PREDICT_FALSE(any_large)) {
+    // With -ffast-math clang could otherwise turn the comparison around in one of its uses, which loses NaN.
+    pbarrier(large_mask);
+    a = pandnot(abs_x, large_mask);  // s = y = 1 and residual = 0
+  }
+  const Packet s = psqrt(pmadd(a, a, one));
+  Packet y = padd(a, s);
+  pbarrier(y);
+  const Packet residual = plog_root_residual(a, y, half, bool_constant<is_fused_madd<Packet>::value>());
+  Packet extra = pzero(abs_x);
+  if (EIGEN_PREDICT_FALSE(any_large)) {
+    y = pselect(large_mask, pmul(abs_x, half), y);
+    extra = pand(large_mask, pset1<Packet>(Scalar(2) / plog_exponent_unit<Scalar>::value));
+  }
+  Packet result = plog_with_residual(y, residual, s, extra, Scalar(), bool_constant<is_fused_madd<Packet>::value>());
+  if (EIGEN_PREDICT_FALSE(any_large)) {
+    // Infinity, in a form that -ffast-math does not remove.
+    const Packet inf_mask = pcmp_lt(pset1<Packet>(NumTraits<Scalar>::highest() / Scalar(2)), pmul(abs_x, half));
+    result = pselect(inf_mask, abs_x, result);
+  }
+  return result;
+}
 
-  const Packet large_mask = pcmp_lt(pset1<Packet>(1e150), abs_x);
-  const Packet x2 = pmul(abs_x, pselect(large_mask, pzero(abs_x), abs_x));
-  Packet normal_arg = padd(abs_x, pdiv(x2, padd(one, psqrt(padd(one, x2)))));
-  Packet large_arg = psub(abs_x, one);
-  Packet result = plog1p(pselect(large_mask, large_arg, normal_arg));
-  const Packet ln2 = pset1<Packet>(0.6931471805599453);
-  result = pselect(large_mask, padd(result, ln2), result);
-  // asinh(x) = x - x^3/6 + ...: below 2^-26 the result rounds to x.
-  result = pselect(pcmp_lt(abs_x, pset1<Packet>(1.4901161193847656e-8)), abs_x, result);
-  return por(x_sign, result);
+// Below 2^-12 and 2^-27 the next term of asinh(x) = x - x^3 / 6 + ... is at most 1/6 ulp, so x is the nearest number.
+template <typename Scalar>
+EIGEN_DEVICE_FUNC constexpr Scalar pasinh_cubic_term_threshold() {
+  return std::is_same<Scalar, double>::value ? Scalar(7.450580596923828e-9) : Scalar(2.44140625e-4);
+}
+
+/** \internal \returns the inverse hyperbolic sine of \a x (coeff-wise).
+    x + x^3 P(x^2) for |x| <= 1/2, otherwise log(|x| + sqrt(x^2 + 1)) with the sign of x, see above.
+    For large |x|: log(|x| / 2) + 2 ln(2)  (avoids x^2 overflow)
+    For tiny |x|: x
+    Every lane takes the formula for its own |x|, so the result does not depend on the other lanes.
+*/
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_impl(const Packet& x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  const Packet abs_x = pabs(x);
+  const Packet large_mask = pcmp_lt(pset1<Packet>(Scalar(0.5)), abs_x);
+  Packet small = x;
+  if (!predux_all(large_mask)) {
+    // The polynomial would overflow for large |x|.
+    small = pasinh_small(pandnot(x, large_mask), Scalar());
+    // The selection also keeps the sign of zero. Without the barrier clang selects the other summand in x + x^3 P
+    // instead, which gives -0 for x = 0 when rounding downward.
+    pbarrier(small);
+    small = pselect(pcmp_lt(abs_x, pset1<Packet>(pasinh_cubic_term_threshold<Scalar>())), x, small);
+    if (!predux_any(large_mask)) return small;
+  }
+  return pselect(large_mask, por(pasinh_large(abs_x), pand(x, psignmask<Packet>())), small);
+}
+
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_float(const Packet& x) {
+  return pasinh_impl(x);
+}
+
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pasinh_double(const Packet& x) {
+  return pasinh_impl(x);
 }
 
 /** \internal \returns the inverse hyperbolic cosine of \a x (coeff-wise).
-    Uses a single log1p call by selecting the argument before the transcendental:
-    For moderate x: log1p(t + sqrt(t*(t+2))) where t = x - 1
-    For huge x:     log1p(t) + ln2  (avoids t*(t+2) overflow)
+    For moderate x: log(x + sqrt(x^2 - 1)), see above
+    For huge x:     log(x / 2) + 2 ln(2)  (avoids x^2 overflow)
     Returns NaN for x < 1.
 */
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_float(const Packet& x) {
-  const Packet one = pset1<Packet>(1.0f);
-  const Packet two = pset1<Packet>(2.0f);
-  const Packet t = psub(x, one);
-  const Packet huge_mask = pcmp_lt(pset1<Packet>(1e10f), x);
-  // Guard t*(t+2) against overflow in the huge case.
-  const Packet t_tp2 = pmul(pselect(huge_mask, pzero(t), t), padd(t, two));
-  Packet normal_arg = padd(t, psqrt(t_tp2));
-  // For huge x: acosh(x) = log(2x) = log1p(x - 1) + ln2.
-  Packet huge_arg = t;
-  // Select argument, then call log1p once.
-  Packet result = plog1p(pselect(huge_mask, huge_arg, normal_arg));
-  const Packet ln2 = pset1<Packet>(0.6931471805599453f);
-  result = pselect(huge_mask, padd(result, ln2), result);
-  // Return NaN for x < 1.
-  const Packet invalid_mask = pcmp_lt(x, one);
-  return por(invalid_mask, result);
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pacosh_impl(const Packet& x) {
+  using Scalar = typename unpacket_traits<Packet>::type;
+  using UseFma = bool_constant<is_fused_madd<Packet>::value>;
+  const Packet one = pset1<Packet>(Scalar(1)), half = pset1<Packet>(Scalar(0.5));
+  const Packet threshold = pset1<Packet>(psquare_overflow_threshold<Scalar>());
+  const Packet usual_mask = pand(pcmp_lt(one, x), pcmp_lt(x, threshold));
+  const bool all_usual = predux_all(usual_mask);
+  Packet a = x;
+  // 2 replaces NaN and the x whose square overflows. x < 1 stays: most square roots raise the invalid exception for it.
+  if (EIGEN_PREDICT_FALSE(!all_usual)) a = pselect(pcmp_lt(x, threshold), x, pset1<Packet>(Scalar(2)));
+  // a - 1 is exact close to 1. Without FMA a^2 - 1 is not accurate there.
+  const Packet t = UseFma::value ? pmsub(a, a, one) : pmul(psub(a, one), padd(a, one));
+  Packet s = psqrt(t);
+  Packet y = padd(a, s);
+  pbarrier(y);
+  Packet residual = plog_root_residual(a, y, pset1<Packet>(Scalar(-0.5)), UseFma());
+  Packet extra = pzero(x);
+  if (EIGEN_PREDICT_FALSE(!all_usual)) {
+    // log(1) for x <= 1
+    const Packet huge_mask = pcmp_le(threshold, x);
+    y = pselect(usual_mask, y, pselect(huge_mask, pmul(x, half), one));
+    s = pselect(usual_mask, s, one);
+    residual = pand(residual, usual_mask);
+    extra = pand(huge_mask, pset1<Packet>(Scalar(2) / plog_exponent_unit<Scalar>::value));
+  }
+  Packet result = plog_with_residual(y, residual, s, extra, Scalar(), UseFma());
+  if (EIGEN_PREDICT_FALSE(!all_usual)) {
+    Packet valid_mask = pcmp_le(one, x);
+    pbarrier(valid_mask);  // As in pasinh_large.
+    result = pselect(valid_mask, pselect(pcmp_eq(x, pinf<Packet>()), x, result), ptrue(x));
+  }
+  return result;
 }
 
 template <typename Packet>
-EIGEN_DEFINE_FUNCTION_ALLOWING_MULTIPLE_DEFINITIONS Packet pacosh_double(const Packet& x) {
-  const Packet one = pset1<Packet>(1.0);
-  const Packet two = pset1<Packet>(2.0);
-  const Packet t = psub(x, one);
-  const Packet huge_mask = pcmp_lt(pset1<Packet>(1e150), x);
-  const Packet t_tp2 = pmul(pselect(huge_mask, pzero(t), t), padd(t, two));
-  Packet normal_arg = padd(t, psqrt(t_tp2));
-  Packet huge_arg = t;
-  Packet result = plog1p(pselect(huge_mask, huge_arg, normal_arg));
-  const Packet ln2 = pset1<Packet>(0.6931471805599453);
-  result = pselect(huge_mask, padd(result, ln2), result);
-  const Packet invalid_mask = pcmp_lt(x, one);
-  return por(invalid_mask, result);
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_float(const Packet& x) {
+  return pacosh_impl(x);
+}
+
+template <typename Packet>
+EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet pacosh_double(const Packet& x) {
+  return pacosh_impl(x);
 }
 
 }  // end namespace internal

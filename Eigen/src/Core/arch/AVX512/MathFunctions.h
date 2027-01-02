@@ -20,6 +20,17 @@ namespace internal {
 EIGEN_INSTANTIATE_GENERIC_MATH_FUNCS_FLOAT(Packet16f)
 EIGEN_INSTANTIATE_GENERIC_MATH_FUNCS_DOUBLE(Packet8d)
 
+#ifdef EIGEN_VECTORIZE_AVX512DQ
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special<Packet16f>(const Packet16f& x) {
+  return _mm512_fpclass_ps_mask(x, 0xff) != 0;
+}
+template <>
+EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE bool plog_any_special<Packet8d>(const Packet8d& x) {
+  return _mm512_fpclass_pd_mask(x, 0xff) != 0;
+}
+#endif
+
 template <>
 EIGEN_STRONG_INLINE Packet16h pfrexp(const Packet16h& a, Packet16h& exponent) {
   Packet16f fexponent;

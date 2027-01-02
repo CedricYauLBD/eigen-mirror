@@ -537,14 +537,14 @@ template <typename Scalar>
 struct scalar_log_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::log(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog(a);
   }
 };
 template <typename Scalar>
 struct functor_traits<scalar_log_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasLog;
-  static constexpr int Cost = math_function_cost<Scalar>({9, 14, 0}, {11, 25, 1});
+  static constexpr int Cost = math_function_cost<Scalar>({8, 10, 0}, {8, 14, 1});
 };
 
 /** \internal
@@ -557,14 +557,14 @@ template <typename Scalar>
 struct scalar_log1p_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::log1p(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog1p(a);
   }
 };
 template <typename Scalar>
 struct functor_traits<scalar_log1p_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasLog1p;
-  static constexpr int Cost = math_function_cost<Scalar>({9, 20, 1}, {11, 31, 2});
+  static constexpr int Cost = math_function_cost<Scalar>({8, 17, 1}, {9, 24, 1});
 };
 
 /** \internal
@@ -577,14 +577,14 @@ template <typename Scalar>
 struct scalar_log10_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::log10(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog10(a);
   }
 };
 template <typename Scalar>
 struct functor_traits<scalar_log10_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasLog10;
-  static constexpr int Cost = math_function_cost<Scalar>({10, 20, 0}, {11, 26, 1});
+  static constexpr int Cost = math_function_cost<Scalar>({9, 11, 0}, {10, 12, 1});
 };
 
 /** \internal
@@ -600,7 +600,7 @@ struct scalar_log2_op {
     return run(a, std::integral_constant<int, kKind>());
   }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::plog2(a);
   }
 
@@ -627,7 +627,7 @@ struct scalar_log2_op {
 template <typename Scalar>
 struct functor_traits<scalar_log2_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasLog;
-  static constexpr int Cost = math_function_cost<Scalar>({9, 14, 0}, {11, 25, 1});
+  static constexpr int Cost = math_function_cost<Scalar>({8, 11, 0}, {8, 13, 1});
 };
 
 /** \internal
@@ -877,7 +877,7 @@ template <typename Scalar>
 struct scalar_atanh_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::atanh(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& x) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& x) const {
     return patanh(x);
   }
 };
@@ -885,7 +885,7 @@ struct scalar_atanh_op {
 template <typename Scalar>
 struct functor_traits<scalar_atanh_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasATanh;
-  static constexpr int Cost = math_function_cost<Scalar>({14, 28, 1}, {20, 37, 3});
+  static constexpr int Cost = math_function_cost<Scalar>({11, 23, 1}, {21, 28, 2});
 };
 
 /** \internal
@@ -914,7 +914,7 @@ template <typename Scalar>
 struct scalar_asinh_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::asinh(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::pasinh(a);
   }
 };
@@ -922,7 +922,7 @@ struct scalar_asinh_op {
 template <typename Scalar>
 struct functor_traits<scalar_asinh_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasASinh;
-  static constexpr int Cost = math_function_cost<Scalar>({9, 36, 3}, {11, 47, 4});
+  static constexpr int Cost = math_function_cost<Scalar>({16, 24, 2}, {30, 34, 2});
 };
 
 /** \internal
@@ -951,7 +951,7 @@ template <typename Scalar>
 struct scalar_acosh_op {
   EIGEN_DEVICE_FUNC constexpr inline Scalar operator()(const Scalar& a) const { return numext::acosh(a); }
   template <typename Packet>
-  EIGEN_DEVICE_FUNC inline Packet packetOp(const Packet& a) const {
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE Packet packetOp(const Packet& a) const {
     return internal::pacosh(a);
   }
 };
@@ -959,7 +959,7 @@ struct scalar_acosh_op {
 template <typename Scalar>
 struct functor_traits<scalar_acosh_op<Scalar>> {
   static constexpr bool PacketAccess = packet_traits<Scalar>::HasACosh;
-  static constexpr int Cost = math_function_cost<Scalar>({9, 32, 2}, {11, 43, 3});
+  static constexpr int Cost = math_function_cost<Scalar>({11, 18, 2}, {18, 26, 2});
 };
 
 /** \internal

@@ -113,6 +113,9 @@ BENCH_CWISE_UNARY(Tanh, a.tanh(), -5, 5)
 BENCH_CWISE_UNARY(Asinh, a.asinh(), -5, 5)
 BENCH_CWISE_UNARY(Acosh, a.acosh(), 1.01, 10)
 BENCH_CWISE_UNARY(Atanh, a.atanh(), -0.99, 0.99)
+// Packets with all |x| <= 1/2 take a shorter path.
+BENCH_CWISE_UNARY(AsinhSmall, a.asinh(), -0.5, 0.5)
+BENCH_CWISE_UNARY(AtanhSmall, a.atanh(), -0.5, 0.5)
 BENCH_CWISE_UNARY(Log10, a.log10(), 0.01, 100)
 
 // mode: 0 = ordinary inputs, 1 = subnormal inputs, 2 = one subnormal per 64 coefficients.
@@ -377,6 +380,8 @@ BENCHMARK(BM_Tanh<float>) CWISE_SIZES ->Name("Tanh_float");
 BENCHMARK(BM_Asinh<float>) CWISE_SIZES ->Name("Asinh_float");
 BENCHMARK(BM_Acosh<float>) CWISE_SIZES ->Name("Acosh_float");
 BENCHMARK(BM_Atanh<float>) CWISE_SIZES ->Name("Atanh_float");
+BENCHMARK(BM_AsinhSmall<float>) CWISE_SIZES ->Name("AsinhSmall_float");
+BENCHMARK(BM_AtanhSmall<float>) CWISE_SIZES ->Name("AtanhSmall_float");
 BENCHMARK(BM_Log10<float>) CWISE_SIZES ->Name("Log10_float");
 BENCHMARK(BM_Erf<float>)->ArgsProduct({{1024, 4096, 16384, 65536, 262144, 1048576}, {0, 1, 2}})
     ->ArgNames({"size", "mode"})->Name("Erf_float");
@@ -437,6 +442,8 @@ BENCHMARK(BM_Tanh<double>) CWISE_SIZES ->Name("Tanh_double");
 BENCHMARK(BM_Asinh<double>) CWISE_SIZES ->Name("Asinh_double");
 BENCHMARK(BM_Acosh<double>) CWISE_SIZES ->Name("Acosh_double");
 BENCHMARK(BM_Atanh<double>) CWISE_SIZES ->Name("Atanh_double");
+BENCHMARK(BM_AsinhSmall<double>) CWISE_SIZES ->Name("AsinhSmall_double");
+BENCHMARK(BM_AtanhSmall<double>) CWISE_SIZES ->Name("AtanhSmall_double");
 BENCHMARK(BM_Log10<double>) CWISE_SIZES ->Name("Log10_double");
 BENCHMARK(BM_Erf<double>)->ArgsProduct({{1024, 4096, 16384, 65536, 262144, 1048576}, {0, 1, 2}})
     ->ArgNames({"size", "mode"})->Name("Erf_double");
