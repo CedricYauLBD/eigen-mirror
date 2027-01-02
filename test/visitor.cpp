@@ -897,7 +897,11 @@ void costlyVectorSearch() {
       v(k) = v(tie) = Scalar(0);
       checkVectorSearches(v.head(size).unaryExpr(op));
       // Better coefficients until the end.
-      for (Index i = 0; i <= size; ++i) v(i) = Scalar(float(i / (size / 100 + 1)));
+      const Index step = size / 100 + 1;
+      for (Index i = 0; i <= size; ++i) {
+        const Index level = i / step;
+        v(i) = Scalar(float(level));
+      }
       checkVectorSearches(v.tail(size).unaryExpr(op));
       checkVectorSearches(v.reverse().unaryExpr(op));
       v = VectorType::Random(size + 1);
