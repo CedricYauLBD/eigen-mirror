@@ -1345,7 +1345,8 @@ EIGEN_DEVICE_FUNC EIGEN_ALWAYS_INLINE Packet pasinh_impl(const Packet& x) {
   const Packet large_mask = pcmp_lt(pset1<Packet>(Scalar(0.5)), abs_x);
   Packet small = x;
   if (!predux_all(large_mask)) {
-    small = pasinh_small(x, Scalar());
+    // The polynomial would overflow for large |x|.
+    small = pasinh_small(pandnot(x, large_mask), Scalar());
     // The selection also keeps the sign of zero. Without the barrier clang selects the other summand in x + x^3 P
     // instead, which gives -0 for x = 0 when rounding downward.
     pbarrier(small);

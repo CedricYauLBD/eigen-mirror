@@ -2592,14 +2592,21 @@ struct packetmath_log_accuracy<Scalar, Packet, true> {
     }
 #ifdef FE_OVERFLOW
     const Scalar square_overflows = std::ldexp(Scalar(1), NumTraits<Scalar>::max_exponent() / 2);
-    for (const Scalar large :
-         {std::nextafter(square_overflows, Scalar(0)), square_overflows, NumTraits<Scalar>::highest()}) {
+    const Scalar cube_overflows = std::ldexp(Scalar(1), NumTraits<Scalar>::max_exponent() / 3 + 1);
+    for (const Scalar large : {cube_overflows, std::nextafter(square_overflows, Scalar(0)), square_overflows,
+                               NumTraits<Scalar>::highest(), NumTraits<Scalar>::infinity()}) {
       for (int function = kLog1p; function < kATanh; ++function) {
         if (!has_log_function<Scalar>(function)) continue;
         Scalar x[kSize], y[kSize];
-        for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? large : Scalar(1.25);
-        VERIFY(raised_exceptions(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW, function, x, y) <= 0);
-        for (int i = 0; i < kSize; ++i) VERIFY((numext::isfinite)(y[i]));
+        // 1.25 is valid for all functions. Beside 0.25 asinh evaluates both of its formulas.
+        for (const Scalar ordinary_value : {Scalar(1.25), Scalar(0.25)}) {
+          if (function == kACosh && ordinary_value < Scalar(1)) continue;
+          // log1p(infinity) raises the invalid exception, as it always did.
+          if (function == kLog1p && !(numext::isfinite)(large)) continue;
+          for (int i = 0; i < kSize; ++i) x[i] = i == 0 ? large : ordinary_value;
+          VERIFY(raised_exceptions(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW, function, x, y) <= 0);
+          for (int i = 0; i < kSize; ++i) VERIFY_IS_EQUAL((numext::isfinite)(y[i]), (numext::isfinite)(x[i]));
+        }
       }
     }
 #endif
